@@ -13,6 +13,7 @@ struct BackgroundTaskRecord: Identifiable, Equatable {
     let title: String
     var state: BackgroundTaskState
     var detail: String
+    var allowsRetry = true
 }
 
 enum BackgroundTaskOutcome: Equatable {
@@ -24,9 +25,7 @@ enum BackgroundTaskOutcome: Equatable {
 /// Owns user-initiated work that must outlive its presenting sheet.
 ///
 /// A caller-supplied stable ID is both the UI identity and the duplicate-submission
-/// guard. Failed operations retain their closure so the global status panel can
-/// retry the exact same request rather than reconstructing input from a dismissed
-/// form.
+/// guard. Only retryable operations retain a closure after failure.
 @MainActor
 final class BackgroundTaskCenter: ObservableObject {
     typealias Operation = @MainActor () async -> BackgroundTaskOutcome
@@ -46,13 +45,13 @@ final class BackgroundTaskCenter: ObservableObject {
     }
 
     @discardableResult
-    func start(id: String, title: String, operation: @escaping Operation) -> Bool {
+    func start(id: String, title: String, allowsRetry: Bool = true, operation: @escaping Operation) -> Bool {
         guard records.first(where: { $0.id == id }) == nil else { return false }
         successfulDismissalTasks[id]?.cancel()
         successfulDismissalTasks[id] = nil
         operations[id] = operation
         records.insert(
-            BackgroundTaskRecord(id: id, title: title, state: .running, detail: L10n("正在后台执行…")),
+            BackgroundTaskRecord(id: id, title: title, state: .running, detail: L10n("正在后台执行…"), allowsRetry: allowsRetry),
             at: 0
         )
         run(id: id)
@@ -113,6 +112,7 @@ final class BackgroundTaskCenter: ObservableObject {
             case .failure(let detail):
                 self.successfulDismissalTasks[id]?.cancel()
                 self.successfulDismissalTasks[id] = nil
+                if !self.records[index].allowsRetry { self.operations[id] = nil }
                 self.records[index].state = .failed
                 self.records[index].detail = detail
             }
@@ -249,7 +249,7 @@ struct BackgroundTaskStatusBar: View {
             .accessibilityLabel(record.title)
             .accessibilityValue(record.detail)
 
-            if record.state == .failed {
+            if record.state == .failed && record.allowsRetry {
                 Button {
                     center.retry(id: record.id)
                 } label: {

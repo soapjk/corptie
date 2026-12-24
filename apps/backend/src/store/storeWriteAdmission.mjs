@@ -132,9 +132,9 @@ export const writeProbes = Object.freeze({
   sessionMailboxValidate(store, [row], handlers) {
     if (!row.channel_delivery_id) return done(handlers.sessionMailboxValidate(row));
   },
-  synchronizeChannelDeliveryQueue(store, [{ after = 0, maxAttempts = 3 } = {}], handlers) {
+  synchronizeChannelDeliveryQueue(store, [{ after = 0 } = {}], handlers) {
     if (!after && mayReconcileBatch(store)) return;
-    if (!handlers.channelMailboxListWakeDeliveries(1, maxAttempts, after).length) {
+    if (!handlers.channelMailboxListWakeDeliveries(1, after).length) {
       return done({ queued: [], hasMore: false, nextCursor: 0 });
     }
   },

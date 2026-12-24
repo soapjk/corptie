@@ -172,6 +172,13 @@ export class ClientDeviceGateway {
     return { ...this.authority.authenticate(value), pairedDevice: true };
   }
 
+  // A closed connection must not erase the original peer address. Continue
+  // checking live credentials and grants until the message is admitted.
+  creationAuthenticator({ method, url, headers, socket }) {
+    const peer = { method, url, headers, socket: { encrypted: socket.encrypted, remoteAddress: socket.remoteAddress } };
+    return () => this.authenticateRequest(peer);
+  }
+
   localGrantChannel(request) {
     return !request.socket.encrypted && ["::1","127.0.0.1","::ffff:127.0.0.1"].includes(request.socket.remoteAddress)
       && !request.headers.authorization && !request.headers.origin && !request.headers["x-corptie-relay-cloud-device-id"];
@@ -701,9 +708,9 @@ export class ClientDeviceGateway {
           return reply(response, 200, result);
         }
         if (request.method === "POST") {
-          const input = await body(request);
-          const receipt = await this.sessionAPI.createChat(this.authenticateRequest(request),
-            input, () => this.authenticateRequest(request));
+          const authenticate = this.creationAuthenticator(request);
+          const input = await body(request, 29 * 1024 * 1024);
+          const receipt = await this.sessionAPI.createChat(authenticate(), input, authenticate);
           return reply(response, 200, wantsCreationResult(request) ? chatCreationResult(receipt) : receipt);
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
@@ -741,9 +748,9 @@ export class ClientDeviceGateway {
           return reply(response, 200, result);
         }
         if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
-        const input = await body(request, 160 * 1024);
-        return reply(response, 202, await this.sessionAPI.createProjectWorkerSession(this.authenticateRequest(request),
-          projectId, input, () => this.authenticateRequest(request)));
+        const authenticate = this.creationAuthenticator(request);
+        const input = await body(request, 29 * 1024 * 1024);
+        return reply(response, 202, await this.sessionAPI.createProjectWorkerSession(authenticate(), projectId, input, authenticate));
       }
       if (discussion && this.sessionAPI && ["GET", "POST"].includes(request.method)) {
         let projectId;

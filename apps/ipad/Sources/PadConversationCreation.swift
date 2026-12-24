@@ -2,19 +2,16 @@ import Foundation
 import Observation
 import CorptieClientCore
 
-/// A local row is never a routable Session. Only the matching host receipt can
-/// supply the owner of the first message, independently of the current selection.
+/// Only the matching host receipt can identify the newly created session.
 @MainActor @Observable
 final class PadConversationCreation: Identifiable {
     enum Phase: String {
         case creating = "创建中"
         case checking = "正在核对创建结果"
-        case sending = "正在发送首条消息"
         case checkNeeded = "待核对创建结果"
         case rejected = "创建未完成"
-        case uncertain = "创建结果未确认"
+        case failed = "创建请求失败"
         case startup = "需要恢复启动"
-        case sendFailed = "首条消息未发送"
         case ready = "会话已创建"
     }
 
@@ -31,7 +28,6 @@ final class PadConversationCreation: Identifiable {
     private let chatRole: String
     private let model: String?
     private let configuration: ClientCreationConfiguration
-    private var configured = false
     private var chatRequestID: String?
     private var chatOutcome: PadEntityCommandState.Outcome?
     private(set) var receipt: PadConversationCreationReceipt?
@@ -40,7 +36,6 @@ final class PadConversationCreation: Identifiable {
     private(set) var phase: Phase = .creating
     private(set) var issue = ""
     @ObservationIgnored private var worker: Task<Void, Never>?
-    @ObservationIgnored private var delay: Task<Void, Never>?
 
     init(primary: PadConnection, connection: PadConnection, remoteWorkspace: PadWorkspace?,
          commands: PadDeviceCommands, task: PadTaskCreationState?, projectName: String?,
@@ -76,7 +71,6 @@ final class PadConversationCreation: Identifiable {
         switch phase {
         case .checkNeeded: "核对创建结果"
         case .rejected: "重新创建并发送"
-        case .sendFailed: configured ? "重试发送" : "重试设置并发送"
         default: nil
         }
     }
@@ -113,14 +107,11 @@ final class PadConversationCreation: Identifiable {
             if commands.chats.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.chats.outcome }
         }
         guard !pending else { return }
-        delay?.cancel()
         if worker == nil { resume(in: workspace) }
     }
 
-    static let receiptDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(10)]
-
-    func resume(in workspace: PadWorkspace, delays: [Duration] = PadConversationCreation.receiptDelays) {
-        guard worker == nil, matchesDevice, phase != .ready, phase != .uncertain,
+    func resume(in workspace: PadWorkspace) {
+        guard worker == nil, matchesDevice, phase != .ready, phase != .failed,
               workspace.creations.contains(where: { $0 === self }) else { return }
         let create = phase == .creating || phase == .rejected
         if phase == .rejected && (!canStart(in: workspace) || workspace.hasUnresolvedCreation(on: connection, projectID: task?.projectID, except: self)) {
@@ -129,7 +120,7 @@ final class PadConversationCreation: Identifiable {
             return
         }
         let query = phase == .checkNeeded && pending
-        phase = create ? .creating : receipt == nil ? .checking : .sending
+        phase = create ? .creating : .checking
         issue = ""
         let output = remoteWorkspace ?? workspace
         let lease = output.messageDeliveryLifetime.acquire()
@@ -148,32 +139,21 @@ final class PadConversationCreation: Identifiable {
             } else if query {
                 await reconcile()
             }
-            for interval in delays {
-                guard matchesDevice, pending, !denied else { break }
-                phase = .checking
-                // A matching push can end the delay without cancelling the sender.
-                let pause = Task<Void, Never> { try? await Task.sleep(for: interval) }
-                delay = pause
-                await pause.value
-                delay = nil
-                if pending, matchesDevice { await reconcile() }
-            }
             guard matchesDevice else {
-                if receipt != nil {
-                    phase = .sendFailed
-                } else {
-                    phase = pending || task?.result != nil || task?.failedWorkerSessionID != nil || chatOutcome != nil
-                        ? .checkNeeded : .rejected
-                }
+                phase = .checkNeeded
                 issue = "设备连接已变化，未向其他设备发送消息。"
                 return
             }
             guard let target = resolveReceipt() else { return }
-            await deliver(target, in: output, primary: workspace)
+            prompt = ""
+            images = []
+            phase = .ready
+            workspace.retireSyncedCreations(remote: remoteWorkspace, connection: connection)
+            if !output.realtimeConnected && output.detailSession(target.sessionID) == nil {
+                await output.inventory(connection)
+            }
         }
     }
-
-    private var denied: Bool { task?.reconciliationDenied ?? commands.chats.reconciliationDenied }
 
     private func reconcile() async {
         guard matchesDevice, pending else { return }
@@ -185,8 +165,9 @@ final class PadConversationCreation: Identifiable {
     }
 
     private func submit(in workspace: PadWorkspace) async {
+        let message = configuration.message(text: prompt, images: images)
         if let task {
-            await task.submit(connection) {
+            await task.submit(connection, initialMessage: message) {
                 self.matchesDevice && self.connection.canWriteWorkspace && self.creationBlock(in: workspace) == nil
             }
         } else {
@@ -196,7 +177,7 @@ final class PadConversationCreation: Identifiable {
                                backgroundCreation: true, canSubmit: { self.matchesDevice }) { api, request in
                 self.chatRequestID = request
                 return try await api.createChat(.init(requestId: request, title: "新对话", roleId: self.chatRole,
-                    providerId: self.configuration.provider, model: self.model))
+                    providerId: self.configuration.provider, model: self.model, initialMessage: message))
             }
             if commands.chats.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.chats.outcome }
         }
@@ -219,46 +200,20 @@ final class PadConversationCreation: Identifiable {
             phase = .startup
         } else if pending {
             phase = .checkNeeded
-        } else if task?.result != nil || (chatOutcome != nil && chatOutcome?.status != "rejected") {
-            phase = .uncertain
-            issue = "无法确认新会话，请先核对列表。首条消息未发送。"
+        } else if task?.result != nil || task?.submissionFailed == true || (chatOutcome != nil && chatOutcome?.status != "rejected") {
+            phase = .failed
+            if issue.isEmpty || task?.result != nil { issue = "创建回执与请求不匹配，请核对会话列表。" }
         } else {
             phase = .rejected
         }
         return nil
     }
 
-    private func deliver(_ target: PadConversationCreationReceipt, in output: PadWorkspace, primary: PadWorkspace) async {
-        phase = .sending
-        do {
-            if !configured {
-                let api = ClientSessionAPI(transport: try await connection.transport())
-                guard matchesDevice else { throw ClientConnectionError.invalidCredential }
-                try await configuration.apply(api: api, requestID: target.requestID,
-                                              sessionID: target.sessionID, owner: target.owner)
-                configured = true
-            }
-            guard matchesDevice else { throw ClientConnectionError.invalidCredential }
-            // The frozen submission is not the editable draft of any open conversation.
-            guard await output.enqueueReliableMessage(connection, sessionID: target.owner ?? target.sessionID,
-                displaySessionID: target.sessionID, text: prompt, images: images, mentions: [], clearsDraft: false,
-                backgroundCreation: true)
-            else {
-                issue = "会话已创建，首条消息尚未保存到发件箱，请稍后重试。"
-                phase = .sendFailed
-                return
-            }
-            prompt = ""
-            images = []
-            phase = .ready
-            primary.retireSyncedCreations(remote: remoteWorkspace, connection: connection)
-            if !output.realtimeConnected && output.detailSession(target.sessionID) == nil && matchesDevice {
-                await output.inventory(connection)
-            }
-        } catch {
-            issue = PadConnection.explain(error)
-            phase = .sendFailed
-        }
+    func recoveredStartup(workerSessionID: String, sessionID: String) {
+        guard phase == .startup, let task, task.failedWorkerSessionID == workerSessionID else { return }
+        task.acceptRecovered(workerSessionId: workerSessionID, sessionId: sessionID)
+        phase = .failed
+        issue = "会话已恢复启动，首条消息未发送。"
     }
 }
 
@@ -266,16 +221,16 @@ extension PadWorkspace {
     func hasUnresolvedCreation(on device: PadConnection, projectID: String?, except item: PadConversationCreation? = nil) -> Bool {
         creations.contains {
             $0 !== item && $0.matchesDevice && $0.connection.automationNotificationScope == device.automationNotificationScope
-                && $0.task?.projectID == projectID && $0.receipt == nil && $0.phase != .rejected && $0.phase != .uncertain
+                && $0.task?.projectID == projectID && $0.receipt == nil && $0.phase != .rejected && $0.phase != .failed
         }
     }
 
     @discardableResult
-    func startCreation(_ item: PadConversationCreation, delays: [Duration] = PadConversationCreation.receiptDelays) -> Bool {
+    func startCreation(_ item: PadConversationCreation) -> Bool {
         guard item.canStart(in: self), item.phase == .creating,
               !hasUnresolvedCreation(on: item.connection, projectID: item.task?.projectID) else { return false }
         creations.insert(item, at: 0)
-        item.resume(in: self, delays: delays)
+        item.resume(in: self)
         return true
     }
 

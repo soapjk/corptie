@@ -2183,7 +2183,7 @@ projectService.childDeliveryApprovalService = childDeliveryApprovalService;
 async function syncSessionChannelDeliveriesIntoAgentWorkQueue() {
   let after = 0;
   do {
-    const page = await domainStore.command("synchronizeChannelDeliveryQueue", [{ after, limit: 100, maxAttempts: 3 }]);
+    const page = await domainStore.command("synchronizeChannelDeliveryQueue", [{ after, limit: 100 }]);
     after = page.nextCursor;
   } while (after);
 }

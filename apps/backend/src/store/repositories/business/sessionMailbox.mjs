@@ -10,7 +10,7 @@ function mailboxProjection(body) {
       COALESCE(mm.adopted_binding_id,external_delivery.binding_id) AS execution_binding_id,
       COALESCE(op.target_turn_id,cop.target_turn_id,external_delivery.provider_turn_id) AS execution_turn_id,
       json_extract(op.source_json,'$.mailboxDispatchAttempted') AS dispatch_attempted,
-      json_extract(op.source_json,'$.dispatchBlock') AS dispatch_block,op.last_error AS last_error,
+      json_extract(op.source_json,'$.dispatchBlock') AS dispatch_block,COALESCE(op.last_error,d.last_error) AS last_error,
       (SELECT COUNT(*) FROM session_collaboration_batch_items bi WHERE bi.batch_id=b.batch_id) AS batch_count
       FROM session_mailbox_messages mm
       LEFT JOIN session_collaboration_deliveries d ON d.delivery_id=mm.channel_delivery_id
@@ -37,7 +37,7 @@ export function createSessionMailboxRecords(store) {
     const where = ["mm.recipient_session_id=?"], args = [recipientId];
     if (sourceType) { where.push("mm.source_type=?"); args.push(sourceType); }
     if (beforeCursor) { where.push("mm.sequence < ?"); args.push(Number(beforeCursor)); }
-    if (filter === "pending") where.push("mm.disposition='pending' AND COALESCE(d.status,'pending')!='delivered' AND (op.status IS NULL OR op.status='queued') AND (mm.intent IN ('action_required','response_required','notification') OR mm.manual_requested=1)");
+    if (filter === "pending") where.push("mm.disposition='pending' AND COALESCE(d.status,'pending') IN ('pending','queued') AND (op.status IS NULL OR op.status='queued') AND (mm.intent IN ('action_required','response_required','notification') OR mm.manual_requested=1)");
     if (filter === "abnormal") where.push("(d.status='failed' OR b.status='unknown' OR op.status='failed' OR (op.status='cancelled' AND json_extract(op.source_json,'$.mailboxDispatchAttempted')=1))");
     return store.selectAll(`${mailboxProjection(false)} WHERE ${where.join(" AND ")} ORDER BY mm.sequence DESC LIMIT ?`, [...args, limit]);
     },

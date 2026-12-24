@@ -98,15 +98,21 @@ struct PadTaskCreationTests {
         let item = try f.item(chat: chat)
         let duplicate = try f.item(chat: chat)
         f.device.streamInterrupted = true
-        #expect(!f.workspace.startCreation(item, delays: []))
+        #expect(!f.workspace.startCreation(item))
         #expect(f.workspace.creations.isEmpty && f.commands.deletions.pending == request)
         f.device.streamInterrupted = false
-        #expect(f.workspace.startCreation(item, delays: []))
-        #expect(!f.workspace.startCreation(duplicate, delays: []))
+        #expect(f.workspace.startCreation(item))
+        #expect(!f.workspace.startCreation(duplicate))
         await item.waitForCurrentAttempt()
         #expect(item.phase == .ready && CreationProtocol.posts == 1)
         let messages = try await f.workspace.messageOutbox.all()
-        #expect(messages.count == 1 && messages.first?.sessionID == (chat ? "logical:chat" : "logical:new"))
+        #expect(messages.isEmpty)
+        #expect(item.receipt?.owner == (chat ? "logical:chat" : "logical:new"))
+        let body = try #require(try JSONSerialization.jsonObject(with: CreationProtocol.payload) as? [String: Any])
+        let message = try #require(body["initialMessage"] as? [String: Any])
+        #expect(message["text"] as? String == "第一条消息")
+        #expect((message["images"] as? [[String: String]])?.first == ["fileName": "draft.png", "dataBase64": "AQID"])
+        #expect(CreationProtocol.reads == 0)
         #expect(f.commands.deletions.pending == request)
         #expect(f.commands.chats.notice.isEmpty && f.commands.management.notice.isEmpty)
     }
@@ -116,7 +122,7 @@ struct PadTaskCreationTests {
         defer { f.cleanup() }
         CreationProtocol.mode = "rejected"
         let item = try f.item()
-        #expect(f.workspace.startCreation(item, delays: []))
+        #expect(f.workspace.startCreation(item))
         await item.waitForCurrentAttempt()
         #expect(item.phase == .rejected)
         await f.commands.deletions.run(f.device, target: .project("project:a"), kind: "project_delete",
@@ -125,8 +131,8 @@ struct PadTaskCreationTests {
         let chat = try f.item(chat: true)
         #expect(chat.canStart(in: f.workspace))
         let other = try f.item()
-        #expect(!f.workspace.startCreation(other, delays: []))
-        item.resume(in: f.workspace, delays: [])
+        #expect(!f.workspace.startCreation(other))
+        item.resume(in: f.workspace)
         await item.waitForCurrentAttempt()
         #expect(item.phase == .rejected && !item.issue.isEmpty && item.prompt == "第一条消息")
         #expect(CreationProtocol.posts == 1)
@@ -162,7 +168,7 @@ struct PadTaskCreationTests {
         let item = try f.item()
         let other = try f.item()
         let workspace = f.workspace
-        #expect(workspace.startCreation(item, delays: []))
+        #expect(workspace.startCreation(item))
         #expect(workspace.creations.first === item)
         #expect(item.phase == .creating && item.title == "第一条消息")
         #expect(!workspace.startCreation(other))
@@ -179,9 +185,8 @@ struct PadTaskCreationTests {
         #expect(workspace.drafts["session:other"] == "正在编辑" && workspace.drafts["session:new"] == "后续草稿")
         #expect(CreationProtocol.posts == 1)
         let messages = try await workspace.messageOutbox.all()
-        #expect(messages.count == 1)
-        #expect(messages.first?.sessionID == "logical:new" && messages.first?.displaySessionID == "session:new")
-        #expect(messages.first?.text == "第一条消息" && messages.first?.images.first?.data == Data([1, 2, 3]))
+        #expect(messages.isEmpty)
+        #expect(item.receipt?.sessionID == "session:new" && item.receipt?.owner == "logical:new")
         #expect(workspace.creations.count == 1)
         workspace.sessions = [try padBoundSession("session:new", logicalID: "logical:new", workerSessionID: "logical:new", projectID: "project:a")]
         workspace.rebuildGroups()
@@ -194,7 +199,7 @@ struct PadTaskCreationTests {
         defer { f.cleanup() }
         CreationProtocol.mode = "unknown"
         let item = try f.item()
-        #expect(f.workspace.startCreation(item, delays: []))
+        #expect(f.workspace.startCreation(item))
         await item.waitForCurrentAttempt()
         #expect(item.phase == .checkNeeded && !item.images.isEmpty)
         let request = try #require(f.task.pending?.input.requestId)
@@ -213,7 +218,7 @@ struct PadTaskCreationTests {
         await item.waitForCurrentAttempt()
         #expect(item.phase == .ready && item.receipt?.requestID == request)
         #expect(CreationProtocol.posts == 1)
-        #expect(try await f.workspace.messageOutbox.all().count == 1)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
     }
 
     @Test func lostResponseRecoversByReadingTheOriginalReceipt() async throws {
@@ -221,17 +226,17 @@ struct PadTaskCreationTests {
         defer { f.cleanup() }
         CreationProtocol.mode = "unknown"
         let item = try f.item()
-        #expect(f.workspace.startCreation(item, delays: []))
+        #expect(f.workspace.startCreation(item))
         await item.waitForCurrentAttempt()
         let request = try #require(f.task.pending?.input.requestId)
         #expect(item.phase == .checkNeeded && item.receipt == nil)
         #expect(try await f.workspace.messageOutbox.all().isEmpty)
         CreationProtocol.mode = "directReceipt"
-        item.resume(in: f.workspace, delays: [])
+        item.resume(in: f.workspace)
         await item.waitForCurrentAttempt()
         #expect(item.phase == .ready && item.receipt?.requestID == request)
         #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 1)
-        #expect(try await f.workspace.messageOutbox.all().count == 1)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
     }
 
     @Test func refusedCreationKeepsMessageUntilExplicitRetry() async throws {
@@ -239,40 +244,58 @@ struct PadTaskCreationTests {
         defer { f.cleanup() }
         CreationProtocol.mode = "rejected"
         let item = try f.item()
-        #expect(f.workspace.startCreation(item, delays: []))
+        #expect(f.workspace.startCreation(item))
         await item.waitForCurrentAttempt()
         #expect(item.phase == .rejected && item.retryTitle == "重新创建并发送")
         #expect(item.prompt == "第一条消息" && item.images.count == 1)
         #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 0)
         #expect(try await f.workspace.messageOutbox.all().isEmpty)
         CreationProtocol.mode = "completed"
-        item.resume(in: f.workspace, delays: [])
+        item.resume(in: f.workspace)
         await item.waitForCurrentAttempt()
         #expect(item.phase == .ready && CreationProtocol.posts == 2)
-        #expect(try await f.workspace.messageOutbox.all().count == 1)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
     }
 
-    @Test func retryAfterChatCreationOnlyHandsOffTheOriginalMessage() async throws {
+    @Test func chatSubmissionDoesNotNeedAWritableOutbox() async throws {
         let f = try await DraftFixture()
         defer { f.cleanup() }
         let item = try f.item(chat: true)
-        // Occupy the queue path with a file so the first persistence attempt fails.
         try Data().write(to: f.directory)
-        #expect(f.workspace.startCreation(item, delays: []))
+        #expect(f.workspace.startCreation(item))
         f.workspace.selection = "other"
         await item.waitForCurrentAttempt()
         #expect(f.commands.chats.outcome?.pending.backgroundCreation == true)
-        #expect(item.phase == .sendFailed && item.receipt?.sessionID == "session:chat")
-        #expect(item.prompt == "第一条消息" && item.images.count == 1)
+        #expect(item.phase == .ready && item.receipt?.sessionID == "session:chat")
+        #expect(item.prompt.isEmpty && item.images.isEmpty)
         #expect(f.workspace.unsavedOutgoingMessages.isEmpty)
-        try FileManager.default.removeItem(at: f.directory)
-        item.resume(in: f.workspace)
-        item.resume(in: f.workspace)
-        await item.waitForCurrentAttempt()
-        #expect(item.phase == .ready && item.images.isEmpty)
         #expect(CreationProtocol.posts == 1 && f.workspace.selection == "other")
-        let messages = try await f.workspace.messageOutbox.all()
-        #expect(messages.count == 1 && messages.first?.sessionID == "logical:chat")
+    }
+
+    @Test(arguments: [true, false])
+    func admissionFailureIsTerminalAndShowsCause(chat: Bool) async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        let item = try f.item(chat: chat)
+        CreationProtocol.mode = "admissionFailed"
+        #expect(f.workspace.startCreation(item))
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .failed && item.issue.contains("SESSION_BUSY"))
+        item.resume(in: f.workspace)
+        #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 0)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
+    }
+
+    @Test func requestTimeoutDoesNotPollOrResubmit() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        CreationProtocol.mode = "timeout"
+        let item = try f.item()
+        #expect(f.workspace.startCreation(item))
+        await item.waitForCurrentAttempt()
+        #expect(item.issue == "请求超时，未收到服务端确认，未自动重试。")
+        #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 0)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
     }
 
     @Test func changingGatewayWhileCreatingNeverSendsOnTheNewDevice() async throws {
@@ -283,7 +306,7 @@ struct PadTaskCreationTests {
         let workspace = PadWorkspace(defaults: f.defaults)
         let item = try f.item(primary: primary)
         CreationProtocol.mode = "delayed"
-        #expect(workspace.startCreation(item, delays: []))
+        #expect(workspace.startCreation(item))
         for _ in 0..<500 where CreationProtocol.posts == 0 {
             try await Task.sleep(for: .milliseconds(1))
         }
@@ -294,10 +317,10 @@ struct PadTaskCreationTests {
         #expect(try await f.workspace.messageOutbox.all().isEmpty)
         #expect(item.prompt == "第一条消息" && item.phase == .checkNeeded)
         primary.serverID = "gateway"
-        item.resume(in: workspace, delays: [])
+        item.resume(in: workspace)
         await item.waitForCurrentAttempt()
         #expect(item.phase == .ready && CreationProtocol.posts == 1)
-        #expect(try await f.workspace.messageOutbox.all().count == 1)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
     }
 
     @Test func synchronizedCreationRetiresOnlyOnItsOwnDeviceProjectAndOwner() async throws {
@@ -307,7 +330,7 @@ struct PadTaskCreationTests {
         primary.serverID = "gateway"
         let list = PadWorkspace(defaults: f.defaults)
         let item = try f.item(primary: primary)
-        #expect(list.startCreation(item, delays: []))
+        #expect(list.startCreation(item))
         await item.waitForCurrentAttempt()
         try #require(item.phase == .ready)
         let correct = try padBoundSession("session:new", logicalID: "logical:new",
@@ -757,6 +780,8 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var postCount = 0
     nonisolated(unsafe) private static var readCount = 0
     nonisolated(unsafe) private static var requestID = ""
+    nonisolated(unsafe) private static var postBody = Data()
+    static var payload: Data { lock.withLock { postBody } }
     static var mode: String { get { lock.withLock { modeValue } } set { lock.withLock { modeValue = newValue } } }
     static var posts: Int { lock.withLock { postCount } }
     static var reads: Int { lock.withLock { readCount } }
@@ -796,9 +821,15 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             #expect(body?["priority"] == nil)
-            Self.lock.withLock { Self.postCount += 1; Self.requestID = body?["requestId"] as? String ?? "" }
+            Self.lock.withLock { Self.postCount += 1; Self.postBody = data; Self.requestID = body?["requestId"] as? String ?? "" }
         } else { Self.lock.withLock { Self.readCount += 1 } }
         let mode = Self.mode
+        if mode == "timeout" { client?.urlProtocol(self, didFailWithError: URLError(.timedOut)); return }
+        if mode == "admissionFailed" {
+            respond(200, ["schemaVersion": 1, "requestId": Self.lock.withLock { Self.requestID }, "sessionId": "",
+                "kind": direct ? "create_worker_session" : "chat_create", "status": "failed", "errorCode": "SESSION_BUSY", "updatedAt": "now"])
+            return
+        }
         if mode == "rejected" { respond(401, ["code": "INVALID_CREDENTIAL"]); return }
         if path.hasSuffix("/chats/create") {
             respond(200, ["schemaVersion": 1, "requestId": Self.lock.withLock { Self.requestID }, "sessionId": "",

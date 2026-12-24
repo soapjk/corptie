@@ -3,7 +3,6 @@ import { persistProviderFact } from "../application/persistProviderFact.mjs";
 import { writeConversationFact } from "../application/conversationPersistence.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { dispatchReady, dispatchBlocked, dispatchPhase } from "../utils/dispatchDecision.mjs";
-import { agentWorkPreDeliveryRetryDecision } from "../utils/agentWorkQueue.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 
@@ -18,7 +17,7 @@ export function createRuntimeAgentWorkQueue({
   channelMailbox, sessionMailbox, providerDispatchDecision = () => dispatchReady(),
   isWorkspaceMutationActive = () => false, inspectWorkspaceDispatchBlocker = null
 }) {
-  const draining = new Set(), queuedBySession = new Map(), retries = new Map(), timers = new Map();
+  const draining = new Set(), queuedBySession = new Map(), timers = new Map();
   // A claimed operation is no longer queued, but its Session must remain
   // observable until a durable outcome releases it. This is recovery interest,
   // never permission to dispatch the operation again.
@@ -563,7 +562,7 @@ export function createRuntimeAgentWorkQueue({
     } finally { draining.delete(sessionId); }
   }
   async function settleFailure(sessionId, pending) {
-    const { claimed, outcome, retryCount } = pending;
+    const { claimed, outcome } = pending;
     let result;
     try {
       const settle = () => store.settleRuntimeQueueDispatch(claimed, outcome);
@@ -576,10 +575,7 @@ export function createRuntimeAgentWorkQueue({
       throw writeError;
     }
     pendingSettlements.delete(sessionId);
-    if (result?.status === 'queued') {
-      retries.set(claimed.operationId, retryCount);
-      registerRuntimeQueuedWork(sessionId, claimed.operationId, pending.selectedMode);
-    } else retries.delete(claimed.operationId);
+    if (result?.status === 'queued') registerRuntimeQueuedWork(sessionId, claimed.operationId, pending.selectedMode);
     return result;
   }
   async function drain(sessionId) {
@@ -752,7 +748,6 @@ export function createRuntimeAgentWorkQueue({
       if (activeAdmission || claimed.kind === "collaboration")
         await writeConversationFact(store, "settleRuntimeQueueDispatch", [claimed, { state: 'started', turnId }]);
       else await persistProviderFact(() => store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId }));
-      retries.delete(claimed.operationId);
     } catch (error) {
       if (!submitted && error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.dispatchAttempted && error.dispatchState === "unknown") {
         // Keep receipt reconciliation off the live acceptance path.
@@ -772,7 +767,7 @@ export function createRuntimeAgentWorkQueue({
       if (waiting) {
         const outcome = { state: 'not_dispatched', kind: waiting.kind, code: waiting.code, message: waiting.message,
           unsentDeliveryId: error.unsentDeliveryId ?? activeAdmission?.delivery.deliveryId };
-        const pending = { claimed, outcome, selectedMode, retryCount: retries.get(claimed.operationId) ?? 0 };
+        const pending = { claimed, outcome, selectedMode };
         pendingSettlements.set(sessionId, pending);
         const task = await settleFailure(sessionId, pending);
         if (task?.status !== 'queued') throw error;
@@ -785,23 +780,22 @@ export function createRuntimeAgentWorkQueue({
           || error.stage === "message_dispatch_receipt" && error.providerTurnId)) {
         // The intent is already durable. Never issue a compensating failure or
         // replay after a lost write acknowledgment.
-        retries.delete(claimed.operationId); throw error;
+        throw error;
       }
-      const retry = agentWorkPreDeliveryRetryDecision({
-        errorCode: error.stage === "channel_preparation" ? error.cause?.code : error.code, targetTurnId: claimed.targetTurnId,
-        previousRetryCount: retries.get(claimed.operationId) ?? 0, maxRetries: 3 });
+      // A failed send is terminal. Only an explicit hold before the first dispatch may stay queued.
       const knownUnsent = ['not_dispatched', 'not_sent'].includes(error.dispatchState)
-        || !error.dispatchState && !error.dispatchAttempted && ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code);
+        || !error.dispatchState && !error.dispatchAttempted && (error.outcome === 'not_submitted'
+          || ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code));
       const pause = error.code === 'PROVIDER_DISABLED' && knownUnsent;
       const source = claimed.source;
       const waitForIdle = error.code === 'SESSION_BUSY' && error.dispatchState === 'not_sent' && !claimed.targetTurnId
         && source?.type === 'mailbox_event' && (source.checklistContinuation || source.coordinationContinuation
           || ['shadow_report', 'shadow_delivery_blocked'].includes(source.coordinationPurpose));
-      const shouldRetry = !isInteractiveClientMessage(claimed) && !error.dispatchAttempted && knownUnsent && (pause || waitForIdle || retry.shouldRetry);
+      const held = !isInteractiveClientMessage(claimed) && !error.dispatchAttempted && (pause || waitForIdle);
       const message = error.stage === 'context_assembly' ? '准备消息上下文失败：' + error.message : error.message;
-      const outcome = { state: shouldRetry ? 'not_dispatched' : knownUnsent ? 'failed' : 'unknown',
+      const outcome = { state: held ? 'not_dispatched' : knownUnsent ? 'failed' : 'unknown',
         code: error.code, message, kind: pause ? 'paused' : 'waiting', unsentDeliveryId: error.unsentDeliveryId ?? (knownUnsent && activeAdmission ? activeAdmission.delivery.deliveryId : undefined) };
-      const pending = { claimed, outcome, retryCount: retry.retryCount };
+      const pending = { claimed, outcome };
       pendingSettlements.set(sessionId, pending);
       try {
         await settleFailure(sessionId, pending);
@@ -809,7 +803,7 @@ export function createRuntimeAgentWorkQueue({
         logError('agent-work.dispatch.settlement', writeError, { sessionId, operationId: claimed.operationId, stage: 'settlement' });
         throw error;
       }
-      if (!shouldRetry) throw error;
+      if (!held) throw error;
     }
   }
   let discoveryFlight = null;

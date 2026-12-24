@@ -1,16 +1,13 @@
 import Foundation
 import Combine
 import CorptieClientCore
-import CorptieClientSecurity
 
-/// Frozen intent, independent of selection or subsequent editor changes. These
-/// identities are reused by the existing backend creation and delivery journals.
-struct UnifiedCreationSubmission {
+/// One immutable create request. Attachment bytes are read off the main actor.
+struct UnifiedCreationSubmission: Sendable {
     let requestID: String
-    let messageID: String
-    let deliveryID: String
     let text: String
-    let imageURLs: [URL]
+    let images: [ComposerDraftImage]
+    var imageURLs: [URL] { images.compactMap { $0.local?.fileURL } }
     let projectID: String?
     let parentWorkerSessionID: String?
     let roleID: String
@@ -21,7 +18,7 @@ struct UnifiedCreationSubmission {
     let supportsPermissions: Bool
     let supportsServiceTier: Bool
     var reasoningLevel: String? = nil
-    /// Freeze one worker identity for create, progress, retry and discard.
+    /// One worker identity for creation, progress and exact-target cleanup.
     var workerSessionID: String { "session:\(requestID)" }
     var files: [ComposerDraftFile] = []
     var displayText: String { ([text] + files.map { "📎 " + $0.fileName }).filter { !$0.isEmpty }.joined(separator: "\n") }
@@ -29,7 +26,7 @@ struct UnifiedCreationSubmission {
 }
 
 enum UnifiedCreationStage: String {
-    case idle, creatingTask, creatingChat, worktreePrepared, sessionBound, providerBound, permissions, reasoning, serviceTier, images, sending, completed
+    case idle, creatingTask, creatingChat, worktreePrepared, sessionBound, providerBound, completed
 
     var title: String {
         switch self {
@@ -39,11 +36,6 @@ enum UnifiedCreationStage: String {
         case .worktreePrepared: "工作区已就绪，正在创建会话…"
         case .sessionBound: "会话已创建，正在绑定执行引擎…"
         case .providerBound: "正在启用执行引擎…"
-        case .permissions: "正在应用权限…"
-        case .reasoning: "正在应用推理强度…"
-        case .serviceTier: "正在应用运行模式…"
-        case .images: "正在添加图片…"
-        case .sending: "正在确认首条消息…"
         case .completed: "消息已接收"
         }
     }
@@ -51,14 +43,8 @@ enum UnifiedCreationStage: String {
 
 @MainActor
 protocol UnifiedCreationServing {
-    var sendsLocalImages: Bool { get }
     func create(_ input: UnifiedCreationSubmission, progress: @escaping (UnifiedCreationStage) -> Void) async throws -> TaskSession
-    func configure(_ session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession
-    func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference
-    func send(_ input: UnifiedCreationSubmission, session: TaskSession, images: [ChatImageReference]) async throws
 }
-
-extension UnifiedCreationServing { var sendsLocalImages: Bool { false } }
 
 struct TaskCreationFailure: Error {
     let receipt: ClientDesktopCreation
@@ -68,66 +54,22 @@ extension UnifiedCreationDraft {
     /// Publish the conversation presentation synchronously, before any I/O.
     /// The Task belongs to the retained draft, not to a view's appearance task.
     func start(_ input: UnifiedCreationSubmission, service: any UnifiedCreationServing) {
-        guard !busy, !discardPending, stage != .completed else { return }
-        if submission == nil { submission = input }
-        if creationService == nil { creationService = service }
-        guard let submission, let service = creationService else { return }
+        guard !busy, !discardPending, submission == nil, stage != .completed else { return }
+        self.submission = input
+        let submission = input
         submissionStarted = true
         busy = true
         error = nil
         failedCreation = nil
-        stage = createdSession == nil ? (submission.projectID == nil ? .creatingChat : .creatingTask) : stage
+        stage = submission.projectID == nil ? .creatingChat : .creatingTask
         operationTask = Task { @MainActor in
             defer { busy = false; operationTask = nil }
             // Give the committed presentation a chance to mount before starting
             // even the local request preparation. No synchronous file reads.
             await Task.yield()
             do {
-                var session: TaskSession
-                if let createdSession { session = createdSession }
-                else {
-                    session = try await service.create(submission) { self.stage = $0 }
-                    createdSession = session
-                }
-                if !permissionsApplied {
-                    if submission.supportsPermissions {
-                        stage = .permissions
-                        session = try await service.configure(session, setting: .permissions(
-                            sandbox: submission.permission.sandbox, approvalPolicy: submission.permission.approval))
-                        createdSession = session
-                    }
-                    permissionsApplied = true
-                }
-                if !reasoningApplied, let level = submission.reasoningLevel, session.external?.currentReasoningLevel != level {
-                    stage = .reasoning
-                    guard session.canSwitchReasoningNow else {
-                        throw BackendError.message(L10n("Reasoning switching is not available for this session."))
-                    }
-                    session = try await service.configure(session, setting: .reasoning(level))
-                    createdSession = session
-                    guard session.external?.currentReasoningLevel == level else {
-                        throw BackendError.message(L10n("The reasoning response did not match the current session."))
-                    }
-                    reasoningApplied = true
-                }
-                if !serviceTierApplied {
-                    if submission.supportsServiceTier, session.external?.currentServiceTier != submission.serviceTier {
-                        stage = .serviceTier
-                        session = try await service.configure(session, setting: .serviceTier(submission.serviceTier))
-                        createdSession = session
-                        guard session.external?.currentServiceTier == submission.serviceTier else {
-                            throw BackendError.message(L10n("Session configuration mismatch."))
-                        }
-                    }
-                    serviceTierApplied = true
-                }
-                configurationApplied = true
-                while !service.sendsLocalImages && importedImages.count < submission.imageURLs.count {
-                    stage = .images
-                    importedImages.append(try await service.importImage(submission.imageURLs[importedImages.count], session: session))
-                }
-                stage = .sending
-                try await service.send(submission, session: session, images: importedImages)
+                let session = try await service.create(submission) { self.stage = $0 }
+                createdSession = session
                 stage = .completed
                 onDelivery?(session)
                 onDelivery = nil
@@ -136,8 +78,6 @@ extension UnifiedCreationDraft {
                 editor.draft.files = []
                 localDraftImages = []
             } catch {
-                // Keep the real stage, frozen intent, completed preparation and
-                // all identities. An uncertain receipt must never start a new operation.
                 if let failure = error as? TaskCreationFailure, createdSession == nil,
                    failure.receipt.workerSessionId == submission.workerSessionID,
                    failure.receipt.projectId == submission.projectID, failure.receipt.status == "failed" {
@@ -150,13 +90,13 @@ extension UnifiedCreationDraft {
                     let reason: String? = switch code {
                     case "START_WORKTREE_PREPARATION_FAILED": L10n(ClientSessionStartup.failureReasonKey(code))
                     case "PROVIDER_CAPABILITY_UNAVAILABLE": L10n("请选择可用执行引擎。")
-                    default: nil
+                    default: code
                     }
                     self.error = [L10n("会话创建失败，首条消息尚未发送。"), reason].compactMap { $0 }.joined(separator: "\n")
                 } else if ClientWorkspaceScope.isScoped(submission.projectID), let issue = ProjectAccessIssue(error) {
                     self.error = issue.message
                 } else {
-                    self.error = error.localizedDescription
+                    self.error = ClientCreationMessage.failureDescription(error)
                 }
             }
         }
@@ -191,21 +131,23 @@ extension UnifiedCreationDraft {
         restoreUnsentDraft(submission)
     }
 
+    func editFailedSubmission() {
+        guard !busy, !discardPending, error != nil, failedCreation == nil,
+              createdSession == nil, let submission else { return }
+        restoreUnsentDraft(submission)
+    }
+
     private func restoreUnsentDraft(_ submission: UnifiedCreationSubmission) {
-        // The first message never left this editor. Keep its images and any
-        // follow-up text, but never submit with the discarded operation's IDs.
+        // Editing again is a new user action with a fresh request identity.
         let followup = followupEditor.draft.text
         prompt = [submission.text, followup].filter { !$0.isEmpty }.joined(separator: "\n\n")
         followupEditor.draft.updateFromEditor("")
         self.submission = nil
-        creationService = nil
         onDelivery = nil
         self.failedCreation = nil
         discardPending = false
         error = nil
         requestID = UUID().uuidString.lowercased()
-        messageID = "message:\(UUID().uuidString.lowercased())"
-        deliveryID = "delivery:\(UUID().uuidString.lowercased())"
         stage = .idle
         submissionStarted = false
     }
@@ -225,7 +167,7 @@ extension UnifiedCreationDraft {
         }
     }
 
-    /// The window's task center owns recovery once the editor is reused for a different request.
+    /// Background presentation observes the original request only.
     func moveToBackground(center: BackgroundTaskCenter, drafts: ComposerDraftRepository,
                           preferences: OperationNotificationPreferences = OperationNotificationManager.shared.preferences) {
         isPresented = false
@@ -233,21 +175,15 @@ extension UnifiedCreationDraft {
             preserveFollowup(for: createdSession, in: drafts)
             return
         }
-        guard let submission, let service = creationService else { return }
+        guard let submission else { return }
         let title = L10n(submission.projectID == nil ? "New Chat" : "New Task") + " · \(submission.requestID.prefix(6))"
         onDelivery = { [weak self] session in
             self?.preserveFollowup(for: session, in: drafts)
         }
-        var isRetry = false
-        center.start(id: "creation:\(submission.requestID)", title: title) { [self] in
-            // First observe the original attempt, even if it already failed.
-            // Only the notification's explicit retry may resume the frozen submission.
-            if isRetry { start(submission, service: service) }
-            isRetry = true
+        center.start(id: "creation:\(submission.requestID)", title: title, allowsRetry: false) { [self] in
             await operationTask?.value
-            if self.submission == nil { return .silentSuccess }
             guard stage == .completed else {
-                let fallback = L10n("操作未确认，请重试原操作。")
+                let fallback = L10n("创建会话失败，未自动重试。")
                 return .failure(preferences.hideDetails ? fallback : (error ?? fallback))
             }
             guard preferences.enabled, preferences.success else { return .silentSuccess }
@@ -258,36 +194,33 @@ extension UnifiedCreationDraft {
 
 @MainActor
 final class UnifiedCreationService: UnifiedCreationServing {
-    let sendsLocalImages = true
     let backend: BackendClient
     let urlSession: URLSession
+    private let attachments: ComposerDraftImageStore
     private var desktopCreations: ClientDesktopCreationAPI {
         get throws {
             try ClientDesktopCreationAPI(transport: BackendTransport(endpoint: BackendEndpoint(backend.baseURL),
                 configuration: urlSession.configuration))
         }
     }
-    private var taskCreationAttempted = false
-    private var recoveryOperationID: String?
-    private var recoveryLogicalSessionID: String?
 
-    init(backend: BackendClient, urlSession: URLSession = .shared) {
+    init(backend: BackendClient, urlSession: URLSession = .shared, attachments: ComposerDraftImageStore = .shared) {
         self.backend = backend
         self.urlSession = urlSession
+        self.attachments = attachments
     }
 
     func create(_ input: UnifiedCreationSubmission, progress: @escaping (UnifiedCreationStage) -> Void) async throws -> TaskSession {
+        let message = try await attachments.creationMessage(input)
         let data: Data
         if let projectID = input.projectID {
             if ClientWorkspaceScope.isScoped(projectID) {
-                return try await createWorkspaceTask(input, projectID: projectID)
+                return try await createWorkspaceTask(input, message: message, projectID: projectID)
             }
             let observation = UnifiedCreationProgressEvents.updates
                 .filter { $0.workerSessionID == input.workerSessionID }
                 .sink { progress($0.stage) }
             defer { observation.cancel() }
-            if taskCreationAttempted { try await recoverTaskIfSafe(input) }
-            taskCreationAttempted = true
             var inputBody = ClientWorkerSessionCreation(requestId: input.workerSessionID, projectId: projectID,
                 title: input.initialTitle, mainRoleId: input.roleID, providerId: input.providerID)
             inputBody.model = input.modelID.isEmpty ? nil : input.modelID
@@ -297,12 +230,14 @@ final class UnifiedCreationService: UnifiedCreationServing {
                 }
                 inputBody.parentWorkerSessionId = try ClientSessionOwnershipContract.requireLogicalID(current.logicalSessionId)
             }
+            var request = inputBody.directUserRequest
+            request.initialMessage = message
             do {
-                data = try await post("desktop/worker-sessions/create", fields: inputBody.directUserRequest,
+                data = try await post("desktop/worker-sessions/create", fields: request,
                     headers: ["X-Corptie-Operation-Id": inputBody.requestId])
             } catch let failure as CreationError {
                 guard failure.workerSessionId == inputBody.requestId, failure.creationState == "failed" else {
-                    throw BackendError.message(L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
+                    throw BackendError.message(ClientCreationMessage.failureDescription(code: failure.code))
                 }
                 if let receipt = try? await desktopCreations.status(operationId: inputBody.requestId, projectId: projectID),
                    receipt.status == "failed", receipt.workerSessionId == inputBody.requestId,
@@ -318,21 +253,20 @@ final class UnifiedCreationService: UnifiedCreationServing {
                   result.session.projectId == projectID, !result.session.isCoordinationShadow else {
                 throw ClientConnectionError.invalidResponse
             }
-            backend.acceptCreatedSession(result.session, selectImmediately: false)
-            return result.session
+            return backend.appState.acceptCreatedSession(result.session)
         }
         let chat = ClientChatCreation(requestId: input.requestID, title: input.initialTitle, roleId: input.roleID,
-                                      providerId: input.providerID, model: input.modelID.isEmpty ? nil : input.modelID)
+                                      providerId: input.providerID, model: input.modelID.isEmpty ? nil : input.modelID, initialMessage: message)
         data = try await post("desktop/chats/create", fields: chat, headers: ["Accept": ClientCreationReceipt.accept])
         let result = try JSONDecoder().decode(CreatedChat.self, from: data)
-        guard result.receipt.status == "completed", let session = result.session else {
-            throw BackendError.message(L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
+        guard result.receipt.requestId == input.requestID, result.receipt.kind == "chat_create", result.receipt.status == "completed", let session = result.session,
+              result.receipt.entityResult?.sessionId == session.id else {
+            throw BackendError.message(ClientCreationMessage.failureDescription(code: result.receipt.errorCode))
         }
-        backend.acceptCreatedSession(session, selectImmediately: false)
-        return session
+        return backend.appState.acceptCreatedSession(session)
     }
 
-    private func createWorkspaceTask(_ input: UnifiedCreationSubmission, projectID: String) async throws -> TaskSession {
+    private func createWorkspaceTask(_ input: UnifiedCreationSubmission, message: ClientCreationMessage, projectID: String) async throws -> TaskSession {
         let directory = backend.appState.deviceProjects
         guard let target = directory.target(projectID), let scope = target.transport.workspaceScope else {
             throw ClientConnectionError.invalidCredential
@@ -347,123 +281,48 @@ final class UnifiedCreationService: UnifiedCreationServing {
             body.parentWorkerSessionId = try scope.resourceID(owner)
         }
         let api = ClientSessionAPI(transport: target.transport)
-        let receipt = try await api.createProjectWorkerSession(body)
+        let receipt = try await api.createProjectWorkerSession(body, initialMessage: message)
         guard let result = receipt.completedWorkerSession(in: target.id) else {
-            throw BackendError.message(receipt.errorCode ?? L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
+            throw BackendError.message(ClientCreationMessage.failureDescription(code: receipt.errorCode))
         }
         let owner = try ClientSessionOwnershipContract.requireLogicalID(result.logicalSessionId)
         var session = TaskSession.workspace(scope, owner: owner, project: result.projectId,
             title: body.title, role: body.mainRoleId, updated: receipt.updatedAt, status: "complete",
-            parent: body.parentWorkerSessionId)
+            parent: body.parentWorkerSessionId, provider: input.providerID)
+        session.workspaceSessionID = result.sessionId
         session.sortAt = receipt.updatedAt
         guard directory.target(projectID)?.transport === target.transport else { throw ClientConnectionError.invalidCredential }
-        directory.accept(session)
-        let capabilities = try await api.capabilities(sessionId: owner, includeWorkspace: true)
-        guard capabilities.logicalSessionId.map({ $0 == owner }) ?? (capabilities.sessionId == owner || capabilities.sessionId == result.sessionId),
-              directory.target(projectID)?.transport === target.transport else { throw ClientConnectionError.invalidResponse }
-        session.applyWorkspaceCapabilities(capabilities, provider: body.providerId)
-        directory.accept(session)
-        return session
+        return backend.appState.acceptCreatedSession(session)
     }
 
-    func configure(_ session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
-        try await backend.configureComposer(session: session, setting: setting)
-    }
-
-    func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference {
-        try await backend.importChatImage(at: url, to: session, preserveOriginal: false)
-    }
-
-    func send(_ input: UnifiedCreationSubmission, session: TaskSession, images: [ChatImageReference]) async throws {
-        let urls = input.imageURLs
-        let files = try await ComposerDraftImageStore.shared.outgoingFiles(input.files)
-        let localImages = try await Task.detached {
-            try urls.map { url -> ClientDraftImage in
-                let data = try Data(contentsOf: url)
-                guard !data.isEmpty, data.count <= ComposerImagePasteboard.maximumBytes else { throw CocoaError(.fileReadTooLarge) }
-                return ClientDraftImage(fileName: url.lastPathComponent, data: data)
-            }
+    private func post<Body: Encodable & Sendable>(_ path: String, fields: Body, headers: [String: String] = [:]) async throws -> Data {
+        let body = try await Task.detached {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            return try encoder.encode(fields)
         }.value
-        do {
-            let (data, response) = try await MacCredentialServices.loopbackMessageSender.sendInitialMessage(
-                baseURL: backend.baseURL, sessionID: session.id,
-                logicalSessionID: try DesktopSessionSync.owner(of: session), messageID: input.messageID,
-                deliveryID: input.deliveryID, text: input.text, managedPaths: images.map(\.managedPath),
-                images: localImages, files: files, managedReferences: images)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("发送失败，草稿已保留。"))
-            }
-        } catch LoopbackSubmissionError.awaitingConfirmation {
-            // Session creation is complete; the durable outbox owns delivery.
-        }
-    }
-
-    private func post<Body: Encodable>(_ path: String, fields: Body, headers: [String: String] = [:]) async throws -> Data {
-        try await request(path, fields: JSONEncoder().encode(fields), headers: headers)
-    }
-
-    /// Only an explicit retry enters recovery. Reuse the existing compensation
-    /// and exact-operation gate; a lost recovery response retains its identity.
-    private func recoverTaskIfSafe(_ input: UnifiedCreationSubmission) async throws {
-        guard let projectID = input.projectID else { throw ClientConnectionError.invalidResponse }
-        let id = input.workerSessionID
-        let api = try desktopCreations
-        if recoveryOperationID == nil {
-            // Before persistence there may be no receipt. Only the original
-            // idempotent create is allowed to resolve an unknown result.
-            if let state = try? await api.status(operationId: id, projectId: projectID) {
-                if !state.canRetry && (state.allowsDiscard || state.failedBeforeStartup) {
-                    throw TaskCreationFailure(receipt: state)
-                }
-                guard state.canRetry else { return }
-                recoveryLogicalSessionID = try state.logicalSessionId.map { try ClientSessionOwnershipContract.requireLogicalID($0) }
-                recoveryOperationID = state.startupOperationId
-            }
-        }
-        guard let operationID = recoveryOperationID else { return }
-        let state: ClientDesktopCreation
-        if let owner = recoveryLogicalSessionID {
-            let data = try await post("sessions/\(owner)/startup-recovery", fields: ["startupOperationId": operationID])
-            state = try JSONDecoder().decode(ClientDesktopCreation.self, from: data)
-            guard state.workerSessionId == id, state.projectId == projectID,
-                  state.logicalSessionId == nil || state.logicalSessionId == id else {
-                throw ClientConnectionError.invalidResponse
-            }
-        } else {
-            state = try await api.status(operationId: id, projectId: projectID, retrying: operationID)
-        }
-        if state.status == "ready" {
-            recoveryOperationID = nil
-            return // Read the committed Session through the original creation receipt.
-        }
-        // A confirmed failure may be retried by a later click. Pending or lost
-        // responses must continue to refer to this same recovery attempt.
-        if state.status == "failed" {
-            recoveryOperationID = nil
-            if state.workerSessionId == id { throw TaskCreationFailure(receipt: state) }
-        }
-        throw BackendError.message(state.error?.code ?? L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
-    }
-
-    private func request(_ path: String, fields: Data?, headers: [String: String]) async throws -> Data {
         var request = URLRequest(url: backend.baseURL.appending(path: path))
-        request.httpMethod = fields == nil ? "GET" : "POST"
+        request.httpMethod = "POST"
         request.timeoutInterval = 300
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        request.httpBody = fields
+        request.httpBody = body
         let (data, response) = try await urlSession.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
             if path == "desktop/worker-sessions/create", let failure = try? JSONDecoder().decode(CreationError.self, from: data) {
                 throw failure
             }
-            throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("操作未确认，请重试原操作。"))
+            if let failure = try? JSONDecoder().decode(CreationRejection.self, from: data) {
+                throw BackendError.message(ClientCreationMessage.failureDescription(code: failure.code))
+            }
+            throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("创建会话失败，未自动重试。"))
         }
         return data
     }
 
     private struct CreatedWorkerSession: Decodable { let session: TaskSession }
     private struct CreatedChat: Decodable { let receipt: ClientCommandReceipt; let session: TaskSession? }
+    private struct CreationRejection: Decodable { let code: String }
     private struct CreationError: Decodable, Error {
         let workerSessionId: String
         let creationState: String

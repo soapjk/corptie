@@ -101,6 +101,7 @@ function safeApiErrorMessage(error) {
 }
 
 export function handleEntityHttpRequest({
+  sessionAPI,
   request,
   response,
   url,
@@ -981,7 +982,7 @@ export function handleEntityHttpRequest({
           canDiscard: current.canDiscard && startup.startupOperationId === current.startupOperationId });
       }
       if (request.method === "POST" && (path === "/worker-sessions" || desktopCreate)) {
-        if (desktopCreate) desktopUserIdentity(request);
+        const identity = desktopCreate ? desktopUserIdentity(request) : null;
         const timing = beginWorkerSessionTiming("workerSession.create");
         let phaseStartedAt = performance.now();
         const input = await readJson(request);
@@ -996,9 +997,14 @@ export function handleEntityHttpRequest({
         }
         const idempotencyKey = input.idempotencyKey ?? input.id;
         const { providerId, sourceSessionId: _sourceSessionId,
-          model, reasoningLevel,
+          model, reasoningLevel, initialMessage,
           idempotencyKey: _idempotencyKey, ...taskInput } = input;
+        if (initialMessage !== undefined && (!identity || !sessionAPI))
+          throw apiError("CAPABILITY_UNSUPPORTED", "此入口无法提交首条消息。", 403);
+        const submit = initialMessage === undefined ? null :
+          sessionAPI.prepareCreationMessage(identity, input, () => identity);
         const created = await createAndStartWorkerSession({
+          submit, initialMessage,
           settings: readSettings,
           defaultProviderId: defaultSessionProviderId,
           projectService,
@@ -1012,7 +1018,8 @@ export function handleEntityHttpRequest({
           sourceSessionId,
           providerId,
           model,
-          reasoningLevel,
+          reasoningLevel: initialMessage?.reasoningLevel ?? reasoningLevel,
+          serviceTier: initialMessage?.serviceTier,
           idempotencyKey
         });
         const presented = await presentWorkerSessionWithOrigin(projectService, created.task);

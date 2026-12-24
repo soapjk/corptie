@@ -34,7 +34,7 @@ private actor LostAcknowledgementServer {
     }
 }
 final class LoopbackMessageSenderTests: XCTestCase {
-    func testInitialAndChatFileBytesSurviveFailureAndCannotChangeUnderSameIdentity() async throws {
+    func testChatFileBytesSurviveFailureAndCannotChangeUnderSameIdentity() async throws {
         let base = URL(string: "http://localhost")!
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -47,16 +47,11 @@ final class LoopbackMessageSenderTests: XCTestCase {
                 XCTAssertTrue(record.images.isEmpty)
                 throw URLError(.notConnectedToInternet)
             })
-        for initial in [false, true] {
+        do {
             let request = UUID().uuidString, id = "message:" + request
             do {
-                if initial {
-                    _ = try await sender.sendInitialMessage(baseURL: base, sessionID: "s", messageID: id,
-                        deliveryID: "d", text: "", managedPaths: [], images: [], files: files)
-                } else {
-                    _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id,
-                        deliveryID: "d", text: "", managedImages: [], images: [], files: files, freshlyAllocated: true)
-                }
+                _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id,
+                    deliveryID: "d", text: "", managedImages: [], images: [], files: files, freshlyAllocated: true)
                 XCTFail("Expected offline failure")
             } catch let error as URLError { XCTAssertEqual(error.code, .notConnectedToInternet) }
             let record = try await ReliableMessageOutbox(directory: directory, key: key).record(id: request)
@@ -66,7 +61,7 @@ final class LoopbackMessageSenderTests: XCTestCase {
             do {
                 _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id,
                     deliveryID: "d", text: "", managedImages: [], images: [],
-                    files: [.init(fileName: "计划.md", data: Data([1])), files[1]], initial: initial)
+                    files: [.init(fileName: "计划.md", data: Data([1])), files[1]])
                 XCTFail("A retry cannot change attachment bytes")
             } catch ReliableOutboxError.invalidIdentity {}
         }

@@ -462,6 +462,27 @@ export class ScheduledSessionTaskService {
     await this.#dispatch(task, run);
   }
 
+  async #enqueueMessageOnce(work, previousOperationId) {
+    // A scheduler lease can expire or an enqueue reply can be lost. Only read
+    // the original operation in either case. Never submit the message again.
+    let failure;
+    if (!previousOperationId) {
+      try { return await this.enqueue(work); }
+      catch (error) { failure = error; }
+    }
+    let saved;
+    try { saved = await this.store.getAgentTask(previousOperationId ?? work.operationId); }
+    catch (readError) { throw failure ?? readError; }
+    if (saved?.operationId === work.operationId && saved.sessionId === work.sessionId
+        && saved.source?.automationId === work.source.automationId
+        && saved.source.scheduledRunId === work.source.scheduledRunId
+        && saved.source.deliveryId === work.source.deliveryId) {
+      return { task: saved, inserted: false };
+    }
+    if (failure) throw failure;
+    operationError("AUTOMATION_DELIVERY_RECEIPT_INVALID", "未找到原定时消息的入队回执，已停止发送。");
+  }
+
   async #dispatch(task, run, options = {}) {
     const now = this.now();
     try {
@@ -501,6 +522,8 @@ export class ScheduledSessionTaskService {
         }))
       });
       let currentTask = await this.store.getScheduledSessionTask(task.automationId);
+      // Routing can outlast a lease. Only the current scheduler may enqueue.
+      if (!options.preserveSchedule && currentTask?.leaseOwner && currentTask.leaseOwner !== this.leaseOwner) return run;
       if (currentTask?.status !== "active" || beforeExpiration(now.toISOString(), currentTask.expiresAt) == null) {
         if (currentTask?.status === "active") currentTask = await this.#expireTask(currentTask, now);
         const cancelledRun = await this.store.updateScheduledSessionRun(run.runId, {
@@ -534,8 +557,9 @@ export class ScheduledSessionTaskService {
           );
           // A fast queue consumer may start or finish before enqueue returns.
           const agentOperationId = `scheduled:${deliveryId}`;
-          await this.store.updateScheduledSessionRun(run.runId, { agentOperationId });
-          const enqueueResult = await this.enqueue({
+          const previousOperationId = run.agentOperationId;
+          if (!previousOperationId) run = await this.store.updateScheduledSessionRun(run.runId, { agentOperationId });
+          const enqueueResult = await this.#enqueueMessageOnce({
             operationId: agentOperationId,
             agentId: route.agentId,
             sessionId: route.sessionId,
@@ -558,7 +582,7 @@ export class ScheduledSessionTaskService {
             },
             localVisibility: "normal",
             createdAt: now.toISOString()
-          });
+          }, previousOperationId);
           queuedOperation = enqueueResult?.task ?? enqueueResult;
           if (queuedOperation?.operationId !== agentOperationId) {
             operationError("AUTOMATION_DELIVERY_RECEIPT_INVALID", `Delivery ${deliveryId} did not return the expected operation.`);
@@ -776,9 +800,6 @@ export class ScheduledSessionTaskService {
       "SESSION_NOT_FOUND", "SESSION_ARCHIVED", "AGENT_NOT_FOUND", "ROUTE_UNAVAILABLE",
       "AUTHORIZATION_REVOKED", "ENVIRONMENT_MISMATCH", "PROCESS_IDENTITY_MISMATCH"
     ].includes(code);
-    const exhausted = retryCount > task.maxRetries;
-    const status = permanent || exhausted ? "error" : "active";
-    const delayMs = Math.min(60_000, 1_000 * (2 ** Math.min(retryCount - 1, 6)));
     const scheduledFor = task.pendingScheduledFor ?? task.nextRunAt ?? now.toISOString();
     let failedRun = run;
     if (!failedRun && !["condition", "process"].includes(task.scheduleType)) {
@@ -810,24 +831,36 @@ export class ScheduledSessionTaskService {
       if (options.preserveSchedule) throw error;
       return failedRun;
     }
+    // A later interval is a distinct user-scheduled occurrence. A failure of
+    // this occurrence must not put its Session message into retry_wait.
+    const messageRun = Boolean(failedRun && (failedRun.agentOperationId || (task.actions?.length
+      ? task.actions.some(action => action.type === "queueSessionMessage") : task.message)));
+    const willRetry = !messageRun && !permanent && retryCount <= task.maxRetries;
+    const nextInterval = messageRun && !permanent && task.scheduleType === "interval" && !options.preserveSchedule;
+    const runStatus = willRetry ? "retry_wait" : "failed";
     if (failedRun) {
       failedRun = await this.store.updateScheduledSessionRun(failedRun.runId, {
-        status: status === "error" ? "failed" : "retry_wait",
+        status: runStatus,
         attemptCount: retryCount,
         errorCode: code,
         errorMessage: message,
-        completedAt: status === "error" ? now.toISOString() : null
+        completedAt: willRetry ? null : now.toISOString()
       });
     }
+    let nextRunAt = task.nextRunAt;
+    if (nextInterval) {
+      nextRunAt = beforeExpiration(nextIntervalRun(failedRun.scheduledFor, task.intervalSeconds, now), task.expiresAt);
+    } else if (willRetry && !options.preserveSchedule) {
+      const delayMs = Math.min(60_000, 1_000 * (2 ** Math.min(retryCount - 1, 6)));
+      nextRunAt = beforeExpiration(new Date(now.getTime() + delayMs).toISOString(), task.expiresAt);
+    }
     const updated = await this.store.updateScheduledSessionTask(task.automationId, {
-      status,
-      nextRunAt: status === "active" && !options.preserveSchedule
-        ? beforeExpiration(new Date(now.getTime() + delayMs).toISOString(), task.expiresAt)
-        : task.nextRunAt,
-      pendingScheduledFor: status === "active" && !options.preserveSchedule ? scheduledFor : task.pendingScheduledFor,
-      retryCount,
+      status: options.preserveSchedule ? task.status : (willRetry || nextInterval ? "active" : "error"),
+      nextRunAt,
+      pendingScheduledFor: options.preserveSchedule ? task.pendingScheduledFor : willRetry ? scheduledFor : null,
+      retryCount: messageRun ? 0 : retryCount,
       lastRunId: failedRun?.runId ?? task.lastRunId,
-      lastRunStatus: status === "error" ? "failed" : "retry_wait",
+      lastRunStatus: runStatus,
       lastRunAt: now.toISOString(),
       lastErrorCode: code,
       lastErrorMessage: message,
@@ -837,8 +870,8 @@ export class ScheduledSessionTaskService {
     await this.#record("ScheduledSessionRunFailed", updated, failedRun, { type: "system", id: this.leaseOwner }, {
       errorCode: code,
       errorMessage: message,
-      retryCount,
-      willRetry: status === "active"
+      retryCount: updated.retryCount,
+      willRetry
     });
     if (options.preserveSchedule) throw error;
     return failedRun;

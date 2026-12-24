@@ -5,7 +5,7 @@ import OSLog
 public struct ClientMessageImageResource: Equatable, Sendable {
     /// Identity projected with a managed image. It never replaces the opaque
     /// path or grants permission to fetch another session's attachment.
-    public struct Pin: Hashable, Sendable {
+    public struct Pin: Hashable, Encodable, Sendable {
         public let referenceId: String?
         public let artifactId: String?
         public let version: Int?

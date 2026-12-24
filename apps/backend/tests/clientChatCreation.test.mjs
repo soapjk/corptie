@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { handleDesktopChatCreation } from "../src/application/desktopChatCreationHttp.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 async function fixture() {
@@ -125,4 +126,68 @@ test("Chat management resolves the selected Chat and rejects other session roles
     await assert.rejects(run("delete", { confirmed: true }), { code: "CHAT_NOT_FOUND" });
   }
   assert.deepEqual(calls, [["selected", "Renamed"], ["selected"]]);
+});
+
+test("combined chat creation admits ordered media once and preserves the desktop user", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const user = { kind: "local_user", principalId: "local-user" };
+  const pin = { artifactId: "artifact:a", referenceId: "artifact_reference:a", version: 1, contentHash: "a".repeat(64) };
+  const upload = { fileName: "a.png", dataBase64: "AQID" };
+  const message = { text: "  first\\nline  ", reasoningLevel: "high", serviceTier: "priority", images: [pin, upload, pin], files: [{ fileName: "计划.txt", dataBase64: "AQI=" }] };
+  const request = { ...input, initialMessage: message };
+  const admissions = [];
+  f.api.images = { available: () => true, reference: (_id, value) => value, import: (_id, value) => value.fileName };
+  f.api.files = { import: (id, bytes, name) => [id, [...bytes], name] };
+  f.api.admitReliableMessage = async (...args) => { admissions.push(args); return { accepted: true }; };
+  const create = body => f.api.createChat(user, body, () => user);
+  const receipt = await create(request);
+  assert.equal(receipt.status, "completed");
+  assert.deepEqual(await create(request), receipt);
+  await assert.rejects(create({ ...request, initialMessage: { text: "another" } }), { code: "IDEMPOTENCY_CONFLICT" });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].reasoningLevel, "high");
+  assert.equal(f.calls[0].serviceTier, "priority");
+  assert.deepEqual(admissions, [["session:1", { text: message.text, images: [pin, "a.png", pin],
+    files: [["session:1", [1, 2], "计划.txt"]] }, { type: "desktop" }]]);
+});
+
+test("combined chat validates before creation and never turns failed admission into success or resends", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  let sends = 0;
+  f.api.admitReliableMessage = async () => { sends++; return { accepted: false }; };
+  const create = initialMessage => f.api.createChat(identity, { ...input, initialMessage }, () => identity);
+  for (const value of [{ text: " " }, { text: "no", sessionId: "forged" }, { text: "no", source: "desktop" },
+    { text: "no", images: [{ managedPath: "local" }] }, { text: "no", images: [{ referenceId: "invalid" }] },
+    { text: "", files: [{ fileName: "../evil", dataBase64: "AQID" }] }]) {
+    await assert.rejects(create(value), { code: "INVALID_MESSAGE" });
+  }
+  assert.equal(f.calls.length, 0);
+  const receipt = await create({ text: "first" });
+  assert.equal(receipt.status, "failed");
+  assert.equal(receipt.errorCode, "INITIAL_MESSAGE_NOT_ACCEPTED");
+  assert.deepEqual(await create({ text: "first" }), receipt);
+  assert.equal(f.calls.length, 1);
+  assert.equal(sends, 1);
+});
+
+test("the desktop bridge admits the user message even if the socket closes during startup", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const admissions = [];
+  const request = { method: "POST", headers: {}, socket: { remoteAddress: "127.0.0.1" } };
+  f.chatCreation.create = async () => {
+    request.socket.remoteAddress = undefined;
+    return { id: "session:detached" };
+  };
+  f.api.admitReliableMessage = async (...args) => { admissions.push(args); return { accepted: true }; };
+  const response = await new Promise(resolve => handleDesktopChatCreation({
+    request, response: {}, url: new URL("http://localhost/desktop/chats/create"), api: f.api,
+    store: { getSession: id => ({ id }) }, readJson: async () => ({ ...input, initialMessage: { text: "first" } }),
+    sendJson: (_, status, value) => resolve({ status, value })
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(response.value.receipt.status, "completed");
+  assert.deepEqual(admissions, [["session:detached", { text: "first" }, { type: "desktop" }]]);
 });

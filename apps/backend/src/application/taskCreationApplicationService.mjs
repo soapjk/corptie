@@ -12,14 +12,23 @@ export async function createAndStartWorkerSession(input) {
   let active = creations.get(store);
   if (!active) { active = new Map(); creations.set(store, active); }
   const key = JSON.stringify([input.sourceSessionId, input.idempotencyKey]);
-  const fingerprint = JSON.stringify([Object.entries(input.taskInput ?? {}).sort(), input.providerId, input.model, input.reasoningLevel, input.runtimeConfiguration]);
+  const fingerprint = JSON.stringify([Object.entries(input.taskInput ?? {}).sort(), input.providerId, input.model, input.reasoningLevel, input.serviceTier, input.runtimeConfiguration]);
   const existing = active.get(key);
   if (existing) {
-    if (existing.fingerprint !== fingerprint) throw coded("IDEMPOTENCY_CONFLICT", "Task creation input changed while creation is pending.", 409);
+    if (existing.fingerprint !== fingerprint || JSON.stringify(existing.initialMessage) !== JSON.stringify(input.initialMessage))
+      throw coded("IDEMPOTENCY_CONFLICT", "Task creation input changed while creation is pending.", 409);
     return existing.promise;
   }
-  const entry = { fingerprint };
-  entry.promise = createAndStartWorkerSessionOnce(input);
+  const entry = { fingerprint, initialMessage: input.initialMessage };
+  // Keep first-message admission inside the same in-flight create. A second
+  // request cannot use an existing worker ID to send another initial message.
+  entry.promise = createAndStartWorkerSessionOnce(input).then(async result => {
+    if (input.submit) {
+      if (result.idempotentReplay) throw coded("SESSION_ALREADY_CREATED", "会话已存在，未重发首条消息。", 409);
+      await input.submit(result.session);
+    }
+    return result;
+  });
   active.set(key, entry);
   try { return await entry.promise; }
   finally { if (active.get(key) === entry) active.delete(key); }
@@ -35,6 +44,7 @@ async function createAndStartWorkerSessionOnce({
   defaultProviderId,
   model,
   reasoningLevel,
+  serviceTier,
   idempotencyKey,
   runtimeConfiguration = null,
   revalidate = () => {},
@@ -46,7 +56,7 @@ async function createAndStartWorkerSessionOnce({
     throw coded("CAPABILITY_UNAVAILABLE", "TaskSession creation and startup are unavailable.", 503);
   }
   const source = required(sourceSessionId, "sourceSessionId");
-  const runtime = runtimeConfiguration ?? resolveTaskCreationDefaults({ providerId, model, reasoningLevel },
+  const runtime = runtimeConfiguration ?? resolveTaskCreationDefaults({ providerId, model, reasoningLevel, serviceTier },
     settings().newSessionDefaults ?? {}, defaultProviderId, taskCreationScene(taskInput));
   const provider = required(runtime.providerId, "providerId");
   const operationKey = required(idempotencyKey, "idempotencyKey");

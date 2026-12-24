@@ -147,6 +147,23 @@ actor ComposerDraftImageStore {
         return try Data(contentsOf: url)
     }
 
+    func creationMessage(_ input: UnifiedCreationSubmission) throws -> ClientCreationMessage {
+        let files = try outgoingFiles(input.files)
+        var available = ComposerImagePasteboard.maximumBytes - files.reduce(0) { $0 + $1.data.count }
+        let images = try input.images.map { image -> ClientCreationMessage.Attachment in
+            if let pin = try image.server?.validatedPin() { return .reference(pin) }
+            guard let local = image.local else { throw CocoaError(.fileReadNoSuchFile) }
+            try assertOwned(local.fileURL)
+            let data = try readFile(local.fileURL, limit: available)
+            guard data.count == local.byteLength else { throw CocoaError(.fileReadCorruptFile) }
+            available -= data.count
+            return .bytes(local.fileURL.lastPathComponent, data)
+        }
+        return ClientCreationMessage(text: input.text, images: images, files: files,
+            permissions: input.supportsPermissions ? input.permission : nil, reasoningLevel: input.reasoningLevel,
+            serviceTier: input.supportsServiceTier ? input.serviceTier : nil)
+    }
+
     func outgoingImages(_ images: [ComposerDraftImage]) throws -> [ClientDraftImage] {
         try images.compactMap { image in
             guard let local = image.local else { return nil }

@@ -9,9 +9,13 @@ export function invalidFile() {
     { code: "INVALID_FILE_ATTACHMENT", statusCode: 400, dispatchState: "not_sent" });
 }
 
+export function validAttachmentName(fileName) {
+  return typeof fileName === "string" && fileName.length <= 256 && fileName.trim()
+    && !/[/\\\p{Cc}\p{Zl}\p{Zp}]/u.test(fileName) && ![".", ".."].includes(fileName);
+}
+
 function validFile(value) {
-  return typeof value?.fileName === "string" && value.fileName.length <= 256 && value.fileName.trim()
-    && !/[/\\\p{Cc}\p{Zl}\p{Zp}]/u.test(value.fileName) && ![".", ".."].includes(value.fileName)
+  return validAttachmentName(value?.fileName)
     && typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256);
 }
 

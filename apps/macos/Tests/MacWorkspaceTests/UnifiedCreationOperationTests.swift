@@ -9,8 +9,9 @@ import XCTest
 @MainActor
 final class UnifiedCreationOperationTests: XCTestCase {
     private func input(project: String? = "project:one", images: [URL] = []) -> UnifiedCreationSubmission {
-        .init(requestID: "stable-request", messageID: "message:stable", deliveryID: "delivery:stable",
-            text: "First message retained while preparing", imageURLs: images, projectID: project, parentWorkerSessionID: nil,
+        .init(requestID: "stable-request", text: "First message retained while preparing",
+            images: images.map { .init(local: .init(id: UUID(), fileURL: $0, thumbnailURL: $0, byteLength: 1)) },
+            projectID: project, parentWorkerSessionID: nil,
             roleID: "agent:one", providerID: "provider:fixture", modelID: "model:one",
             permission: .init(sandbox: "read-only", approval: "on-request"), serviceTier: "priority",
             supportsPermissions: true, supportsServiceTier: true)
@@ -29,103 +30,29 @@ final class UnifiedCreationOperationTests: XCTestCase {
             XCTAssertEqual(service.calls, [], "Click must publish before any service call")
             draft.start(intent, service: service)
             await draft.operationTask?.value
-            XCTAssertEqual(service.calls, ["create", "permissions", "service-tier", "send"])
+            XCTAssertEqual(service.calls, ["create"])
             XCTAssertEqual(service.inputs.count, 1)
             XCTAssertEqual(draft.stage, .completed)
         }
     }
 
-    func testReasoningFailureStopsFirstSendAndRetryUsesFrozenLevel() async throws {
-        for project in [nil, "project:one"] as [String?] {
-            let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
-            var intent = input(project: project)
-            intent.reasoningLevel = "high"
-            service.failOnce = "reasoning"
-            draft.start(intent, service: service)
-            await draft.operationTask?.value
-            XCTAssertEqual(service.calls, ["create", "permissions", "reasoning"])
-            XCTAssertNotNil(draft.error)
-            draft.start(input(), service: service)
-            await draft.operationTask?.value
-            XCTAssertEqual(service.calls, ["create", "permissions", "reasoning", "reasoning", "service-tier", "send"])
-            XCTAssertEqual(draft.createdSession?.external?.currentReasoningLevel, "high")
-        }
-    }
-
-    func testUnconfirmedFastModeStopsFirstSendAndCanBeRetried() async throws {
+    func testFailureDoesNotResubmitAndEditingStartsANewIntent() async throws {
         let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
-        service.confirmTier = false
-        draft.start(input(), service: service)
+        let intent = input()
+        draft.requestID = intent.requestID
+        service.failOnce = "create"
+        draft.start(intent, service: service)
         await draft.operationTask?.value
         XCTAssertNotNil(draft.error)
-        XCTAssertTrue(service.sent.isEmpty)
-        service.confirmTier = true
-        draft.start(input(), service: service)
-        await draft.operationTask?.value
-        XCTAssertEqual(service.calls, ["create", "permissions", "service-tier", "service-tier", "send"])
-        XCTAssertEqual(draft.createdSession?.external?.currentServiceTier, "priority")
-    }
-
-    func testMatchingInitialTierAvoidsAnExtraConfigurationRequest() async throws {
-        let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
-        service.session.external?.currentServiceTier = "priority"
-        draft.start(input(), service: service)
-        await draft.operationTask?.value
-        XCTAssertEqual(service.calls, ["create", "permissions", "send"])
-    }
-
-    func testConfigurationFailuresKeepOriginalPageAndResumeOnlyUnfinishedSteps() async throws {
-        for route in ["permissions", "service-tier"] {
-            let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
-            service.failOnce = route
-            let intent = input()
-            draft.start(intent, service: service)
-            await draft.operationTask?.value
-            XCTAssertNotNil(draft.error)
-            XCTAssertNotNil(draft.createdSession)
-            XCTAssertTrue(draft.submissionStarted)
-            XCTAssertEqual(service.sent.count, 0)
-            draft.start(intent, service: service)
-            await draft.operationTask?.value
-            XCTAssertNil(draft.error)
-            XCTAssertEqual(service.calls.filter { $0 == "create" }.count, 1)
-            XCTAssertEqual(service.calls.filter { $0 == "permissions" }.count, route == "permissions" ? 2 : 1)
-            XCTAssertEqual(service.calls.filter { $0 == "service-tier" }.count, route == "service-tier" ? 2 : 1)
-            XCTAssertEqual(service.sent.count, 1)
-        }
-    }
-
-    func testCreateAndSendFailureRetriesFreezeAllIdentitiesAndSource() async throws {
-        for failed in ["create", "send"] {
-            let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
-            service.failOnce = failed
-            var intent = input()
-            intent.files = [ComposerDraftFile(id: UUID(), fileName: "设计.md", byteLength: 32)]
-            draft.editor.draft.files = intent.files
-            draft.start(intent, service: service)
-            await draft.operationTask?.value
-            XCTAssertNotNil(draft.error)
-            XCTAssertEqual(draft.editor.draft.files, intent.files)
-            draft.prompt = "A different draft after leaving"
-            draft.providerID = "another-provider"
-            draft.start(input(project: nil), service: service)
-            await draft.operationTask?.value
-            XCTAssertEqual(draft.stage, .completed)
-            for retried in service.inputs + service.sent {
-                XCTAssertEqual(retried.requestID, intent.requestID)
-                XCTAssertEqual(retried.messageID, intent.messageID)
-                XCTAssertEqual(retried.deliveryID, intent.deliveryID)
-                XCTAssertEqual(retried.text, intent.text)
-                XCTAssertEqual(retried.files, intent.files)
-                XCTAssertEqual(retried.projectID, intent.projectID)
-                XCTAssertEqual(retried.parentWorkerSessionID, intent.parentWorkerSessionID)
-                XCTAssertEqual(retried.providerID, intent.providerID)
-            }
-            if failed == "send" {
-                XCTAssertEqual(service.calls.filter { $0 == "create" }.count, 1)
-                XCTAssertEqual(service.calls.filter { $0 == "permissions" }.count, 1)
-            }
-        }
+        XCTAssertNil(draft.createdSession)
+        draft.start(intent, service: service)
+        XCTAssertNil(draft.operationTask)
+        XCTAssertEqual(service.calls, ["create"])
+        draft.followupEditor.draft.updateFromEditor("more")
+        draft.editFailedSubmission()
+        XCTAssertEqual(draft.prompt, intent.text + "\n\nmore")
+        XCTAssertNotEqual(draft.requestID, intent.requestID)
+        XCTAssertNil(draft.submission)
     }
 
     func testLeavingDoesNotCancelOperationOrClaimNavigationAndReturningCanOpenOnce() async throws {
@@ -147,7 +74,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertEqual(draft.claimVisibleCompletion()?.id, "session:created")
         XCTAssertNil(draft.claimVisibleCompletion())
         draft.start(input(), service: service)
-        XCTAssertEqual(service.sent.count, 1)
+        XCTAssertEqual(service.inputs.count, 1)
     }
 
     private func waitForBackgroundUpdate(_ condition: () -> Bool) async throws {
@@ -158,45 +85,6 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTFail("Timed out waiting for the background task center")
     }
 
-    func testReplacingFailedCreationUsesOnePrivateRetryAndPreservesFollowup() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ComposerDraftImageStore(directory: directory)
-        let drafts = ComposerDraftRepository(imageStore: store)
-        let suite = "CreationRecovery.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let preferences = OperationNotificationPreferences(defaults: defaults)
-        preferences.hideDetails = true
-        let center = BackgroundTaskCenter()
-        let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
-        let intent = input(images: [URL(fileURLWithPath: "/tmp/fixture-image.png")])
-        draft.isPresented = true
-        draft.followupEditor.draft.updateFromEditor("Next question")
-        service.failOnce = "send"
-        draft.start(intent, service: service)
-        await draft.operationTask?.value
-        draft.moveToBackground(center: center, drafts: drafts, preferences: preferences)
-        try await waitForBackgroundUpdate { center.records.first?.state == .failed }
-        XCTAssertEqual(center.records.count, 1)
-        let record = try XCTUnwrap(center.records.first)
-        XCTAssertFalse(record.title.contains(intent.text))
-        XCTAssertFalse(record.detail.contains("Injected"))
-        XCTAssertEqual(service.sent.count, 1, "Leaving must not resend a failed message")
-        XCTAssertTrue(center.retry(id: record.id))
-        XCTAssertFalse(center.retry(id: record.id))
-        try await waitForBackgroundUpdate { center.records.first?.state == .succeeded }
-        XCTAssertEqual(service.calls, ["create", "permissions", "service-tier", "import", "send", "send"])
-        XCTAssertEqual(service.sentImages.map { $0.map(\.managedPath) }, [["imported"], ["imported"]])
-        XCTAssertEqual(service.sent.map(\.deliveryID), [intent.deliveryID, intent.deliveryID])
-        XCTAssertNil(draft.claimVisibleCompletion())
-        await drafts.flushPendingWrites()
-        let saved = try await store.load(sessionID: service.session.id)
-        XCTAssertEqual(saved?.text, "Next question")
-        center.dismiss(id: record.id)
-        XCTAssertTrue(center.records.isEmpty)
-    }
-
     func testBackgroundChatObservesInflightAttemptAndHonorsSuccessPreference() async throws {
         let suite = "CreationRecovery.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -205,19 +93,13 @@ final class UnifiedCreationOperationTests: XCTestCase {
         preferences.success = false
         let center = BackgroundTaskCenter(), service = try CreationServiceStub()
         service.createDelay = .milliseconds(20)
-        service.failOnce = "permissions"
         let draft = UnifiedCreationDraft()
         draft.start(input(project: nil), service: service)
         draft.moveToBackground(center: center, drafts: ComposerDraftRepository(), preferences: preferences)
         XCTAssertEqual(center.records.first?.state, .running)
-        try await waitForBackgroundUpdate { center.records.first?.state == .failed }
-        XCTAssertEqual(service.calls, ["create", "permissions"])
-        let record = try XCTUnwrap(center.records.first)
-        XCTAssertTrue(center.retry(id: record.id))
         try await waitForBackgroundUpdate { center.records.isEmpty }
-        XCTAssertEqual(service.calls, ["create", "permissions", "permissions", "service-tier", "send"])
+        XCTAssertEqual(service.calls, ["create"])
         XCTAssertNil(draft.claimVisibleCompletion())
-        XCTAssertFalse(center.retry(id: record.id))
     }
 
     func testDismissingFailedCreationReleasesRecoveryWithoutResubmitting() async throws {
@@ -233,9 +115,10 @@ final class UnifiedCreationOperationTests: XCTestCase {
         }
         try await waitForBackgroundUpdate { center.records.first?.state == .failed }
         let id = try XCTUnwrap(center.records.first?.id)
-        XCTAssertNotNil(retained)
-        center.dismiss(id: id)
+        XCTAssertEqual(center.records.first?.allowsRetry, false)
         try await waitForBackgroundUpdate { retained == nil }
+        XCTAssertFalse(center.retry(id: id))
+        center.dismiss(id: id)
         XCTAssertFalse(center.retry(id: id))
         XCTAssertEqual(service.calls, ["create"])
     }
@@ -253,92 +136,70 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertEqual(stages, [.worktreePrepared, .sessionBound, .providerBound])
     }
 
-    func testTaskRecoveryRetainsExactFailedOperationAcrossLostResponse() async throws {
-        var step = 0
-        var creationBodies: [NSDictionary] = []
-        var recoveryIDs: [String] = []
+    func testDesktopCreationSendsOneRequestWithSettingsAndMediaAndKeepsNewerState() async throws {
         let session = makeTransport()
         defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
-        CreationURLProtocol.handler = { request in
-            XCTAssertNil(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id"))
-            defer { step += 1 }
-            switch step {
-            case 0, 4:
-                XCTAssertEqual(request.url?.path, "/desktop/worker-sessions/create")
-                creationBodies.append(try CreationURLProtocol.body(request) as NSDictionary)
-                if step == 0 { return (503, #"{"error":"Workspace preparation failed"}"#) }
-                let worker = creationSessionJSON.replacingOccurrences(of: #""id":"session:created""#,
-                    with: #""id":"session:created","sessionKind":"worker","workerSessionId":"session:stable-request","projectId":"project:one""#)
-                return (200, "{\"session\":\(worker)}")
-            case 1:
-                XCTAssertEqual(request.httpMethod, "GET")
-                XCTAssertEqual(request.url?.path, "/desktop/creation-operations/session:stable-request")
-                return (200, #"{"logicalSessionId":"session:stable-request","workerSessionId":"session:stable-request","projectId":"project:one","status":"failed","canRetry":true,"startupOperationId":"startup:failed"}"#)
-            case 2, 3:
+        let image = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        try Data([1]).write(to: image)
+        defer { try? FileManager.default.removeItem(at: image) }
+        for project in [nil, "project:one"] as [String?] {
+            let store = AppStateStore()
+            let service = UnifiedCreationService(backend: BackendClient(appState: store), urlSession: session,
+                attachments: ComposerDraftImageStore(directory: image.deletingLastPathComponent()))
+            var intent = input(project: project, images: [image])
+            intent.reasoningLevel = "high"
+            let json = creationSessionJSON
+            let response = project == nil ? json : json.replacingOccurrences(of: "\"title\":\"Created\"",
+                with: #""title":"Created","sessionKind":"worker","workerSessionId":"session:stable-request","projectId":"project:one""#)
+            let current = response.replacingOccurrences(of: "Created", with: "New title")
+                .replacingOccurrences(of: "\"complete\"", with: "\"running\"")
+            let latest = try JSONDecoder().decode(TaskSession.self, from: Data(current.utf8))
+            _ = store.acceptCreatedSession(latest)
+            var requests = 0
+            CreationURLProtocol.handler = { request in
+                requests += 1
                 XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertEqual(request.url?.path, "/sessions/session:stable-request/startup-recovery")
-                recoveryIDs.append(try XCTUnwrap(CreationURLProtocol.body(request)["startupOperationId"] as? String))
-                if step == 2 { throw URLError(.timedOut) }
-                return (200, #"{"workerSessionId":"session:stable-request","projectId":"project:one","status":"ready","canRetry":false,"startupOperationId":"startup:recovered"}"#)
-            default: XCTFail("Unexpected duplicate request"); return (500, "{}")
+                XCTAssertEqual(request.url?.path, project == nil ? "/desktop/chats/create" : "/desktop/worker-sessions/create")
+                let body = try CreationURLProtocol.body(request)
+                let message = try XCTUnwrap(body["initialMessage"] as? [String: Any])
+                XCTAssertEqual(message["text"] as? String, intent.text)
+                XCTAssertEqual(message["reasoningLevel"] as? String, "high")
+                XCTAssertEqual(message["serviceTier"] as? String, "priority")
+                XCTAssertEqual((message["permissions"] as? [String: String])?["sandbox"], "read-only")
+                XCTAssertEqual((message["images"] as? [[String: String]])?.first?["dataBase64"], "AQ==")
+                if project != nil { return (201, #"{"session":\#(response)}"#) }
+                return (200, #"{"receipt":{"schemaVersion":1,"requestId":"stable-request","sessionId":"","kind":"chat_create","status":"completed","updatedAt":"now","entityResult":{"sessionId":"session:created"}},"session":\#(response)}"#)
             }
+            let delivered = try await service.create(intent) { _ in }
+            XCTAssertEqual(requests, 1)
+            XCTAssertEqual(delivered, latest)
+            XCTAssertEqual(store.session(delivered.id), latest)
         }
-        let service = UnifiedCreationService(backend: BackendClient(), urlSession: session)
-        var stages: [UnifiedCreationStage] = []
-        for _ in 0..<2 {
-            do { _ = try await service.create(input()) { stages.append($0) }; XCTFail("Expected injected failure") }
-            catch { }
-            UnifiedCreationProgressEvents.publish(workerSessionID: "session:stable-request", action: "startup-worktree_prepared")
-            XCTAssertTrue(stages.isEmpty, "Failure must release the task progress subscription")
-        }
-        let created = try await service.create(input()) { stages.append($0) }
-        XCTAssertEqual(created.id, "session:created")
-        XCTAssertEqual(step, 5)
-        XCTAssertEqual(recoveryIDs, ["startup:failed", "startup:failed"])
-        XCTAssertEqual(creationBodies.count, 2)
-        XCTAssertNil(creationBodies.first?["parentWorkerSessionId"])
-        XCTAssertNil(creationBodies.first?["sourceSessionId"])
-        XCTAssertEqual(creationBodies.first, creationBodies.last)
-        XCTAssertEqual(creationBodies.first?["id"] as? String, "session:stable-request")
-        XCTAssertEqual(creationBodies.first?["idempotencyKey"] as? String, "session:stable-request")
-        XCTAssertEqual(created.workerSessionId, "session:stable-request")
-        XCTAssertEqual(created.logicalSessionId, "session:stable-request")
-        UnifiedCreationProgressEvents.publish(workerSessionID: "session:stable-request", action: "startup-worktree_prepared")
-        XCTAssertTrue(stages.isEmpty, "Success must release the task progress subscription")
     }
 
-    func testChatPendingReceiptRequeriesSameIntentWithoutSending() async throws {
-        var attempts: [NSDictionary] = []
+    func testTimeoutNeverReplaysTheCreationOrSubmitsAnotherMessage() async throws {
         let session = makeTransport()
         defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
-        CreationURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/desktop/chats/create")
-            attempts.append(try CreationURLProtocol.body(request) as NSDictionary)
-            let status = attempts.count == 1 ? "dispatching" : "completed"
-            let value = attempts.count == 1 ? "null" : creationSessionJSON
-            return (200, """
-                {"receipt":{"schemaVersion":1,"requestId":"stable-request","sessionId":"session:created","kind":"chat_create","status":"\(status)","updatedAt":"2026-11-13"},"session":\(value)}
-                """)
-        }
-        let service = UnifiedCreationService(backend: BackendClient(), urlSession: session)
-        do { _ = try await service.create(input(project: nil)) { _ in }; XCTFail("Pending receipt is not a Session") }
-        catch { }
-        let created = try await service.create(input(project: nil)) { _ in }
-        XCTAssertEqual(created.id, "session:created")
-        XCTAssertEqual(attempts.count, 2)
-        XCTAssertEqual(attempts.first, attempts.last)
+        var requests = 0
+        CreationURLProtocol.handler = { _ in requests += 1; throw URLError(.timedOut) }
+        let draft = UnifiedCreationDraft()
+        draft.start(input(), service: UnifiedCreationService(backend: BackendClient(), urlSession: session))
+        await draft.operationTask?.value
+        XCTAssertEqual(requests, 1)
+        XCTAssertNil(draft.createdSession)
+        XCTAssertEqual(draft.error, "请求超时，未收到服务端确认，未自动重试。")
     }
 
     func testDiscardPreservesTextImagesAndFollowupOnlyAfterMatchingReceipt() async throws {
         let session = makeTransport()
         defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
         let draft = UnifiedCreationDraft()
-        let url = URL(fileURLWithPath: "/tmp/creation-test.png")
-        let image = ComposerDraftImage(local: .init(id: UUID(), fileURL: url, thumbnailURL: url, byteLength: 17))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = ComposerDraftImage(local: .init(id: UUID(), fileURL: url, thumbnailURL: url, byteLength: 1))
         let intent = input(images: [url])
         draft.requestID = intent.requestID
-        draft.messageID = intent.messageID
-        draft.deliveryID = intent.deliveryID
         draft.prompt = intent.text
         draft.localDraftImages = [image]
         var deletes = 0
@@ -359,7 +220,8 @@ final class UnifiedCreationOperationTests: XCTestCase {
             return (200, #"{"workerSessionId":"session:stable-request","projectId":"project:one","reservedSessionId":"\#(confirmedID)","startupOperationId":"startup:one","deleted":true}"#)
         }
         let backend = BackendClient()
-        let service = UnifiedCreationService(backend: backend, urlSession: session)
+        let service = UnifiedCreationService(backend: backend, urlSession: session,
+            attachments: ComposerDraftImageStore(directory: url.deletingLastPathComponent()))
         let api = try ClientDesktopCreationAPI(transport: BackendTransport(endpoint: BackendEndpoint(backend.baseURL),
                                                                            configuration: session.configuration))
         draft.start(intent, service: service)
@@ -394,12 +256,9 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertEqual(draft.stage, .idle)
         XCTAssertNil(draft.submission)
         XCTAssertNil(draft.error)
-        XCTAssertNil(draft.creationService)
         XCTAssertEqual(draft.prompt, intent.text + "\n\nOne more thing")
         XCTAssertTrue(draft.followupEditor.draft.text.isEmpty)
         XCTAssertNotEqual(draft.requestID, intent.requestID)
-        XCTAssertNotEqual(draft.messageID, intent.messageID)
-        XCTAssertNotEqual(draft.deliveryID, intent.deliveryID)
     }
 
     func testFailedBeforeStartupReturnsToEditableDraft() async throws {
@@ -425,41 +284,6 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertTrue(draft.error?.contains(L10n("请选择可用执行引擎。")) == true)
     }
 
-    func testFailedRetryCanDiscardOnlyTheLatestAttempt() async throws {
-        let session = makeTransport()
-        defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
-        let draft = UnifiedCreationDraft()
-        let service = UnifiedCreationService(backend: BackendClient(), urlSession: session)
-        let latest = failedCreationJSON.replacingOccurrences(of: "startup:one", with: "startup:two")
-            .replacingOccurrences(of: #""canRetry":true"#, with: #""canRetry":false"#)
-        var creates = 0, retries = 0
-        CreationURLProtocol.handler = { request in
-            if request.url?.path == "/desktop/worker-sessions/create" {
-                creates += 1
-                return (409, #"{"workerSessionId":"session:stable-request","startupOperationId":"startup:one","creationState":"failed"}"#)
-            }
-            if request.httpMethod == "GET" { return (200, retries == 0 ? failedCreationJSON : latest) }
-            let body = try CreationURLProtocol.body(request)
-            XCTAssertEqual(body["action"] as? String, "retry")
-            XCTAssertEqual(body["startupOperationId"] as? String, "startup:one")
-            retries += 1
-            return (200, latest)
-        }
-        draft.start(input(), service: service)
-        await draft.operationTask?.value
-        let first = try XCTUnwrap(draft.failedCreation)
-        for _ in 1...2 {
-            draft.start(input(), service: service)
-            await draft.operationTask?.value
-            XCTAssertEqual(draft.failedCreation?.startupOperationId, "startup:two")
-            XCTAssertTrue(draft.failedCreation?.allowsDiscard == true)
-        }
-        draft.restoreAfterDiscard(first)
-        XCTAssertTrue(draft.submissionStarted)
-        XCTAssertEqual(creates, 1)
-        XCTAssertEqual(retries, 1)
-    }
-
     func testUnconfirmedCreationAndSuccessfulCreationNeverOfferDiscard() async throws {
         let session = makeTransport()
         defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
@@ -476,7 +300,6 @@ final class UnifiedCreationOperationTests: XCTestCase {
             XCTAssertNil(draft.operationTask)
         }
         let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
-        service.failOnce = "send"
         draft.start(input(), service: service)
         await draft.operationTask?.value
         XCTAssertNotNil(draft.createdSession)
@@ -571,7 +394,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
         window.displayIfNeeded()
         XCTAssertTrue(draft.submissionStarted)
         XCTAssertNil(draft.createdSession)
-        XCTAssertEqual(service.sent.count, 0)
+        XCTAssertEqual(service.inputs.count, 1)
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let elapsed = started.duration(to: .now)
@@ -629,11 +452,8 @@ private final class CreationURLProtocol: URLProtocol, @unchecked Sendable {
 private final class CreationServiceStub: UnifiedCreationServing {
     var calls: [String] = []
     var inputs: [UnifiedCreationSubmission] = []
-    var sent: [UnifiedCreationSubmission] = []
-    var sentImages: [[ChatImageReference]] = []
     var failOnce: String?
     var createDelay: Duration = .zero
-    var confirmTier = true
     var session: TaskSession
     init() throws {
         session = try JSONDecoder().decode(TaskSession.self, from: Data(#"{"id":"session:created","title":"Created","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan","external":{"provider":"provider:fixture","currentModel":"model:one"},"capabilities":{"canSwitchReasoning":true}}"#.utf8))
@@ -648,35 +468,6 @@ private final class CreationServiceStub: UnifiedCreationServing {
         try await Task.sleep(for: createDelay)
         return session
     }
-    func configure(_ session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
-        switch setting {
-        case .permissions(let sandbox, _):
-            try check("permissions")
-            XCTAssertEqual(sandbox, "read-only")
-        case .reasoning(let value):
-            try check("reasoning")
-            var result = session
-            result.external?.currentReasoningLevel = value
-            return result
-        case .serviceTier(let tier):
-            try check("service-tier")
-            XCTAssertEqual(tier, "priority")
-            var result = session
-            if confirmTier { result.external?.currentServiceTier = tier }
-            return result
-        default: XCTFail("Unexpected setting during session creation")
-        }
-        return session
-    }
-    func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference {
-        try check("import")
-        return .init(managedPath: "imported", originalPath: url.path)
-    }
-    func send(_ input: UnifiedCreationSubmission, session: TaskSession, images: [ChatImageReference]) async throws {
-        sent.append(input)
-        sentImages.append(images)
-        try check("send")
-    }
 }
 
 private struct CreationClickHarness: View {
@@ -685,7 +476,7 @@ private struct CreationClickHarness: View {
     var body: some View {
         Group {
             if draft.submissionStarted {
-                CreationConversationTimeline(draft: draft, retry: send) {
+                CreationConversationTimeline(draft: draft) {
                     ComposerInputTextView(controller: draft.followupEditor, placeholder: "Next message",
                         font: .systemFont(ofSize: 13), onSubmit: { _ in }).frame(height: 60)
                 }

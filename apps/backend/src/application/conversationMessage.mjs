@@ -22,9 +22,9 @@ export function isInteractiveClientMessage(operation) {
 // Only a known pre-submission wait can release a claim. A retryable error
 // alone says nothing about whether the Provider already received the message.
 export function userMessageWaitDecision(operation, error) {
-  if (!isUserConversation(operation) || operation.targetTurnId || error.providerTurnId
+  if (!isUserConversation(operation) || operation.targetTurnId || error.providerTurnId || error.dispatchAttempted
       || error.committed || error.outcome === "unknown") return null;
-  const busyBeforeClaim = !error.dispatchState && !error.dispatchAttempted && error.code === "SESSION_BUSY";
+  const busyBeforeClaim = !error.dispatchState && error.code === "SESSION_BUSY";
   if (!busyBeforeClaim && !["not_sent", "not_dispatched"].includes(error.dispatchState)) return null;
   if (error.decision?.kind === "waiting" || error.decision?.kind === "paused") return error.decision;
   const code = error.code === "SESSION_NOT_READY" ? error.reason : error.code;
@@ -36,12 +36,7 @@ export function userMessageWaitDecision(operation, error) {
     case "SESSION_RECOVERING":
       return dispatchBlocked("SESSION_RECOVERING");
     case "WORKSPACE_TRANSITION_IN_PROGRESS":
-    case "WORKSPACE_INSPECTION_TRANSIENT":
       return dispatchBlocked("WORKSPACE_TRANSITION_IN_PROGRESS");
-    case "STORE_QUEUE_FULL":
-    case "STORE_QUEUE_TIMEOUT":
-      return error.outcome === "not_submitted"
-        ? dispatchBlocked(code, "waiting", "正在等待数据库处理已排队的操作。") : null;
     default:
       return null;
   }

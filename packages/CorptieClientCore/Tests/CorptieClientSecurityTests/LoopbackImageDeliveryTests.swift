@@ -95,7 +95,7 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         let pending = try await outbox.all()
         XCTAssertTrue(pending.isEmpty)
     }
-    func testInitialImageMessageRecoversByReceiptAlone() async throws {
+    func testImageMessageRecoversByReceiptAlone() async throws {
         actor Receiver {
             var ids: [String] = []
             var received: [Data] = []
@@ -128,8 +128,8 @@ final class LoopbackImageDeliveryTests: XCTestCase {
             return try JSONDecoder().decode(ClientCommandReceipt.self, from: data)
         }, transport: { _ in throw URLError(.unsupportedURL) })
         do {
-            _ = try await sender.sendInitialMessage(baseURL: base, sessionID: "session", logicalSessionID: "logical:fixed", messageID: "message:" + id,
-                deliveryID: "delivery:" + id, text: "hello", managedPaths: [fixed.managedPath], images: [.init(fileName: "image.png", data: bytes)], managedReferences: [fixed])
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "session", logicalSessionID: "logical:fixed", messageID: "message:" + id,
+                deliveryID: "delivery:" + id, text: "hello", managedImages: [(fixed.managedPath, nil)], images: [.init(fileName: "image.png", data: bytes)], managedReferences: [fixed])
             XCTFail("First receipt should be lost")
         } catch let error as URLError { XCTAssertEqual(error.code, .networkConnectionLost) }
         let retained = try await outbox.record(id: id)
@@ -193,8 +193,8 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         let firstOutbox = ReliableMessageOutbox(directory: root, key: key)
         let original = sender(firstOutbox)
         func send(_ bytes: Data) async throws {
-            _ = try await original.sendInitialMessage(baseURL: base, sessionID: "display", logicalSessionID: "logical:owner",
-                messageID: messageID, deliveryID: "delivery:" + id, text: "screenshot", managedPaths: [],
+            _ = try await original.submitMessage(baseURL: base, sessionID: "display", logicalSessionID: "logical:owner",
+                messageID: messageID, deliveryID: "delivery:" + id, text: "screenshot", managedImages: [],
                 images: [.init(fileName: "fixed.png", data: bytes)])
         }
         do { try await send(bytes); XCTFail("Offline drafts must be retained") }
@@ -274,7 +274,7 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         XCTAssertFalse(pending.prepareBindingRetry(rejected))
     }
 
-    func testInitialMessageKeepsDistinctReferencesToOnePathAndRejectsMisalignment() async throws {
+    func testMessageKeepsDistinctReferencesToOnePathAndRejectsMisalignment() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let outbox = ReliableMessageOutbox(directory: root, key: SymmetricKey(size: .bits256))
@@ -298,8 +298,8 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         }
         let id = UUID().uuidString
         func submit(_ paths: [String]) async throws {
-            _ = try await sender.sendInitialMessage(baseURL: base, sessionID: "display", logicalSessionID: "logical:owner",
-                messageID: "message:" + id, deliveryID: "delivery:" + id, text: "fixed", managedPaths: paths,
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "display", logicalSessionID: "logical:owner",
+                messageID: "message:" + id, deliveryID: "delivery:" + id, text: "fixed", managedImages: paths.map { ($0, nil) },
                 images: [], managedReferences: refs)
         }
         do { try await submit(["other.png", "shared.png"]); XCTFail("Wrong managed path") }
@@ -335,8 +335,8 @@ final class LoopbackImageDeliveryTests: XCTestCase {
         forged.contentHash = hash
         let id = UUID().uuidString
         func submit(_ refs: [ClientImportedImage]) async throws {
-            _ = try await sender.sendInitialMessage(baseURL: base, sessionID: "display", logicalSessionID: "logical:owner",
-                messageID: "message:" + id, deliveryID: "delivery:" + id, text: "test", managedPaths: [path],
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "display", logicalSessionID: "logical:owner",
+                messageID: "message:" + id, deliveryID: "delivery:" + id, text: "test", managedImages: [(path, nil)],
                 images: [], managedReferences: refs)
         }
         do { try await submit([forged]); XCTFail("Swapped grant accepted") }

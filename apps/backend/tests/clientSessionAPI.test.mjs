@@ -1313,46 +1313,37 @@ test("shared sync message projection preserves handlers alongside reliable messa
   assert.equal(publicClientMessage({ ...input, messageHandlers: [] }).messageHandlers, undefined);
 });
 
-test("initial permissions require this device's direct creation receipt and an empty, unchanged session", async () => {
+test("creation applies the selected settings only on the new, empty route and with the same identity", async () => {
   const calls = [];
   const sessionId = "session:new", owner = "logical:new";
   const session = { id: sessionId, external: { provider: "engine" } };
   const logical = { logicalSessionId: owner, routingVersion: 3 };
-  const row = { kind: "chat_create", status: "completed", session_id: "", result_json: JSON.stringify({ sessionId }) };
   let empty = true, allowed = true;
-  const api = new ClientSessionAPI({ store: {}, imageUploads: {}, messageStore: {
-    initializeReliableMessageSchema() {},
-    readClientCommandReceipt: async (device, request) => device === identity.deviceId && request === "create_123" ? row : null
-  }, readSession: async (_id, options) => ({ sessionId, session, logical, beforeFirstMessage: options?.checkInitialPermissions && empty }),
-  actions: () => ({ updatePermissions: { available: allowed, reason: allowed ? null : "SESSION_BUSY" } }),
-  composer: { writable: true, updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; } } });
+  const api = new ClientSessionAPI({ store: {}, imageUploads: {}, messageStore: {},
+    readSession: async (_id, options) => ({ sessionId, session, logical, beforeFirstMessage: options?.checkInitialPermissions && empty }),
+    actions: () => ({ updatePermissions: { available: allowed, reason: "SESSION_BUSY" } }),
+    composer: { writable: true, updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; } },
+    admitReliableMessage: async (...args) => { calls.push(args); return { accepted: true }; } });
   const permissions = { sandbox: "read-only", approvalPolicy: "on-request" };
-  const edit = (extra = {}, auth = () => identity) => api.configuration(identity, owner,
-    { initialPermissions: { requestId: "create_123", providerId: "engine", ...permissions, ...extra } }, auth);
-  await assert.rejects(edit({ requestId: "wrong_123" }), { code: "CAPABILITY_UNSUPPORTED" });
-  await assert.rejects(edit({ providerId: "other" }), { code: "STALE_SESSION_ROUTE" });
-  await assert.rejects(edit({ sandbox: "unknown" }), { code: "INVALID_CONFIGURATION" });
-  await assert.rejects(edit({ approvalPolicy: "never" }), { code: "INVALID_CONFIGURATION" });
-  await assert.rejects(edit({}, () => ({ deviceId: "other" })), { code: "DEVICE_AUTH_CHANGED" });
+  const prepare = (extra = {}, auth = () => identity) => api.prepareCreationMessage(identity, {
+    providerId: "engine", initialMessage: { text: "Hello", permissions, reasoningLevel: "high", serviceTier: "priority", ...extra }
+  }, auth);
+  assert.throws(() => prepare({ permissions: { ...permissions, approvalPolicy: "never" } }), { code: "INVALID_CONFIGURATION" });
+  await assert.rejects(prepare({}, () => ({ deviceId: "other" }))(session), { code: "INVALID_CREDENTIAL" });
   empty = false;
-  await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
+  await assert.rejects(prepare()(session), { code: "STALE_SESSION_ROUTE" });
   empty = true;
   allowed = false;
-  await assert.rejects(edit(), { code: "SESSION_BUSY" });
+  await assert.rejects(prepare()(session), { code: "SESSION_BUSY" });
   allowed = true;
-  row.result_json = JSON.stringify({ sessionId: "session:other" });
-  await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
-  row.result_json = JSON.stringify({ sessionId, logicalSessionId: owner });
-  row.kind = "create_worker_session";
-  row.session_id = "session:source";
-  await assert.rejects(edit(), { code: "CAPABILITY_UNSUPPORTED" });
-  row.session_id = "";
+  await assert.rejects(prepare()({ id: "other" }), { code: "STALE_SESSION_ROUTE" });
   assert.deepEqual(calls, []);
-  assert.equal((await edit()).sandbox, "read-only");
-  row.kind = "chat_create";
-  assert.equal((await edit()).approvalPolicy, "on-request");
-  const condition = { expectedLogicalSessionId: owner, expectedRoutingVersion: 3, expectedPermissions: { sandbox: null, approvalPolicy: null } };
-  assert.deepEqual(calls, [[sessionId, permissions, condition], [sessionId, permissions, condition]]);
+  await prepare()(session);
+  const context = { expectedLogicalSessionId: owner, expectedRoutingVersion: 3 };
+  assert.deepEqual(calls, [
+    [sessionId, permissions, { ...context, expectedPermissions: { sandbox: null, approvalPolicy: null } }],
+    [sessionId, { text: "Hello" }, { type: "remote-client", deviceId: identity.deviceId }]
+  ]);
   api.composer.updatePermissions = async () => ({ external: {} });
-  await assert.rejects(edit(), { code: "INVALID_PERMISSION_RESULT" });
+  await assert.rejects(prepare()(session), { code: "INVALID_PERMISSION_RESULT" });
 });

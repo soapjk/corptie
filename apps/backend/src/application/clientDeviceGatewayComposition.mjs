@@ -175,11 +175,11 @@ export function startClientDeviceGateway({
             throw Object.assign(new Error("Provider does not support Project Sessions"), { code: "PROVIDER_CAPABILITY_UNAVAILABLE", status: 409 });
           }
         },
-        create: async (id, { taskInput, providerId, model, reasoningLevel, operationID, actor, revalidate }) => {
+        create: async (id, { taskInput, providerId, model, reasoningLevel, serviceTier, operationID, actor, revalidate }) => {
           const sourceSessionId = actor?.id ?? (await requireAsyncSessionReference(id)).logicalSessionId;
           const result = await createAndStartWorkerSession({ projectService, revalidate, settings: () => storeSettings.settings(),
             startProjectSession: input => projectSessionStartApplicationService.start(input),
-            taskInput, sourceSessionId, providerId, model, reasoningLevel, idempotencyKey: operationID,
+            taskInput, sourceSessionId, providerId, model, reasoningLevel, serviceTier, idempotencyKey: operationID,
             creationOrigin: actor ? { originType: "direct_user", operationId: operationID }
               : { originType: "session", creatorSessionId: sourceSessionId, operationId: operationID } });
           if (!actor) return result;
@@ -217,6 +217,7 @@ export function startClientDeviceGateway({
       },
       images: {
         available: session => withResolvedSessionActions(session, agentProviderRegistry).capabilities?.canSendImages === true,
+        reference: async (id, pin) => chatResourceService.imageReference(await requireAsyncSessionReference(id), pin),
         import: async (id, image, reference, pin) => chatResourceService.importImageData(reference ?? await requireAsyncSessionReference(id),
           Buffer.from(image.dataBase64, "base64"), image.fileName, pin),
         read: async (id, managedPath, expectedPin) => chatResourceService.readImage(await requireAsyncSessionReference(id), managedPath, { expectedPin }),

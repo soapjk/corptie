@@ -365,7 +365,7 @@ function validateProjectCommand(command, input, project) {
 }
 
 /** Authenticate → replay → durable journal → preflight → run → receipt. */
-export async function executeClientCommand(api, identity, revalidateIdentity, { kind, entityId: id, requestId, fields, uncertainCode, run,
+export async function executeClientCommand(api, identity, revalidateIdentity, { kind, entityId: id, requestId, fields, uncertainCode, failureCode = null, run,
   sessionId = "", strictSessionScope = false, payloadHash = null, requestHash = null, preflight = null, executionErrorsAreUnknown = false }) {
   const principalKey = clientCommandPrincipalKey(identity);
   // Receipt replay also requires a current credential. Revocation must not
@@ -406,6 +406,12 @@ export async function executeClientCommand(api, identity, revalidateIdentity, { 
     const result = await run(fingerprint);
     await api.update(principalKey, requestId, "completed", null, result);
   } catch (error) {
+    if (failureCode) {
+      const code = /^[A-Z][A-Z0-9_]{2,63}$/.test(error.code) ? error.code : failureCode;
+      await api.update(principalKey, requestId, "failed", code);
+      if (code === "INVALID_CREDENTIAL") throw error;
+      return api.receipt(identity, requestId);
+    }
     if (error.code === "INVALID_CREDENTIAL") throw error;
     if (kind === "chat_create") logError("client.chat.create", error, { requestId });
     const rejected = executionErrorsAreUnknown ? null : rejection(error);

@@ -44,8 +44,7 @@ struct PadChatPreset: Identifiable {
     }
 }
 
-/// Pin the verified creation receipt before applying settings. Shared command
-/// history can advance while the user retries the first message.
+/// Match the creation result to the originating request and project.
 struct PadConversationCreationReceipt {
     let requestID: String
     let sessionID: String
@@ -120,6 +119,7 @@ final class PadTaskCreationState {
     var draft = PadTaskDraft() { didSet { if preservedTaskDraft == nil { scheduleSave() } } }
     private(set) var pending: Pending?
     private(set) var result: ClientWorkerSessionCreationResult?
+    private(set) var submissionFailed = false
     private(set) var failedWorkerSessionID: String?
     var recoverySourceSessionID: String? { pending?.sourceSessionID }
     private(set) var options: ClientWorkerSessionCreationOptions?
@@ -292,9 +292,10 @@ final class PadTaskCreationState {
         }
     }
 
-    func submit(_ connection: PadConnection, destinationAvailable: () -> Bool = { true }) async {
+    func submit(_ connection: PadConnection, initialMessage: ClientCreationMessage? = nil,
+                destinationAvailable: () -> Bool = { true }) async {
         guard matches(connection), canSubmit else { return }
-        submitting = true; notice = ""
+        submitting = true; submissionFailed = false; notice = ""
         defer { submitting = false }
         var input = ClientWorkerSessionCreation(requestId: UUID().uuidString, projectId: projectID,
             title: draft.title.trimmingCharacters(in: .whitespacesAndNewlines), mainRoleId: draft.roleID, providerId: draft.providerID)
@@ -310,18 +311,21 @@ final class PadTaskCreationState {
             }
             pending = Pending(sourceSessionID: "", input: input)
             flush()
-            let receipt = try await api.createProjectWorkerSession(input)
+            let receipt = try await api.createProjectWorkerSession(input, initialMessage: initialMessage)
             guard matches(connection) else { return }
             accept(receipt)
         } catch {
             guard matches(connection), result == nil else { return }
             // Only codes guaranteed to precede dispatch permit another submission.
-            let rejectedCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_CREATION",
+            let rejectedCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_CREATION", "INVALID_MESSAGE", "INVALID_CONFIGURATION", "BODY_TOO_LARGE",
                 "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "AGENT_OUTSIDE_PROJECT", "AGENT_OUTSIDE_WORK",
                 "AGENT_NOT_FOUND", "SOURCE_SESSION_CHANGED", "SOURCE_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE",
                 "PROVIDER_CAPABILITY_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
             if let error = error as? ClientServiceFailure, rejectedCodes.contains(error.code) {
-                pending = nil; flush(); notice = PadConnection.explain(error)
+                pending = nil; flush()
+                notice = initialMessage == nil ? PadConnection.explain(error) : ClientCreationMessage.failureDescription(error)
+            } else if initialMessage != nil {
+                notice = ClientCreationMessage.failureDescription(error)
             } else {
                 notice = pending == nil ? PadConnection.explain(error) : "创建结果尚未确认；已保留请求，不会重复提交。"
             }
@@ -362,13 +366,20 @@ final class PadTaskCreationState {
         }
         if receipt.status == "rejected" {
             self.pending = nil; flush()
-            notice = ClientSessionStartup.failureReasonKey(receipt.errorCode)
+            notice = ClientCreationMessage.failureDescription(code: receipt.errorCode)
             return
         }
         if receipt.status == "failed", let value = receipt.creationResult, value.projectId == projectID,
            let owner = try? ClientSessionOwnershipContract.requireLogicalID(value.workerSessionId), value.startupOperationId != nil {
             failedWorkerSessionID = owner
             notice = "会话已保存，尚未启动。请查看启动状态与恢复，不要重复创建。"
+            return
+        }
+        if receipt.status == "failed" {
+            submissionFailed = true
+            self.pending = nil
+            flush()
+            notice = ClientCreationMessage.failureDescription(code: receipt.errorCode)
             return
         }
         if let value = receipt.completedWorkerSession(in: projectID) {

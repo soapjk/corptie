@@ -225,25 +225,23 @@ test("approval compares the actual request across the Store worker and dispatche
   assert.deepEqual(calls, [["session", "yes", true]]);
 });
 
-test("a paired creation receipt only configures its empty session before the first queued message", async t => {
+test("a paired creation can only configure an empty session before its first queued message", async t => {
   const f = await fixture();
   t.after(f.close);
   const { store } = f;
-  const device = { deviceId: "phone" }, requestId = "chat-request-1";
+  const device = { deviceId: "phone" };
   const permissions = { sandbox: "workspace-write", approvalPolicy: "on-request" };
   const calls = [];
   const api = new ClientSessionAPI({ store, messageStore: store, imageUploads: {},
     readSession: (id, options) => store.getSessionReferenceData(id, options),
     actions: () => ({ updatePermissions: { available: true } }),
-    composer: { writable: true, updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; } } });
-  await store.claimClientCommandReceipt({ principal: device.deviceId, requestId, sessionId: "", kind: "chat_create", fingerprint: "example" });
-  await store.settleClientCommandReceipt(device.deviceId, requestId, "completed", null, { sessionId: "session" });
-  const edit = () => api.configuration(device, "logical", {
-    initialPermissions: { requestId, providerId: "provider:test", ...permissions }
+    composer: { writable: true, updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; } },
+    admitReliableMessage: async () => { await store.admitUserMessage(f.input("first")); return { accepted: true }; } });
+  const submit = api.prepareCreationMessage(device, {
+    providerId: "provider:test", initialMessage: { text: "first", permissions }
   }, () => device);
-  assert.equal((await edit()).sandbox, "workspace-write");
-  await store.admitUserMessage(f.input("first"));
-  await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
+  await submit({ id: "session" });
+  await assert.rejects(submit({ id: "session" }), { code: "STALE_SESSION_ROUTE" });
   assert.deepEqual(calls, [["session", permissions, { expectedLogicalSessionId: "logical", expectedRoutingVersion: f.reference.routingVersion,
     expectedPermissions: { sandbox: null, approvalPolicy: null } }]]);
 });

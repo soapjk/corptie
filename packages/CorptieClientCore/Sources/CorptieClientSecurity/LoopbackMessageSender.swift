@@ -106,20 +106,11 @@ public actor LoopbackMessageSender {
         }
     }
 
-    public func sendInitialMessage(baseURL: URL, sessionID: String, logicalSessionID: String? = nil, messageID: String,
-                                   deliveryID: String, text: String, managedPaths: [String],
-                                   images: [ClientDraftImage], files: [ClientDraftFile] = [],
-                                   managedReferences: [ClientImportedImage] = []) async throws -> (Data, URLResponse) {
-        try await submitMessage(baseURL: baseURL, sessionID: sessionID, logicalSessionID: logicalSessionID, messageID: messageID,
-            deliveryID: deliveryID, text: text, managedImages: managedPaths.map { ($0, nil) }, images: images, files: files, managedReferences: managedReferences,
-            initial: true)
-    }
-
     public func submitMessage(baseURL: URL, sessionID: String, logicalSessionID: String? = nil, messageID: String, deliveryID: String,
                               text: String, managedImages: [(path: String, original: String?)],
                               images: [ClientDraftImage], voices: [ClientVoiceClip] = [], files: [ClientDraftFile] = [],
                               managedReferences: [ClientImportedImage] = [], mentions: [ClientDraftMention] = [],
-                              choice: Bool = false, ordinary: Bool = true, initial: Bool = false, freshlyAllocated: Bool = false,
+                              choice: Bool = false, ordinary: Bool = true, freshlyAllocated: Bool = false,
                               trace: (id: String, clicked: Int64, started: Int64)? = nil,
                               onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         let targetSessionID = logicalSessionID ?? sessionID
@@ -156,7 +147,7 @@ public actor LoopbackMessageSender {
             "text": text, "messageId": messageID, "deliveryId": deliveryID, "isChoiceSelection": choice,
             "images": managedImages.enumerated().map { index, image -> [String: Any] in
                 var value: [String: Any] = ["managedPath": image.path]
-                if !initial && fixedPins[index] == nil { value["originalPath"] = image.original as Any? ?? NSNull() }
+                if fixedPins[index] == nil { value["originalPath"] = image.original as Any? ?? NSNull() }
                 if let fixed = fixedPins[index] {
                     if let id = fixed.referenceId { value["referenceId"] = id }
                     if let id = fixed.artifactId { value["artifactId"] = id }
@@ -204,7 +195,7 @@ public actor LoopbackMessageSender {
                 throw (error as? MessageDeliveryFailure)?.cause ?? error
             }
         }
-        if !hasTarget || scoped || initial || ordinaryText || !images.isEmpty {
+        if !hasTarget || scoped || ordinaryText || !images.isEmpty {
             return try await send(request, baseURL: baseURL, sessionID: sessionID, logicalSessionID: targetSessionID, messageID: messageID,
                                   images: images, voices: voices, files: files, onPersisted: onPersisted)
         }

@@ -459,19 +459,15 @@ final class AppStateStore: ObservableObject {
         isReachable = true
     }
 
-    // A successful creation response is committed server state and provides the
-    // command's read-your-write guarantee. Merge it into the one normalized
-    // client store immediately without inventing a server revision; the next
-    // snapshot/change-set remains authoritative for ordering and live fields.
+    // A snapshot can arrive before the create response. Only fill a missing row.
     @discardableResult
     func acceptCreatedSession(_ session: TaskSession) -> TaskSession {
+        if let current = self.session(session.id) { return current }
         if ClientWorkspaceScope.isScoped(session.id) {
             deviceProjects.accept(session)
             return session
         }
-        if state.sessions[session.id] == nil {
-            pendingCreatedSessionIDs.insert(session.id)
-        }
+        pendingCreatedSessionIDs.insert(session.id)
         var next = state
         next.sessions[session.id] = session
         commit(next, touching: .sessions)

@@ -294,8 +294,7 @@ test("a busy shadow keeps its unsent review queued until the session becomes idl
 test("a user message waits through repeated busy probes and resumes in order with its original mode", async () => {
   const sent = [], waits = [
     {code:"SESSION_NOT_READY", reason:"SESSION_BUSY"}, {code:"SESSION_BUSY"},
-    {code:"SESSION_NOT_READY", reason:"BINDING_RECOVERING"}, {code:"WORKSPACE_TRANSITION_IN_PROGRESS"},
-    {code:"STORE_QUEUE_FULL", outcome:"not_submitted"}
+    {code:"SESSION_NOT_READY", reason:"BINDING_RECOVERING"}, {code:"WORKSPACE_TRANSITION_IN_PROGRESS"}
   ];
   const f = fixture({sendUnifiedSessionMessage: async (_id, text, source, options) => {
     assert.equal(text, "Review你的方案");
@@ -359,37 +358,36 @@ test("a busy code cannot replay an uncertain or acknowledged provider submission
   }
 });
 
-test("pre-delivery failures retry three times, then fail and release the drain lock", async () => {
-  const error = Object.assign(new Error("busy"), { code: "SESSION_BUSY" });
-  const f = fixture({ sendUnifiedSessionMessage: async () => { throw error; } });
-  f.add("work");
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+test("pre-delivery failures stop after one call and release the next message", async () => {
+  for (const [code, source, details] of [
+    ["SESSION_BUSY", {}, {}],
+    ["WORKSPACE_INSPECTION_TRANSIENT", {type:"scheduled_session_task"}, {}],
+    ["STORE_QUEUE_TIMEOUT", {type:"mailbox_event"}, {dispatchState:"not_sent"}],
+    ["STORE_QUEUE_FULL", {type:"remote-client"}, {dispatchState:"not_sent", outcome:"not_submitted"}],
+    ["STORE_QUEUE_TIMEOUT", {type:"desktop"}, {outcome:"not_submitted"}],
+    ["CHANNEL_PREPARATION_FAILED", {}, {stage:"channel_preparation", dispatchState:"not_sent",
+      cause: {code:"STORE_QUEUE_TIMEOUT"}}]
+  ]) {
+    const error = Object.assign(new Error("original failure " + code), {code}, details);
+    const calls = [];
+    const f = fixture({sendUnifiedSessionMessage: async (_id, text) => {
+      calls.push(text);
+      if (text === "first") throw error;
+      return { result: { turnId: "next-turn" } };
+    }});
+    f.add("first", {source, createdAt:"2026-12-12T12:00:00Z"});
+    f.add("second", {createdAt:"2026-12-12T12:00:01Z"});
+    await assert.rejects(f.queue.drainAgentWork("session"), value => value === error);
+    const first = f.tasks.get("first");
+    assert.equal(first.status, "failed", code);
+    assert.equal(first.lastError, error.message);
+    assert.equal(first.source.dispatchBlock.code, code);
     await f.queue.drainAgentWork("session");
-    assert.equal(f.tasks.get("work").status, "queued");
-    assert.equal((await f.queue.runtimeQueuePosition("session", "work")), 1);
+    await f.queue.tickAgentWorkQueue({forceDiscovery:false});
+    assert.deepEqual(calls, ["first", "second"]);
+    assert.equal(f.tasks.get("second").targetTurnId, "next-turn");
+    assert.equal(f.events.filter(([type]) => type === "AgentWorkFailed").length, 1);
   }
-  await assert.rejects(f.queue.drainAgentWork("session"), err => err === error);
-  assert.equal(f.tasks.get("work").status, "failed");
-  assert.equal(f.events.filter(([type]) => type === "AgentWorkFailed").length, 1);
-  f.add("after-failure");
-  await f.queue.drainAgentWork("session");
-  assert.equal(f.tasks.get("after-failure").status, "queued", "failure did not retain the Session lock");
-});
-
-test("a timed out preparation retries the same work and releases the following message", async () => {
-  const sends = [];
-  const f = fixture({ sendUnifiedSessionMessage: async (_session, text) => {
-    sends.push(text);
-    if (text === "first") throw Object.assign(new Error("timeout"), { code: "STORE_QUEUE_TIMEOUT", dispatchState: "not_sent" });
-    return { result: { turnId: "next-turn" } };
-  } });
-  f.add("first");
-  f.add("second");
-  for (let retry = 0; retry < 3; retry++) await f.queue.drainAgentWork("session");
-  await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_QUEUE_TIMEOUT" });
-  await f.queue.drainAgentWork("session");
-  assert.deepEqual(sends, ["first", "first", "first", "first", "second"]);
-  assert.equal(f.tasks.get("second").targetTurnId, "next-turn");
 });
 
 test("already dispatched work is not retried and runtime instances do not share membership", async () => {
@@ -559,7 +557,7 @@ test("identical mailbox waits skip the writer but a changed block and resumption
   assert.equal(f.sends.length, 1);
 });
 
-test('disabled providers pause queued work without consuming retries and enabling resumes it', async () => {
+test('disabled providers hold queued work until its first dispatch is allowed', async () => {
   let enabled = false;
   const f = fixture({ providerDispatchDecision: () => enabled ? { allowed: true }
     : { allowed: false, code: 'PROVIDER_DISABLED', kind: 'paused', message: 'disabled' } });
@@ -745,36 +743,33 @@ test('a timed-out settlement preserves the original failure and retries bookkeep
   f.deps.store.settleRuntimeQueueDispatch = settle;
   await f.queue.drainAgentWork('session');
   assert.equal(attempts,1);
-  assert.equal(f.tasks.get('message').status,'queued');
+  assert.equal(f.tasks.get('message').status,'failed');
   assert.match(f.tasks.get('message').lastError,/准备消息上下文失败/);
+  await f.queue.drainAgentWork('session');
+  assert.equal(attempts, 1);
 });
 
-test("a busy provider releases its unsent claim and the worker can claim the same delivery once", async t => {
+test("a Provider refusal after the dispatch attempt fails once even with a busy code", async t => {
   const {store,task} = await workerQueueFixture(t);
-  let busy = true;
-  const sent = [];
+  let calls = 0;
   const deliveryId = "delivery:queue";
   const f = fixture({store, sendUnifiedSessionMessage:async sessionId => {
+    calls++;
     const claim = await store.beginMessageDispatch({sessionId, deliveryId, reference:{bindingId:"binding:one"},
       startedAt:new Date().toISOString()});
     assert.equal(claim.allowed, true);
-    if (busy) throw Object.assign(new Error("previous turn"), {code:"SESSION_BUSY", dispatchAttempted:true,
+    throw Object.assign(new Error("previous turn"), {code:"SESSION_BUSY", dispatchAttempted:true,
       dispatchState:"not_sent", unsentDeliveryId:deliveryId});
-    sent.push(claim.delivery.deliveryId);
-    return { result:{ turnId:"turn:next" } };
   }});
   f.queue.registerRuntimeQueuedWork(task.sessionId, task.operationId);
+  await assert.rejects(f.queue.drainAgentWork(task.sessionId), {code:"SESSION_BUSY"});
   await f.queue.drainAgentWork(task.sessionId);
-  const waiting = await store.getMessageDelivery(deliveryId);
-  assert.equal(waiting.status, "queued");
-  assert.equal(waiting.attemptCount, 0);
-  assert.equal(waiting.lastAttemptAt, null);
-  assert.equal((await store.getAgentTask(task.operationId)).source.dispatchBlock.kind, "waiting");
-  busy = false;
-  await f.queue.drainAgentWork(task.sessionId);
-  assert.deepEqual(sent, [deliveryId]);
-  assert.equal((await store.getAgentTask(task.operationId)).targetTurnId, "turn:next");
-  assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount, 1);
+  assert.equal(calls, 1);
+  const delivery = await store.getMessageDelivery(deliveryId);
+  assert.equal(delivery.status, "failed");
+  assert.equal(delivery.attemptCount, 1);
+  assert.equal(delivery.lastError, "previous turn");
+  assert.equal((await store.getAgentTask(task.operationId)).status, "failed");
 });
 
 test('a claimed user message fails once even when its error is known to precede native submission', async t => {

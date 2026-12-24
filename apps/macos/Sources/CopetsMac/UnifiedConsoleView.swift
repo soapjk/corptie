@@ -1156,11 +1156,12 @@ struct UnifiedConsoleView: View {
             if sidebarState.isSelected {
                 let draft = creationDraft
                 UnifiedConversationCreateView(draft: draft) { session, _ in
-                    guard creationDraft === draft, showNewSessionCreation else { return }
+                    guard creationDraft === draft, showNewSessionCreation,
+                          let session = backendClient.appState.session(session.id) else { return }
                     draft.preserveFollowup(for: session, in: composerDraftRepository)
                     viewportController.pendingCreationSessionID = session.id
                     synchronizeConsoleSelection(with: session)
-                    backendClient.acceptCreatedSession(session)
+                    backendClient.select(session: session)
                     showNewSessionCreation = false
                     creationDraft = UnifiedCreationDraft()
                 }

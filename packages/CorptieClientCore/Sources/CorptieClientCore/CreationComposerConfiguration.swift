@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ComposerPermissionChoice: Decodable, Equatable, Sendable {
+public struct ComposerPermissionChoice: Codable, Equatable, Sendable {
     public let sandbox: String
     public let approval: String
     enum CodingKeys: String, CodingKey { case sandbox, approval = "approvalPolicy" }
@@ -77,8 +77,65 @@ public extension SessionModelSelection {
     }
 }
 
-/// Captured before creating the session. A retry reads back the current
-/// settings and resumes on the same receipt, before the first message.
+/// Wire-only payload. Creation journals store the command identity, never the first message.
+public struct ClientCreationMessage: Encodable, Sendable {
+    public static func failureDescription(_ error: Error) -> String {
+        if (error as? URLError)?.code == .timedOut { return "请求超时，未收到服务端确认，未自动重试。" }
+        if let failure = error as? ClientServiceFailure { return failureDescription(code: failure.code) }
+        return error.localizedDescription
+    }
+
+    public static func failureDescription(code: String?) -> String {
+        switch code {
+        case "INVALID_MESSAGE": return "首条消息内容或附件格式无效。"
+        case "INVALID_CONFIGURATION": return "会话设置无效。"
+        case "BODY_TOO_LARGE": return "创建请求过大，请减小附件。"
+        case "INITIAL_MESSAGE_NOT_ACCEPTED": return "服务端未接收首条消息。"
+        case "INVALID_CREDENTIAL": return "设备凭据失效，创建请求已停止。"
+        case "CAPABILITY_UNSUPPORTED": return "当前执行引擎不支持所选设置或附件。"
+        case "STALE_SESSION_ROUTE": return "会话已变化，未发送首条消息。"
+        case nil: return "未收到服务端确认，未自动重试。"
+        case let code?:
+            return ClientSessionStartup.failureReasonKey(code, fallback: "创建请求失败（\(code)）。")
+        }
+    }
+
+    public enum Attachment: Encodable, Sendable {
+        case bytes(String, Data)
+        case reference(ClientMessageImageResource.Pin)
+
+        enum CodingKeys: String, CodingKey { case fileName, dataBase64 }
+
+        public func encode(to encoder: Encoder) throws {
+            switch self {
+            case .bytes(let name, let data):
+                var fields = encoder.container(keyedBy: CodingKeys.self)
+                try fields.encode(name, forKey: .fileName)
+                try fields.encode(data, forKey: .dataBase64)
+            case .reference(let pin):
+                try pin.encode(to: encoder)
+            }
+        }
+    }
+
+    public let text: String
+    public let images: [Attachment]
+    public let files: [Attachment]
+    public let permissions: ComposerPermissionChoice?
+    public let reasoningLevel: String?
+    public let serviceTier: String?
+
+    public init(text: String, images: [Attachment] = [], files: [ClientDraftFile] = [],
+                permissions: ComposerPermissionChoice? = nil, reasoningLevel: String? = nil, serviceTier: String? = nil) {
+        self.text = text
+        self.images = images
+        self.files = files.map { .bytes($0.fileName, $0.data) }
+        self.permissions = permissions
+        self.reasoningLevel = reasoningLevel
+        self.serviceTier = serviceTier
+    }
+}
+
 public struct ClientCreationConfiguration: Sendable {
     public let provider: String
     public let permission: ComposerPermissionChoice?
@@ -92,53 +149,8 @@ public struct ClientCreationConfiguration: Sendable {
         serviceTier = provider.supports("configuration.serviceTier.switch") ? selection.serviceTier : nil
     }
 
-    public func apply(api: ClientSessionAPI, requestID: String, sessionID: String, owner: String?) async throws {
-        guard permission != nil || reasoning != nil || serviceTier != nil else { return }
-        let workspace = api.transport.workspaceScope != nil
-        let info = try await api.capabilities(sessionId: owner ?? sessionID, includeWorkspace: workspace)
-        guard info.sessionId == sessionID, info.providerId == provider,
-              owner == nil || info.logicalSessionId == owner else { throw ClientConnectionError.invalidResponse }
-        let route = info.logicalSessionId ?? sessionID
-        if let permission {
-            if workspace {
-                guard info.workspace != nil, let version = info.routingVersion else {
-                    throw ClientConnectionError.invalidResponse
-                }
-                if info.permissionChoice != permission {
-                    try require(info.updatePermissions)
-                    try await api.setSessionPermissions(permission, owner: route, sessionID: sessionID, version: version,
-                        expectedSandbox: info.sandbox, expectedApprovalPolicy: info.approvalPolicy)
-                }
-            } else {
-                try await api.setInitialPermissions(permission, requestID: requestID, owner: route,
-                    sessionID: sessionID, provider: provider)
-            }
-        }
-        func configure(_ setting: ClientHostSessionSetting, _ fields: [String: String]) async throws -> ClientComposerConfiguration {
-            if workspace {
-                guard info.workspace != nil, let version = info.routingVersion else { throw ClientConnectionError.invalidResponse }
-                return try await api.workspaceComposer(owner: route, sessionID: sessionID, provider: provider,
-                    version: version, setting: setting)
-            }
-            let result = try await api.composer(sessionId: route, update: fields)
-            guard result.sessionId == sessionID else { throw ClientConnectionError.invalidResponse }
-            return result
-        }
-        if let reasoning, info.currentReasoningLevel != reasoning {
-            try require(info.switchReasoning)
-            let result = try await configure(.reasoning(reasoning), ["reasoningLevel": reasoning])
-            guard result.currentReasoningLevel == reasoning else { throw ClientConnectionError.invalidResponse }
-        }
-        if let serviceTier, (info.currentServiceTier ?? "default") != serviceTier {
-            try require(info.switchServiceTier)
-            let result = try await configure(.serviceTier(serviceTier), ["serviceTier": serviceTier])
-            guard result.currentServiceTier == serviceTier else { throw ClientConnectionError.invalidResponse }
-        }
-    }
-
-    private func require(_ action: ClientSessionCapabilities.Action?) throws {
-        guard action?.available == true else {
-            throw ClientServiceFailure(statusCode: 409, code: action?.reason ?? "CAPABILITY_UNSUPPORTED")
-        }
+    public func message(text: String, images: [ClientDraftImage]) -> ClientCreationMessage {
+        ClientCreationMessage(text: text, images: images.map { .bytes($0.fileName, $0.data) },
+                              permissions: permission, reasoningLevel: reasoning, serviceTier: serviceTier)
     }
 }

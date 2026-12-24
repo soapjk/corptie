@@ -1,12 +1,13 @@
+import { validAttachmentName } from "./conversationFile.mjs";
 import { messageVoiceReferences } from "./voiceClip.mjs";
-import { expectedImagePin } from "./attachmentPin.mjs";
+import { attachmentPin, expectedImagePin } from "./attachmentPin.mjs";
 import { DEFAULT_SESSION_HISTORY_WINDOW } from "./sessionHistoryWindow.mjs";
 import { publicClientMessage } from "./publicClientMessage.mjs";
 import { imageVariant, deliverImageVariant } from "./messageImagePreview.mjs";
 import { unifiedSearch } from "../store/unifiedSearch.mjs";
 import { projectTaskDeletionNotification } from "./worktreeIntegrationJobService.mjs";
 import { createHash } from "node:crypto";
-import { ensureReliableMessageSchema, acceptReliableMessage, reliableReceipt } from "./clientReliableMessages.mjs";
+import { ensureReliableMessageSchema, acceptReliableMessage, reliableReceipt, validImages } from "./clientReliableMessages.mjs";
 import { ClientImageUploads, imageUploadPolicy } from "./clientImageUploads.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
@@ -802,10 +803,6 @@ export class ClientSessionAPI {
     if (input !== null) {
       if (isSessionOwner(identity) && !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
       if (!input || Array.isArray(input) || typeof input !== "object") throw deviceError("INVALID_CONFIGURATION", 400);
-      if (Object.hasOwn(input, "initialPermissions")) {
-        if (Object.keys(input).length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
-        return this.setInitialPermissions(identity, resolved, input.initialPermissions, authenticate);
-      }
       if (Object.hasOwn(input, "permissions")) {
         if (!canEditPermissions(identity) || !authenticate || !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
         const { permissions, expectedPermissions, expectedRoutingVersion } = input;
@@ -875,39 +872,81 @@ export class ClientSessionAPI {
       switchServiceTier: actions.switchServiceTier ?? { available: false, reason: "CAPABILITY_UNSUPPORTED" } };
   }
 
-  // A creation receipt is valid only before the first message, even if the
-  // device can independently edit an existing Session.
-  async setInitialPermissions(identity, resolved, value, authenticate) {
-    if (!this.composer.writable || !this.composer.updatePermissions || !authenticate || !this.readSession
-        || isSessionOwner(identity) || identity?.kind === "local_user") throw deviceError("CAPABILITY_UNSUPPORTED", 403);
-    const { sessionId, logicalSessionId, routingVersion, session } = resolved;
-    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 4
-        || typeof value.requestId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(value.requestId)
-        || typeof value.providerId !== "string" || !value.providerId || !validPermissions(value)
-        || !isPermissionPreset(value)) {
+  // Only the newly created Session can consume this request. No caller-supplied
+  // Session ID, source, filesystem path or grant is accepted in the message.
+  prepareCreationMessage(identity, input, authenticate) {
+    const { initialMessage: value, providerId } = input;
+    if (value === undefined) return null;
+    if (!value || typeof value !== "object" || Array.isArray(value)
+        || Object.keys(value).some(k => !["text", "images", "files", "permissions", "reasoningLevel", "serviceTier"].includes(k))
+        || typeof value.text !== "string" || value.text.length > 16000 || parseSlashCommand(value.text)) {
+      throw deviceError("INVALID_MESSAGE", 400);
+    }
+    const { text, images = [], files = [], permissions, reasoningLevel, serviceTier } = value;
+    if (!Array.isArray(images) || !Array.isArray(files) || images.length + files.length > 8
+        || (!text.trim() && !images.length && !files.length)) throw deviceError("INVALID_MESSAGE", 400);
+    const uploads = [...files];
+    const pins = images.map(image => {
+      const pin = attachmentPin(image, { strict: true });
+      if (pin && Object.keys(image).length !== 4) throw deviceError("INVALID_MESSAGE", 400);
+      if (!pin) uploads.push(image);
+      return pin;
+    });
+    if (!validImages(uploads) || files.some(file => !validAttachmentName(file.fileName)))
+      throw deviceError("INVALID_MESSAGE", 400);
+    if (!authenticate) throw deviceError("INVALID_CREDENTIAL", 401);
+    if ((permissions !== undefined && (!permissions || Object.keys(permissions).length !== 2
+          || !validPermissions(permissions) || !isPermissionPreset(permissions)))
+        || (reasoningLevel !== undefined && (typeof reasoningLevel !== "string" || !reasoningLevel.trim() || reasoningLevel.length > 200))
+        || (serviceTier !== undefined && !["default", "fast", "priority"].includes(serviceTier))) {
       throw deviceError("INVALID_CONFIGURATION", 400);
     }
-    const row = await this.messageStore.readClientCommandReceipt(clientCommandPrincipalKey(identity), value.requestId);
-    if (!row || row.status !== "completed" || row.session_id || !["chat_create", "create_worker_session"].includes(row.kind)) {
-      throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+    if (!this.admitReliableMessage || (images.length && !this.images) || (files.length && !this.files)
+        || (permissions && (!this.composer?.writable || !this.composer.updatePermissions || !this.readSession))) {
+      throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     }
-    const result = JSON.parse(row.result_json ?? "null");
-    if (result?.sessionId !== sessionId || !logicalSessionId || !Number.isSafeInteger(routingVersion)
-        || (row.kind === "create_worker_session" && result.logicalSessionId !== logicalSessionId)
-        || session.external?.provider !== value.providerId) throw deviceError("STALE_SESSION_ROUTE", 409);
-    const action = (await this.actions(session)).updatePermissions;
-    if (!action?.available) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
-    const current = await this.readSession(logicalSessionId, { checkInitialPermissions: true });
-    if (!current?.beforeFirstMessage || current.sessionId !== sessionId || current.session?.archived
-        || current.logical?.routingVersion !== routingVersion || current.logical?.logicalSessionId !== logicalSessionId) {
-      throw deviceError("STALE_SESSION_ROUTE", 409);
-    }
-    const fresh = authenticate();
-    if (isSessionOwner(fresh) || clientCommandPrincipalKey(fresh) !== clientCommandPrincipalKey(identity)
-        || fresh.serverId !== identity.serverId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
-    return this.applyPermissions({ schemaVersion: 1, logicalSessionId, sessionId, routingVersion }, value, {
-      sandbox: current.session.external?.sandbox ?? null, approvalPolicy: current.session.external?.approvalPolicy ?? null
-    });
+    const local = identity.kind === "local_user";
+    const source = local ? { type: "desktop" } : { type: "remote-client", deviceId: identity.deviceId };
+    const checkIdentity = () => {
+      const current = authenticate();
+      if (clientCommandPrincipalKey(current) !== clientCommandPrincipalKey(identity) || current.serverId !== identity.serverId)
+        throw deviceError("INVALID_CREDENTIAL", 401);
+    };
+    return async session => {
+      const id = session.id;
+      if (permissions) {
+        const current = await this.readSession(id, { checkInitialPermissions: true });
+        const external = current?.session?.external;
+        if (!current?.beforeFirstMessage || current.sessionId !== id || current.session.archived
+            || external?.provider !== providerId || !current.logical?.logicalSessionId
+            || !Number.isSafeInteger(current.logical.routingVersion))
+          throw deviceError("STALE_SESSION_ROUTE", 409);
+        const { logicalSessionId, routingVersion } = current.logical;
+        if (permissions.sandbox !== external.sandbox || permissions.approvalPolicy !== external.approvalPolicy) {
+          const action = (await this.actions(current.session)).updatePermissions;
+          if (!action?.available) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
+          checkIdentity();
+          await this.applyPermissions({ sessionId: id, logicalSessionId, routingVersion }, permissions,
+            { sandbox: external.sandbox ?? null, approvalPolicy: external.approvalPolicy ?? null });
+        }
+      }
+      const message = { text };
+      if (images.length || files.length) {
+        checkIdentity();
+        if (images.length && !(await this.images.available(session))) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+        message.images = [];
+        for (const [index, image] of images.entries()) {
+          message.images.push(await (pins[index] ? this.images.reference(id, pins[index]) : this.images.import(id, image)));
+        }
+        if (files.length) {
+          message.files = [];
+          for (const file of files) message.files.push(await this.files.import(id, Buffer.from(file.dataBase64, "base64"), file.fileName));
+        }
+      }
+      checkIdentity();
+      const admission = await this.admitReliableMessage(id, message, source);
+      if (!admission?.accepted) throw deviceError("INITIAL_MESSAGE_NOT_ACCEPTED", 503);
+    };
   }
 
   async switchWorkspaceProvider(identity, resolved, value, authenticate) {

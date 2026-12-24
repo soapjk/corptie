@@ -5,7 +5,6 @@ import CorptieClientCore
 /// The first local timeline row uses the same native renderer as persisted messages.
 struct CreationConversationTimeline<Footer: View>: View {
     @ObservedObject var draft: UnifiedCreationDraft
-    let retry: () -> Void
     @ViewBuilder let footer: () -> Footer
 
     var body: some View {
@@ -14,7 +13,7 @@ struct CreationConversationTimeline<Footer: View>: View {
         } timeline: { _ in
             if let input = draft.submission {
                 AppKitChatTimelineView(sessionID: input.requestID, rows: [
-                    AppKitChatTimelineRow(id: input.messageID, contentRevision: 0,
+                    AppKitChatTimelineRow(id: input.requestID, contentRevision: 0,
                         nativeText: input.displayText, copyText: input.text, nativeStyle: .user,
                         title: "", metadata: "", expandableTurnId: nil, isExpanded: false,
                         showsHeader: false, images: input.imageURLs.map {
@@ -36,8 +35,8 @@ struct CreationConversationTimeline<Footer: View>: View {
                             ProgressView().controlSize(.small)
                             Text(L10n("正在删除…"))
                         } else {
-                            if !draft.discardPending && (draft.failedCreation?.allowsDiscard != true || draft.failedCreation?.canRetry == true) {
-                                Button(L10n("重试原操作"), action: retry).buttonStyle(.corptieAction)
+                            if !draft.discardPending && draft.failedCreation == nil {
+                                Button(L10n("返回编辑"), action: draft.editFailedSubmission).buttonStyle(.corptieAction)
                             }
                             if let receipt = draft.failedCreation, receipt.allowsDiscard {
                                 Button(L10n("删除失败的会话…"), role: .destructive) {

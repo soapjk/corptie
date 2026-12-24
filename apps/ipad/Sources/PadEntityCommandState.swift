@@ -113,7 +113,7 @@ final class PadEntityCommandState {
     /// Codes the host guarantees are raised before any receipt is journaled.
     static let preDispatchCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_COMMAND",
         "INVALID_WORK_COMMAND", "INVALID_WORK_ID", "WORK_NOT_FOUND", "AGENT_OUTSIDE_WORK",
-        "INVALID_PROJECT_COMMAND", "PROJECT_REPOSITORY_ROOT_REQUIRED", "INVALID_CHAT_CREATION", "INVALID_TASK_ID", "INVALID_PROJECT_ID", "TASK_NOT_FOUND", "PROJECT_NOT_FOUND", "AGENT_OUTSIDE_PROJECT",
+        "INVALID_PROJECT_COMMAND", "PROJECT_REPOSITORY_ROOT_REQUIRED", "INVALID_CHAT_CREATION", "INVALID_MESSAGE", "INVALID_CONFIGURATION", "BODY_TOO_LARGE", "INVALID_TASK_ID", "INVALID_PROJECT_ID", "TASK_NOT_FOUND", "PROJECT_NOT_FOUND", "AGENT_OUTSIDE_PROJECT",
         "AGENT_NOT_FOUND", "IDEMPOTENCY_CONFLICT", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
 
     private let serverID: String
@@ -216,11 +216,14 @@ final class PadEntityCommandState {
             // Automatic cleanup can remove the Session before the deletion command is registered.
             if let failure = error as? ClientServiceFailure, Self.preDispatchCodes.contains(failure.code)
                 || (kind == "task_delete" && failure.code == "SESSION_NOT_FOUND") {
-                pending = nil; flush(); notice = Self.explain(failure, label: label)
+                pending = nil; flush()
+                notice = backgroundCreation ? ClientCreationMessage.failureDescription(failure) : Self.explain(failure, label: label)
             } else if let failure = error as? ClientConnectionError,
                       failure == .httpStatus(401) || failure == .httpStatus(403) ||
                         (failure == .httpStatus(404) && journal != .deletion) {
                 pending = nil; flush(); notice = PadConnection.explain(failure)
+            } else if backgroundCreation {
+                notice = ClientCreationMessage.failureDescription(error)
             } else if journal == .deletion, pending != nil {
                 notice = ""
             } else {
@@ -337,6 +340,10 @@ final class PadEntityCommandState {
             flush()
             notice = journal == .deletion || pending.backgroundCreation == true ? "" : "\(pending.label)已完成。"
             completedNotice = !notice.isEmpty
+        case "failed" where pending.kind == "chat_create":
+            outcome = Outcome(pending: pending, status: "failed", errorCode: receipt.errorCode, result: nil)
+            self.pending = nil; flush()
+            notice = ClientCreationMessage.failureDescription(code: receipt.errorCode)
         case "rejected":
             outcome = Outcome(pending: pending, status: "rejected", errorCode: receipt.errorCode, result: nil)
             self.pending = nil; flush()

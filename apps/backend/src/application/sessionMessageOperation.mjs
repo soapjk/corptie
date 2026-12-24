@@ -354,7 +354,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
         deliveryId, bindingId: reference.bindingId, routingVersion: reference.routingVersion });
     }
     // The queue owns the admission response when a temporary wait races a claim.
-    const waiting = userMessageWaitDecision(options.agentTask, error);
+    const waiting = !claim?.allowed && userMessageWaitDecision(options.agentTask, error);
     if (!waiting) activeAdmission?.submitted?.reject(error);
     if (error.code === "COMMAND_OUTCOME_UNCERTAIN") throw error;
     if (activeAdmission?.projection) await activeAdmission.projection;
@@ -364,7 +364,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     }
     // A database acknowledgement can be lost after commit. Neither a retry nor
     // a compensating failure write is justified without a new durable proof.
-    if ((result && (waiting || error.outcome === "not_submitted" || error.storageBusy || error.code === "STORE_WRITE_NOT_COMMITTED"))
+    if ((result && (error.code === "SESSION_BUSY" || error.outcome === "not_submitted" || error.storageBusy || error.code === "STORE_WRITE_NOT_COMMITTED"))
         || (error.dispatchState !== "not_sent" && (error.outcome === "unknown" || error.committed === true))) {
       Object.assign(error, { stage: "message_dispatch_receipt", dispatchState: "unknown", deliveryId,
         providerTurnId: result?.turnId ?? null });

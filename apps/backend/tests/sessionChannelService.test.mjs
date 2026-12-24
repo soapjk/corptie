@@ -643,6 +643,43 @@ test("shared queue creates one wake operation for a burst and ignores silent not
   } finally { await f.close(); }
 });
 
+test("a failed Channel route stays failed on later scans and is excluded from the next batch", async () => {
+  const f = await unifiedMailboxFixture();
+  try {
+    const { createCoordinationDeliveryDomain } = await import("../src/store/coordinationDeliveryDomain.mjs");
+    const resolve = f.service.resolveDeliveryRoute.bind(f.service);
+    let failures = 0;
+    f.service.resolveDeliveryRoute = id => {
+      if (id === f.head.deliveryId) {
+        failures++;
+        throw Object.assign(new Error("recipient removed"), {code:"CHANNEL_REVOKED"});
+      }
+      return resolve(id);
+    };
+    const queue = createCoordinationDeliveryDomain(f.store, {core:f.service.collaborationCore,
+      channels:f.service, channelMailbox:f.mailbox, effect() {}, emitEvent() {}});
+    queue.synchronizeChannelDeliveryQueue();
+    queue.synchronizeChannelDeliveryQueue();
+    assert.equal(failures, 1);
+    assert.equal(f.service.getDelivery(f.head.deliveryId).lastError, "recipient removed");
+    const pending = f.unified.rows("session:b");
+    assert.equal(pending.pendingCount, 0);
+    assert.equal(pending.messages.length, 0);
+    const [failed] = f.unified.rows("session:b", {filter:"abnormal"}).messages;
+    assert.equal(failed.state, "failed");
+    assert.equal(failed.errorMessage, "recipient removed");
+    assert.equal(f.service.listPendingDeliveries().length, 0);
+    assert.equal(f.service.claimDelivery(f.head.deliveryId), null);
+    const next = f.send("a different message").delivery;
+    const {queued} = queue.synchronizeChannelDeliveryQueue();
+    assert.equal(queued.length, 1);
+    const batch = f.mailbox.prepareBatch(next.deliveryId, queued[0].operationId);
+    assert.deepEqual(f.mailbox.getItems(batch.batch_id).map(item => item.delivery.deliveryId), [next.deliveryId]);
+    assert.equal(f.service.getDelivery(f.head.deliveryId).status, "failed");
+    assert.equal(failures, 1);
+  } finally { await f.close(); }
+});
+
 test("latest history and cursor pages preserve insertion order even at identical timestamps", async () => {
   const f = await mailboxFixture();
   try {
@@ -677,7 +714,7 @@ test("batch boundaries honor user queue barriers, byte budgets and recipient bin
     assert.equal(f.mailbox.getItems(batch.batch_id).length, 1);
     f.mailbox.mark(batch.batch_id, "accepted", { turnId: "turn:first" });
     f.store.updateAgentTask("user:barrier", { status: "completed" });
-    const second = f.mailbox.listWakeDeliveries(100, 3)[0];
+    const second = f.mailbox.listWakeDeliveries(100)[0];
     const secondProject = f.enqueue(second);
     f.send("large ".repeat(2000));
     const secondBatch = f.mailbox.prepareBatch(second.deliveryId, secondProject.operationId);
@@ -734,7 +771,7 @@ test("Provider-neutral batch dispatch shares one turn, retains provenance and bl
       sendMessage: async () => { calls++; throw new Error("connection lost after submission"); } });
     assert.equal((await operation.dispatchSessionChannelDelivery(g.head.deliveryId)).status, "delivering");
     assert.equal(g.mailbox.getBatchForDelivery(g.head.deliveryId).status, "unknown");
-    assert.equal(g.mailbox.listWakeDeliveries(100, 3).length, 0);
+    assert.equal(g.mailbox.listWakeDeliveries(100).length, 0);
     await assert.rejects(operation.dispatchSessionChannelDelivery(g.head.deliveryId), { code: "COLLABORATION_DELIVERY_OUTCOME_UNKNOWN" });
     assert.equal(calls, 1);
   } finally { await g.close(); }
@@ -749,7 +786,7 @@ test("restart recovery never resends a batch without a Provider receipt", async 
     f.mailbox.recoverInterruptedBatches();
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "unknown");
     assert.equal(f.store.getAgentTask(project.operationId).status, "failed");
-    assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
+    assert.equal(f.mailbox.listWakeDeliveries(100).length, 0);
   } finally { await f.close(); }
 });
 
@@ -838,9 +875,9 @@ test("a large Channel backlog cannot hide another mailbox or monopolize its reci
     const request = f.service.requestChannel({ requestingSessionId: "session:c", recipientSessionId: "session:b",
       body: "other mailbox", idempotencyKey: "other:mailbox" });
     const confirmed = request.channel;
-    const heads = f.mailbox.listWakeDeliveries(2, 3);
+    const heads = f.mailbox.listWakeDeliveries(2);
     assert.equal(heads.length, 2);
-    const nextPage = f.mailbox.listWakeDeliveries(1, 3, heads[0].wakeSequence);
+    const nextPage = f.mailbox.listWakeDeliveries(1, heads[0].wakeSequence);
     assert.deepEqual(nextPage.map(row => row.deliveryId), [heads[1].deliveryId]);
     const project = f.enqueue();
     f.advance(6000);
@@ -895,7 +932,7 @@ test("unified inbox indexes originals, separates read from delivery and protects
     assert.equal(f.service.getDelivery(f.head.deliveryId).status, "pending");
     f.unified.mutate("session:b", f.mailboxId, "ignore");
     assert.equal(f.unified.summary("session:b").pendingCount, 0);
-    assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
+    assert.equal(f.mailbox.listWakeDeliveries(100).length, 0);
   } finally { await f.close(); }
 });
 
@@ -909,7 +946,7 @@ test("paused mailbox allows one explicitly selected later message without claimi
     f.activeTurn();
     assert.throws(() => f.unified.adopt("session:b", [f.mailboxId]), { code: "MAILBOX_PAUSED" });
     f.unified.mutate("session:b", `mailbox:${later.message.messageId}`, "process");
-    const heads = f.mailbox.listWakeDeliveries(100, 3);
+    const heads = f.mailbox.listWakeDeliveries(100);
     assert.equal(heads[0].deliveryId, later.delivery.deliveryId);
     assert.equal(f.mailbox.findQueuedHead(f.service.getDeliveryEnvelope(later.delivery.deliveryId), "session:b"), null);
     const selected = f.enqueue(later.delivery);
@@ -930,7 +967,7 @@ test("adoption is atomic, idempotent within the active turn and never creates an
     assert.equal(result.turnId, "active:turn"); assert.match(result.messages[0].trustedContent, /来源 Session：session:a/);
     assert.equal(f.store.getAgentTask(project.operationId).status, "cancelled");
     assert.equal(f.service.getDelivery(f.head.deliveryId).targetTurnId, "active:turn");
-    assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
+    assert.equal(f.mailbox.listWakeDeliveries(100).length, 0);
     assert.equal(f.unified.adopt("session:b", [f.mailboxId]).turnId, "active:turn");
     const second = f.send("still pending");
     assert.throws(() => f.unified.adopt("session:b", [`mailbox:${second.message.messageId}`, "missing"]));
@@ -1109,7 +1146,7 @@ test("Channel question and pending dispatch report share one adopted turn",async
  }finally{await f.close();}
 });
 
-test("mixed reports return to their queue only before submission, while uncertain batches stay frozen",async()=>{
+test("mixed reports stay frozen until the original batch receives a receipt",async()=>{
  const f=await mailboxFixture();
  try{
   const {SessionMailboxService}=await import('../src/application/sessionMailboxService.mjs');
@@ -1124,6 +1161,26 @@ test("mixed reports return to their queue only before submission, while uncertai
   f.mailbox.mark(batch.batch_id,'accepted',{turnId:'late:receipt'});
   assert.equal(inbox.raw('session:b',report.messageId).adopted_turn_id,'late:receipt');
  }finally{await f.close();}
+});
+
+test("a failed Channel batch cannot requeue an attached report", async () => {
+  const f = await mailboxFixture();
+  try {
+    const {SessionMailboxService} = await import("../src/application/sessionMailboxService.mjs");
+    const inbox = new SessionMailboxService({store:f.store,channelService:f.service});
+    f.mailbox.sessionMailbox = inbox;
+    const report = inbox.receiveEvent({recipientSessionId:"session:b",sourceType:"background",sourceId:"dispatch:failed",
+      body:"result",intent:"response_required",idempotencyKey:"failed-batch",
+      authorization:{ownerLogicalSessionId:"session:b",sourceId:"dispatch:failed",purpose:"parent_report"}});
+    const reportOp = inbox.raw("session:b", report.messageId).operation_id;
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, f.enqueue().operationId);
+    f.mailbox.prepareMixedReports(batch, "question");
+    assert.equal(f.mailbox.mixedReports(batch).length, 1);
+    f.mailbox.mark(batch.batch_id, "failed", {error:"recipient rejected"});
+    assert.equal(f.store.getAgentTask(reportOp).status, "failed");
+    assert.equal(f.store.getAgentTask(reportOp).lastError, "recipient rejected");
+    assert.equal(f.mailbox.listWakeDeliveries(100).length, 0);
+  } finally { await f.close(); }
 });
 
 test('child completion and status reports enter the parent mailbox',async t=>{
@@ -1222,7 +1279,7 @@ test("restart closes only a channel batch with a recorded pre-Provider rejection
     assert.equal(f.store.getAgentTask(project.operationId).executionEvidence.restartRecovery.state, "not_sent");
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "failed");
     assert.equal(f.service.getDelivery(f.head.deliveryId).status, "failed");
-    assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
+    assert.equal(f.mailbox.listWakeDeliveries(100).length, 0);
     const next = f.store.enqueueAgentTask({ operationId:"next", agentId:project.agentId, sessionId:project.sessionId,
       kind:"user", priority:0, text:"next", source:{type:"remote-client"} });
     assert.equal(f.store.claimAgentTask(next.operationId).status, "running");
@@ -1246,8 +1303,9 @@ test("channel sender propagates a definite pre-send refusal without retrying the
       }
     });
     assert.equal((await operation.dispatchSessionChannelDelivery(f.head.deliveryId)).status, "failed");
+    assert.equal((await operation.dispatchSessionChannelDelivery(f.head.deliveryId)).status, "failed");
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "failed");
-    assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
+    assert.equal(f.mailbox.listWakeDeliveries(100).length, 0);
     assert.equal(calls, 1);
   } finally { await f.close(); }
 });

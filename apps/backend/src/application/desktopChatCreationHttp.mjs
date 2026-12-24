@@ -15,18 +15,17 @@ export function chatCreationResult(receipt, session = null) {
 // Keep uncertain outcomes in that journal; never repeat a launch to recover a response.
 export function handleDesktopChatCreation({ request, response, url, api, store, readJson, sendJson }) {
   if (url.pathname !== '/desktop/chats/create') return false;
-  const identity = () => desktopUserIdentity(request);
   void (async () => {
     try {
-      identity();
+      const identity = desktopUserIdentity(request);
       if (request.method !== 'POST') throw Object.assign(new Error('METHOD_NOT_ALLOWED'), { status: 405 });
       if (!api) throw Object.assign(new Error('CAPABILITY_UNAVAILABLE'), { status: 503 });
-      const receipt = await api.createChat(identity(), await readJson(request), identity);
+      const receipt = await api.createChat(identity, await readJson(request), () => identity);
       const id = receipt.entityResult?.sessionId;
       sendJson(response, 200, chatCreationResult(receipt, id ? await store.getSession(id) : null));
     } catch (error) {
       sendJson(response, error.status ?? error.statusCode ?? 500,
-        { error: 'Could not create chat. Check creation status before retrying.', code: error.code ?? 'CHAT_CREATION_FAILED' });
+        { error: 'Could not create chat.', code: error.code ?? 'CHAT_CREATION_FAILED' });
     }
   })();
   return true;

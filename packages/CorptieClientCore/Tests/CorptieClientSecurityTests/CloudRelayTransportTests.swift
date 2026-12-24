@@ -4,6 +4,15 @@ import CorptieClientCore
 @testable import CorptieClientSecurity
 
 struct CloudRelayTransportTests {
+    @Test func mediaAllowanceOnlyAppliesToCreationRequests() {
+        let normal = CloudRelayHTTPClient.maximumRequestBytes
+        for path in ["/client/v1/chats/create", "/client/v1/hosts/h/api/client/v1/projects/p/worker-sessions"] {
+            #expect(CloudRelayHTTPClient.requestLimit(method: "POST", path: path) == 29 * 1024 * 1024)
+            #expect(CloudRelayHTTPClient.requestLimit(method: "GET", path: path) == normal)
+        }
+        #expect(CloudRelayHTTPClient.requestLimit(method: "POST", path: "/client/v1/projects/create") == normal)
+    }
+
     @Test(.timeLimit(.minutes(1))) func sessionSocketPreservesFrameBoundariesAcrossRelayChunks() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
         let channel = RelayLoopbackChannel()
