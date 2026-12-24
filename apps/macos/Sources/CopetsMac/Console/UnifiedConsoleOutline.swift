@@ -74,9 +74,9 @@ extension UnifiedConsoleView {
                     .id(entry.id)
                     .padding(.trailing, 3)
                 if case .session(let row) = entry, row.session.isPersonalChat {
-                    card.outlineGroupChild(narrow: narrowProjectHeaders)
+                    card.outlineGroupChild()
                 } else if navigationMode == .projectOutline {
-                    card.outlineGroupChild(narrow: narrowProjectHeaders)
+                    card.outlineGroupChild()
                         .environment(\.consoleHasProjectHeader, true)
                 } else {
                     card
@@ -146,7 +146,7 @@ extension UnifiedConsoleView {
             ConsoleChatPreviewButton(showsAll: fullChatGroups.contains(groupID)) {
                 if !fullChatGroups.insert(groupID).inserted { fullChatGroups.remove(groupID) }
             }
-            .outlineGroupChild(narrow: narrowProjectHeaders)
+            .outlineGroupChild()
         }
     }
 
@@ -281,7 +281,7 @@ extension UnifiedConsoleView {
                     &+ Int(truncatingIfNeeded: entityClient.childPresentationRevision)
                     &+ (ClientWorkspaceScope.isScoped(project.id) ? Int(truncatingIfNeeded: deviceProjects.revision) : 0),
                 dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: outlineProjectionStore.sidebarVersion),
-                rowHeight: { $0.cardRowHeight ?? 30 }, headerHeight: branchBelowName ? 49 : 35,
+                rowHeight: { $0.cardRowHeight ?? 30 }, headerHeight: branchBelowName ? 49 : ProjectOutlineMetrics.groupHeaderHeight,
                 childRows: { entry in
                     guard case .session(let row) = entry else { return [] }
                     let logicalID = row.session.logicalSessionId ?? row.session.external?.logicalSessionId ?? row.id

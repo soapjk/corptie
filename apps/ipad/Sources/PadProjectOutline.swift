@@ -1079,7 +1079,6 @@ struct PadProjectOutline: View {
             Button(action: toggleChat) {
                 HStack(spacing: 4) {
                     Text("BOT").font(.subheadline.weight(.semibold))
-                    ProjectOutlineDisclosureChevron(isExpanded: isChatExpanded || hasSearch)
                     if !isChatExpanded && devices.contains(where: { $0.workspace.hasUnreadIndependentSessions }) {
                         UnreadSessionDot()
                     }
@@ -1222,16 +1221,16 @@ struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
     var body: some View {
         let edge: CGFloat = phone ? 31 : 26
         let height: CGFloat = phone ? 55 : 48
-        ProjectOutlineHeaderRow(minimumHeight: height, toggleExpanded: { action?() }) {
+        let leading: CGFloat = phone ? 9 : 6
+        let titleSpacing: CGFloat = 10
+        ProjectOutlineHeaderRow(minimumHeight: height, toggleExpanded: action) {
             Button { action?() } label: {
                 HStack(spacing: 0) {
-                    ProjectOutlineDisclosureChevron(isExpanded: expanded == true)
-                        .opacity(expanded == nil ? 0 : 1).accessibilityHidden(true)
                     avatar(edge).frame(width: edge, height: edge)
                     title()
                         .font(phone ? PadPhoneTypography(typeSize).title : PadOutlineMetrics.projectTitle)
                         .multilineTextAlignment(.leading).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        .padding(.leading, 10)
+                        .padding(.leading, titleSpacing)
                     if unread { UnreadSessionDot().padding(.leading, 5) }
                 }
                 .padding(.vertical, 4)
@@ -1254,11 +1253,11 @@ struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
                 trailing()
             }
         }
-        .padding(.leading, phone ? 9 : 6)
+        .padding(.leading, leading)
         .padding(.trailing, phone ? 16 : 12)
         .overlay(alignment: .bottom) {
             Rectangle().fill(.primary.opacity(0.10)).frame(height: pixel)
-                .padding(.leading, phone ? 68 : 60).allowsHitTesting(false)
+                .padding(.leading, leading + edge + titleSpacing).allowsHitTesting(false)
         }
     }
 }

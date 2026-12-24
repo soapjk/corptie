@@ -15,12 +15,9 @@ public enum ProjectOutlineMetrics {
     public static let headerPadding: CGFloat = 3
     public static let headerIconSize: CGFloat = 22
     #if os(macOS)
-    public static let botHeaderHeight: CGFloat = 35
-    #else
-    public static let botHeaderHeight: CGFloat = 44
+    public static let groupHeaderHeight: CGFloat = 35
+    public static let headerTitleSpacing: CGFloat = 8
     #endif
-    public static let disclosureChevronFont = Font.system(size: 9, weight: .semibold)
-    public static let disclosureChevronSize = CGSize(width: 18, height: 24)
     public static let selectionCornerRadius: CGFloat = 5
     public static let selectionOpacity: Double = 0.09
     public static let selectionHorizontalInset: CGFloat = 8
@@ -210,20 +207,6 @@ public struct ProjectOutlineSelectionBackground: View {
         RoundedRectangle(cornerRadius: ProjectOutlineMetrics.selectionCornerRadius, style: .continuous)
             .fill(isSelected ? Color.accentColor.opacity(ProjectOutlineMetrics.selectionOpacity) : Color.clear)
             .padding(.horizontal, ProjectOutlineMetrics.selectionHorizontalInset)
-    }
-}
-
-/// Disclosure chevron of a group header (18×24, secondary, 9pt semibold).
-public struct ProjectOutlineDisclosureChevron: View {
-    private let isExpanded: Bool
-    public init(isExpanded: Bool) { self.isExpanded = isExpanded }
-    public var body: some View {
-        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-            .font(ProjectOutlineMetrics.disclosureChevronFont)
-            .foregroundStyle(.secondary)
-            .frame(width: ProjectOutlineMetrics.disclosureChevronSize.width,
-                   height: ProjectOutlineMetrics.disclosureChevronSize.height)
-            .contentShape(Rectangle())
     }
 }
 

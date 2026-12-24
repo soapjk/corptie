@@ -109,18 +109,24 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                     XCTAssertEqual(width - bounds.maxX, 9, accuracy: 0.5)
                 }
                 if expandedControl {
+                    let image = try XCTUnwrap(avatar(in: host))
+                    let frame = image.convert(image.bounds, to: nil)
+                    // The 24 pt disclosure sits 4 pt before the trailing avatar.
+                    let disclosurePoint = CGPoint(x: frame.minX - 4 - 12, y: frame.midY)
+                    let avatarPoint = CGPoint(x: frame.midX, y: frame.midY)
                     for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                        try sendMouse(type, in: window, at: .init(x: 379, y: 16))
+                        try sendMouse(type, in: window, at: disclosurePoint)
                         settle(0.03)
                     }
                     XCTAssertEqual(disclosures, 1)
                     XCTAssertEqual(opens, 0)
-                    try sendMouse(.leftMouseDown, in: window, at: .init(x: 442, y: 16))
+                    try sendMouse(.leftMouseDown, in: window, at: avatarPoint)
                     settle(0.03)
                     XCTAssertEqual(opens, 1)
-                    try sendMouse(.leftMouseUp, in: window, at: .init(x: 442, y: 16))
+                    try sendMouse(.leftMouseUp, in: window, at: avatarPoint)
                     settle(0.03)
                     XCTAssertEqual(opens, 1)
+                    XCTAssertEqual(disclosures, 1)
                 }
             }
         }
@@ -256,6 +262,12 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             XCTAssertEqual(images.filter { abs($0.bounds.width - 22) < 0.5 }.count, 6)
             XCTAssertEqual(images.filter { abs($0.bounds.width - 17) < 0.5 }.count, 3)
             XCTAssertTrue(images.allSatisfy { !$0.animates })
+            for index in [1, 2, 5, 6, 7, 8] {
+                let cell = try XCTUnwrap(outline.view(atColumn: 0, row: index, makeIfNecessary: false))
+                let avatar = try XCTUnwrap(avatars(cell).first)
+                XCTAssertTrue(outline.frameOfOutlineCell(atRow: index).isEmpty)
+                XCTAssertEqual(avatar.convert(avatar.bounds, to: cell).minX, cell.bounds.minX, accuracy: 0.5)
+            }
             XCTAssertEqual(outline.rect(ofRow: 2).minY - outline.rect(ofRow: 1).minY, 35, accuracy: 0.5)
             XCTAssertEqual(outline.rect(ofRow: 6).minY - outline.rect(ofRow: 5).minY, 35, accuracy: 0.5)
             if let path = ProcessInfo.processInfo.environment["CORPTIE_BOT_PREVIEW_\(width)"] {
@@ -277,11 +289,14 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         try click(2, fromRight: 38) // title
         try click(2, fromRight: 15) // count switches to new chat
         try click(5) // empty, whole row creates
+        try click(5, fromRight: 15) // the same single create action covers the glyph
         try click(6, fromRight: 38) // read-only history
         try click(7) // empty, offline
+        try click(7, fromRight: 15)
         try click(8) // pinned open while searching
+        try click(8, fromRight: 15) // creating is still independent during search
         XCTAssertEqual(toggled, ["长者", "CorptieAgent 开发工程师", "Mac mini 运维工程师"])
-        XCTAssertEqual(created, ["CorptieAgent 开发工程师", "梁子"])
+        XCTAssertEqual(created, ["CorptieAgent 开发工程师", "梁子", "梁子", "搜索结果"])
     }
 
     func testPeerChatAndProjectHeadingsHaveTheSameNativeLeadingEdge() throws {
@@ -381,7 +396,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             let image = try XCTUnwrap(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
             cell.cacheDisplay(in: cell.bounds, to: image)
             let scale = CGFloat(image.pixelsWide) / cell.bounds.width
-            let ink = (Int(50 * scale)..<Int(94 * scale)).filter { x in
+            let start = ProjectOutlineMetrics.headerIconSize + ProjectOutlineMetrics.headerTitleSpacing
+            let ink = (Int((start + 2) * scale)..<Int((start + 46) * scale)).filter { x in
                 guard let c = image.colorAt(x: x, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
                 return max(c.redComponent, c.greenComponent, c.blueComponent) - min(c.redComponent, c.greenComponent, c.blueComponent) > 0.15
             }
