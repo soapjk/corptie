@@ -32,6 +32,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 [ConsoleNativeOutlineGroup(id: "project", header: AnyView(Text("Project")),
                     rows: nested ? Array(tasks.prefix(1)) : (state.showsAll ? tasks : Array(tasks.prefix(5))),
                     isExpanded: state.expanded, allowsCollapse: state.allowsCollapse, showsDisclosureIndicator: false, showsRowDisclosureIndicator: false, expansionChanged: { state.expanded = $0 },
+                    rowHeight: { _ in nested ? ConsoleSessionItemLayout.groupedTask.height : 30 },
                     childRows: { task in
                         state.childReads += 1
                         return nested && task.id == tasks.first?.id ? Array(tasks.dropFirst()) : []
@@ -43,6 +44,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             }) { task in
                 ConsoleTaskRowContent(task: task,
                     session: session, isSelected: false, isUnread: true, onOpen: {})
+                    .modifier(ConsoleSessionCardSurface(isSelected: false))
                     .onAppear { state.mounted.insert(task.id) }
             }
         }
@@ -133,9 +135,15 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
     }
 
     func testNestedSessionPressSpansTheCardAndLeavesDisclosureIndependent() throws {
+        try checkSessionPress(position: ConsoleCardPosition())
+        try checkSessionPress(position: ConsoleCardPosition(depth: 2, continuingBranches: 3))
+    }
+
+    private func checkSessionPress(position: ConsoleCardPosition) throws {
         _ = NSApplication.shared
         var opens = 0
         var disclosures = 0
+        let height = position.isChild ? ConsoleSessionItemLayout.childHeight : ConsoleSessionItemLayout.groupedTask.height
         let host = NSHostingView(rootView:
             ConsoleSessionListItem(showsHoverFeedback: false, title: "Child",
                 isUnread: false, isActive: false, onOpen: { opens += 1 })
@@ -143,12 +151,12 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 .modifier(ConsoleSessionCardSurface(isSelected: false))
                 // Transparent idle rows inherit the sidebar surface.
                 .background(Color.white)
-                .environment(\.consoleCardPosition, ConsoleCardPosition(depth: 2, endsGroup: false))
+                .environment(\.consoleCardPosition, position)
                 .environment(\.consoleTrailingDisclosure, AnyView(
                     ConsoleRowDisclosureButton(isExpanded: false) { disclosures += 1 }))
                 .environment(\.colorScheme, .light)
                 .environment(\.layoutDirection, .leftToRight))
-        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 300, height: ConsoleSessionItemLayout.groupedTask.height),
+        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 300, height: height),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -163,13 +171,19 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         func brightnessAtEdges() throws -> [CGFloat] {
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            return try [3, bitmap.pixelsWide - 4].map { x in
+            let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+            return try [Int((position.guideWidth + 3) * scale), bitmap.pixelsWide - 4].map { x in
                 try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 5)?.usingColorSpace(.sRGB)).redComponent
             }
         }
 
+        if position.isChild {
+            try send(.leftMouseDown, position.guideWidth - 5, height / 2)
+            try send(.leftMouseUp, position.guideWidth - 5, height / 2)
+            XCTAssertEqual(opens, 0)
+        }
         let idle = try brightnessAtEdges()
-        try send(.leftMouseDown, 2, 22)
+        try send(.leftMouseDown, position.guideWidth + 2, height / 2)
         XCTAssertEqual(opens, 1)
         let pressed = try brightnessAtEdges()
         for index in idle.indices { XCTAssertGreaterThan(idle[index] - pressed[index], 0.08) }
@@ -191,11 +205,109 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         try send(.rightMouseDragged, 88, 22)
         try send(.rightMouseUp, 88, 22)
         XCTAssertEqual(opens, 2)
-        // The title line directly above the chevron still belongs to the session.
-        try send(.leftMouseDown, 279, 35)
-        try send(.leftMouseUp, 279, 35)
+        // Only parent rows have a separate title line above the chevron.
+        let titlePoint: CGPoint = position.isChild ? .init(x: 75, y: 15) : .init(x: 279, y: 35)
+        try send(.leftMouseDown, titlePoint.x, titlePoint.y)
+        try send(.leftMouseUp, titlePoint.x, titlePoint.y)
         XCTAssertEqual(disclosures, 1)
         XCTAssertEqual(opens, 3)
+    }
+
+    func testSelectionLeavesTheWholeBranchAndGapUntouched() throws {
+        _ = NSApplication.shared
+        let position = ConsoleCardPosition(depth: 1, continuingBranches: 1)
+        for scheme in [ColorScheme.light, .dark] {
+            func samples(selected: Bool) throws -> [CGFloat] {
+                let row = ConsoleSessionListItem(showsHoverFeedback: false, title: String(repeating: "B-IMPACT ", count: 12),
+                    isSelected: selected, isUnread: false, isActive: false, onOpen: {})
+                    .modifier(ConsoleSessionCardSurface(isSelected: selected))
+                    .background(scheme == .light ? Color.white : Color.black)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .environment(\.consoleCardPosition, position)
+                let host = NSHostingView(rootView: row)
+                let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 260, height: 30),
+                    styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                defer { window.contentView = nil; window.orderOut(nil) }
+                host.layoutSubtreeIfNeeded()
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+                return try (0..<Int(21 * scale)).map {
+                    try XCTUnwrap(bitmap.colorAt(x: $0, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)).redComponent
+                }
+            }
+            let idle = try samples(selected: false)
+            let selected = try samples(selected: true)
+            let scale = idle.count / 21
+            XCTAssertEqual(Array(idle.prefix(17 * scale)), Array(selected.prefix(17 * scale)))
+            XCTAssertTrue(idle[(6 * scale)..<(8 * scale)].contains { abs($0 - idle[0]) > 0.04 }, "Vertical guide")
+            XCTAssertTrue(idle[(11 * scale)..<(13 * scale)].contains { abs($0 - idle[0]) > 0.04 }, "Branch")
+            XCTAssertEqual(selected[15 * scale], idle[0], accuracy: 0.01)
+            XCTAssertGreaterThan(abs(selected[20 * scale] - idle[20 * scale]), 0.05)
+        }
+    }
+
+    func testPendingChildProgressCountsOnlyActiveCreationsAndPrioritizesBlockers() throws {
+        func progress(_ states: [String], childCount: Int = 0) throws -> ConsoleChildProgress? {
+            let pending = states.enumerated().map { index, state in
+                #"{"id":"\#(index)","title":"Child","activity":{"phase":"preparation","state":"\#(state)","reason":""}}"#
+            }.joined(separator: ",")
+            let hierarchy = try JSONDecoder().decode(TaskHierarchySummary.self, from: Data("""
+                {"version":1,"rootWorkerSessionId":"root","depth":0,"revision":1,
+                 "childCount":\(childCount),"completedChildCount":0,"activeChildCount":\(childCount),
+                 "pendingChildren":[\(pending)],"actions":{"createChild":{"available":true}},
+                 "acceptance":{"state":"not_applicable"}}
+                """.utf8))
+            return ConsoleChildProgress(hierarchy: hierarchy, runningChildren: 0, isActive: false)
+        }
+        XCTAssertNil(try progress([]))
+        XCTAssertNil(try progress(["waiting_dependency", "cancelled"]))
+        XCTAssertEqual(try progress(["preparing"])?.description, L10nFormat("%lld 项创建中", 1))
+        XCTAssertEqual(try progress(["preparing", "preparing", "preparing"])?.description, L10nFormat("%lld 项创建中", 3))
+        let blocked = try XCTUnwrap(progress(["preparing", "blocked", "failed"], childCount: 2))
+        XCTAssertTrue(blocked.blocked)
+        XCTAssertEqual(blocked.accessibilitySummary, L10nFormat("%lld 项受阻", 2))
+        XCTAssertEqual(try progress([], childCount: 2)?.description, L10nFormat("子会话 %lld/%lld", 0, 2))
+    }
+
+    func testExpandedTaskTracksPendingRowsWithoutReloadingForStatusChanges() throws {
+        _ = NSApplication.shared
+        func list(_ revision: Int, _ ids: [String]) -> ConsoleNativeOutline<RefreshProbeRow, Text> {
+            ConsoleNativeOutline(groups: {
+                [ConsoleNativeOutlineGroup(id: "project", header: AnyView(Text("Project")),
+                    rows: [RefreshProbeRow(id: "parent")], isExpanded: true,
+                    dataRevision: revision, rowHeight: { _ in 44 },
+                    childRows: { _ in ids.map { RefreshProbeRow(id: $0) } },
+                    rowIsExpanded: { $0.id == "parent" },
+                    rowIsExpandable: { $0.id == "parent" && !ids.isEmpty })]
+            }) { Text($0.id) }
+        }
+        let host = NSHostingView(rootView: list(1, ["pending:A"]))
+        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 312, height: 250),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.orderOut(nil) }
+        settle(0.05)
+        let outline = try XCTUnwrap(findTable(in: host) as? NSOutlineView)
+        XCTAssertEqual(outline.numberOfRows, 3)
+        host.rootView = list(2, ["pending:A", "pending:B"])
+        settle(0.05)
+        XCTAssertEqual(outline.numberOfRows, 4)
+        let last = try XCTUnwrap(outline.rowView(atRow: 3, makeIfNecessary: true))
+        let lastFrame = outline.rect(ofRow: 3)
+        host.rootView = list(3, ["pending:A", "pending:B"])
+        settle(0.05)
+        XCTAssertTrue(outline.rowView(atRow: 3, makeIfNecessary: true) === last)
+        host.rootView = list(4, ["session:A", "pending:B"])
+        settle(0.05)
+        XCTAssertEqual(outline.rect(ofRow: 3), lastFrame)
+        host.rootView = list(5, [])
+        settle(0.05)
+        XCTAssertEqual(outline.numberOfRows, 2)
     }
 
     func testBotRowsKeepCreationSeparateFromDisclosureAndShowSessionIdentity() throws {
@@ -466,6 +578,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(outline.visibleRect.minY, viewportY, accuracy: 1)
         XCTAssertTrue(state.taskExpanded)
         XCTAssertEqual(outline.numberOfRows, 1_003)
+        XCTAssertEqual(outline.rect(ofRow: 1).height, 44, accuracy: 0.5)
+        XCTAssertEqual(outline.rect(ofRow: 2).height, 30, accuracy: 0.5)
         let parentCell = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         let childCell = try XCTUnwrap(outline.view(atColumn: 0, row: 2, makeIfNecessary: true))
         let header = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: true))

@@ -143,7 +143,7 @@ struct ConsoleProjectChatRowContent: View {
 struct OutlineActivityLabel: View {
     let activity: ChildOutlineActivity
     var body: some View {
-        Label(L10n(activity.title), systemImage: activity.symbol)
+        Label(L10n(activity.title), systemImage: activity.isCreatingChild ? "circle.dashed" : activity.symbol)
             .font(.caption2)
             .lineLimit(1)
             .fixedSize()
@@ -151,6 +151,10 @@ struct OutlineActivityLabel: View {
             .help([L10n(activity.title), activity.reason, activity.verificationAt ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
             .accessibilityHint(activity.reason)
     }
+}
+
+extension ChildOutlineActivity {
+    var isCreatingChild: Bool { phase == "preparation" && state == "preparing" }
 }
 
 struct ConsoleTaskRowContent: View {
@@ -197,6 +201,8 @@ enum ConsoleSessionItemLayout {
     case chat, compact, projectDiscussion, groupedTask, listedTask
 
     static let cardVerticalInset: CGFloat = 0
+    static let childHeight: CGFloat = 30
+    static let childLeadingInset: CGFloat = 6
     static let compactLeadingInset: CGFloat = 8
     static let titleLeadingInset: CGFloat = 3
     static let avatarTrailingInset: CGFloat = 9
@@ -257,6 +263,7 @@ struct ConsoleSessionListItem: View {
     @Environment(\.consoleHasProjectHeader) private var hasProjectHeader
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     @Environment(\.consoleSessionCardHandlesFeedback) private var inCard
+    @Environment(\.consoleCardPosition) private var position
     var showsHoverFeedback = true
     var inProjectOutline = false
     let title: String
@@ -280,8 +287,8 @@ struct ConsoleSessionListItem: View {
             taskExecutionStatus: nil)
     }
 
-    private var outlineActivity: ChildOutlineActivity? {
-        guard let task, task.parentWorkerSessionId != nil, let activity = task.hierarchy?.activity else { return nil }
+    private func outlineActivity(for sessionActivity: TaskSessionActivity) -> ChildOutlineActivity? {
+        guard let task, task.outlineParentID != nil, let activity = task.hierarchy?.activity else { return nil }
         if ["conflict_resolution", "preparation", "delivery", "code_delivery", "artifact_delivery", "reclamation", "reclamation_request"].contains(activity.phase) { return activity }
         if sessionActivity == .processing, activity.phase == "execution" { return nil }
         if [.processing, .failed, .waitingForInput, .paused].contains(sessionActivity),
@@ -311,7 +318,7 @@ struct ConsoleSessionListItem: View {
         }
     }
 
-    @ViewBuilder private var statusContents: some View {
+    @ViewBuilder private func statusContents(_ outlineActivity: ChildOutlineActivity?) -> some View {
         if session?.isCoordinationShadow == true {
             Text(L10n("Shadow Session"))
                 .font(.caption2)
@@ -352,14 +359,7 @@ struct ConsoleSessionListItem: View {
             .accessibilityLabel(description)
     }
 
-    private var trailingAction: ChildOutlineActivity? {
-        guard task?.deletionStatus != "deleting", let activity = outlineActivity,
-              activity.sessionId != nil || activity.deliveryTarget != nil else { return nil }
-        return activity
-    }
-
-    @ViewBuilder private var rowActions: some View {
-        let action = trailingAction
+    @ViewBuilder private func rowActions(_ action: ChildOutlineActivity?) -> some View {
         if let task, let activity = action, let target = activity.deliveryTarget {
             OutlineDeliveryButton(target: target, api: { try DesktopSessionSync.hierarchy(for: task.id) }) {
                 OutlineActivityLabel(activity: activity).padding(.vertical, 4)
@@ -392,39 +392,45 @@ struct ConsoleSessionListItem: View {
 
     var body: some View {
         let activity = sessionActivity
-        let status = statusText(activity)
+        let child = inCard && position.isChild
+        let outlineActivity = outlineActivity(for: activity)
+        let status = child ? (outlineActivity.map { L10n($0.title) } ?? statusText(activity)) : statusText(activity)
         ConsoleSessionLines(title: title, timestamp: session?.lastMessageAt, inProjectOutline: inProjectOutline) {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    TaskActivityIndicator.sessionList(activity: activity, lifecycleState: task?.lifecycleState ?? "",
-                        isActive: isActive)
-                        .frame(width: TaskActivityIndicator.size)
-                        .accessibilityHidden(true)
+                    if !child || (outlineActivity == nil && task?.deletionStatus != "deleting" && session?.verificationPause == nil) {
+                        TaskActivityIndicator.sessionList(activity: activity, lifecycleState: task?.lifecycleState ?? "",
+                            isActive: isActive)
+                            .frame(width: TaskActivityIndicator.size)
+                            .accessibilityHidden(true)
+                    }
                     if isUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
-                    statusContents
-                    contextLabels
+                    statusContents(outlineActivity)
+                    if !child { contextLabels }
                 }
                 .allowsHitTesting(false)
-                if let preview = session?.replyPreview {
-                    Text(verbatim: preview).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .layoutPriority(-1).allowsHitTesting(false)
-                } else {
-                    Spacer(minLength: 0)
+                if !child {
+                    if let preview = session?.replyPreview {
+                        Text(verbatim: preview).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .layoutPriority(-1).allowsHitTesting(false)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
                 }
-                rowActions
-                if let identity, let roleID = identity.roleID {
+                rowActions(task?.deletionStatus == "deleting" ? nil : outlineActivity)
+                if !child, let identity, let roleID = identity.roleID {
                     SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
                         .allowsHitTesting(false)
                 }
             }
             .font(.system(size: 12))
-            .frame(height: 16)
+            .frame(height: child ? nil : 16)
         }
         .frame(height: inCard ? nil : layout.height)
         .frame(maxHeight: inCard ? .infinity : nil)
-        // Keep the entire card selectable behind the independent second-line actions.
+        // The independent controls and the selection button share the content area.
         .background {
             Button(action: onOpen) {
                 Color.clear.contentShape(Rectangle())
@@ -445,6 +451,28 @@ struct ConsoleSessionListItem: View {
     }
 }
 
+/// The title and trailing controls have the same bounds before and after binding.
+struct ConsoleChildLine<Status: View>: View {
+    let title: String
+    @ViewBuilder let status: Status
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: title)
+                .font(.system(size: 12.5))
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(-1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            status.labelStyle(.iconOnly)
+        }
+        .padding(.leading, ConsoleSessionItemLayout.childLeadingInset)
+        .padding(.trailing, ConsoleSessionItemLayout.avatarTrailingInset)
+        .frame(maxHeight: .infinity)
+    }
+}
+
 private struct ConsoleSessionLines<Status: View>: View {
     @Environment(\.consoleSessionCardHandlesFeedback) private var inCard
     @Environment(\.consoleCardPosition) private var position
@@ -455,6 +483,14 @@ private struct ConsoleSessionLines<Status: View>: View {
     @ViewBuilder let status: Status
 
     var body: some View {
+        if inCard && position.isChild {
+            ConsoleChildLine(title: title) { status }
+        } else {
+            sessionLines
+        }
+    }
+
+    private var sessionLines: some View {
         VStack(alignment: .leading, spacing: pending ? 2 : 0) {
             HStack(spacing: 8) {
                 Text(title)
@@ -474,7 +510,7 @@ private struct ConsoleSessionLines<Status: View>: View {
             status
         }
         .lineLimit(1)
-        .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? position.contentInset : 0))
+        .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? ConsoleSessionItemLayout.compactLeadingInset : 0))
         .padding(.trailing, ConsoleSessionItemLayout.avatarTrailingInset)
         .padding(.leading, inProjectOutline && !inCard ? ConsoleSessionItemLayout.compactLeadingInset : 0)
     }
@@ -511,17 +547,32 @@ struct ConsoleChildProgress: View {
     let description: String
     let runningCount: Int
     let isActive: Bool
+    let blocked: Bool
 
     init?(hierarchy: TaskHierarchySummary?, runningChildren: Int, isActive: Bool) {
         guard let hierarchy else { return nil }
         let batch = hierarchy.reclamationBatch
         let reclaiming = batch.map { $0.completed < $0.total } ?? false
-        guard hierarchy.childCount > 0 || reclaiming else { return nil }
         let needsDetail = reclaiming || (hierarchy.decisionChildCount ?? 0) > 0
-        self.description = needsDetail
-            ? hierarchy.disclosureSummary(fallbackRunning: runningChildren)
-            : L10nFormat("子会话 %lld/%lld", hierarchy.completedChildCount, hierarchy.childCount)
-        self.runningCount = needsDetail ? 0 : (hierarchy.runningChildCount ?? runningChildren)
+        var creating = 0, failures = 0
+        for child in hierarchy.pendingChildren ?? [] {
+            if child.activity.isCreatingChild { creating += 1 }
+            if child.activity.state == "blocked" || child.activity.state == "failed" { failures += 1 }
+        }
+        if needsDetail {
+            description = hierarchy.disclosureSummary(fallbackRunning: runningChildren)
+        } else if failures > 0 {
+            description = L10nFormat("%lld 项受阻", failures)
+        } else if creating > 0 {
+            description = L10nFormat("%lld 项创建中", creating)
+        } else if hierarchy.childCount > 0 {
+            description = L10nFormat("子会话 %lld/%lld", hierarchy.completedChildCount, hierarchy.childCount)
+        } else {
+            return nil
+        }
+        blocked = failures > 0 && !needsDetail
+        runningCount = needsDetail || blocked || creating > 0
+            ? 0 : (hierarchy.runningChildCount ?? runningChildren)
         self.isActive = isActive
     }
 
@@ -533,7 +584,9 @@ struct ConsoleChildProgress: View {
         if runningCount > 0 {
             TaskActivityIndicator(activity: .processing, label: L10n("执行中"), isActive: isActive, runningColor: .green)
         }
-        Text(description).font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+        Text(description).font(.system(size: 12).monospacedDigit())
+            .foregroundStyle(blocked ? Color.orange : Color.secondary)
+            .lineLimit(1)
     }
 }
 
