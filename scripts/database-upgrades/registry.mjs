@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkReleasedSteps } from "./released.mjs";
 import { scanDependencies } from "../check-database-boundary.mjs";
 import { LEGACY_BASE_VERSION, validateManifest } from "../../apps/backend/src/store/migrations/versionRules.mjs";
 
@@ -30,6 +31,7 @@ async function readEntries(backend) {
       sha256: createHash("sha256").update(buffer).digest("hex") });
   }
   entries.sort((a, b) => a.version - b.version);
+  checkReleasedSteps(entries);
   validateManifest(entries);
   return entries;
 }

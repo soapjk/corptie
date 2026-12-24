@@ -1,6 +1,7 @@
 import { projectTaskDeletionNotification } from "./worktreeIntegrationJobService.mjs";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 
 // Persistence runs on the central Store writer. This port owns only publication
 // of committed events and asynchronous host follow-ups. afterCommit is a
@@ -16,7 +17,7 @@ export function createProductEventPublisher({
   getClientDeviceGateway, scheduleStateSyncPublish, requestWorkerSessionSummary,
   notifySessionEventListeners, publishDshSessionEvent, handleScheduledWorkEvent,
   reconcileConflictResolutionSession, reconcileDispatch, retryDelayMs = 2000,
-  logger = console, invalidateDetail, onCommittedEvent
+  logger = console, invalidateDetail, onCommittedEvent, waitForFollowups
 }) {
   const publishing = new Map();
   const published = new Map();
@@ -94,7 +95,10 @@ export function createProductEventPublisher({
   function publishRecorded(record) {
     const existing = publishing.get(record.outboxId);
     if (existing) return existing;
-    const operation = publishCommitted(record).catch(error => { retryLater(record.outboxId); throw error; }).finally(() => publishing.delete(record.outboxId));
+    const operation = publishCommitted(record).then(async event => {
+      await storage().command("markProductEventPublished", [record.outboxId, now()]);
+      return event;
+    }).catch(error => { retryLater(record.outboxId); throw error; }).finally(() => publishing.delete(record.outboxId));
     publishing.set(record.outboxId, operation);
     return operation;
   }
@@ -111,11 +115,13 @@ export function createProductEventPublisher({
       published.set(outboxId, broadcast);
       if (published.size > 4096) published.delete(published.keys().next().value);
       notify("committed domain follow-ups", onCommittedEvent, type, type, payload, options);
-      const frame = `id: ${event.id}\nevent: ${event.type}\ndata: ${clientSafeJSONStringify(event)}\n\n`;
-      for (const response of sseClients) {
-        try { response.write(frame); }
-        catch (error) {
-          try { logger.warn(`[events] client write failed type=${type}: ${error.message}`); } catch {}
+      if (sseClients.size) {
+        const frame = `id: ${event.id}\nevent: ${event.type}\ndata: ${clientSafeJSONStringify(event)}\n\n`;
+        for (const response of sseClients) {
+          try { response.write(frame); }
+          catch (error) {
+            try { logger.warn(`[events] client write failed type=${type}: ${error.message}`); } catch {}
+          }
         }
       }
       let gateway;
@@ -165,19 +171,70 @@ export function createProductEventPublisher({
       await reconcileDispatch(type, payload);
       broadcast.dispatchReconciled = true;
     }
-    await storage().command("markProductEventPublished", [outboxId, now()]);
     return event;
+  }
+
+  // Hold each reservation until its page commits. A concurrent notification
+  // must not acknowledge an event whose dispatch or conflict check failed.
+  async function publishPage(records, isolateFailures) {
+    const completed = [];
+    try {
+      for (const record of records) {
+        const id = record.outboxId;
+        if (publishing.has(id)) continue;
+        if (record.errorCode) {
+          report("payload", { code: record.errorCode }, id);
+          continue;
+        }
+        const work = publishCommitted(record);
+        publishing.set(id, work);
+        try {
+          await work;
+          completed.push(id);
+        } catch (error) {
+          publishing.delete(id);
+          retryLater(id);
+          if (!isolateFailures) throw error;
+          report("pending publication", error, id);
+        }
+      }
+      if (!completed.length) return;
+      if (isolateFailures) await waitForFollowups?.();
+      await storage().command("markProductEventsPublished", [completed]);
+    } catch (error) {
+      for (const id of completed) retryLater(id);
+      throw error;
+    } finally {
+      for (const id of completed) publishing.delete(id);
+    }
+  }
+
+  let backlog;
+  function replayBacklog() {
+    return backlog ??= (async () => {
+      let cursor = 0, failure;
+      for (;;) {
+        const rows = await storage().query("readPendingProductEventPage", [cursor]);
+        if (!rows.length) break;
+        try { await publishPage(rows, true); }
+        catch (error) { failure ??= error; }
+        if (rows.length < 100) break;
+        cursor = rows.at(-1).cursor;
+        await yieldTurn();
+      }
+      if (failure) throw failure;
+    })().finally(() => { backlog = null; });
   }
 
   function replayPending({ limit = 100 } = {}) {
     const count = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 100));
     const replay = (async () => {
       const records = await storage().query("readPendingProductEventOutbox", [count]);
-      for (const record of records) await publishRecorded(record);
+      await publishPage(records, false);
       return { published: records.length, hasMore: records.length >= count };
     })();
     return observe(replay, "outbox replay");
   }
 
-  return { emitEvent, replayPending, publishPendingIds };
+  return { emitEvent, replayPending, replayBacklog, publishPendingIds };
 }

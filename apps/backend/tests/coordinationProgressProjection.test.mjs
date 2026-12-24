@@ -88,3 +88,31 @@ test('live execution and explicit decisions supersede dispatch bookkeeping', () 
   assert.equal(projectCoordinationAssignment(row('a','running',{phase:'execution',executionState:'blocked'})).state,'blocked');
   assert.equal(projectCoordinationAssignment(row('a','completed',{phase:'delivery',deliveryState:'waiting',deliveryErrorCode:'CHILD_DELIVERY_CONFLICT_DECISION'})).state,'waiting_input');
 });
+
+test("one refresh projects each fact once and keeps the delivery identity out of the public snapshot", async () => {
+  const { CoordinationProgressService } = await import("../src/application/coordinationProgressService.mjs");
+  const saved = [];
+  let snapshot, projections = 0;
+  const records = {
+    batch: () => ({ batch_id: "b", parent_worker_session_id: "parent", source_session_id: "source",
+      source_turn_id: "turn", revision: 0, created_at: "2026-11-04T00:00:00Z" }),
+    updateAssignment: data => saved.push(JSON.parse(data)),
+    updateSnapshot: (_, data) => { snapshot = JSON.parse(data); },
+    sourceTimelineItem: () => null
+  };
+  const service = new CoordinationProgressService({
+    records: { coordinationProgress: records },
+    getLogicalSession: () => ({ legacySessionId: "parent" }),
+    getSession: () => ({ id: "parent", workerSessionId: "parent" }),
+    runInTransaction: fn => fn(), upsertTimelineItemProjection() {}, scheduleSave() {}
+  });
+  const fact = row("child", "running", { phase: "delivery", deliveryState: "running", deliveryOperationId: "private" });
+  Object.defineProperty(fact, "previousExecutionStatus", { get() { projections++; return null; } });
+  service.facts = () => [fact];
+  service.publishAttention = () => assert.fail("running delivery does not require user input");
+  const projected = service.refresh("b");
+  assert.equal(projections, 1);
+  assert.equal(saved[0].deliveryOperationId, "private");
+  assert.equal(Object.hasOwn(projected.items[0], "deliveryOperationId"), false);
+  assert.equal(Object.hasOwn(snapshot.items[0], "deliveryOperationId"), false);
+});

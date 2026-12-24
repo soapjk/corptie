@@ -8,7 +8,7 @@ import { configureStoreDatabase } from "../storeDatabaseConnection.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion } from "../schemaVersion.mjs";
 import { loadMigrationSteps } from "./runVersionedMigrations.mjs";
 import { inspectSchemaSource, schemaError } from "./verifySchema.mjs";
-import { requiresIdentityBackup } from "./versionRules.mjs";
+import { requiresSchemaBackup } from "./versionRules.mjs";
 
 export function checkUpgradeSpace(bytes, source, destination) {
   // Reserve one complete SQLite snapshot plus room for a table rebuild
@@ -50,7 +50,7 @@ export async function withSchemaBackup({ dbPath }, migrate, report) {
   try {
     configureStoreDatabase(db, { readOnly: true });
     const { version, populated } = inspectSchemaSource(db);
-    if (populated && requiresIdentityBackup(version, EXPECTED_SCHEMA_VERSION)) {
+    if (populated && requiresSchemaBackup(version, EXPECTED_SCHEMA_VERSION)) {
       const operationId = randomUUID();
       // Keep production, development and explicitly isolated paths separate.
       const parent = dirname(dbPath);

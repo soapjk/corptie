@@ -38,6 +38,84 @@ test('central coordination services reject main-thread construction',()=>{
   assert.throws(()=>new AsyncSessionMailboxService({store:{}}),/asynchronous central Store/);
 });
 
+test('startup recovers an abandoned local claim and consumes it without a client', {timeout: 15000}, async t => {
+  const f = await fixture(t);
+  await f.port.command('sessionMailboxEnqueueExternalOperation', mailInput('operation:startup'));
+  const [wake] = await f.port.readPendingCoordinationEffects({kinds:['queue.wake']});
+  const claimed = await f.port.claimCoordinationEffect(wake.effectId);
+  await f.restart();
+  const observed = Promise.withResolvers();
+  const dispatcher = await new CoordinationEffectDispatcher({
+    store: f.port, handlers: {'queue.wake': input => observed.resolve(input.operationId)},
+    onError: error => observed.reject(error)
+  }).start();
+  const stop = t.mock.method(dispatcher.poller, "stop");
+  try { assert.equal(await observed.promise, 'operation:startup'); }
+  finally { await dispatcher.close(); }
+  const settled = await f.port.readCoordinationEffect(wake.effectId);
+  assert.equal(settled.phase, 'completed');
+  assert.notEqual(settled.claimId, claimed.claimId);
+  assert.equal(settled.attempts, 2);
+  assert.equal(stop.mock.callCount(), 1);
+});
+
+test('dispatcher startup awaits all recovery pages but does not await the backlog', {timeout: 5000}, async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const calls = [];
+  const backlog = Promise.withResolvers();
+  const store = {
+    async recoverCoordinationEffects({after}) {
+      calls.push(after);
+      return {nextCursor: after ? null : "page-2"};
+    },
+    readPendingCoordinationEffects() { calls.push("read"); return backlog.promise; },
+    claimCoordinationEffect() { assert.fail("the backlog is empty"); }
+  };
+  const options = {store, handlers: {"coordination.dispatch": () => {}}};
+  const dispatcher = await new CoordinationEffectDispatcher(options).start();
+  try {
+    assert.deepEqual(calls, ["", "page-2", "read"]);
+    backlog.resolve([]);
+    await dispatcher.flight;
+    t.mock.timers.tick(dispatcher.poller.delay);
+    assert.deepEqual(calls, ["", "page-2", "read", "read"]);
+  } finally {
+    backlog.resolve([]);
+    await dispatcher.close();
+  }
+  store.recoverCoordinationEffects = async () => { throw new Error("recovery failed"); };
+  await assert.rejects(new CoordinationEffectDispatcher(options).start(), /recovery failed/);
+  assert.deepEqual(calls, ["", "page-2", "read", "read"]);
+});
+
+test('only equivalent unclaimed refreshes coalesce across writers, claims and restart', async t => {
+  const f = await fixture(t);
+  const schedule = (id, method = 'executionChecklistContinuationSchedule') => f.port.command(method, [id]);
+  const plan = 'plan:one';
+  const wakes = await Promise.all(Array.from({length: 12}, () => schedule(plan)));
+  const first = wakes[0].effectId;
+  assert.deepEqual([...new Set(wakes.map(row => row.effectId))], [first]);
+  const different = await schedule('plan:two');
+  assert.notEqual(different.effectId, first);
+  const progress = await schedule(plan, 'coordinationProgressSchedule');
+  assert.equal(progress.kind, 'progress.refresh');
+  assert.notEqual(progress.effectId, first);
+  await f.restart();
+  assert.equal((await schedule(plan)).effectId, first);
+  const claimed = await f.port.claimCoordinationEffect(first);
+  const next = await schedule(plan);
+  assert.notEqual(next.effectId, first);
+  assert.equal((await schedule(plan)).effectId, next.effectId);
+  await f.port.settleCoordinationEffect(first, {claimId: claimed.claimId, outcome:'completed'});
+  const pending = await f.port.readPendingCoordinationEffects({kinds:['checklist.reconcile']});
+  assert.deepEqual(pending.map(row => row.effectId).sort(), [different.effectId, next.effectId].sort());
+  const last = await f.port.claimCoordinationEffect(next.effectId);
+  await f.port.settleCoordinationEffect(last.effectId, {claimId: last.claimId, outcome:'completed'});
+  const fresh = await schedule(plan);
+  assert.ok(![first, last.effectId].includes(fresh.effectId));
+  assert.equal((await f.port.readCoordinationEffect(first)).phase, 'completed');
+});
+
 test('mailbox operation, mailbox row and wake intent roll back together',async t=>{
   const f=await fixture(t);
   f.seed.db.run(`CREATE TRIGGER fail_coordination_wake BEFORE INSERT ON coordination_effect_queue
@@ -284,4 +362,55 @@ test('non-channel authorization and an aligned shadow mailbox stay readable whil
     assert.equal((await port.decideRuntimeQueueOperation(task)).task.operationId, task.operationId);
   } finally { seed.db.run("ROLLBACK"); }
   assert.equal(count(), before);
+});
+
+test("shutdown during recovery cannot install a new coordination poller", async () => {
+  const recovery = Promise.withResolvers();
+  const dispatcher = new CoordinationEffectDispatcher({ store: {
+    recoverCoordinationEffects: () => recovery.promise,
+    readPendingCoordinationEffects: () => assert.fail("late admission"),
+    claimCoordinationEffect: () => assert.fail("late claim")
+  }, handlers: { "queue.wake": () => {} } });
+  const started = dispatcher.start();
+  assert.equal(dispatcher.start(), started);
+  await dispatcher.close();
+  recovery.resolve({ nextCursor: null });
+  await started;
+  assert.equal(dispatcher.poller, undefined);
+  assert.equal((await dispatcher.drain()).processed, 0);
+});
+
+test("duplicate refresh lookups use the v53 partial index without writes or merging delayed work", async t => {
+  const { seed } = await fixture(t);
+  const { enqueueCoordinationEffect } = await import("../src/store/coordinationEffects.mjs");
+  let sql, args;
+  const lookup = {
+    selectOne(statement, parameters) {
+      sql = statement; args = parameters;
+      return seed.selectOne(statement, parameters);
+    },
+    enqueueEventOutbox: () => assert.fail("equivalent wake must not insert")
+  };
+  seed.runInTransaction(() => {
+    for (let i = 0; i < 187; ++i) {
+      enqueueCoordinationEffect(seed, "checklist.reconcile", { planId: "p" + (i % 10) }, { original: i });
+    }
+    for (let i = 0; i < 500; ++i) enqueueCoordinationEffect(seed, "progress.refresh", { batchId: "b" + i });
+    const delayed = enqueueCoordinationEffect(seed, "progress.refresh", { batchId: "later" });
+    seed.db.run("UPDATE coordination_effect_queue SET payload_json=json_set(payload_json,'$.readyAt','2099-12-31') WHERE outbox_id=?", [delayed.effectId]);
+    const next = enqueueCoordinationEffect(seed, "progress.refresh", { batchId: "later" });
+    assert.notEqual(delayed.effectId, next.effectId);
+  });
+  const changes = () => seed.selectOne("SELECT total_changes() AS n").n;
+  const before = changes();
+  const started = performance.now();
+  for (let i = 0; i < 187; ++i) enqueueCoordinationEffect(lookup, "checklist.reconcile", { planId: "p" + (i % 10) });
+  enqueueCoordinationEffect(lookup, "progress.refresh", { batchId: "b488" });
+  const elapsed = performance.now() - started;
+  assert.equal(changes(), before);
+  assert.equal(seed.selectOne("SELECT count(*) AS n FROM coordination_effect_queue WHERE event_type='checklist.reconcile'").n, 187);
+  const plan = seed.selectAll("EXPLAIN QUERY PLAN " + sql, args).map(row => row.detail).join(" ");
+  assert.match(plan, /SEARCH .*coordination_pending_refresh_input/);
+  assert.match(plan, /<expr>=\?/);
+  t.diagnostic("188 equivalent lookups, 0 writes, " + elapsed.toFixed(1) + " ms. " + plan);
 });

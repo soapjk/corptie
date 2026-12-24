@@ -22,7 +22,13 @@ import { reconcileStartupQueue } from "../src/application/backendStartupMaintena
 import { ExecutionChecklistContinuationService } from "../src/application/executionChecklistContinuationService.mjs";
 import { ExecutionChecklistService } from "../src/application/executionChecklistService.mjs";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { createServer as createNetServer } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+import { ensureDataRootLayout, resolveDataRootLayout } from "../src/runtime/dataRootLayout.mjs";
+import { ScheduledSessionTaskService } from "../src/application/scheduledSessionTaskService.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Ajv from "ajv";
@@ -224,6 +230,115 @@ test("coordination reads isolate ordinary workers from delegated and non-worker 
     readQuery("list_children")), {code:"COORDINATION_READ_SCOPE_INVALID"});
 });
 
+test("headless startup consumes three distinct child dispatches with one batch refresh", { timeout: 20000 }, async t => {
+  const f = await fixture(t);
+  const port = projectWorkspaceTestStore(f.store);
+  const batch = await f.coordinator.acceptDispatch(f.source, { items: ["one","two","three"].map(key => f.item(key)) });
+  const pending = kind => port.readPendingCoordinationEffects({ kinds: [kind] });
+  const ids = batch.dispatches.map(row => row.dispatchId).sort();
+  assert.equal(new Set(ids).size, 3);
+  assert.deepEqual((await pending("coordination.dispatch")).map(row => row.input.dispatchId).sort(), ids);
+  assert.deepEqual((await pending("progress.refresh")).map(row => row.input.batchId), [batch.batchId]);
+  const finished = Promise.withResolvers();
+  const consumed = [];
+  const dispatcher = await new CoordinationEffectDispatcher({
+    store: port,
+    handlers: {
+      "coordination.dispatch": async ({dispatchId}) => {
+        await f.coordinator.runDispatch(dispatchId);
+        consumed.push(dispatchId);
+        if (consumed.length === ids.length) finished.resolve();
+      }
+    },
+    onError: error => finished.reject(error)
+  }).start();
+  try { await finished.promise; }
+  finally { await dispatcher.close(); }
+  assert.deepEqual(consumed.sort(), ids);
+  assert.deepEqual(await pending("coordination.dispatch"), []);
+  assert.equal(new Set(f.starts.map(command => command.workerSessionId)).size, 3);
+  const rows = await Promise.all(ids.map(id => f.coordinator.get(id)));
+  assert.ok(rows.every(row => row.operation_id && row.target_worker_session_id));
+  assert.equal(new Set(rows.map(row => row.operation_id)).size, 3);
+  assert.equal((await f.coordinator.progress.refresh(batch.batchId)).total, 3);
+});
+
+test("rechecking an unchanged preparation preserves timestamps, notifications and authority", async t => {
+  const f = await fixture(t), port = projectWorkspaceTestStore(f.store);
+  const {dispatches:[{dispatchId}]} = await f.coordinator.acceptDispatch(f.source, {items:[f.item("recheck")]});
+  const prepare = () => port.command("prepareCoordinationDispatchExecution", [dispatchId]);
+  const first = await prepare();
+  assert.equal(first.row.status, "preparing");
+  const [refresh] = await port.readPendingCoordinationEffects({kinds:["progress.refresh"]});
+  const claim = await port.claimCoordinationEffect(refresh.effectId);
+  await port.settleCoordinationEffect(refresh.effectId, {claimId:claim.claimId, outcome:"completed"});
+  const stamp = "2026-01-01T00:00:00.000Z";
+  f.store.db.run("UPDATE session_coordination_dispatches SET updated_at=? WHERE dispatch_id=?", [stamp,dispatchId]);
+  const again = await prepare();
+  assert.equal(again.row.updated_at, stamp);
+  assert.equal(again.expectedSourceBindingId, first.expectedSourceBindingId);
+  assert.equal(Object.hasOwn(again,"scope"), false);
+  assert.deepEqual(await port.readPendingCoordinationEffects({kinds:["progress.refresh"]}), []);
+  f.store.db.run("UPDATE session_coordination_dispatches SET error_code='BUSY',error_message='wait' WHERE dispatch_id=?", [dispatchId]);
+  const cleared = await prepare();
+  assert.equal(cleared.row.error_code, null);
+  assert.equal(cleared.row.error_message, null);
+  assert.equal((await port.readPendingCoordinationEffects({kinds:["progress.refresh"]})).length, 1);
+  await assert.rejects(port.command("commitCoordinationDispatchExecution", [dispatchId, {
+    expectedSourceBindingId:"stale"
+  }]), {code:"STALE_SESSION_ROUTE"});
+  assert.equal(f.starts.length, 0);
+});
+
+test("an unqueued child only needs one prepare command and still validates its creation on commit", async t => {
+  const f = await fixture(t);
+  const {dispatches:[{dispatchId}]} = await f.coordinator.acceptDispatch(f.source, {items:[f.item("single")]});
+  await f.coordinator.runDispatch(dispatchId);
+  assert.equal(f.starts.length, 1);
+  const count = method => f.store.selectOne("SELECT count(*) n FROM store_write_receipts WHERE method=?", [method]).n;
+  assert.equal(count("prepareCoordinationDispatchExecution"), 1);
+  assert.equal(count("commitCoordinationDispatchExecution"), 1);
+});
+
+test("a queued sibling rechecks admission after the preceding creation finishes", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const queued = Promise.withResolvers();
+  const prepared = [];
+  const store = {
+    query() { assert.fail("unexpected query"); },
+    async command(method, [id]) {
+      if (method === "commitCoordinationDispatchExecution") return id;
+      assert.equal(method, "prepareCoordinationDispatchExecution");
+      if (id === "second" && prepared.includes(id)) {
+        prepared.push(id);
+        return null; // Cancelled while the first creation was in flight.
+      }
+      prepared.push(id);
+      if (id === "second") queued.resolve();
+      return {mode:"create", row:{parent_worker_session_id:"parent", dispatch_id:id},
+        metadata:{sessionId:"parent"}, request:{creation:{roleId:"role"}}, runtime:{providerId:"codex-app-server"}};
+    }
+  };
+  const created = [];
+  const coordinator = new TaskCoordinationService({store, collaboration:{
+    async createWorkerSessionAndSession(metadata) {
+      created.push(metadata.coordinationDispatchId);
+      started.resolve();
+      await release.promise;
+      return {task:{id:"child"}};
+    }
+  }});
+  const first = coordinator.execute("first");
+  await started.promise;
+  const second = coordinator.execute("second");
+  await queued.promise;
+  release.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(prepared, ["first","second","second"]);
+  assert.deepEqual(created, ["first"]);
+});
+
 test("an admitted creation cannot be committed against another child of the same parent", async t => {
   const f = await fixture(t), port = projectWorkspaceTestStore(f.store);
   const sibling = f.child("Sibling");
@@ -392,9 +507,12 @@ function invalidateParentBinding(f) {
   assert.equal(f.store.getWorkerSession(f.parent.id).legacy_session_id, f.source.sessionId);
 }
 
-async function fixture(t, providerId = "codex-app-server", durable = false) {
+async function fixture(t, providerId = "codex-app-server", durable = false, backendLayout = false) {
   const dir = await mkdtemp(join(tmpdir(), "coordination-"));
-  const store = new CorptieStore({ dataRoot: dir, dbPath: join(dir,"state.sqlite"), configPath: join(dir, "config.json"), manageProcessEnvironment: false });
+  const layout = backendLayout && resolveDataRootLayout(dir, "development");
+  if (layout) await ensureDataRootLayout(layout);
+  const store = new CorptieStore({ dataRoot: dir, dbPath: layout?.databasePath ?? join(dir,"state.sqlite"),
+    configPath: layout?.configPath ?? join(dir, "config.json"), manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false });
   store.testDefaultProviderId=providerId;
   let coordinator;
@@ -468,7 +586,7 @@ async function fixture(t, providerId = "codex-app-server", durable = false) {
     'shadow.requests':({mainId,cursor})=>coordinator.shadow.recoverRequests(mailbox,mainId,cursor),
     'shadow.deliver_child':({workerSessionId})=>coordinator.shadow.deliverChild?.(workerSessionId)
   });
-  return { store, role, core, projectService, parent, project, source, open, starts, collaboration, mailbox, coordinator, item, child,shadow,drainEffects,drainEvents,
+  return { store, role, core, projectService, parent, project, source, open, starts, starter, collaboration, mailbox, coordinator, item, child,shadow,drainEffects,drainEvents,
     hold(promise, started) { unblock = promise; onStart = started; }, fail(code) { failure = code; } };
 }
 
@@ -3288,7 +3406,7 @@ test('current execution view reports live operation instead of stale Task comple
  const service=f.coordinator.progress;
  await service.adoptManualWorkerSession(first.id);
  const batch=f.store.selectOne('SELECT batch_id FROM coordination_progress_assignments WHERE worker_session_id=?',[first.id]);
- await service.attach(await service.batch(batch.batch_id),{target_worker_session_id:second.id,dispatch_id:null});
+ await service.attach(await service.batch(batch.batch_id),[{target_worker_session_id:second.id,dispatch_id:null}]);
  assert.equal((await service.refresh(batch.batch_id)).total,2);
  f.store.db.run('INSERT INTO session_completion_authorizations(operation_id,worker_session_id,project_id,source_type,nonce,validated_at) VALUES(?,?,?,?,?,?)',
  ['progress-close-fixture',first.id,first.project_id,'direct_macos_ui_action','progress-fixture',new Date().toISOString()]);
@@ -4568,7 +4686,13 @@ test("historical generated dispatch receipts are migrated by provenance without 
  f.store.upsertTimelineItemProjection(f.source.sessionId,{id:`${row.request_id}:reply`,turnId:row.request_id,type:"agentMessage",text:"arbitrary translated generated text",status:"completed",createdAt:new Date().toISOString(),rawMetadataJSON:JSON.stringify({executionMode:"coordination-request",requestId:row.request_id})});
  const {migrateMailboxTimeline}=await import('../src/store/migrations/mailboxTimelineMigrations.mjs');
  prepareLegacySchemaFixture(f.store.db);
- migrateMailboxTimeline({db:f.store.db,selectAll:(...a)=>f.store.selectAll(...a),selectOne:(...a)=>f.store.selectOne(...a),runDataMigrationOnce:(key,fn)=>{if(key==='coordination-host-receipts-v1')fn();}});
+ const repair = () => migrateMailboxTimeline({db:f.store.db,selectAll:(...a)=>f.store.selectAll(...a),selectOne:(...a)=>f.store.selectOne(...a),runDataMigrationOnce:(key,fn)=>{if(key==='coordination-host-receipts-v1')fn();}});
+ f.store.db.run("UPDATE tasks SET deletion_status='deleting' WHERE id=?", [f.parent.id]);
+ repair();
+ assert.equal(f.store.selectOne("SELECT text FROM session_items WHERE session_id=? AND id=?",
+   [f.source.sessionId, row.request_id+":reply"]).text, "arbitrary translated generated text");
+ f.store.db.run("UPDATE tasks SET deletion_status=NULL WHERE id=?", [f.parent.id]);
+ repair();
  assert.equal(f.store.migrate(), true);
  const item=f.store.getSessionItem(f.source.sessionId,`${row.request_id}:reply`);
  assert.equal(JSON.parse(item.rawMetadataJSON).coordinationEvent.kind,"receipt");assert.equal(item.text,"已受理 1 项指令。");
@@ -5658,3 +5782,88 @@ test("a sibling's reviewed fixed commit can unblock a resolver before either mer
   assert.ok(f.store.getAgentTask(job.details.conflictResolution.instructionId).text.includes(git.headOid));
   assert.equal(f.store.selectOne("SELECT state FROM child_session_delivery_operations WHERE operation_id='delivery:migration'").state,"waiting");
 });
+
+test("backend process recovers three accepted children and automation before any client, then continues after gateway disconnect",
+  { timeout: 60000 }, async t => {
+    const f = await fixture(t, "codex-app-server", true, true);
+    const dir = f.store.dataRoot;
+    const selection = join(dir, "selection.json");
+    await writeFile(selection, JSON.stringify({ dataRoot: dir }));
+    await f.shadow.ensure(f.parent.id);
+    const actor = { type: "session", id: f.parent.id };
+    const scheduler = new ScheduledSessionTaskService({
+      store: projectWorkspaceTestStore(f.store), environment: "development", now: () => new Date(Date.now() - 10000),
+      authorize: () => ({ projectId: f.project.id }), resolveRoute: () => assert.fail("seed cannot dispatch"),
+      enqueue: () => assert.fail("seed cannot send")
+    });
+    const automation = await scheduler.create({ logicalSessionId: f.parent.id, name: "Recovery",
+      scheduleType: "once", runAt: new Date(Date.now() - 5000).toISOString(), timezone: "UTC", message: "fixture only" }, actor);
+    await scheduler.stop();
+    const accept = async keys => (await f.coordinator.acceptDispatch(f.source,
+      { items: keys.map(key => f.item(key)) })).dispatches.map(row => row.dispatchId);
+    const original = await accept(["proc-a", "proc-b", "proc-c"]);
+    const read = id => f.store.selectOne("SELECT status,operation_id,target_worker_session_id,error_code,error_message FROM session_coordination_dispatches WHERE dispatch_id=?", [id]);
+    assert.ok(original.every(id => !read(id).operation_id));
+    const listener = createNetServer();
+    listener.listen(0, "127.0.0.1");
+    await once(listener, "listening");
+    const port = listener.address().port;
+    await new Promise(resolve => listener.close(resolve));
+    const start = performance.now();
+    const child = fork(new URL("./fixtures/headlessCoordinationBackend.mjs", import.meta.url), [], {
+      cwd: new URL("..", import.meta.url), silent: true, execArgv: [],
+      env: { HOME: dir, PATH: "/usr/bin:/bin", TMPDIR: tmpdir(), LANG: "en_US.UTF-8",
+        CORPTIE_ENV: "development", CORPTIE_BACKEND_PORT: String(port),
+        CORPTIE_DATA_ROOT_SELECTION_PATH: selection, CORPTIE_ENABLE_MOCK_SESSIONS: "0" }
+    });
+    let output = "";
+    const log = data => { output = (output + data).slice(-2800); };
+    child.stderr.on("data", log);
+    child.stdout.on("data", log);
+    child.on("message", async ({ id, command }) => {
+      try { child.send({ id, proof: await f.starter.start(command) }); }
+      catch (error) { if (child.connected) child.send({ id, error: error.message }); }
+    });
+    const exited = once(child, "exit");
+    const until = async (label, check) => {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+        if (await check()) return;
+        await delay(50);
+      }
+      assert.fail(label + " " + JSON.stringify(original.map(read)) + "\n" + output);
+    };
+    const dispatched = ids => ids.every(id => {
+      const row = read(id);
+      assert.ok(row.operation_id || row.status !== "failed", JSON.stringify(row));
+      return row.operation_id && row.target_worker_session_id;
+    });
+    try {
+      // The test does not issue even a health request until the durable evidence exists.
+      await until("headless dispatch", () => dispatched(original));
+      const elapsed = performance.now() - start;
+      const first = original.map(read);
+      assert.equal(new Set(first.map(row => row.target_worker_session_id)).size, 3);
+      assert.equal(new Set(first.map(row => row.operation_id)).size, 3);
+      await until("automation", () => f.store.listScheduledSessionRuns(automation.automationId).length > 0);
+      t.diagnostic("Three distinct operations without any HTTP read in " + elapsed.toFixed(1) + " ms");
+      const token = (await readFile(join(dir, "client-devices", "admin-token"), "utf8")).trim();
+      const gateway = () => fetch("http://127.0.0.1:" + port + "/client/v1/projects?limit=5",
+        { headers: { authorization: "Bearer " + token, connection: "close" } });
+      const response = await gateway();
+      assert.equal(response.status, 200);
+      await response.json();
+      const followup = await accept(["disconnected"]);
+      await until("dispatch after disconnect", () => dispatched(followup));
+      const reconnected = await gateway();
+      assert.equal(reconnected.status, 200);
+      await reconnected.json();
+      assert.deepEqual(original.map(id => read(id).operation_id), first.map(row => row.operation_id));
+      assert.equal(f.starts.length, 4);
+    } finally {
+      child.kill("SIGTERM");
+      const force = setTimeout(() => child.kill("SIGKILL"), 5000);
+      try { await exited; } finally { clearTimeout(force); }
+    }
+    assert.equal(child.exitCode, 0, output);
+  });

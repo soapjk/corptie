@@ -20,7 +20,7 @@ const writes = {
   admitUserMessage: ["timeline", "checklist", "workerSessions", "artifacts"],
   recordMessageDispatchReceipt: ["timeline", "checklist", "workerSessions", "artifacts"],
   claimClientCommandReceipt: [], settleClientCommandReceipt: [], pruneExpiredReliableMessageReceipts: [],
-  acknowledgeProviderOutbox: [], markProductEventPublished: [],
+  acknowledgeProviderOutbox: [], markProductEventPublished: [], markProductEventsPublished: [],
   quickMessageIndexChanged: ["allTimelines"],
   setRuntimeState: ["runtime"],
   markSessionMessagesRead: ["timeline"],

@@ -24,8 +24,7 @@ export class ObservationWorkerPort {
   }
 
   async request(method, args) {
-    // A migration can start before the first snapshot releases this Worker.
-    // No queue has been opened, so there are no accepted writes to flush.
+    // Migration can start before initialization. An unopened queue has no writes to flush.
     if (!this.queue && method === "flush") return;
     if (!this.queue) throw Object.assign(new Error("Observation store is unavailable."), { code: "OBSERVATION_STORE_UNAVAILABLE" });
     return this.queue.request(method, args);

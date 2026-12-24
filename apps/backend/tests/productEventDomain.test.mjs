@@ -142,3 +142,38 @@ test("commit before Worker crash remains recoverable after a new publisher start
   assert.deepEqual(await publisher.replayPending(), { published: 0, hasMore: false });
   assert.equal((await recovered.command("recordProductEvent", [input])).duplicate, true);
 });
+
+test("replay reads and acknowledges a bounded page, retaining detached events and stable session identities", { timeout: 30000 }, async t => {
+  const { store } = await fixture(t);
+  const ids = Array.from({ length: 105 }, (_, i) => "bulk:" + i);
+  for (const [i, id] of ids.entries()) {
+    const input = event("BulkEvent", { number: i }, id);
+    if (i === 0) input.options = { detachedSession: true };
+    await store.command("recordProductEvent", [input]);
+  }
+  const invalid = { code: "PRODUCT_EVENT_INPUT_INVALID" };
+  await assert.rejects(store.command("markProductEventsPublished", [["product-event:bulk:1", "provider:other"]]), invalid);
+  await assert.rejects(store.command("markProductEventsPublished", [Array(201).fill("product-event:bulk:1")]), invalid);
+  const calls = [], events = [], sessions = [];
+  const publisher = createProductEventPublisher({
+    store: {
+      query(method, args) { calls.push([method]); return store.query(method, args); },
+      command(method, args) { calls.push([method, args[0].length]); return store.command(method, args); }
+    },
+    sseClients: new Set(), now: () => "now",
+    eventLog: { append(value) { events.push(value.eventId); return value; } },
+    notifySessionEventListeners: value => sessions.push([value.eventId, value.sessionId, value.payload.number])
+  });
+  const start = performance.now();
+  await publisher.replayBacklog();
+  const elapsed = performance.now() - start;
+  assert.deepEqual(calls, [
+    ["readPendingProductEventPage"], ["markProductEventsPublished", 100],
+    ["readPendingProductEventPage"], ["markProductEventsPublished", 5]
+  ]);
+  assert.deepEqual(events, ids);
+  assert.deepEqual(sessions, ids.slice(1).map((id, i) => [id, "session:one", i + 1]));
+  assert.deepEqual(await store.query("readPendingProductEventOutbox", [200]), []);
+  assert.equal((await store.command("markProductEventsPublished", [["product-event:bulk:4"]])).published, 0);
+  t.diagnostic("105 product events in " + elapsed.toFixed(1) + " ms. 2 page reads and 2 write commands");
+});

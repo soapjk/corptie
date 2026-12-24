@@ -12,7 +12,7 @@ import { createSessionMessageOperation } from "../src/application/sessionMessage
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { reconcileStartupExecution } from "../src/store/startupExecutionRepair.mjs";
 import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
-import { createFirstScreenMaintenanceGate, reconcileStartupQueue, scheduleBackendStartupMaintenance } from "../src/application/backendStartupMaintenance.mjs";
+import { createRuntimeFollowups, reconcileStartupQueue, runStartupMaintenanceSeries, scheduleBackendStartupMaintenance } from "../src/application/backendStartupMaintenance.mjs";
 import { rejectUnavailableStoreRequest } from "../src/application/backendHttpGuards.mjs";
 
 async function fixture(t, { dispatched = true, seedTurn = true } = {}) {
@@ -242,51 +242,64 @@ test("child delivery recovery runs after an unrelated Git recovery failure", asy
   assert.equal(calls,1);
 });
 
-test("first-screen maintenance gate holds tasks until a snapshot succeeds", async () => {
-  const calls = [];
-  const releases = [];
-  const gate = createFirstScreenMaintenanceGate({ onRelease: count => releases.push(count) });
-  gate.run(() => calls.push("replay"));
-  gate.run(() => calls.push("repair"));
-  assert.deepEqual(calls, [], "no maintenance may run before the first screen");
-  assert.equal(gate.isReleased, false);
-
-  assert.equal(gate.release(), true);
+test("background Store repairs yield, run one at a time and isolate a failed pass", async () => {
+  const order = [];
+  const repair = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const done = runStartupMaintenanceSeries({
+    repair: async () => {
+      order.push("repair");
+      entered.resolve();
+      await repair.promise;
+      throw new Error("fixture repair failure");
+    },
+    history: () => order.push("history")
+  });
+  assert.deepEqual(order, []);
+  await entered.promise;
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, ["replay", "repair"]);
-  assert.deepEqual(releases, [2]);
-
-  assert.equal(gate.release(), false, "release must be one-shot");
-  gate.run(() => calls.push("late"));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, ["replay", "repair", "late"]);
-  assert.deepEqual(releases, [2], "a released gate must not report another batch");
+  assert.deepEqual(order, ["repair"]);
+  repair.resolve();
+  await done;
+  assert.deepEqual(order, ["repair", "history"]);
 });
 
-test("first-screen runtime followups drain one at a time after a snapshot", async () => {
+test("recovery follow-ups run serially on backend readiness without a client", async () => {
   const order = [];
-  const gate = createFirstScreenMaintenanceGate();
-  let active = 0;
-  let maxActive = 0;
-  const task = name => async () => {
-    active++;
-    maxActive = Math.max(maxActive, active);
-    await delay(2);
-    order.push(name);
-    active--;
-  };
-  gate.runSerial(task("budget"));
-  gate.runSerial(task("checklist"));
-  assert.deepEqual(order, [], "runtime followups must not reach the write worker before the first screen");
-  assert.equal(gate.isReleased, false);
-
-  gate.release();
-  await delay(30);
-  assert.deepEqual(order, ["budget", "checklist"]);
-  assert.equal(maxActive, 1, "replayed events must not fan out into parallel Store commands");
-
-  gate.runSerial(task("late"));
-  await delay(30);
+  const queue = createRuntimeFollowups();
+  const entered = Promise.withResolvers();
+  const first = Promise.withResolvers();
+  const budget = queue.run(async () => {
+    order.push("budget");
+    entered.resolve();
+    await first.promise;
+  });
+  const checklist = queue.run(() => order.push("checklist"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order, [], "events from recovery must wait for its commit");
+  queue.start();
+  queue.start();
+  await entered.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order, ["budget"]);
+  first.resolve();
+  await Promise.all([budget, checklist]);
+  await assert.rejects(queue.run(() => { throw new Error("fixture"); }), /fixture/);
+  await queue.run(() => order.push("late"));
   assert.deepEqual(order, ["budget", "checklist", "late"]);
-  assert.equal(maxActive, 1);
+});
+
+test("a pending Provider history read does not hold up the next runtime event", async () => {
+  const runtime = createRuntimeFollowups(), history = createRuntimeFollowups();
+  const slow = Promise.withResolvers(), entered = Promise.withResolvers();
+  history.run(() => { entered.resolve(); return slow.promise; });
+  history.start();
+  runtime.start();
+  await entered.promise;
+  let handled = false;
+  await runtime.run(() => { handled = true; });
+  await runtime.idle();
+  assert.equal(handled, true);
+  slow.resolve();
+  await history.idle();
 });

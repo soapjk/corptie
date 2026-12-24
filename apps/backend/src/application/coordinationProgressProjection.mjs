@@ -88,14 +88,14 @@ export function projectCoordinationAssignment(input) {
     ...(input.deliverables?.length ? { deliverables: input.deliverables } : {}),
     reportMessageId:input.reportMessageId ?? null, updatedAt:input.updatedAt };
 }
-export function projectCoordinationProgress({ batchId, parentSessionId, revision, updatedAt, assignments, focus = '', decision = '' }) {
+export function projectCoordinationProgress({ batchId, parentSessionId, revision, updatedAt, assignments, focus = '', decision = '' }, project = projectCoordinationAssignment) {
   if (!batchId || !parentSessionId || assignments.length > 10000) throw new TypeError('Invalid coordination progress input.');
   const counts = Object.fromEntries(COORDINATION_PROGRESS_STATES.map(state => [state, 0]));
   const ids = new Set();
   const items = assignments.map(input => {
     if (!input.assignmentId || ids.has(input.assignmentId)) throw new TypeError('Duplicate coordination assignment.');
     ids.add(input.assignmentId);
-    const row = projectCoordinationAssignment(input); counts[row.state]++; return row;
+    const row = project(input); counts[row.state]++; return row;
   }).sort((a,b) => rank[a.state] - rank[b.state] || a.assignmentId.localeCompare(b.assignmentId));
   return { ...(items.length && items.every(item=>item.reclamationRequested) ? {reclamationRequested:true} : {}), version:1, batchId, parentSessionId, revision, updatedAt, counts, total:items.length,
     items:items.slice(0,3), hasMore:items.length>3, focus, decision };

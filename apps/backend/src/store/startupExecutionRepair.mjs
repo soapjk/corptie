@@ -174,8 +174,6 @@ export function reconcileStartupExecution(store, coordinationTurns) {
   const startedAt = Date.now();
   ensureStartupRecoveryIndexes(store);
   retireChecklistPhases(store);
-  store.runDataMigrationOnce("session-deletion-receipt-stage-v1", () =>
-    store.db.run("UPDATE session_deletion_operations SET stage='receipt_missing' WHERE stage='outcome_unknown'"));
 
   // A renamed Tool Domain must reach the stored intent before anything is
   // dispatched, otherwise the row replays the retired id on every Turn. This is

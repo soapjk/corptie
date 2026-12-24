@@ -6,7 +6,7 @@ import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
 export function createCoordinationDispatchExecution(store, dispatch) {
   function prepare(id) {
-    const row = dispatch.get(id);
+    let row = dispatch.get(id);
     if (!row || !["accepted", "preparing", "waiting_workspace"].includes(row.status)) return null;
     if (dispatchPaused(dispatch,row)) return null;
     const { metadata, scope } = dispatch.sourceContext(row), request = effectiveRequest(readDispatchRequest(row));
@@ -20,21 +20,32 @@ export function createCoordinationDispatchExecution(store, dispatch) {
         dispatch.update(id, {status:"completed", error_code:null, error_message:null});
         return null;
       }
-      return {row,request,mode:"reclamation",expectedSourceBindingId:scope.logical.activeBinding.bindingId};
+      return {row,request,mode:"reclamation",scope};
     }
-    dispatch.update(id, { status: "preparing", error_code: null, error_message: null });
-    return { row: dispatch.get(id), metadata, request, runtime, creationAttempt: (request.action === "create" || request.reassignment) ? dispatch.creationAttempt(row,request) : null, mode: row.target_worker_session_id ? "send" : "create",
-      ownerId: dispatch.reportOwner(row), expectedSourceBindingId: scope.logical.activeBinding.bindingId };
+    // Revalidate after waiting for a sibling or workspace creation, without
+    // emitting a new progress event for an unchanged preparation.
+    if (row.status !== "preparing" || row.error_code !== null || row.error_message !== null) {
+      dispatch.update(id, { status: "preparing", error_code: null, error_message: null });
+      row = dispatch.get(id);
+    }
+    return { row, metadata, request, runtime, scope, ownerId: metadata.sessionId,
+      creationAttempt: (request.action === "create" || request.reassignment) ? dispatch.creationAttempt(row,request) : null,
+      mode: row.target_worker_session_id ? "send" : "create" };
   }
   return {
-    prepareCoordinationDispatchExecution: prepare,
+    prepareCoordinationDispatchExecution(id) {
+      const prepared = prepare(id);
+      if (!prepared) return null;
+      const { scope, ...result } = prepared;
+      result.expectedSourceBindingId = scope.logical.activeBinding.bindingId;
+      return result;
+    },
     commitCoordinationDispatchExecution(id, { expectedSourceBindingId, targetWorkerSessionId = null } = {}) {
       const prepared = prepare(id);
       if (!prepared) return dispatch.get(id);
       let { row } = prepared;
-      const { request, expectedSourceBindingId: actual } = prepared;
-      if (!expectedSourceBindingId || expectedSourceBindingId !== actual) fail("STALE_SESSION_ROUTE");
-      const { scope } = dispatch.sourceContext(row);
+      const { request, scope } = prepared;
+      if (!expectedSourceBindingId || expectedSourceBindingId !== scope.logical.activeBinding.bindingId) fail("STALE_SESSION_ROUTE");
       if (prepared.mode === "reclamation") return dispatch.handoffReclamation(row);
       if (!row.target_worker_session_id) {
         if (!targetWorkerSessionId) fail("COORDINATION_CREATED_TASK_REQUIRED");

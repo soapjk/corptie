@@ -15,7 +15,7 @@ test("remote Feishu reconciliation stays outside the backend readiness path", as
     false,
     "remote Feishu initialization must never block server.listen"
   );
-  assert.match(startup, /setImmediate\(\(\) => \{[\s\S]*feishuGateway\.initialize\(\)/);
+  assert.match(startup, /trackStartupMaintenance\(yieldTurn\(\)\.then\(\(\) => \{[\s\S]*feishuGateway\.initialize\(\)/);
   assert.ok(scheduleIndex > listenIndex, "Feishu initialization must be scheduled after the listener opens");
 });
 
@@ -167,7 +167,7 @@ test("startup settles durable nonterminal work before runtime queue draining", a
   const readyIndex = source.indexOf("backendStoreReady = true", reconcileIndex);
   const runtimeStartIndex = source.indexOf("startBackendRuntime();", readyIndex);
   const providerMaintenanceIndex = startup.indexOf("trackStartupMaintenance(runProviderStartupMaintenance");
-  const firstQueueTickIndex = startup.indexOf("tickAgentWorkQueue().catch");
+  const firstQueueTickIndex = source.indexOf("runtimeActivity.startQueueTimer();", reconcileIndex);
   const queueSource = await readFile(new URL("../src/runtime/runtimeAgentWorkQueue.mjs", import.meta.url), "utf8");
   const tickDefinitionIndex = queueSource.indexOf("async function tickAgentWorkQueue(");
   assert.ok(tickDefinitionIndex >= 0);
@@ -177,7 +177,7 @@ test("startup settles durable nonterminal work before runtime queue draining", a
   assert.ok(scheduleIndex > listenIndex && reconcileIndex >= 0, "restart reconciliation must not delay the listener");
   assert.ok(readyIndex > reconcileIndex && runtimeStartIndex > readyIndex,
     "recovery must commit before message admission and runtime queue draining");
-  assert.ok(providerMaintenanceIndex >= 0 && firstQueueTickIndex > providerMaintenanceIndex);
+  assert.ok(providerMaintenanceIndex >= 0 && firstQueueTickIndex > reconcileIndex && firstQueueTickIndex < readyIndex);
   // The guarded block gained a startup-stage line, so the window has to cover
   // it; the invariant is unchanged: the reconcile runs inside
   // `if (!developmentPreview)` and never in preview.
@@ -255,57 +255,47 @@ test("startup migrations run in place without creating full database backups", a
   assert.doesNotMatch(store, /pre-canonical-unread-v2\.backup/);
 });
 
-test("post-ready maintenance starts only after the first snapshot is delivered", async () => {
-  const [serverSource, stateSyncSource] = await Promise.all([
+test("coordination is installed before admission without an HTTP snapshot or client connection", async () => {
+  const [server, http] = await Promise.all([
     readFile(new URL("../src/server.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/application/stateSyncHttpApi.mjs", import.meta.url), "utf8")
   ]);
-  assert.match(serverSource,
-    /onSnapshotReady: \(\) => firstScreenMaintenance\.release\(\)/,
-    "the HTTP snapshot route must be the single first-screen release signal");
-  assert.match(stateSyncSource,
-    /sendJson\(response, 200, snapshot\);[\s\S]{0,240}onSnapshotReady\(\);/,
-    "maintenance must be released only after a successful snapshot response");
-  for (const gated of [
-    "firstScreenMaintenance.run(() => trackStartupMaintenance(",
-    "firstScreenMaintenance.run(() => worktreeAutoFollowService.start())",
-    "firstScreenMaintenance.run(() => scheduleBackendStartupMaintenance({",
-    "firstScreenMaintenance.run(() => void repairCoordinationSummariesOffMainThread({"
-  ]) {
-    assert.ok(serverSource.includes(gated), `post-ready maintenance must be gated: ${gated}`);
-  }
-  assert.equal(
-    serverSource.includes("trackStartupMaintenance(replayPendingProductEvents());"),
-    false,
-    "product-event replay must not run before the first snapshot"
-  );
+  assert.doesNotMatch(server + http, /firstScreenMaintenance|onSnapshotReady/);
+  const recovery = server.indexOf("await recoverCoordinationAtStartup();");
+  const install = server.indexOf("await startCoordinationEffects();", recovery);
+  const success = server.indexOf("startupExecutionRecovered = true;", recovery);
+  const ready = server.indexOf("backendStoreReady = true;");
+  assert.ok(recovery > 0 && install > recovery && success > install && ready > success);
+  const setup = server.slice(server.indexOf("function startCoordinationEffects()"), server.indexOf("async function drainCoordinationEffects()"));
+  assert.match(setup, /if \(developmentPreview \|\| coordinationEffects\) return coordinationStart;/);
+  assert.match(setup, /await handleCommittedProviderTerminalLifecycle\.recover\(\);[\s\S]*await dispatcher\.start\(\);[\s\S]*handleCommittedProviderTerminalLifecycle\.start\(\)/);
+  assert.match(server.slice(install, success), /scheduledSessionTaskService\.start\(\);[\s\S]*runtimeActivity\.startQueueTimer\(\)/);
+  const runtime = server.slice(server.indexOf("function startBackendRuntime()"), server.indexOf("const { runProviderStartupMaintenance }"));
+  assert.match(runtime, /if \(developmentPreview\) \{[^}]*return;[^}]*\}/);
+  for (const operation of [
+    "runtimeFollowups.start()", "replayPendingProductEvents()", "restoreTurnExecutionProbes()",
+    "historyFollowups.start()", "startKnowledgeEffects()", "memoryExtractionScheduler.start()",
+    "taskSummaryService.start()", "worktreeAutoFollowService.start()", "scheduleBackendStartupMaintenance({"
+  ]) assert.ok(runtime.includes(operation), operation);
+  assert.match(server, /resumeDomainEffects: async \(\) => \{ await resumeKnowledgeEffects\(\); await startCoordinationEffects\(\); \}/);
 });
 
-test("runtime-event followups stay behind the first-screen gate and drain serially", async () => {
+test("slow Provider history uses a separate serial queue from runtime events", async () => {
   const server = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
-  const loop = server.indexOf("for (const service of services)", server.indexOf("onCommittedEvent:"));
-  assert.ok(loop > 0, "runtime followup fan-out not found");
-  const block = server.slice(loop, loop + 900);
-  assert.match(
-    block,
-    /const followup = async \(\) => \{[\s\S]{0,240}service\?\.onRuntimeEvent\(type, runtimePayload\)[\s\S]{0,240}\};[\s\S]{0,240}firstScreenMaintenance\.runSerial\(followup\)/,
-    "service followups must be invoked inside the serial gate, not directly on the write Worker"
-  );
+  assert.match(server, /runtimeFollowups\.run\(\(\) => service\?\.onRuntimeEvent\(type, runtimePayload\)\)/);
+  assert.match(server, /historyFollowups\.run\(async \(\) => \{\s*const \{ items \} = await agentProviderRegistry\.invoke/);
 });
 
-test("heavy receipt pruning stays off the single-slot write Worker and the startup path", async () => {
+test("heavy receipt pruning stays off domain writers and the startup path", async () => {
   const [workerSource, migrationWorkerSource, serverSource] = await Promise.all([
     readFile(new URL("../src/store/storeDomainWorker.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/store/storeMigrationWorker.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/server.mjs", import.meta.url), "utf8")
   ]);
 
-  // The write Worker has one slot and a 10s execute deadline. A synchronous,
-  // large prune inside it blocks the startup's first write (and every later
-  // write) until STORE_WRITE_TIMEOUT kills the process. It must not be called
-  // there, before or after the ready handshake.
+  // Synchronous pruning would occupy a domain writer during startup.
   assert.doesNotMatch(workerSource, /pruneStoreWriteReceipts\s*\(/,
-    "receipt pruning must never execute inside the single-slot write Worker");
+    "receipt pruning must never execute inside a domain writer");
   // The detached migration/repair Worker owns an independent connection and runs
   // only after readiness, so its long DELETE cannot contend with the handshake.
   assert.match(migrationWorkerSource, /pruneStoreWriteReceipts\(store\)/,
@@ -321,11 +311,11 @@ test("heavy receipt pruning stays off the single-slot write Worker and the start
 
   // The detached cleanup must be launched only after storeReady is published.
   const storeReadyIndex = serverSource.indexOf("backendStoreReady = true");
-  const repairLaunchIndex = serverSource.indexOf("repairCoordinationSummariesOffMainThread({", storeReadyIndex);
+  const repairLaunchIndex = serverSource.indexOf("repairCoordinationSummariesOffMainThread(", storeReadyIndex);
   assert.ok(storeReadyIndex >= 0 && repairLaunchIndex > storeReadyIndex,
     "detached repair/pruning must start only after storeReady, never on the startup path");
   assert.equal(
-    serverSource.slice(0, storeReadyIndex).includes("repairCoordinationSummariesOffMainThread({"),
+    serverSource.slice(0, storeReadyIndex).includes("repairCoordinationSummariesOffMainThread("),
     false,
     "post-startup cleanup must not be launched before readiness"
   );

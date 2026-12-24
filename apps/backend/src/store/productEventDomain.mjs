@@ -97,29 +97,51 @@ export function createProductEventDomain(store) {
     return { published: true, outboxId };
   }
 
-  function readPendingProductEventOutbox(limit = 100) {
-    const count = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 100));
-    return store.selectAll(`SELECT outbox_id, session_id, payload_json FROM product_event_outbox
-      WHERE topic='product-events' AND status='pending' ORDER BY created_at, outbox_id LIMIT ?`, [count]).map(decodePending);
+  function markProductEventsPublished(ids) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 200 ||
+        ids.some(id => typeof id !== "string" || !id.startsWith("product-event:"))) {
+      throw Object.assign(new Error("Expected a bounded product event page."), { code: "PRODUCT_EVENT_INPUT_INVALID", statusCode: 400 });
+    }
+    // The view delete trigger removes the route. Use that same cascade once
+    // for this page, scoped to pending records in the product partition.
+    const slots = ids.map(() => "?").join(",");
+    store.db.run(`DELETE FROM outbox_routes WHERE bucket=0 AND outbox_id IN (
+      SELECT outbox_id FROM product_event_outbox WHERE outbox_id IN (${slots})
+        AND topic='product-events' AND status='pending')`, ids);
+    return { published: store.db.getRowsModified() };
   }
 
-  function readPendingProductEventIds(cursor) {
-    return store.selectAll(`SELECT rowid AS cursor, outbox_id AS outboxId FROM product_event_outbox
-      WHERE topic='product-events' AND status='pending' AND rowid>? ORDER BY rowid LIMIT 100`, [cursor]);
+  const pendingSql = `SELECT o.rowid AS cursor, o.outbox_id, o.session_id AS owner_id,
+      o.payload_json AS envelope_json, e.*
+    FROM product_event_outbox o LEFT JOIN session_events e
+      ON e.event_id=substr(o.outbox_id, length('product-event:')+1)
+    WHERE o.topic='product-events' AND o.status='pending'`;
+
+  function readPendingProductEventOutbox(limit = 100) {
+    const count = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 100));
+    return store.selectAll(pendingSql + " ORDER BY o.created_at, o.outbox_id LIMIT ?", [count]).map(decodePending);
+  }
+
+  function readPendingProductEventPage(cursor) {
+    return store.selectAll(pendingSql + " AND o.rowid>? ORDER BY o.rowid LIMIT 100", [cursor]).map(row => {
+      try { return { ...decodePending(row), cursor: row.cursor }; }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        return { cursor: row.cursor, outboxId: row.outbox_id, errorCode: "PRODUCT_EVENT_PAYLOAD_INVALID" };
+      }
+    });
   }
 
   function readPendingProductEvent(id) {
-    const row = store.selectOne(`SELECT outbox_id, session_id, payload_json FROM product_event_outbox
-      WHERE outbox_id=? AND topic='product-events' AND status='pending'`, [id]);
+    const row = store.selectOne(pendingSql + " AND o.outbox_id=?", [id]);
     return row ? decodePending(row) : null;
   }
 
   function decodePending(row) {
-    const envelope = JSON.parse(row.payload_json);
+    const envelope = JSON.parse(row.envelope_json);
     const eventId = row.outbox_id.slice("product-event:".length);
-    const stored = store.selectOne("SELECT * FROM session_events WHERE event_id = ?", [eventId]);
-    return { ...envelope, eventId, outboxId: row.outbox_id, sessionId: row.session_id,
-      requestedSessionId: envelope.options?.sessionId ?? row.session_id, sessionEvent: stored ? sessionEventFromRow(stored) : null };
+    return { ...envelope, eventId, outboxId: row.outbox_id, sessionId: row.owner_id,
+      requestedSessionId: envelope.options?.sessionId ?? row.owner_id, sessionEvent: row.event_id ? sessionEventFromRow(row) : null };
   }
 
   function productTimelineItemsForEvent(type, payload, sessionEvent, sessionId) {
@@ -171,5 +193,5 @@ export function createProductEventDomain(store) {
     });
   }
 
-  return Object.freeze({ recordProductEvent, markProductEventPublished, readPendingProductEventOutbox, readPendingProductEvent, readPendingProductEventIds });
+  return Object.freeze({ recordProductEvent, markProductEventPublished, markProductEventsPublished, readPendingProductEventOutbox, readPendingProductEvent, readPendingProductEventPage });
 }

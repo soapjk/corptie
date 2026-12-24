@@ -30,9 +30,9 @@ export class BackendRuntimeActivity {
   startQueueTimer() {
     if (this.queueTimer) return;
     let nextReport = 0;
-    let flightStart = 0;
+    let flightStart = performance.now();
     let expectedAt = performance.now() + 2000;
-    this.queueTimer = setInterval(() => {
+    const tick = (forceDiscovery) => {
       const now = performance.now();
       const eventLoopDelayMs = Math.max(0, now - expectedAt);
       expectedAt = now + 2000;
@@ -51,12 +51,14 @@ export class BackendRuntimeActivity {
       }
       if (this.queueFlight) return;
       flightStart = now;
-      const flight = Promise.resolve().then(() => this.tickAgentWorkQueue({ forceDiscovery: false }));
+      const flight = Promise.resolve().then(() => this.queueTimer && this.tickAgentWorkQueue({ forceDiscovery }));
       this.queueFlight = flight;
       flight.catch((error) => this.emitEvent("AgentWorkQueueError", { error: error.message }))
         .finally(() => { if (this.queueFlight === flight) this.queueFlight = null; });
-    }, 2000);
+    };
+    this.queueTimer = setInterval(() => tick(false), 2000);
     this.queueTimer.unref?.();
+    tick(true);
   }
 
   startMockTimer() {
@@ -70,6 +72,7 @@ export class BackendRuntimeActivity {
     if (this.mockTimer) clearInterval(this.mockTimer);
     this.queueTimer = null;
     this.mockTimer = null;
+    return this.queueFlight?.catch(() => {});
   }
 
   trackMaintenance(promise) {
@@ -82,8 +85,10 @@ export class BackendRuntimeActivity {
     return promise;
   }
 
-  waitForMaintenance() {
-    return Promise.allSettled([...this.maintenance]);
+  async waitForMaintenance() {
+    const results = [];
+    while (this.maintenance.size) results.push(...await Promise.allSettled([...this.maintenance]));
+    return results;
   }
 }
 

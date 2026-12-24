@@ -14,7 +14,7 @@ export function handleStateSyncHttpRequest(ports) {
 async function handleMatchedStateSyncRequest({
   request, response, url, store, eventLog, sseClients, stateSyncService,
   stateSyncClients, attachLiveState, sessionStateDiagnostics, writeStateSyncFrame, sendJson,
-  onSnapshotReady = () => {}, onStreamReady = () => {},
+  onStreamReady = () => {},
   scheduleHeartbeat = setInterval, cancelHeartbeat = clearInterval
 }) {
   if (request.method === "GET" && url.pathname === "/events") {
@@ -56,10 +56,6 @@ async function handleMatchedStateSyncRequest({
     try {
       const snapshot = await stateSyncService.snapshot();
       sendJson(response, 200, snapshot);
-      // The first successfully delivered snapshot is the only authoritative
-      // signal that the App can leave its launch surface. Release deferred
-      // maintenance only after the response is on the wire.
-      onSnapshotReady();
     } catch (error) {
       sendJson(response, 503, { error: error.message, code: error.code ?? "STATE_SNAPSHOT_FAILED" });
     }

@@ -9,6 +9,11 @@ function fixture() {
     get db() { assert.fail("publisher must never access a database connection"); },
     async command(method, args) {
       calls.push([method, ...args]);
+      if (method === "markProductEventsPublished") {
+        if (f.ackFailure) throw f.ackFailure;
+        for (const id of args[0]) pending.delete(id);
+        return { published: args[0].length };
+      }
       if (method === "markProductEventPublished") {
         if (f.ackFailure) throw f.ackFailure;
         pending.delete(args[0]);
@@ -149,6 +154,68 @@ test("conflict supervision retries a failed check and does not repeat it after a
   f.ackFailure = null;
   await publisher.replayPending();
   assert.equal(attempts, 2);
+  assert.equal(f.pending.size, 0);
+  assert.equal(f.calls.filter(([kind]) => kind === "sse").length, 1);
+});
+
+test("backlog isolates failed and busy events, waits for follow-ups and skips unused SSE encoding", async () => {
+  const f = fixture();
+  f.sseClients.clear();
+  const gateway = [], checks = [], encoded = [];
+  const release = Promise.withResolvers(), followups = Promise.withResolvers();
+  f.options.getClientDeviceGateway = () => ({ events: {
+    invalidate() {}, publishControl: kind => gateway.push(kind)
+  } });
+  f.options.waitForFollowups = () => { followups.resolve(); return release.promise; };
+  f.options.eventLog.append = event => ({ ...event, toJSON() { encoded.push(event.eventId); return event; } });
+  f.options.reconcileDispatch = async (_, payload) => {
+    checks.push(payload.task.id);
+    if (payload.task.id === 1) throw new Error("dispatch still pending");
+  };
+  const rows = [1, 2, 3].map(id => ({
+    eventId: String(id), cursor: id, outboxId: "product-event:" + id,
+    type: "AgentWorkStarted", payload: { task: { id, source: { coordinationDispatchId: "d:" + id } } }
+  }));
+  rows.push({ cursor: 4, outboxId: "product-event:4", errorCode: "PRODUCT_EVENT_PAYLOAD_INVALID" });
+  for (const row of rows) f.pending.set(row.outboxId, row);
+  f.options.store.query = async (method, [key]) => {
+    if (method === "readPendingProductEvent") return f.pending.get(key);
+    assert.equal(method, "readPendingProductEventPage");
+    assert.equal(key, 0);
+    return rows;
+  };
+  f.options.retryDelayMs = 60000;
+  const publisher = createProductEventPublisher(f.options);
+  const backlog = publisher.replayBacklog();
+  assert.equal(publisher.replayBacklog(), backlog);
+  await followups.promise;
+  await publisher.publishPendingIds(["product-event:2"]);
+  assert.equal(f.pending.size, 4);
+  release.resolve();
+  await backlog;
+  assert.deepEqual(checks, [1, 2, 3]);
+  assert.deepEqual(encoded, []);
+  assert.deepEqual(gateway, ["agents", "agents", "agents"]);
+  assert.deepEqual([...f.pending.keys()], ["product-event:1", "product-event:4"]);
+  assert.deepEqual(f.calls.filter(([name]) => name === "markProductEventsPublished"),
+    [["markProductEventsPublished", ["product-event:2", "product-event:3"]]]);
+});
+
+test("lost batch acknowledgement does not broadcast or reconcile an event twice", async () => {
+  const f = fixture();
+  let checks = 0;
+  f.options.reconcileDispatch = async () => { checks++; };
+  const row = { cursor: 1, outboxId: "product-event:one", eventId: "one",
+    type: "AgentWorkStarted", payload: { task: { source: { coordinationDispatchId: "d" } } } };
+  f.pending.set(row.outboxId, row);
+  f.options.store.query = async () => [...f.pending.values()];
+  f.ackFailure = new Error("lost ACK");
+  const publisher = createProductEventPublisher(f.options);
+  await assert.rejects(publisher.replayBacklog(), /lost ACK/);
+  assert.equal(f.pending.size, 1);
+  f.ackFailure = null;
+  await publisher.replayBacklog();
+  assert.equal(checks, 1);
   assert.equal(f.pending.size, 0);
   assert.equal(f.calls.filter(([kind]) => kind === "sse").length, 1);
 });

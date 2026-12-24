@@ -53,9 +53,7 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
     }
     return receipt;
   }
-  async createDispatchWorkerSession(row, request, metadata = null, attempt = null) {
-    const runtime = JSON.parse(row.runtime_json);
-    metadata ??= (await this.sourceContext(row)).metadata;
+  async createDispatchWorkerSession({ row, request, metadata, runtime, creationAttempt: attempt }) {
     const { roleId, ...creation } = request.creation;
     return this.collaboration.createWorkerSessionAndSession({ ...metadata, coordinationDispatchId: row.dispatch_id }, null, {
       ...creation, agentId: roleId, parentWorkerSessionId: row.parent_worker_session_id, providerId: runtime.providerId,
@@ -68,13 +66,18 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
     let created = null;
     if (prepared.mode === "create") {
       const parentId = prepared.row.parent_worker_session_id;
-      const prior = this.creationChains.get(parentId) ?? Promise.resolve();
-      const pending = prior.catch(() => {}).then(async () => {
-        prepared = await this.store.command("prepareCoordinationDispatchExecution", [id]);
-        if (!prepared) return null;
-        if (prepared.mode !== "create") return { task: { id: prepared.row.target_worker_session_id } };
-        return this.createDispatchWorkerSession(prepared.row, prepared.request, prepared.metadata, prepared.creationAttempt);
-      });
+      const prior = this.creationChains.get(parentId);
+      // Only a queued creation crossed a sibling's asynchronous work. The
+      // first creation can use the preparation it just received.
+      const pending = (async () => {
+        if (prior) {
+          await prior.catch(() => {});
+          prepared = await this.store.command("prepareCoordinationDispatchExecution", [id]);
+          if (!prepared) return null;
+          if (prepared.mode !== "create") return { task: { id: prepared.row.target_worker_session_id } };
+        }
+        return this.createDispatchWorkerSession(prepared);
+      })();
       this.creationChains.set(parentId, pending);
       const cleanup = () => { if (this.creationChains.get(parentId) === pending) this.creationChains.delete(parentId); };
       pending.then(cleanup, cleanup);

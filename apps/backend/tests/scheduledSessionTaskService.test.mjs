@@ -1771,3 +1771,28 @@ test("Run Now dispatches while its due-event history is pending", async () => {
     assert.equal(await written.promise, due[0].eventId);
   } finally { gate.resolve(); await cleanup(f); }
 });
+
+test("stop during startup discovery prevents new claims and resume opens a single timer", async () => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let claims = 0;
+  const service = new ScheduledSessionTaskService({
+    store: {
+      async listExpiredActiveScheduledSessionTasks() { entered.resolve(); await release.promise; return []; },
+      async listExpiredScheduledSessionRuns() { return []; },
+      async claimDueScheduledSessionTasks() { claims++; return []; }
+    },
+    environment: "development", resolveRoute() {}, authorize() {}, enqueue() {}
+  });
+  try {
+    service.start();
+    await entered.promise;
+    const stopping = service.stop();
+    release.resolve();
+    await stopping;
+    assert.equal(claims, 0);
+    service.start();
+    service.start();
+    await service.tick();
+    assert.equal(claims, 1);
+  } finally { await service.stop(); }
+});

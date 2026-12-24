@@ -30,7 +30,8 @@ test("mailbox input is fenced across queue writes, Provider echoes and history r
     store.db.run("INSERT INTO session_items(session_id,id,turn_id,type,text,created_at,turn_status,title) VALUES(?,?,?,?,?,?,'completed','Automation')",
       ["session", "old-automation-event", "event", "automationEvent", "triggered", "2026-11-01T00:00:00Z"]);
     const [receipt] = automationTimelineItems([{ eventId: "live", type: "ScheduledSessionTaskCreated",
-      payload: { task: { operationId: "task", message: { text: "same text as user" } } } }]);
+      payload: { task: { automationId: "task", message: { text: "same text as user" } } } }]);
+    assert.ok(receipt?.id);
     store.upsertTimelineItemProjection("session", { ...receipt, rawMetadataJSON: JSON.stringify(receipt) });
     assert.equal(store.upsertTimelineItemProjection("session", { ...receipt, id: "echo" }), false);
     store.upsertTimelineItemProjection("session", { id: "real-user", type: "userMessage", text: "same text as user" });

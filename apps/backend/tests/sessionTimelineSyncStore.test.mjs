@@ -163,6 +163,8 @@ test("legacy global item primary key migrates without losing rows", async () => 
       createdAt: "2026-08-24T01:00:00.000Z"
     });
 
+    // Restore the legacy owners first, then remove triggers introduced after v16.
+    prepareLegacySchemaFixture(store.db);
     for (const suffix of ["insert", "update", "delete"]) {
       store.db.run(`DROP TRIGGER IF EXISTS session_timeline_${suffix}`);
     }
@@ -199,7 +201,6 @@ test("legacy global item primary key migrates without losing rows", async () => 
       FROM session_items_composite_test
     `);
     store.db.run("DROP TABLE session_items_composite_test");
-    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=16");
     store.db.run("COMMIT");
     store.db.run("PRAGMA foreign_keys = ON");

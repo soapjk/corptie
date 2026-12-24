@@ -6,7 +6,7 @@ export function createBackendShutdown({
   turnObservability, runtimeActivity, mcpCleanupInterval, turnExecutionProbe, mcpRegistryService,
   stateSyncPublisher, scheduledSessionTaskService, getResetForecastMonitor,
   openClackyManager, feishuGateway, codexRuntime, skillMcpGateway,
-  runIsolationCoordinator, projectCodeFreshnessMonitor, closeProjectDatabaseWorkers, closeProviderIngress, closeDomainEffects,
+  runIsolationCoordinator, projectCodeFreshnessMonitor, closeProjectDatabaseWorkers, stopConsumers, closeProviderIngress, closeDomainEffects,
   closeTimelineReadPool, domainStore, dataRootMigrationCoordinator,
   backendDataRootOwnership
 }) {
@@ -16,17 +16,17 @@ export function createBackendShutdown({
     shutdownPromise = (async () => {
       backgroundAgentService.close();
       turnExecutionProbe?.close();
+      await Promise.all([runtimeActivity.stopTimers(), scheduledSessionTaskService.stop(), stopConsumers?.()]);
+      await runtimeActivity.waitForMaintenance();
       await memoryExtractionScheduler?.close();
       await getClientDeviceGateway()?.close();
       taskSummaryService.close();
       await turnObservability.flush();
-      runtimeActivity.stopTimers();
       clearInterval(mcpCleanupInterval);
       mcpRegistryService?.credentialMigration?.cancel();
       await mcpRegistryService?.secretStore?.pause?.();
       stateSyncPublisher.cancelPendingPublish();
       runtimeActivity.closeTimelinePublisher();
-      await scheduledSessionTaskService.stop();
       await getResetForecastMonitor()?.stop();
       await openClackyManager.stop();
       await feishuGateway.close();

@@ -46,3 +46,29 @@ test("stall reports bound active operations and exclude request data", async () 
   assert.equal(result[0].queueDepth, 3);
   assert.ok(!JSON.stringify(result).includes("private"));
 });
+
+test("first discovery is single flight and stop waits for it and nested maintenance", async () => {
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const activity = new BackendRuntimeActivity({ tickAgentWorkQueue: async options => {
+    calls.push(options);
+    await gate.promise;
+  } });
+  activity.startQueueTimer();
+  activity.startQueueTimer();
+  await Promise.resolve();
+  assert.deepEqual(calls, [{ forceDiscovery: true }]);
+  let stopped = false;
+  const wait = activity.stopTimers().then(() => { stopped = true; });
+  await Promise.resolve();
+  assert.equal(stopped, false);
+  gate.resolve();
+  await wait;
+  const nested = Promise.withResolvers();
+  activity.trackMaintenance(Promise.resolve().then(() => { activity.trackMaintenance(nested.promise); }));
+  const idle = activity.waitForMaintenance();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(activity.maintenance.size, 1);
+  nested.resolve();
+  assert.equal((await idle).length, 2);
+});

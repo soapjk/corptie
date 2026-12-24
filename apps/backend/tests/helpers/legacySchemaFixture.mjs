@@ -60,7 +60,8 @@ export function prepareLegacySchemaFixture(db) {
   if (raw.isTransaction && fk) throw new Error("Cannot prepare a legacy fixture inside an FK-enabled transaction");
   raw.exec("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; SAVEPOINT legacy_fixture");
   try {
-    raw.exec(`DROP TRIGGER IF EXISTS session_sort_formal;
+    raw.exec(`DROP INDEX IF EXISTS coordination_pending_refresh_input;
+      DROP TRIGGER IF EXISTS session_sort_formal;
       DROP TRIGGER IF EXISTS state_sync_user_message;
       DROP TRIGGER IF EXISTS state_sync_turn_insert;
       DROP TRIGGER IF EXISTS state_sync_turn_status;
