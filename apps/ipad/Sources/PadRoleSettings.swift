@@ -44,13 +44,14 @@ struct PadRoleAvatar: View {
 struct PadRoleSettings: View {
     let connection: PadConnection
     let store: PadControlStore
+    let workspace: PadWorkspace
     let active: Bool
     let compact: Bool
     let onChatSubmitted: () -> Void
     @State private var query = ""
     @State private var selectedID: String?
     @State private var phoneDetail: String?
-    @State private var creating = false
+    @State private var creating: PadRoleCreationTarget?
     @State private var reload = 0
 
     private var roles: [ClientControlItem] { store.visibleItems(.roles) }
@@ -86,8 +87,12 @@ struct PadRoleSettings: View {
         .navigationDestination(item: $phoneDetail) { id in
             details(id).navigationTitle("BOT 详情").navigationBarTitleDisplayMode(.inline)
         }
-        .navigationDestination(isPresented: $creating) {
-            PadRoleEditor(connection: connection, store: store, role: nil, didSave: saved)
+        .sheet(item: $creating) { target in
+            PadRoleCreationSheet(target: target) { id, _ in
+                query = ""
+                selectedID = id
+                reload &+= 1
+            }
         }
         .task(id: active && connection.connected) {
             guard active, connection.connected, store.items[.roles] == nil,
@@ -97,12 +102,16 @@ struct PadRoleSettings: View {
     }
 
     private func createButton(short: Bool) -> some View {
-        Button { creating = true } label: {
+        Button {
+            creating = PadRoleCreationTarget(connection: connection, store: store, name: connection.projectTitleDevice.name,
+                available: { [workspace] in !workspace.realtimeReconnectFailed })
+        } label: {
             if short { Image(systemName: "plus").frame(width: 44, height: 44) }
             else { Label("新建 BOT", systemImage: "plus").font(.subheadline) }
         }
         .buttonStyle(.corptieInline)
-        .disabled(!connection.connected)
+        .disabled(!connection.canWriteWorkspace || !connection.supportsHostManagement ||
+                  connection.inventoryScope == nil || workspace.realtimeReconnectFailed)
         .accessibilityLabel("新建 BOT")
         .accessibilityIdentifier("settings.roles.create")
     }
@@ -341,18 +350,235 @@ private struct PadRoleDetail: View {
     }
 }
 
+struct PadRoleCreationSheet: View {
+    let target: PadRoleCreationTarget
+    let didCreate: (String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = ClientRoleDraft()
+    @State private var skillSearch = ""
+    @State private var confirmDiscard = false
+    @State private var failure: String?
+
+    private var modified: Bool {
+        !draft.name.isEmpty || !draft.description.isEmpty || !draft.systemPrompt.isEmpty ||
+            draft.avatarReference != nil || !draft.skillIds.isEmpty
+    }
+
+    private var canSubmit: Bool {
+        target.writable && !target.saving && !target.completed && EntityTitlePolicy.isValid(draft.name)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent {
+                        Text(verbatim: target.name)
+                    } label: {
+                        Label("创建位置", systemImage: "desktopcomputer")
+                    }
+                    if target.showsConnectionIssue { connectionIssue }
+                }
+                if let failure {
+                    Section { Text(failure).font(.footnote).foregroundStyle(.red) }
+                }
+                if target.unresolved != nil {
+                    Section {
+                        Text("尚未收到创建结果，请先核对，避免重复创建。").font(.footnote)
+                        Button("核对创建结果", action: submit)
+                            .corptieFormRow().disabled(!canSubmit)
+                            .accessibilityIdentifier("role-create-reconcile")
+                    }
+                }
+                Group {
+                    PadRoleFields(draft: $draft)
+                    Section {
+                        NavigationLink {
+                            skillPicker
+                        } label: {
+                            LabeledContent {
+                                Text(draft.skillIds.isEmpty ? PadL10n("未选择") :
+                                    String(format: PadL10n("已选 %lld 项"), Int64(draft.skillIds.count)))
+                            } label: {
+                                Label("BOT 技能", systemImage: "square.stack.3d.up")
+                            }
+                        }
+                        .accessibilityIdentifier("role-create-skills")
+                    } footer: {
+                        Text("可稍后添加技能。工具权限由每个会话单独设置。")
+                    }
+                }
+                .disabled(target.saving || target.unresolved != nil || target.completed)
+            }
+            .navigationTitle("新建 BOT")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        if modified { confirmDiscard = true } else { dismiss() }
+                    }
+                    .buttonStyle(.corptieInline)
+                    .disabled(target.saving)
+                    .accessibilityIdentifier("role-create-cancel")
+                    .confirmationDialog("放弃新建 BOT？", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                        discardActions
+                    } message: { discardMessage }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(target.saving ? PadL10n("创建中…") : PadL10n("创建"), action: submit)
+                        .buttonStyle(.corptieInline)
+                        .fontWeight(.semibold)
+                        .disabled(!canSubmit || target.unresolved != nil)
+                        .accessibilityIdentifier("role-create-submit")
+                }
+            }
+        }
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(target.saving)
+        .dismissalConfirmationDialog("放弃新建 BOT？", shouldPresent: modified && !target.saving) {
+            discardActions
+        } message: { discardMessage }
+    }
+
+    @ViewBuilder private var discardActions: some View {
+        Button("放弃草稿", role: .destructive) { dismiss() }
+        Button("继续编辑", role: .cancel) {}
+    }
+
+    private var discardMessage: Text {
+        target.unresolved == nil ? Text("已填写的内容将丢失。") : Text("创建结果尚未确认。关闭页面不会撤销已提交的请求。")
+    }
+
+    @ViewBuilder private var connectionIssue: some View {
+        let connection = target.connection
+        if connection.connected && !target.matchesConnection {
+            Text("创建目标已变化，请重新选择设备。").font(.footnote).foregroundStyle(.secondary)
+        } else {
+            Text("连接中断，已保留草稿。").font(.footnote).foregroundStyle(.secondary)
+            Button("重试连接") {
+                if connection.connected { connection.retryRealtimeRecovery() }
+                else { Task { await connection.connectIfNeeded() } }
+            }
+            .corptieFormRow()
+        }
+    }
+
+    @ViewBuilder private var skillPicker: some View {
+        if target.matchesConnection {
+            List {
+                Section {
+                    PadSkillCatalog(store: target.store, connection: target.connection, selection: $draft.skillIds,
+                                    filter: skillSearch)
+                } header: {
+                    HStack {
+                        Text(verbatim: target.name)
+                        Spacer()
+                        Text(String(format: PadL10n("已选 %lld 项"), Int64(draft.skillIds.count)))
+                    }
+                }
+            }
+            .searchable(text: $skillSearch, prompt: PadL10n("搜索技能"))
+            .navigationTitle("BOT 技能")
+            .navigationBarTitleDisplayMode(.inline)
+        } else {
+            Text("连接中断，已保留草稿。")
+        }
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        failure = nil
+        let submitted = draft
+        Task {
+            guard !target.saving, !target.completed else { return }
+            do {
+                let id = try await target.create(submitted)
+                didCreate(id, submitted.name)
+                dismiss()
+            } catch {
+                if target.completed { failure = PadL10n("BOT 已创建，请在原设备上查看。") }
+                else if target.unresolved == nil { failure = PadL10n(PadSettingsError.message(error, writing: true)) }
+            }
+        }
+    }
+}
+
+private struct PadRoleFields: View {
+    @Binding var draft: ClientRoleDraft
+    var role: ClientRoleSettings?
+
+    var body: some View {
+        Section("基本信息") {
+            LabeledContent("名称") {
+                TextField("输入 BOT 名称", text: $draft.name)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("role-editor-name")
+                if draft.name.isEmpty { Text("必填").font(.footnote).foregroundStyle(.secondary) }
+            }
+            if !draft.name.isEmpty && !EntityTitlePolicy.isValid(draft.name) {
+                Text(PadL10n(EntityTitlePolicy.guidance)).font(.footnote).foregroundStyle(.red)
+            }
+            LabeledContent("职责描述") {
+                TextField("选填", text: $draft.description, axis: .vertical).lineLimit(1...5)
+                    .accessibilityIdentifier("role-editor-description")
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                LabeledContent("头像") { Text("选填").font(.footnote).foregroundStyle(.secondary) }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(BuiltinRoleAvatarCatalog.ids, id: \.self) { id in
+                            let ref = BuiltinRoleAvatarCatalog.reference(for: id)
+                            let selected = (draft.avatarReference ?? role?.avatarReference) == ref
+                            Button { draft.avatarReference = ref } label: {
+                                PadRoleAvatar(roleID: id, reference: ref, size: 44)
+                                    .overlay {
+                                        if selected { Circle().stroke(.primary, lineWidth: 2).padding(-2) }
+                                    }
+                                    .overlay(alignment: .bottomTrailing) {
+                                        if selected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(.primary, Color(uiColor: .systemBackground))
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.corptieInline)
+                            .accessibilityLabel("头像 \(id)")
+                            .accessibilityIdentifier("role-avatar-" + id)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    .padding(4)
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+        Section {
+            TextField("描述它的工作方式和回复格式", text: $draft.systemPrompt, axis: .vertical)
+                .lineLimit(5...)
+                .accessibilityLabel("系统提示词")
+                .accessibilityIdentifier("role-editor-prompt")
+        } header: {
+            HStack {
+                Text("系统提示词")
+                Spacer()
+                Text("选填")
+            }
+        }
+    }
+}
+
 private struct PadRoleEditor: View {
     @Environment(\.dismiss) private var dismiss
     let connection: PadConnection
     let store: PadControlStore
-    let role: ClientRoleSettings?
+    let role: ClientRoleSettings
     let skillsOnly: Bool
     let didSave: (String) -> Void
     @State private var draft: ClientRoleDraft
     @State private var saving = false
     @State private var failure: String?
 
-    init(connection: PadConnection, store: PadControlStore, role: ClientRoleSettings?,
+    init(connection: PadConnection, store: PadControlStore, role: ClientRoleSettings,
          skillsOnly: Bool = false, didSave: @escaping (String) -> Void) {
         self.connection = connection
         self.store = store
@@ -366,45 +592,13 @@ private struct PadRoleEditor: View {
         Form {
             if let failure { Text(failure).foregroundStyle(.red) }
             if !connection.connected { Text("连接中断，已保留草稿。").foregroundStyle(.secondary) }
-            if !skillsOnly {
-                Section("BOT 信息") {
-                    TextField("名称", text: $draft.name)
-                        .accessibilityIdentifier("role-editor-name")
-                    if !draft.name.isEmpty && !EntityTitlePolicy.isValid(draft.name) {
-                        Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
-                    }
-                    TextField("描述", text: $draft.description, axis: .vertical).lineLimit(2...5)
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(BuiltinRoleAvatarCatalog.ids, id: \.self) { id in
-                                let ref = BuiltinRoleAvatarCatalog.reference(for: id)
-                                let selected = (draft.avatarReference ?? role?.avatarReference) == ref
-                                Button {
-                                    draft.avatarReference = ref
-                                } label: {
-                                    PadRoleAvatar(roleID: id, reference: ref, size: 44)
-                                        .overlay(alignment: .bottomTrailing) {
-                                            if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(.indigo) }
-                                        }
-                                }
-                                .buttonStyle(.corptieInline)
-                                .accessibilityLabel("头像 \(id)")
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                            }
-                        }
-                    }
-                }
-                Section("系统提示词") {
-                    TextEditor(text: $draft.systemPrompt).frame(minHeight: 124)
-                        .accessibilityLabel("系统提示词")
-                }
-            }
+            if !skillsOnly { PadRoleFields(draft: $draft, role: role) }
             Section("BOT 技能") {
                 PadSkillCatalog(store: store, connection: connection, selection: $draft.skillIds)
             }
         }
         .disabled(saving)
-        .navigationTitle(skillsOnly ? PadL10n("BOT 技能") : role == nil ? PadL10n("新建 BOT") : PadL10n("编辑 BOT"))
+        .navigationTitle(skillsOnly ? PadL10n("BOT 技能") : PadL10n("编辑 BOT"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(saving)
         .toolbar {
@@ -423,7 +617,7 @@ private struct PadRoleEditor: View {
         Task {
             defer { saving = false }
             do {
-                let id = try await connection.settingsAPI().saveRole(draft, id: role?.id)
+                let id = try await connection.settingsAPI().saveRole(draft, id: role.id)
                 didSave(id)
                 dismiss()
             } catch { failure = PadSettingsError.message(error, writing: true) }
@@ -435,6 +629,7 @@ private struct PadSkillCatalog: View {
     let store: PadControlStore
     let connection: PadConnection
     var selection: Binding<[String]>?
+    var filter = ""
     @State private var query = ""
 
     var body: some View {
@@ -444,13 +639,14 @@ private struct PadSkillCatalog: View {
             } else { rows }
         }
         .task(id: connection.connected) {
-            if connection.connected && store.items[.skills] == nil && !store.dirty.contains(.skills) {
+            if connection.connected && (store.items[.skills] == nil || store.dirty.contains(.skills)) {
                 await store.refresh(.skills, connection: connection)
             }
         }
     }
 
     @ViewBuilder private var rows: some View {
+        let query = (selection == nil ? self.query : filter).trimmingCharacters(in: .whitespacesAndNewlines)
         let skills = store.visibleItems(.skills).filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
         }

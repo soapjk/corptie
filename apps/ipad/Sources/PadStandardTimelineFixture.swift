@@ -22,6 +22,8 @@ struct PadStandardTimelineFixture: View {
 }
 
 private struct OutlineFixture: View {
+    private static var emptyBots: Bool { ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_EMPTY_BOTS"] == "1" }
+    private static let server = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_SERVER_ID"] ?? UUID().uuidString
     @State private var workbench = PadWorkbench()
     @State private var connection = PadConnection(fixtureData: { request in
         guard let url = request.url else { throw ClientConnectionError.invalidResponse }
@@ -41,9 +43,18 @@ private struct OutlineFixture: View {
                 """
         case ("GET", "/client/v1/chats/create"):
             body = """
-                {"schemaVersion":1,"agents":[{"id":"other","name":"Default"},{"id":"role","name":"Role"}],
+                {"schemaVersion":1,"agents":[{"id":"other","name":"Default"},{"id":"role","name":"Role"},{"id":"created","name":"MeetingBot"}],
                  "providers":[{"id":"local","name":"Local","available":true}],"defaultProviderId":"local"}
                 """
+        case ("GET", "/client/v1/control/skills"):
+            body = #"{"schemaVersion":1,"items":[{"id":"notes","name":"会议纪要"}],"hasMore":false}"#
+        case ("POST", "/client/v1/settings/roles"):
+            guard let data = request.httpBody,
+                  let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  fields["name"] as? String == "MeetingBot", fields["requestId"] as? String != nil else {
+                throw ClientServiceFailure(statusCode: 400, code: "INVALID_SETTINGS_INPUT")
+            }
+            body = #"{"schemaVersion":1,"value":{"id":"created"}}"#
         case ("GET", "/client/v1/provider-settings/task-creation"):
             body = #"{"schemaVersion":1,"selectedProviderId":"local","value":{},"providers":[],"models":[]}"#
         case ("POST", "/client/v1/chats/create"):
@@ -55,9 +66,9 @@ private struct OutlineFixture: View {
         }
         return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
             headerFields: ["Content-Type": "application/json"])!)
-    }, fixtureBytes: { _ in throw ClientConnectionError.invalidResponse })
+    }, fixtureBytes: { _ in throw ClientConnectionError.invalidResponse }, fixtureServerID: OutlineFixture.server)
     @State private var workspace: PadWorkspace = {
-        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: OutlineFixture.server)!)
         workspace.sessions = [try! JSONDecoder().decode(ClientSession.self, from: Data("""
             {"id":"existing","logicalSessionId":"logical:existing","sessionKind":"assistantChat",
              "title":"原有聊天","executionStatus":"idle","updatedAt":"now","routingVersion":1,
@@ -73,6 +84,7 @@ private struct OutlineFixture: View {
                     """.utf8)))
             }
         }
+        if OutlineFixture.emptyBots { workspace.sessions.removeAll() }
         workspace.projects = [try! JSONDecoder().decode(ClientProject.self, from: Data("""
             {"id":"project:fixture","name":"示例项目","status":"active","updatedAt":"now"}
             """.utf8))]
@@ -97,7 +109,7 @@ private struct OutlineFixture: View {
         let store = PadControlStore()
         let roles = try! JSONDecoder().decode(ClientControlUpdate.self, from:
             Data(#"{"kind":"agents","items":[{"id":"role","name":"Role"}]}"#.utf8))
-        store.apply([.roles: roles])
+        if !OutlineFixture.emptyBots { store.apply([.roles: roles]) }
         return store
     }()
     @State private var defaults = UserDefaults(suiteName: UUID().uuidString)!

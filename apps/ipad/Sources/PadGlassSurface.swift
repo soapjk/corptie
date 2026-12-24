@@ -51,6 +51,69 @@ enum PadOutlineMetrics {
     }
 }
 
+/// Keep the disclosure and its context menu out of the two action hit areas.
+struct PadBotSectionHeader: View {
+    let isPhone: Bool
+    let expanded: Bool
+    let searching: Bool
+    let hasUnread: () -> Bool
+    let canCollapse: () -> Bool
+    let toggle: () -> Void
+    let collapse: () -> Void
+    let create: () -> Void
+    let canCreateChat: () -> Bool
+    let createChat: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            disclosure
+            Button(action: collapse) {
+                Image(systemName: "chevron.up.2")
+                    .font(.system(size: isPhone ? 15 : 14, weight: .semibold))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel("全部收起")
+            .accessibilityIdentifier("outline-collapse-bots")
+            .disabled(searching || !expanded || !canCollapse())
+
+            Button(action: create) {
+                Image(systemName: "person.badge.plus")
+                    .font(.system(size: isPhone ? 18 : 17, weight: .medium))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel("新建 BOT")
+            .accessibilityIdentifier("outline-create-bot")
+        }
+    }
+
+    private var disclosure: some View {
+        Button(action: toggle) {
+            HStack(spacing: 5) {
+                Text("BOT").font(.subheadline.weight(.semibold))
+                Image(systemName: expanded || searching ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.bold))
+                if !expanded && !searching && hasUnread() { UnreadSessionDot() }
+            }
+            .foregroundStyle(.secondary)
+            .padding(.leading, 8)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ProjectOutlineRowButtonStyle())
+        .projectOutlineRowFeedback(selected: false)
+        .accessibilityLabel("BOT")
+        .accessibilityValue(expanded || searching ? PadL10n("已展开") : PadL10n("已折叠"))
+        .accessibilityIdentifier("outline-chat-header")
+        .contextMenu {
+            Button(action: createChat) { Label("新建 Chat", systemImage: "plus.bubble") }
+                .disabled(!canCreateChat())
+                .accessibilityIdentifier("outline-create-chat")
+        }
+    }
+}
+
 /// Read the notification index here so a badge change only invalidates the bell.
 struct PadOutlineNotificationButton: View {
     let isPhone: Bool

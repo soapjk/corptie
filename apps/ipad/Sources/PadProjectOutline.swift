@@ -36,7 +36,6 @@ final class PadOutlineDevice: Identifiable {
     @ObservationIgnored lazy var details = ConversationDetailPresentationRepository()
     let directoryOnly: ClientSharedHost?
     let gatewayScope: String
-    var collapsedBots = Set<BotChatKey>()
     var expandedParents = Set<String>()
     var fullyExpanded = Set<String>()
     var entityRoute: PadEntityRoute?
@@ -288,6 +287,7 @@ private struct PadDeviceProjection: View {
 
     private struct Input: Equatable {
         let projects: [ClientProject]
+        let roleIDs: [String]
         let tasks: [ClientWorkerSession]
         let outlineRevision: Int
         let archived: [ClientSession]
@@ -305,13 +305,17 @@ private struct PadDeviceProjection: View {
             guard item.connection.automationNotificationScope == connection.automationNotificationScope, item.matchesDevice, item.phase != .ready else { return nil }
             return item.receipt?.sessionID
         })
-        return Input(projects: workspace.projects, tasks: workspace.tasks, outlineRevision: workspace.outlineRevision,
+        return Input(projects: workspace.projects, roleIDs: source.controls.roleIDs,
+            tasks: workspace.tasks, outlineRevision: workspace.outlineRevision,
             archived: source.archived, parents: source.expandedParents, cleanup: workspace.cleanup.revision,
             creating: pending, sort: sort, query: search, archive: archive)
     }
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
+            .onChange(of: connection.inventoryScope, initial: true) { _, scope in
+                workspace.botExpansion.bind(to: scope)
+            }
             .onChange(of: input, initial: true) { _, input in
                 guard let input else { return }
                 workspace.prepareTaskChildrenScope(connection)
@@ -319,13 +323,10 @@ private struct PadDeviceProjection: View {
                 source.rows = PadDeviceRows(workspace: workspace, sort: sort, searchText: search,
                     showingArchived: archive, archivedSessions: source.archived,
                     focusedProject: focused,
-                    expandedParentIDs: source.expandedParents, creatingSessionIDs: input.creating)
+                    expandedParentIDs: source.expandedParents, creatingSessionIDs: input.creating, roleIDs: input.roleIDs)
                 revealSelectedChild()
             }
             .onChange(of: workspace.selection) { _, _ in
-                if let id = workspace.selection, let chat = workspace.sessionsByID[id], chat.isPersonalChat {
-                    source.collapsedBots.remove(.init(roleID: chat.roleId))
-                }
                 revealedSelection = nil
                 if active { revealSelectedChild() }
             }
@@ -586,6 +587,9 @@ struct PadProjectOutline: View {
     @State private var showingNotifications = false
     @State private var selectedNotification: OperationNotificationEvent?
     @State private var creationDetails: PadConversationCreation?
+    @State private var choosingBotHost = false
+    @State private var botTarget: PadRoleCreationTarget?
+    @State private var createdBot: (device: UUID, roleID: String)?
     @FocusState private var searchFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -625,7 +629,14 @@ struct PadProjectOutline: View {
     }
 
     var body: some View {
-        outlineList
+        ScrollViewReader { proxy in
+            outlineList
+                .onChange(of: createdBotAnchor) { _, anchor in
+                    guard let anchor else { return }
+                    proxy.scrollTo(anchor)
+                    createdBot = nil
+                }
+        }
             .onGeometryChange(for: Bool.self) { $0.size.width < 350 } action: { compactCounts = $0 }
             .background {
                 ForEach(devices) { source in
@@ -672,6 +683,18 @@ struct PadProjectOutline: View {
                 PadCreationProgress(item: item, primary: connection, workspace: workspace) {
                     creationDetails = nil
                     openCreationRow(item)
+                }
+            }
+            .sheet(item: $botTarget) { target in
+                PadRoleCreationSheet(target: target) { id, name in
+                    guard let source = workbench.devices.first(where: { $0.connection === target.connection }),
+                          target.matchesConnection else { return }
+                    searchText = ""
+                    isSearching = false
+                    searchFocused = false
+                    isChatExpanded = true
+                    createdBot = (source.id, id)
+                    workbench.feedback = PadBriefFeedback(String(format: PadL10n("已创建「%@」"), name))
                 }
             }
             .background(isPhone ? phoneBackground : WorkbenchCanvasSurface.color)
@@ -767,7 +790,7 @@ struct PadProjectOutline: View {
         if devices.isEmpty {
             PadPhoneDeviceEmptyState(connection: connection).padding()
         } else {
-            if !showingArchived, focusedProject == nil, !isPhone || devices.contains(where: { !$0.rows.visibleChats.isEmpty || (!hasSearch && !$0.controls.roleNames.isEmpty) }) {
+            if !showingArchived, focusedProject == nil, !hasSearch || devices.contains(where: { !$0.rows.visibleChats.isEmpty }) {
                 chatGroup
             }
             if isFlat {
@@ -785,7 +808,8 @@ struct PadProjectOutline: View {
                 }
                 groups
             }
-            if creationRows.isEmpty, devices.allSatisfy({ $0.rows.workerSessions.isEmpty && $0.rows.visibleChats.isEmpty &&
+            if creationRows.isEmpty, devices.allSatisfy({ $0.rows.workerSessions.isEmpty && $0.rows.chatGroups.isEmpty &&
+                (showingArchived || focusedProject != nil || hasSearch || !isChatExpanded || $0.remoteIssue != nil) &&
                 (isFlat || $0.rows.orderedProjects.isEmpty) && !$0.loading &&
                 (!showingArchived || $0.archiveLoaded || $0.directoryOnly != nil || $0.remoteIssue != nil) }) {
                 if devices.allSatisfy({ $0.remoteIssue != nil }) {
@@ -1074,44 +1098,41 @@ struct PadProjectOutline: View {
     // MARK: Chat group (independent Sessions)
 
     private var chatGroup: some View {
-        // Lay out the header and its optional card together. The rows inside the card stay lazy.
         VStack(alignment: .leading, spacing: 0) {
-            Button(action: toggleChat) {
-                HStack(spacing: 4) {
-                    Text("BOT").font(.subheadline.weight(.semibold))
-                    if !isChatExpanded && devices.contains(where: { $0.workspace.hasUnreadIndependentSessions }) {
-                        UnreadSessionDot()
-                    }
-                }
-                .foregroundStyle(.secondary)
-                .padding(.leading, 8)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(ProjectOutlineRowButtonStyle())
-            .projectOutlineRowFeedback(selected: false)
-            .accessibilityLabel("BOT")
-            .accessibilityValue(isChatExpanded || hasSearch ? PadL10n("已展开") : PadL10n("已折叠"))
-            .accessibilityIdentifier("outline-chat-header")
-            .contextMenu {
-                Button {
+            PadBotSectionHeader(isPhone: isPhone, expanded: isChatExpanded, searching: hasSearch,
+                hasUnread: { devices.contains { $0.workspace.hasUnreadIndependentSessions } },
+                canCollapse: { devices.contains { $0.workspace.botExpansion.canCollapse($0.rows.chatGroups) } },
+                toggle: toggleChat, collapse: collapseBots, create: beginCreatingBot,
+                canCreateChat: { creationSource?.ready == true }, createChat: {
                     if let source = creationSource { openCreation(source, nil, nil) }
-                } label: {
-                    Label("新建 Chat", systemImage: "plus.bubble")
+                })
+            .confirmationDialog("选择创建位置", isPresented: $choosingBotHost, titleVisibility: .visible) {
+                ForEach(devices) { source in
+                    let issue = botCreationIssue(source)
+                    let name = botHostName(source)
+                    Button(issue.map { name + " · " + $0 } ?? name) { createBot(on: source) }
+                        .disabled(issue != nil)
                 }
-                .disabled(creationSource?.ready != true)
-                .accessibilityIdentifier("outline-create-chat")
+                Button("取消", role: .cancel) {}
             }
             if isChatExpanded || hasSearch {
-                if devices.allSatisfy({ $0.rows.visibleChats.isEmpty && (hasSearch || $0.controls.roleNames.isEmpty) }) {
-                    Text("暂无匹配聊天").font(.caption).foregroundStyle(.secondary)
+                if devices.allSatisfy({ $0.rows.chatGroups.isEmpty }) {
+                    if !hasSearch, devices.contains(where: { $0.ready && !$0.loading }) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("暂无 BOT").font(.subheadline.weight(.medium))
+                            Text("轻点 BOT 右侧的人像加号，添加第一位助手。").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16).phoneSessionCard(true, radius: isPhone ? 19 : 13)
+                    }
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(devices) { source in
-                            let groups = BotChatGroup<ClientSession>.ordered(source.rows.visibleChats,
-                                availableRoleIDs: hasSearch ? [] : source.controls.visibleItems(.roles).map(\.id),
-                                key: { .init(roleID: $0.roleId) }, row: { $0 })
-                            ForEach(groups) { group in botGroup(group, source: source) }
+                            let snapshot = source.rows
+                            ForEach(snapshot.chatGroups) { group in
+                                botGroup(group, chats: snapshot.visibleChats, source: source)
+                                    .id(source.key(group.id.outlineID))
+                            }
                         }
                     }
                     .phoneSessionCard(true, radius: isPhone ? 19 : 13)
@@ -1120,30 +1141,79 @@ struct PadProjectOutline: View {
         }
     }
 
-    private func botGroup(_ group: BotChatGroup<ClientSession>, source: PadOutlineDevice) -> some View {
+    private var createdBotAnchor: String? {
+        guard let createdBot, isChatExpanded, !hasSearch,
+              let source = devices.first(where: { $0.id == createdBot.device }),
+              let group = source.rows.chatGroups.first(where: { $0.id.roleID == createdBot.roleID }) else { return nil }
+        return source.key(group.id.outlineID)
+    }
+
+    private func beginCreatingBot() {
+        activeSwipeID = nil
+        if devices.count == 1, let source = devices.first, botCreationIssue(source) == nil {
+            createBot(on: source)
+        } else {
+            choosingBotHost = true
+        }
+    }
+
+    private func botHostName(_ source: PadOutlineDevice) -> String {
+        let name = source.titleDevice.name
+        guard devices.contains(where: { $0 !== source && $0.titleDevice.name == name }) else { return name }
+        return name + " · " + String(source.device.id.prefix(8))
+    }
+
+    private func botCreationIssue(_ source: PadOutlineDevice) -> String? {
+        if !source.connection.supportsHostManagement || source.directoryOnly != nil { return PadL10n("无 BOT 管理权限") }
+        guard source.ready, source.connection.inventoryScope != nil else { return PadL10n("设备暂不可用") }
+        return nil
+    }
+
+    private func createBot(on source: PadOutlineDevice) {
+        guard workbench.contains(source), botCreationIssue(source) == nil else {
+            workbench.feedback = PadBriefFeedback(PadL10n("设备暂不可用"))
+            return
+        }
+        botTarget = PadRoleCreationTarget(connection: source.connection, store: source.controls,
+            name: botHostName(source), available: { [workbench] in
+                workbench.contains(source) && source.failure == nil && !source.workspace.realtimeReconnectFailed
+            })
+    }
+
+    private func collapseBots() {
+        guard !hasSearch, isChatExpanded else { return }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+        withTransaction(transaction) {
+            activeSwipeID = nil
+            for source in devices { source.workspace.botExpansion.collapseAll() }
+            workbench.creationFocus.collapseBots()
+        }
+    }
+
+    private func botGroup(_ group: BotChatGroup<Int>, chats: [ClientSession], source: PadOutlineDevice) -> some View {
         let key = group.id
-        let expanded = hasSearch || !source.collapsedBots.contains(key)
+        let expansion = source.workspace.botExpansion
+        let expanded = expansion.isExpanded(key, searching: hasSearch)
         let name = key.roleID.flatMap { source.controls.roleNames[$0] }
         let title = name ?? key.roleID ?? PadL10n("未绑定 BOT")
         let create: (() -> Void)? = key.roleID.flatMap { id in
             guard name != nil, source.ready, !source.connection.deviceCommands().chats.isBusy else { return nil }
-            return {
-                source.collapsedBots.remove(key)
-                entity(source, .createChat(roleID: id))
-            }
+            return { entity(source, .createChat(roleID: id)) }
         }
         let empty = group.rows.isEmpty
         let toggle: () -> Void = {
             guard !hasSearch else { return }
             activeSwipeID = nil
-            if expanded { source.collapsedBots.insert(key) } else { source.collapsedBots.remove(key) }
+            expansion.toggle(key)
             if let id = key.roleID, name != nil {
                 workbench.creationFocus.disclose(.bot(id), on: source.id, expanded: !expanded)
             }
         }
         return LazyVStack(alignment: .leading, spacing: 0) {
             PadGroupHeader(expanded: empty ? nil : expanded, count: group.rows.count, compact: compactCounts,
-                           unread: !expanded && group.rows.contains { source.workspace.unreadSessionIDs.contains($0.id) },
+                           unread: !expanded && group.rows.contains { source.workspace.unreadSessionIDs.contains(chats[$0].id) },
                            device: devices.count > 1 ? source.titleDevice : nil,
                            identifier: "outline-" + source.key(key.outlineID),
                            deviceIdentifier: "bot-device-" + source.key(key.outlineID),
@@ -1166,7 +1236,7 @@ struct PadProjectOutline: View {
             }
             if expanded && !group.rows.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(group.rows.enumerated(), id: \.element.id) { index, session in
+                    ForEach(group.rows.lazy.map { chats[$0] }.enumerated(), id: \.element.id) { index, session in
                         items(source, .chat(session, index + 1 < group.rows.count))
                     }
                 }

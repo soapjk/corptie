@@ -18,6 +18,10 @@ struct PadCreationFocus {
 
     mutating func openedSession() { expansion = nil }
 
+    mutating func collapseBots() {
+        if case .bot = expansion?.group { expansion = nil }
+    }
+
     func target(on device: UUID, selected: ClientSession?) -> Group? {
         if let expansion { return expansion.device == device ? expansion.group : nil }
         if let project = selected?.projectId { return .project(project) }

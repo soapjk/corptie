@@ -2,18 +2,6 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-extension PadConnection {
-    func settingsAPI() async throws -> ClientManagementSettingsAPI {
-        let target = [serverID, address, deviceID ?? ""]
-        let client = try await transport()
-        try Task.checkCancellation()
-        guard connected, [serverID, address, deviceID ?? ""] == target else {
-            throw ClientConnectionError.invalidResponse
-        }
-        return ClientManagementSettingsAPI(transport: client)
-    }
-}
-
 @MainActor enum PadSettingsError {
     static func message(_ error: Error, writing: Bool = false) -> String {
         if let failure = error as? ClientServiceFailure {
