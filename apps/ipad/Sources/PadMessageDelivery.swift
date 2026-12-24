@@ -33,19 +33,17 @@ extension PadWorkspace {
     @discardableResult
     func enqueueReliableMessage(_ connection: PadConnection, sessionID: String, displaySessionID: String,
                                 text: String, images: [ClientDraftImage], mentions: [ClientDraftMention],
-                                clearsDraft: Bool, voiceDraft: ComposerVoiceDraft? = nil, resumeQueueGeneration: Int? = nil,
-                                backgroundCreation: Bool = false) async -> Bool {
-        guard connection.canWriteWorkspace, backgroundCreation || !outboxSaving, let deviceID = connection.deviceID, !connection.serverID.isEmpty else {
-            if !backgroundCreation { status = "尚未建立可信连接，消息仍保留在草稿中。" }
+                                clearsDraft: Bool, voiceDraft: ComposerVoiceDraft? = nil, resumeQueueGeneration: Int? = nil) async -> Bool {
+        guard connection.canWriteWorkspace, !outboxSaving, let deviceID = connection.deviceID, !connection.serverID.isEmpty else {
+            status = "尚未建立可信连接，消息仍保留在草稿中。"
             return false
         }
         // Protect persistence as well as the network attempt before the first
         // suspension point. The sender takes its own lease before this ends.
         let lease = messageDeliveryLifetime.acquire()
         defer { messageDeliveryLifetime.release(lease) }
-        // The outbox actor serializes writes. Only the visible composer owns its submit lock.
-        if !backgroundCreation { outboxSaving = true }
-        defer { if !backgroundCreation { outboxSaving = false } }
+        outboxSaving = true
+        defer { outboxSaving = false }
         let submittedVoices = voiceDraft?.entries ?? []
         var message = ReliableOutgoingMessage(serverID: connection.serverID, deviceID: deviceID,
             sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, voices: submittedVoices.map(\.clip), mentions: mentions,
@@ -70,13 +68,11 @@ extension PadWorkspace {
             }
             projectReliableMessage(message, title: "已保存，等待发送")
             recordFormalMessageActivity(sessionID: displaySessionID, timestamp: message.createdAt)
-            if !backgroundCreation { status = "" }
+            status = ""
             deliveryRevision += 1
             scheduleMessageDelivery(connection)
             Self.deliveryLog.info("Message saved: request=\(message.id, privacy: .public)")
         } catch {
-            // A creation row still owns the payload and offers retry there.
-            if backgroundCreation { return false }
             message.state = .rejected
             message.failureDetail = MessageDeliveryFailure(error, stage: "保存本机发件箱", requestID: message.id).detail
             unsavedOutgoingMessages[message.messageID] = message

@@ -9,7 +9,7 @@ export function createSessionChannelMailboxRecords(store) {
       WHERE COALESCE(mm.disposition,'pending')='pending'
       AND (NOT EXISTS(SELECT 1 FROM session_mailbox_settings ms WHERE ms.recipient_session_id=m.recipient_session_id AND ms.paused=1) OR mm.manual_requested=1)
       AND m.recipient_session_id=?
-      AND d.status IN ('pending','queued') AND i.delivery_id IS NULL
+      AND d.status IN ('pending','queued') AND d.attempt_count=0 AND i.delivery_id IS NULL
       ${barrier ? "AND (m.created_at < ? OR d.delivery_id=?)" : ""}
       ORDER BY (o.sequence >= ?) DESC, o.sequence LIMIT ?`, [recipientSessionId, ...(barrier ? [barrier, deliveryId] : []), sequence, limit]);
     },
@@ -52,7 +52,7 @@ export function createSessionChannelMailboxRecords(store) {
       return store.selectAll("SELECT * FROM session_collaboration_batches WHERE status='unknown' ORDER BY updated_at LIMIT 100");
     },
 
-    deliveryHeads(maxAttempts, now, after, limit) {
+    deliveryHeads(now, after, limit) {
       return store.selectAll(`WITH heads AS (
       SELECT d.delivery_id, o.sequence,
         ROW_NUMBER() OVER (PARTITION BY m.channel_id,m.sender_session_id,m.recipient_session_id,
@@ -65,10 +65,10 @@ export function createSessionChannelMailboxRecords(store) {
       LEFT JOIN session_mailbox_messages mm ON mm.channel_delivery_id=d.delivery_id
       WHERE (m.delivery_intent != 'acknowledgement' OR mm.manual_requested=1)
       AND COALESCE(mm.disposition,'pending')='pending' 
-      AND d.status IN ('pending','queued','failed') AND d.attempt_count < ?
+      AND d.status IN ('pending','queued') AND d.attempt_count=0
       AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
       AND (b.batch_id IS NULL OR b.status='prepared')
-    ) SELECT delivery_id, sequence FROM heads WHERE position=1 AND sequence>? ORDER BY sequence LIMIT ?`, [maxAttempts, now, after, limit]);
+    ) SELECT delivery_id, sequence FROM heads WHERE position=1 AND sequence>? ORDER BY sequence LIMIT ?`, [now, after, limit]);
     },
 
     lastBatchTime(channelId, recipientSessionId) {

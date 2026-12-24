@@ -321,8 +321,8 @@ export class SessionChannelService {
     return this.getChannel(channel.channelId);
   }
 
-  listPendingDeliveries(limit = 100, maxAttempts = Number.MAX_SAFE_INTEGER) {
-    return this.store.records.sessionChannel.retryableDeliveries(maxAttempts, this.clock(), boundedLimit(limit)).map(presentDelivery);
+  listPendingDeliveries(limit = 100) {
+    return this.store.records.sessionChannel.pendingDeliveries(this.clock(), boundedLimit(limit)).map(presentDelivery);
   }
 
   listQueuedDeliveries(limit = 100) {

@@ -264,6 +264,11 @@ export class ChatResourceService {
     return { ...message, images };
   }
 
+  // Authorization and byte resolution still happen in bindMessageImages.
+  imageReference(reference, pin) {
+    return { ...pin, managedPath: pinnedImagePath(this.#relativeDirectory(reference), pin) };
+  }
+
   /** Device uploads never supply a filesystem path on the Mac. */
   async importImageData(reference, data, fileName, pin = null) {
     if (!Buffer.isBuffer(data) || !data.length || data.length > CHAT_IMAGE_MAX_BYTES) {
@@ -295,7 +300,10 @@ export class ChatResourceService {
   }
 
   async importFile(reference, bytes, upload) {
-    if (!Buffer.isBuffer(bytes) || imageDigest(bytes) !== upload.sha256) throw invalidFile();
+    if (!Buffer.isBuffer(bytes)) throw invalidFile();
+    const digest = imageDigest(bytes);
+    if (typeof upload === "string") upload = { fileName: upload, sha256: digest };
+    else if (digest !== upload.sha256) throw invalidFile();
     const file = fileReference({ ...upload, byteLength: bytes.length });
     const directory = await this.#fileDirectory(reference, true);
     const path = attachmentPath(directory, file);

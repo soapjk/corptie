@@ -101,7 +101,7 @@ export function createEntitySessionLaunchers({
       sessionId => store.grantSessionCapability(sessionId, "platform.manage"));
   }
 
-  async function launchChat({ agent, providerId: requestedProviderId, title, prompt, model, sandbox, approvalPolicy, autoUniqueTitle = false, deferToolHostFinalization = false }, onBound) {
+  async function launchChat({ agent, providerId: requestedProviderId, title, prompt, model, reasoningLevel, serviceTier, sandbox, approvalPolicy, autoUniqueTitle = false, deferToolHostFinalization = false }, onBound) {
     const providerId = resolveSessionProviderId(requestedProviderId, "chat");
     if (!providerId) {
       const error = new Error(`Session Provider（${requestedProviderId ?? "未设置"}）暂不支持执行。`);
@@ -119,6 +119,8 @@ export function createEntitySessionLaunchers({
         prompt,
         model,
         ...(sandbox && { sandbox, approvalPolicy }),
+        ...(reasoningLevel && { reasoningLevel }),
+        ...(serviceTier && { serviceTier }),
         agent: agent.name,
         sessionKind: "assistantChat"
       },

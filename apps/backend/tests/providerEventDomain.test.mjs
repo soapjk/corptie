@@ -43,7 +43,7 @@ async function fixture(t, options = {}) {
   return { ...seeded, paths, open, store: await open(options) };
 }
 const event = (type, providerEventId = type) => ({ schemaVersion: 1, providerId: "test-provider", providerSessionId: "native:one",
-  bindingId: "binding:one", logicalSessionId: "logical:one", routingVersion: 1, providerEventId, providerSequence: null,
+  bindingId: "binding:one", logicalSessionId: "session:one", routingVersion: 1, providerEventId, providerSequence: null,
   turnId: "turn:one", type, occurredAt: "2026-11-21T00:00:00Z", receivedAt: "2026-11-21T00:00:00Z", payload: {} });
 
 test("real worker resolves Artifact read scope on the active turn and upgrades an old binding on dispatch", async t => {
@@ -169,12 +169,12 @@ test("Provider domain factories cannot touch synchronous Store from the event lo
 test("Provider inbox, Turn, message, work, Task and durable terminal wake share one commit", { timeout: 40000 }, async t => {
   const { store, paths, binding } = await fixture(t);
   await store.ingestProviderEvent(event("turn.started"));
-  for (const id of ["logical:one", "session:one"]) {
-    const target = await store.readSessionInterruptTarget(id);
-    assert.equal(target.turnId, "turn:one");
-    assert.equal(target.providerSessionId, "native:one");
-    assert.equal(target.bindingId, "binding:one");
-  }
+  const target = await store.readSessionInterruptTarget(binding.logicalSessionId);
+  assert.equal(target.logicalSessionId, "session:one");
+  assert.equal(target.sessionId, binding.sessionId);
+  assert.equal(target.turnId, "turn:one");
+  assert.equal(target.providerSessionId, "native:one");
+  assert.equal(target.bindingId, "binding:one");
   const result = await store.ingestProviderEvent(event("turn.completed", "terminal:one"));
   assert.equal(result.status, "applied");
   const snapshot = await fixtureAction(paths, "snapshot");
@@ -295,10 +295,10 @@ test("durable user-input claims reject duplicates and preserve answers across a 
 
 test("Session scope reads reject stale execution identities and cannot revise ownership", { timeout: 40000 }, async t => {
   const { store } = await fixture(t);
-  const scope = { sessionId: "session:one", logicalSessionId: "logical:one", bindingId: "binding:one", routingVersion: 1 };
+  const scope = { sessionId: "session:one", logicalSessionId: "session:one", bindingId: "binding:one", routingVersion: 1 };
   const {task} = await store.readBoundWorkerSessionForActor("agent:events", scope, true);
   assert.equal(task.delivery_revision, null);
-  assert.equal(task.id, "logical:one");
+  assert.equal(task.id, "session:one");
   assert.equal(task.title, "Events", "the bound Session owns the title");
   await assert.rejects(store.readBoundWorkerSessionForActor("agent:other", scope), { code: "SESSION_ACTOR_MISMATCH" });
   await assert.rejects(store.readBoundWorkerSessionForActor("agent:events", { ...scope, bindingId: "replaced" }), { code: "SESSION_BINDING_CHANGED" });

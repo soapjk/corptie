@@ -46,7 +46,7 @@ public struct ClientSessionStartup: Codable, Sendable, Equatable {
     public var reasonKey: String {
         Self.failureReasonKey(error?.code)
     }
-    public static func failureReasonKey(_ code: String?) -> String {
+    public static func failureReasonKey(_ code: String?, fallback: String = "会话启动失败，请核对错误代码和启动记录。") -> String {
         switch code {
         case "PARENT_WORKTREE_DIRTY": "父任务工作区存在未提交改动，请先提交或处理，再重试启动。"
         case "TASK_HIERARCHY_BUSY": "父分支正在执行任务或 Git 操作，请处理完成后重试。"
@@ -55,7 +55,7 @@ public struct ClientSessionStartup: Codable, Sendable, Equatable {
         case "TASK_PARENT_VERSION_CONFLICT": "旧服务仍要求父任务版本，请更新服务后重试。"
         case "TASK_HIERARCHY_CHANGED": "任务层级已变化，请重新检查当前操作。"
         case "START_WORKTREE_PREPARATION_FAILED": "准备工作区失败，请检查本机 Git 与工作区路径后重试。"
-        default: "会话启动失败，请核对错误代码和启动记录。"
+        default: fallback
         }
     }
 }

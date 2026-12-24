@@ -161,6 +161,7 @@ private actor RemoteRequests {
         case "/client/v1/projects/p/worker-sessions":
             XCTAssertEqual(input?["projectId"] as? String, "p")
             XCTAssertEqual(input?["mainAgentId"] as? String, "remote-agent")
+            XCTAssertEqual((input?["initialMessage"] as? [String: Any])?["text"] as? String, "hello")
             XCTAssertNil(input?["sourceSessionId"])
             result["sessionId"] = ""
             result["taskResult"] = ["workerSessionId": "logical:thread", "sessionId": "session:thread",
@@ -1037,14 +1038,15 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNil(draft.parentWorkerSessionID)
         XCTAssertEqual(draft.prompt, "hello")
         XCTAssertEqual(draft.imageURLs, [image])
-        let service = UnifiedCreationService(backend: BackendClient(appState: store))
-        let input = UnifiedCreationSubmission(requestID: UUID().uuidString, messageID: "message:1",
-            deliveryID: "delivery:1", text: draft.prompt, imageURLs: [], projectID: draft.projectID,
+        let backend = BackendClient(appState: store)
+        let service = UnifiedCreationService(backend: backend)
+        let input = UnifiedCreationSubmission(requestID: UUID().uuidString,
+            text: draft.prompt, images: [], projectID: draft.projectID,
             parentWorkerSessionID: nil, roleID: "remote-agent", providerID: "engine", modelID: "",
             permission: nil, serviceTier: "default", supportsServiceTier: false)
         let session = try await service.create(input) { _ in }
         XCTAssertEqual(session.id, scope.scopedID("logical:thread"))
-        XCTAssertTrue(session.isReady)
+        XCTAssertEqual(session.workspaceSessionID, "session:thread")
         XCTAssertEqual(store.activeSessions.map(\.id), [session.id])
         XCTAssertEqual(store.task(scope.scopedID("logical:thread"))?.currentSessionId, session.id)
         XCTAssertTrue(store.state.sessions.isEmpty)
@@ -1053,8 +1055,11 @@ final class RemoteProjectFlowTests: XCTestCase {
         let paths = await log.paths
         let principals = await log.principals
         let prefix = "/client/v1/hosts/\(device.id.uuidString.lowercased())/api/client/v1"
-        XCTAssertEqual(paths, [prefix + "/projects/p/worker-sessions", prefix + "/sessions/logical:thread/capabilities"])
-        XCTAssertEqual(principals, Array(repeating: device.principalId?.uuidString.lowercased(), count: 2))
+        XCTAssertEqual(paths, [prefix + "/projects/p/worker-sessions"])
+        XCTAssertEqual(principals, [device.principalId?.uuidString.lowercased()])
+        // Selection loads capabilities independently. A late create response cannot undo them.
+        await backend.refreshWorkspaceCapabilities(for: session)
+        XCTAssertTrue(store.acceptCreatedSession(session).isReady)
         let other = ClientSharedHost(hostId: UUID(), name: device.name, scope: "workspace", principalId: UUID())
         XCTAssertThrowsError(try directory.insert(.init(host: .shared(other), transport: route, id: "p", name: "Demo")))
         let second = try directory.insert(.init(host: .shared(other), transport: base.workspaceTransport(to: other),

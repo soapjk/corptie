@@ -156,6 +156,14 @@ private func relaySyncChunks(_ bytes: Data, id: UUID, send: @Sendable (CloudRela
 
 public actor CloudRelayHTTPClient {
     public static let maximumRequestBytes = 8 * 1_024 * 1_024
+
+    // Creation carries up to 20 MiB of media encoded in one JSON body.
+    static func requestLimit(method: String?, path: String?) -> Int {
+        guard method == "POST", let path,
+              path.hasSuffix("/client/v1/chats/create") ||
+              (path.contains("/client/v1/projects/") && path.hasSuffix("/worker-sessions")) else { return maximumRequestBytes }
+        return 29 * 1_024 * 1_024
+    }
     public static let maximumResponseBytes = 20 * 1_024 * 1_024
     public static let maximumChunkBytes = 16 * 1_024
 
@@ -407,7 +415,7 @@ public actor CloudRelayHTTPClient {
               ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method),
               request.httpBodyStream == nil else { throw CloudRelayTransportError.unsupportedRequest }
         let body = request.httpBody
-        guard (body?.count ?? 0) <= Self.maximumRequestBytes else { throw CloudRelayTransportError.unsupportedRequest }
+        guard (body?.count ?? 0) <= Self.requestLimit(method: method, path: url.path) else { throw CloudRelayTransportError.unsupportedRequest }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         components.scheme = nil; components.host = nil; components.port = nil; components.user = nil; components.password = nil; components.fragment = nil
         guard let path = components.string, path.hasPrefix("/"), path.utf8.count <= 8_192 else { throw CloudRelayTransportError.unsupportedRequest }
@@ -660,7 +668,15 @@ public actor CloudRelayMacAgent {
     }
 
     private struct Connection {
-        struct Upload { let request: CloudRelayApplicationMessage; var body = Data() }
+        final class Upload {
+            let request: CloudRelayApplicationMessage
+            let limit: Int
+            var body = Data()
+            init(request: CloudRelayApplicationMessage) {
+                self.request = request
+                limit = CloudRelayHTTPClient.requestLimit(method: request.method, path: request.path)
+            }
+        }
         let handshake: CloudRelayHandshake
         let peer: Control.Peer
         var cipher: CloudRelayCipherSession?
@@ -846,8 +862,8 @@ public actor CloudRelayMacAgent {
             }
             connections[connectionID] = connection
         case .chunk:
-            guard var upload = connection.uploads[message.id], let body = message.body, let final = message.final,
-                  upload.body.count + body.count <= CloudRelayHTTPClient.maximumRequestBytes else {
+            guard let upload = connection.uploads[message.id], let body = message.body, let final = message.final,
+                  upload.body.count + body.count <= upload.limit else {
                 throw CloudRelayTransportError.invalidApplicationMessage
             }
             upload.body.append(body)
@@ -861,10 +877,8 @@ public actor CloudRelayMacAgent {
                     body: upload.body
                 )
                 connection.requests[message.id] = Task { [weak self] in await self?.serve(request, connectionID: connectionID) }
-            } else {
-                connection.uploads[message.id] = upload
+                connections[connectionID] = connection
             }
-            connections[connectionID] = connection
         case .cancel:
             connection.requests.removeValue(forKey: message.id)?.cancel()
             connection.uploads.removeValue(forKey: message.id)
@@ -1045,7 +1059,7 @@ public actor CloudRelayMacAgent {
               let path = message.path, path.hasPrefix("/client/"), !path.contains("\\"),
               let relative = URL(string: path, relativeTo: endpoint.baseURL),
               endpoint.contains(relative.absoluteURL),
-              (message.body?.count ?? 0) <= CloudRelayHTTPClient.maximumRequestBytes else {
+              (message.body?.count ?? 0) <= CloudRelayHTTPClient.requestLimit(method: method, path: path) else {
             throw CloudRelayTransportError.unsupportedRequest
         }
         var request = URLRequest(url: relative.absoluteURL)

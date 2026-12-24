@@ -1310,4 +1310,13 @@ test("retired two-step creation permissions are rejected", async () => {
   await assert.rejects(api.configuration(identity, "logical:new", {
     initialPermissions: { requestId: "create_123", providerId: "engine", sandbox: "read-only", approvalPolicy: "on-request" }
   }, () => identity), { code: "INVALID_CONFIGURATION" });
+
+});
+
+test("creation rejects nested permissions and rechecks identity before admission", async () => {
+  const api = new ClientSessionAPI({ store: {}, imageUploads: {}, messageStore: {},
+    admitReliableMessage: () => assert.fail("unexpected admission") });
+  const prepare = message => api.prepareCreationMessage(identity, { initialMessage: message }, () => ({ deviceId: "other" }));
+  assert.throws(() => prepare({ text: "Hello", permissions: { sandbox: "read-only", approvalPolicy: "on-request" } }), { code: "INVALID_MESSAGE" });
+  await assert.rejects(prepare({ text: "Hello" })({ id: "new" }), { code: "INVALID_CREDENTIAL" });
 });

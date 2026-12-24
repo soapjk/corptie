@@ -26,54 +26,6 @@ struct CreationComposerTests {
         #expect(config.permission == nil && config.reasoning == nil && config.serviceTier == nil)
     }
 
-    @Test func workspaceRetryRechecksTheSameRemoteSessionBeforeApplyingSettings() async throws {
-        actor Target {
-            var calls: [String] = []
-            func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
-                let url = try #require(request.url)
-                #expect(url.path.contains("/api/client/v1/sessions/logical:target/"))
-                let body: String
-                if url.path.hasSuffix("/capabilities") {
-                    calls.append("read")
-                    let available = calls.count > 1
-                    body = #"""
-                    {"schemaVersion":1,"sessionId":"session:target","logicalSessionId":"logical:target","providerId":"engine",
-                     "readMessages":true,"send":{"available":true},"stop":{"available":false},"switchReasoning":{"available":\#(available),"reason":"SESSION_BUSY"},
-                     "workspace":{"providers":[],"switchProvider":{"available":false}},"routingVersion":4,
-                     "sandbox":"workspace-write"}
-                    """#
-                } else {
-                    #expect(url.path.hasSuffix("/composer"))
-                    let payload = try #require(request.httpBody)
-                    let fields = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
-                    #expect(fields["expectedRoutingVersion"] as? Int == 4)
-                    #expect(fields["initialPermissions"] == nil)
-                    #expect(fields["permissions"] == nil)
-                    calls.append("reasoning")
-                    #expect(fields["reasoningLevel"] as? String == "high")
-                    body = #"{"schemaVersion":1,"sessionId":"session:target","providerId":"engine","routingVersion":4,"models":[],"currentReasoningLevel":"high","switchModel":{"available":false},"switchReasoning":{"available":true}}"#
-                }
-                return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-            }
-        }
-        let target = Target()
-        let host = ClientSharedHost(hostId: UUID(), name: "Host", scope: "workspace", principalId: UUID())
-        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
-            #expect(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == host.principalId?.uuidString.lowercased())
-            return try await target.respond(request)
-        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-        let api = ClientSessionAPI(transport: try base.workspaceTransport(to: host))
-        let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
-                                             models: true, reasoning: true, permissions: true)
-        let config = ClientCreationConfiguration(provider: provider, permission: .choices.first,
-            selection: .init(providerId: "engine", reasoningLevel: "high"))
-        await #expect(throws: ClientServiceFailure.self) {
-            try await config.apply(api: api, sessionID: "session:target", owner: "logical:target")
-        }
-        try await config.apply(api: api, sessionID: "session:target", owner: "logical:target")
-        #expect(await target.calls == ["read", "read", "reasoning"])
-    }
-
     @Test func permissionsTravelWithCreationAndSurviveJournalRestorationWithoutAnotherRequest() async throws {
         let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
                                              models: true, permissions: true)
@@ -87,8 +39,38 @@ struct CreationComposerTests {
             let fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(fields["permissions"] as? [String: String] == ["sandbox": "read-only", "approvalPolicy": "on-request"])
         }
-        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
-            data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-        try await config.apply(api: ClientSessionAPI(transport: transport), sessionID: "session:new", owner: nil)
+    }
+
+    @Test func chatAndWorkerCreationShareOneWireMessageOutsideTheJournal() throws {
+        let pin = try #require(ClientMessageImageResource.Pin(referenceId: "artifact_reference:one", artifactId: "artifact:one",
+            version: 1, contentHash: String(repeating: "a", count: 64)))
+        let first = ClientCreationMessage(text: " first ", images: [.reference(pin), .bytes("photo.png", Data([1, 2, 3]))],
+            files: [.init(fileName: "计划.txt", data: Data([4]))],
+            reasoningLevel: "high", serviceTier: "priority")
+        var task = ClientWorkerSessionCreation(requestId: "create-id", projectId: "project", title: "Task",
+            mainRoleId: "agent", providerId: "engine")
+        task.permissions = .choices.first
+        var direct = task.directUserRequest
+        direct.initialMessage = first
+        var paired = task.pairedRequest
+        paired.initialMessage = first
+        let chat = ClientChatCreation(requestId: "create-id", title: "Chat", roleId: "agent",
+            providerId: "engine", model: nil, permissions: .choices.first, initialMessage: first)
+        func body(_ value: some Encodable) throws -> [String: Any] {
+            try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        }
+        let journal = try body(task)
+        #expect(journal["initialMessage"] == nil)
+        for request in try [body(chat), body(direct), body(paired)] {
+            let message = try #require(request["initialMessage"] as? [String: Any])
+            #expect(message["text"] as? String == " first ")
+            #expect(message["reasoningLevel"] as? String == "high")
+            #expect(message["serviceTier"] as? String == "priority")
+            #expect((request["permissions"] as? [String: String])?["approvalPolicy"] == "on-request")
+            let images = try #require(message["images"] as? [[String: Any]])
+            #expect(images.count == 2 && images.first?["referenceId"] as? String == "artifact_reference:one")
+            #expect(images.last?["dataBase64"] as? String == "AQID")
+            #expect((message["files"] as? [[String: String]])?.first == ["fileName": "计划.txt", "dataBase64": "BA=="])
+        }
     }
 }

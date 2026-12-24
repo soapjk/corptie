@@ -40,9 +40,9 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
   }
   function wake(sessionId,operationId){effect('queue.wake',{sessionId,operationId});}
   function queuedEvent(task){emitEvent('AgentWorkQueued',{sessionId:task.sessionId,task,queuePosition:null,source:task.source},{sessionId:task.sessionId,source:task.source});}
-  function syncChannels({limit=100,maxAttempts=3,after=0}={}) {
+  function syncChannels({limit=100,after=0}={}) {
     if (!after) channelMailbox.reconcileUncertainBatches();
-    const deliveries=channelMailbox.listWakeDeliveries(Math.max(1,Math.min(100,limit)),maxAttempts,after),queued=[];
+    const deliveries=channelMailbox.listWakeDeliveries(Math.max(1,Math.min(100,limit)),after),queued=[];
     for(const delivery of deliveries){
       const id=delivery.deliveryId,envelope=channels.getDeliveryEnvelope(id);if(!envelope)continue;
       let route;
@@ -54,7 +54,7 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
       if(!existing&&channelMailbox.findQueuedHead(envelope,route.providerSessionId))continue;
       if(existing){
         if(existing.source?.batchedInto||existing.source?.mailboxDisposition||batch&&batch.status!=='prepared')continue;
-        if(!['queued','failed','cancelled'].includes(existing.status))continue;
+        if(existing.status!=='queued')continue;
         const receipt=existing.deliveryId&&store.getMessageDelivery(existing.deliveryId);
         if(existing.targetTurnId||receipt?.providerTurnId||existing.source?.mailboxDispatchAttempted||existing.source?.runtimeDispatchAttempted||awaitingDispatchReceipt(existing)||existing.startedAt&&batch?.status!=='prepared')continue;
         const updated=store.updateAgentTask(existing.operationId,{sessionId:route.providerSessionId,status:'queued',startedAt:null,completedAt:null,targetTurnId:null,lastError:null});
@@ -94,7 +94,7 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
     const route=channels.resolveDeliveryRoute(deliveryId),envelope=channels.getDeliveryEnvelope(deliveryId);
     if(expected&&!sameRoute(route,expected))fail('COLLABORATION_ROUTE_CHANGED');
     if(!envelope)return {done:true,delivery:null};
-    if(envelope.delivery.status==='delivered')return {done:true,delivery:envelope.delivery};
+    if(['delivered','failed'].includes(envelope.delivery.status))return {done:true,delivery:envelope.delivery};
     const state=inspect(route.providerSessionId);
     if(state==='running')return {done:true,delivery:channels.updateDelivery(deliveryId,{status:'queued',nextAttemptAt:null,lastError:null})};
     if(state==='missing')fail('RECIPIENT_SESSION_UNAVAILABLE');

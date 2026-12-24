@@ -90,7 +90,7 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   if (identity?.kind === "local_user" || typeof identity?.deviceId !== "string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(identity.deviceId))
     throw deviceError("INVALID_CREDENTIAL", 401);
   if (!input || typeof input !== "object" || Array.isArray(input)
-      || Object.keys(input).some(key => !fields.includes(key) && key !== "permissions")
+      || Object.keys(input).some(key => !fields.includes(key) && key !== "permissions" && !(direct && key === "initialMessage"))
       || (input.permissions !== undefined && (!direct || !validPermissions(input.permissions, { presetOnly: identity.sshWorkspace !== true })))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("INVALID_TASK_CREATION", 400);
   for (const key of [...taskFields, ...providerFields]) {
@@ -107,12 +107,14 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   // retired fields. Retired keys are rejected above, never persisted again.
   const fingerprint = createHash("sha256").update(JSON.stringify([direct ? null : sourceID, "create_task",
     ...(input.parentLogicalSessionId ? fields : legacyFields).flatMap(key => key === "title" ? [input[key] ?? null, null, null, null, null] : [input[key] ?? null]),
-    ...(input.permissions ? [input.permissions.sandbox, input.permissions.approvalPolicy] : [])])).digest("hex");
+    ...(input.permissions ? [input.permissions.sandbox, input.permissions.approvalPolicy] : []),
+    ...(input.initialMessage !== undefined ? [input.initialMessage] : [])])).digest("hex");
   const existing = await api.messageStore.readClientCommandReceipt(identity.deviceId, input.requestId);
   if (existing) {
     if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
     return api.receipt(identity, input.requestId);
   }
+  const submit = input.initialMessage === undefined ? null : api.prepareCreationMessage(identity, input, revalidateIdentity);
   const creationFields = Object.fromEntries(taskFields.filter(key => input[key] !== undefined)
     .map(key => [key, input[key]]));
   const taskInput = validateWorkerSessionInput(await resolveCreationParent(api.store, creationFields), "create");
@@ -127,6 +129,8 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   if (!(await api.store.getAgent(taskInput.mainAgentId))) throw deviceError("AGENT_NOT_FOUND", 404);
   const provider = Object.fromEntries(providerFields.filter(key => input[key] !== undefined).map(key => [key, input[key]]));
   if (input.permissions) provider.permissions = input.permissions;
+  if (input.initialMessage?.reasoningLevel) provider.reasoningLevel = input.initialMessage.reasoningLevel;
+  if (input.initialMessage?.serviceTier) provider.serviceTier = input.initialMessage.serviceTier;
   await api.store.assertParentForCreate?.({ ...taskInput });
   const actor = direct ? pairedDeviceActor(identity) : null;
   await api.taskCreation.validate(sessionId, { taskInput, ...provider, ...(direct ? { actor } : {}) });
@@ -169,6 +173,10 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
         || (direct && result.logicalSessionId !== workerSessionId)) {
       throw new Error("Worker Session creation returned a different or incomplete binding");
     }
+    if (submit) {
+      if (result.idempotentReplay) throw deviceError("SESSION_ALREADY_CREATED", 409);
+      await submit(session);
+    }
     await api.update(identity.deviceId, input.requestId, "completed", null,
       { workerSessionId, sessionId: session.id, projectId: taskInput.projectId,
         ...(direct ? { logicalSessionId: workerSessionId } : {}) });
@@ -179,6 +187,9 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
     if (saved?.project_id === taskInput.projectId && error.startupOperationId && !error.creationPending) {
       await api.update(identity.deviceId, input.requestId, "failed", error.code,
         { workerSessionId: saved.id, projectId: saved.project_id, sessionId: "", startupOperationId: error.startupOperationId });
+    } else if (submit) {
+      const code = /^[A-Z][A-Z0-9_]{2,63}$/.test(error.code) ? error.code : "TASK_CREATION_FAILED";
+      await api.update(identity.deviceId, input.requestId, "failed", code);
     } else if (error.taskCreationRejectedBeforePersistence === true || error.creationRecovery?.status === "failed") {
       await api.update(identity.deviceId, input.requestId, "rejected", error.code ?? "TASK_CREATION_REJECTED");
     } else await api.update(identity.deviceId, input.requestId, "failed", "TASK_CREATION_OUTCOME_UNCERTAIN");

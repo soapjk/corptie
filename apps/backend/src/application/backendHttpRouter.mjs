@@ -171,7 +171,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     return;
   }
 
-  if (handleEntityRoutes({ request, response, url })) return;
+  if (handleEntityRoutes({ request, response, url, sessionAPI: clientDeviceGateway?.sessionAPI })) return;
 
   if (handleDshHttpRequest({
     request, response, url, sessionApplicationService, store: ports.dshDatabase, listGatewaySessions,

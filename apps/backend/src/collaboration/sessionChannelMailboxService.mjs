@@ -72,10 +72,10 @@ export class SessionChannelMailboxService {
     }
   }
 
-  listWakeDeliveries(limit, maxAttempts, after = 0) {
+  listWakeDeliveries(limit, after = 0) {
     // Select one wake head per mailbox, so a large backlog in one Channel
     // cannot consume the entire scan budget and hide other Channels.
-    return this.store.records.sessionChannelMailbox.deliveryHeads(maxAttempts, new Date(this.clock()).toISOString(), after, limit)
+    return this.store.records.sessionChannelMailbox.deliveryHeads(new Date(this.clock()).toISOString(), after, limit)
       .map(row => ({ ...this.service.getDelivery(row.delivery_id), wakeSequence: row.sequence }));
   }
 
@@ -237,8 +237,9 @@ export class SessionChannelMailboxService {
           updatedAt: timestamp,
           message_id: row.message_id
         });
-        if(status==="failed" && row.disposition==="pending") {const old=this.store.getAgentTask(row.operation_id);const source={...old.source};delete source.batchedInto;
-          this.store.updateAgentTask(old.operationId,{status:"queued",source});}
+        if (status === "failed" && row.disposition === "pending") {
+          this.store.updateAgentTask(row.operation_id, { status: "failed", lastError: error });
+        }
       }
       for (const item of this.getItems(batchId)) {
         this.service.updateDelivery(item.delivery.deliveryId, {

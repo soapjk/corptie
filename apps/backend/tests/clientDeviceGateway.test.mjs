@@ -978,3 +978,19 @@ test("paired session fork uses the confirmed source and returns only the new ses
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test("creation keeps the authenticated relay origin after socket close but still enforces peer revocation", () => {
+  let revoked = false;
+  const gateway = Object.create(ClientDeviceGateway.prototype);
+  gateway.authority = { checkAdmin: token => token === "a".repeat(43), authenticateCloudRelayPeer: id => {
+    if (revoked) throw Object.assign(new Error("revoked"), { code: "DEVICE_REVOKED" });
+    return { deviceId: id };
+  } };
+  const request = { method: "POST", url: "/client/v1/chats/create", socket: { remoteAddress: "127.0.0.1" },
+    headers: { authorization: "Bearer " + "a".repeat(43), "x-corptie-relay-cloud-device-id": "device:test" } };
+  const authenticate = gateway.creationAuthenticator(request);
+  request.socket.remoteAddress = undefined;
+  assert.equal(authenticate().deviceId, "device:test");
+  revoked = true;
+  assert.throws(authenticate, { code: "DEVICE_REVOKED" });
+});

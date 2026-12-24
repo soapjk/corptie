@@ -141,11 +141,11 @@ export function createSessionChannelRecords(store) {
       return store.selectOne("SELECT request_id FROM session_collaboration_channel_requests WHERE channel_id=? ORDER BY resolved_at ASC LIMIT 1", [channelId]);
     },
 
-    retryableDeliveries(maxAttempts, now, limit) {
+    pendingDeliveries(now, limit) {
       return store.selectAll(`SELECT * FROM session_collaboration_deliveries
-       WHERE status IN ('pending', 'failed') AND attempt_count < ?
+       WHERE status='pending' AND attempt_count=0
          AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-       ORDER BY created_at ASC LIMIT ?`, [maxAttempts, now, limit]);
+       ORDER BY created_at ASC LIMIT ?`, [now, limit]);
     },
 
     queuedDeliveries(limit) {
@@ -172,7 +172,7 @@ export function createSessionChannelRecords(store) {
 
     claimDelivery(now, deliveryId) {
       store.db.run(`UPDATE session_collaboration_deliveries SET status='delivering', updated_at=?
-       WHERE delivery_id=? AND status IN ('pending', 'queued', 'failed')`, [now, deliveryId]);
+       WHERE delivery_id=? AND status IN ('pending', 'queued') AND attempt_count=0`, [now, deliveryId]);
       return store.db.getRowsModified();
     },
 

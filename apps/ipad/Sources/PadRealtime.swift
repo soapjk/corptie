@@ -210,9 +210,6 @@ extension PadWorkspace {
                     if ownsGlobalNotifications || connection.additionalHost {
                         connection.operationNotifications.recover(connection: connection)
                     }
-                    for item in creations where item.connection === connection && item.phase == .checkNeeded {
-                        item.resume(in: self)
-                    }
                     capabilityRefreshRevision &+= 1
                 }
                 for try await update in api.subscribeRealtime(

@@ -65,11 +65,7 @@ final class UnifiedCreationDraft: ObservableObject {
               provider == providerID, draftModels == nil else { return }
         draftModels = result
     }
-    var configurationApplied = false
-    var reasoningApplied = false
-    var serviceTierApplied = false
     var operationTask: Task<Void, Never>?
-    var creationService: (any UnifiedCreationServing)?
     var submission: UnifiedCreationSubmission?
     var isPresented = false
     var completionClaimed = false
@@ -92,12 +88,9 @@ final class UnifiedCreationDraft: ObservableObject {
         set { editor.draft.images = newValue }
     }
     var imageURLs: [URL] { localDraftImages.compactMap { $0.local?.fileURL } }
-    @Published var importedImages: [ChatImageReference] = []
     @Published var createdSession: TaskSession? = nil
     @Published var submissionStarted = false
     @Published var requestID = UUID().uuidString.lowercased()
-    @Published var messageID = "message:\(UUID().uuidString.lowercased())"
-    @Published var deliveryID = "delivery:\(UUID().uuidString.lowercased())"
     @Published private(set) var projectCatalog: ProviderCatalogStore?
     @Published private(set) var optionsError: Error?
     @Published private(set) var optionsRevision = 0
@@ -259,7 +252,7 @@ struct CreationComposerContent: View {
     }
 }
 
-/// A local draft until submission. Creation and delivery retain separate retry identities.
+/// A single create request owns the initial message and composer settings.
 struct UnifiedConversationCreateView: View {
     @ObservedObject private var client = EntityAPIClient.shared
     @ObservedObject private var backend = BackendClient.shared
@@ -282,12 +275,9 @@ struct UnifiedConversationCreateView: View {
     @Binding private var editingProject: Bool
     @State private var attachmentImport = ComposerImageImportState()
     private var composerDraft: ComposerDraftBuffer { draftState.editor.draft }
-    @Binding private var importedImages: [ChatImageReference]
     @Binding private var createdSession: TaskSession?
     @Binding private var submissionStarted: Bool
     @Binding private var requestID: String
-    @Binding private var messageID: String
-    @Binding private var deliveryID: String
 
     init(draft: UnifiedCreationDraft, onSent: @escaping (TaskSession, String) -> Void) {
         self.draftState = draft; self.onSent = onSent
@@ -299,12 +289,9 @@ struct UnifiedConversationCreateView: View {
         _busy = Binding(get: { draft.busy }, set: { draft.busy = $0 })
         _error = Binding(get: { draft.error }, set: { draft.error = $0 })
         _editingProject = Binding(get: { draft.editingProject }, set: { draft.editingProject = $0 })
-        _importedImages = Binding(get: { draft.importedImages }, set: { draft.importedImages = $0 })
         _createdSession = Binding(get: { draft.createdSession }, set: { draft.createdSession = $0 })
         _submissionStarted = Binding(get: { draft.submissionStarted }, set: { draft.submissionStarted = $0 })
         _requestID = Binding(get: { draft.requestID }, set: { draft.requestID = $0 })
-        _messageID = Binding(get: { draft.messageID }, set: { draft.messageID = $0 })
-        _deliveryID = Binding(get: { draft.deliveryID }, set: { draft.deliveryID = $0 })
     }
 
     private var project: Project? { projectID.flatMap { backend.appState.project($0) } }
@@ -336,7 +323,7 @@ struct UnifiedConversationCreateView: View {
         Group {
             if submissionStarted {
                 AdaptiveConversationColumns(isVisible: .constant(false)) {
-                    CreationConversationTimeline(draft: draftState, retry: submit) {
+                    CreationConversationTimeline(draft: draftState) {
                         creationComposer {
                             ComposerInputTextView(controller: draftState.followupEditor,
                                 placeholder: L10n("Send an instruction"),
@@ -593,18 +580,14 @@ struct UnifiedConversationCreateView: View {
 
     private func submit() {
         let service = UnifiedCreationService(backend: backend)
-        if let submission = draftState.submission {
-            draftState.start(submission, service: service)
-            return
-        }
         guard !busy, !attachmentImport.busy, validation == nil, let roleID,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || composerDraft.hasAttachments else { return }
         if !composerDraft.files.isEmpty && prompt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
             error = L10n("请单独发送斜杠命令。")
             return
         }
-        draftState.start(UnifiedCreationSubmission(requestID: requestID, messageID: messageID, deliveryID: deliveryID,
-            text: prompt, imageURLs: draftState.imageURLs, projectID: projectID, parentWorkerSessionID: parentWorkerSessionID,
+        draftState.start(UnifiedCreationSubmission(requestID: requestID,
+            text: prompt, images: draftState.localDraftImages, projectID: projectID, parentWorkerSessionID: parentWorkerSessionID,
             roleID: roleID, providerID: providerID, modelID: modelID,
             permission: selectedProvider?.supports("configuration.permissions.update") == true ? draftState.permission : nil,
             serviceTier: draftState.serviceTier,

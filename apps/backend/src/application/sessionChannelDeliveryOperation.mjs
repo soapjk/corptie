@@ -39,7 +39,7 @@ export function createSessionChannelDeliveryOperation({store,sessionChannelServi
       if(pending) return store.conversationPersistence.commit(pending);
       if(error.committed === true)throw error;
       return writeConversationFact(store,'settleCoordinationDeliveryDispatch',[{...claim,
-        error:{code:error.code??'CHANNEL_DELIVERY_FAILED',message:error.message},notStarted:error.code==='SESSION_BUSY'||error.effectNotStarted===true,
+        error:{code:error.code??'CHANNEL_DELIVERY_FAILED',message:error.message},notStarted:!error.dispatchAttempted && (error.code==='SESSION_BUSY'||error.effectNotStarted===true),
         rejectedBeforeSend:error.dispatchState==='not_sent' || error.dispatchState==='not_dispatched'}]);
     }
     if(pending) return store.conversationPersistence.commit(pending);

@@ -320,3 +320,29 @@ test("project task creation rejects forged actors, changed grants and out-of-pro
     assert.equal(f.calls(), 0);
   } finally { await f.close(); }
 });
+
+test("project creation accepts the first user message only on the new binding and journals admission failure", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const events = [];
+  f.taskCreation.create = async (_source, intent) => {
+    assert.equal(intent.reasoningLevel, "high");
+    assert.equal(intent.serviceTier, "priority");
+    events.push("created");
+    return { session: createdWorker("session:first", intent.taskInput), logicalSessionId: "session:first" };
+  };
+  const api = f.make({ admitReliableMessage: async (...args) => {
+    events.push(args);
+    if (args[1].text === "fail") throw Object.assign(new Error("busy"), { code: "SESSION_BUSY" });
+    return { accepted: true };
+  } });
+  const create = request => api.createProjectWorkerSession(identity, input.projectId, request, () => identity);
+  for (const text of ["first", "fail"]) {
+    const request = { ...input, requestId: "create-" + text, initialMessage: { text, reasoningLevel: "high", serviceTier: "priority" } };
+    const receipt = await create(request);
+    assert.equal(receipt.status, text === "fail" ? "failed" : "completed");
+    if (text === "fail") assert.equal(receipt.errorCode, "SESSION_BUSY");
+    assert.deepEqual(await create(request), receipt);
+    assert.deepEqual(events.splice(0), ["created", ["session:first", { text }, { type: "remote-client", deviceId: identity.deviceId }]]);
+  }
+});

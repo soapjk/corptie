@@ -539,13 +539,71 @@ test("delivery resolves the latest binding after a Workspace transition", async 
   }
 });
 
-test("missed schedules coalesce once, survive restart, and a lost receipt cannot duplicate delivery", async () => {
+test("a message enqueue failure ends this occurrence without consuming the next interval", async () => {
+  const f = await fixture();
+  const scheduled = [];
+  f.service.enqueue = work => {
+    scheduled.push(work.source.scheduledFor);
+    if (scheduled.length === 1) throw Object.assign(new Error("inbox unavailable"), {code:"STORE_QUEUE_FULL"});
+    return f.store.enqueueAgentTaskWithResult(work);
+  };
+  try {
+    const task = await f.service.create({
+      logicalSessionId: "logical:stable", message: "one per interval", scheduleType: "interval",
+      runAt: "2026-08-22T12:00:01Z", intervalSeconds: 10, maxRetries: 3, timezone: "UTC"
+    }, f.actor);
+    f.advance(1000);
+    await f.service.tick();
+    const first = f.store.getScheduledSessionTask(task.automationId);
+    assert.equal(first.lastRunStatus, "failed");
+    assert.equal(first.lastErrorMessage, "inbox unavailable");
+    assert.equal(first.pendingScheduledFor, null);
+    assert.equal(first.retryCount, 0);
+    assert.equal(first.nextRunAt, "2026-08-22T12:00:11.000Z");
+    f.advance(2000);
+    await f.service.tick();
+    assert.equal(scheduled.length, 1);
+    f.advance(8000);
+    await f.service.tick();
+    assert.deepEqual(scheduled, ["2026-08-22T12:00:01.000Z", "2026-08-22T12:00:11.000Z"]);
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).lastRunStatus, "queued");
+  } finally { await cleanup(f); }
+});
+
+test("a one-time message reports an enqueue error without scheduling a second attempt", async () => {
+  let attempts = 0;
+  const f = await fixture({enqueue: () => {
+    attempts++;
+    throw Object.assign(new Error("queue timeout"), {code:"STORE_QUEUE_TIMEOUT"});
+  }});
+  try {
+    const task = await f.service.create({
+      logicalSessionId:"logical:stable", message:"once", scheduleType:"once",
+      runAt:"2026-08-22T12:00:01Z", timezone:"UTC"
+    }, f.actor);
+    f.advance(1000);
+    await f.service.tick();
+    f.advance(60000);
+    await f.service.tick();
+    const stored = f.store.getScheduledSessionTask(task.automationId);
+    assert.equal(attempts, 1);
+    assert.equal(stored.status, "error");
+    assert.equal(stored.lastRunStatus, "failed");
+    assert.equal(stored.lastErrorCode, "STORE_QUEUE_TIMEOUT");
+    assert.equal(stored.lastErrorMessage, "queue timeout");
+    assert.equal(stored.retryCount, 0);
+    await f.service.stop();
+    const event = f.store.listScheduledSessionEvents(task.automationId).find(item => item.type === "ScheduledSessionRunFailed");
+    assert.equal(event.payload.willRetry, false);
+  } finally { await cleanup(f); }
+});
+
+test("missed schedules coalesce once, survive restart, and a lost receipt is read without a second enqueue", async () => {
   const f = await fixture({ missedGraceMs: 500 });
-  let throwsAfterInsert = true;
+  let attempts = 0;
   f.service.enqueue = (work) => {
     const result = f.store.enqueueAgentTaskWithResult(work);
-    if (throwsAfterInsert) {
-      throwsAfterInsert = false;
+    if (++attempts === 1) {
       const error = new Error("receipt lost");
       error.code = "RECEIPT_LOST";
       throw error;
@@ -559,9 +617,10 @@ test("missed schedules coalesce once, survive restart, and a lost receipt cannot
     }, f.actor);
     await f.service.tick();
     assert.equal(f.store.listScheduledSessionRuns(task.automationId).some((run) => run.status === "missed"), true);
-    assert.equal(f.store.getScheduledSessionTask(task.automationId).lastRunStatus, "retry_wait");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).lastRunStatus, "queued");
     f.advance(2_000);
     await f.service.tick();
+    assert.equal(attempts, 1);
     const work = f.store.listAgentTasksForSession("session:stable")
       .filter((item) => item.source.type === "scheduled_session_task");
     assert.equal(work.length, 1);
@@ -792,7 +851,7 @@ for (const scenario of ["queued", "claimed", "legacy wait", "attempted", "pendin
   });
 }
 
-test("concurrent dispatch after a lease expires commits one delivery and records the duplicate", async () => {
+test("only the current scheduler enqueues when a lease expires during routing", async () => {
   const f = await fixture({ leaseMs: 100 });
   let releaseRoutes;
   const routeGate = new Promise((resolve) => { releaseRoutes = resolve; });
@@ -836,7 +895,7 @@ test("concurrent dispatch after a lease expires commits one delivery and records
     releaseRoutes();
     await Promise.all([firstTick, secondTick]);
 
-    assert.equal(attempts, 2);
+    assert.equal(attempts, 1);
     assert.equal(committed, 1);
     const work = f.store.listAgentTasksForSession("session:stable")
       .filter((item) => item.source.automationId === task.automationId);
@@ -847,7 +906,7 @@ test("concurrent dispatch after a lease expires commits one delivery and records
     await Promise.all([f.service.stop(), second.stop()]);
     const events = f.store.listScheduledSessionEvents(task.automationId);
     assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryCommitted").length, 1);
-    assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryDeduplicated").length, 1);
+    assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryDeduplicated").length, 0);
   } finally {
     second.stop();
     await cleanup(f);

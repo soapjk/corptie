@@ -159,7 +159,7 @@ final class ComposerConfigurationTests: XCTestCase {
         draft.selectProject(nil)
         XCTAssertEqual(draft.requestID, request)
         XCTAssertEqual(draft.projectID, "project")
-        XCTAssertFalse(draft.configurationApplied)
+        XCTAssertNil(draft.submission)
     }
 
     func testReasoningSliderOnlyCommitsTheFinalStepAndSupportsKeyboardInput() {

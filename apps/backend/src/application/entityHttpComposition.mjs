@@ -10,8 +10,9 @@ export function createEntityHttpRoutes({
   restartWorkerSessionForEntityRoutes, setWorkerSessionArchivedForEntityRoutes, taskExecutionOrchestrator,
   childDeliveryApprovalService, sessionTitleReservations, emitEvent
 }) {
-  return function handleEntityRoutes({ request, response, url }) {
+  return function handleEntityRoutes({ request, response, url, sessionAPI }) {
     return handleEntityHttpRequest({
+    sessionAPI,
     request,
     response,
     url,

@@ -2191,8 +2191,7 @@ private struct PadCreationProgress: View {
                     sourceSessionId: state.recoverySourceSessionID, logicalSessionID: state.failedWorkerSessionID)
             }, openSession: { sessionID in
                 guard item.matchesDevice else { return }
-                state.acceptRecovered(workerSessionId: id, sessionId: sessionID)
-                item.resume(in: workspace)
+                item.recoveredStartup(workerSessionID: id, sessionID: sessionID)
                 dismiss()
             })
         } else {
@@ -2212,7 +2211,7 @@ private struct PadCreationProgress: View {
                         } else if item.phase == .ready {
                             Button("打开会话", action: open).corptieFormRow()
                         }
-                        if item.phase == .rejected || item.phase == .uncertain || item.phase == .sendFailed {
+                        if item.phase == .rejected || item.phase == .failed {
                             Button("放弃首条消息", role: .destructive) { discard = true }.corptieFormRow()
                         }
                     }

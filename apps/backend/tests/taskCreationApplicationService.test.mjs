@@ -274,3 +274,21 @@ test("a stale existing companion cannot turn an idempotent replay into success",
   f.projectService.store.getSession(created.session.id).projectId = "work:wrong";
   await assert.rejects(createAndStartWorkerSession(input), { code: "TASK_SESSION_BINDING_INCOMPLETE" });
 });
+
+test("desktop concurrent creates share one first admission and a completed worker never receives a replay", async () => {
+  const f = fixture();
+  const admitted = [];
+  const input = { ...f, taskInput: { projectId: "work:one", title: "New", mainAgentId: "agent:normal" },
+    sourceSessionId: "user:local-macos", providerId: "codex-app-server", idempotencyKey: "initial", serviceTier: "priority",
+    initialMessage: { text: "first" }, submit: async session => admitted.push(session.id) };
+  const first = createAndStartWorkerSession(input);
+  const same = createAndStartWorkerSession(input);
+  await assert.rejects(createAndStartWorkerSession({ ...input, initialMessage: { text: "another" } }),
+    { code: "IDEMPOTENCY_CONFLICT" });
+  const [created, duplicate] = await Promise.all([first, same]);
+  assert.equal(duplicate.session.id, created.session.id);
+  await assert.rejects(createAndStartWorkerSession(input), { code: "SESSION_ALREADY_CREATED" });
+  assert.equal(f.startCommands[0].serviceTier, "priority");
+  assert.deepEqual(admitted, [created.session.id]);
+  assert.deepEqual(f.counts(), { persistCount: 1, startCount: 1 });
+});

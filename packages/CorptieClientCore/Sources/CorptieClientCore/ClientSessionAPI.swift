@@ -1303,8 +1303,10 @@ public struct ClientSessionAPI: Sendable {
         return result
     }
 
-    public func createProjectWorkerSession(_ input: ClientWorkerSessionCreation) async throws -> ClientCommandReceipt {
-        let result = try await post(path: ["client", "v1", "projects", input.projectId, "worker-sessions"], body: input.pairedRequest)
+    public func createProjectWorkerSession(_ input: ClientWorkerSessionCreation,
+                                           initialMessage: ClientCreationMessage? = nil) async throws -> ClientCommandReceipt {
+        let body = ClientWorkerSessionCreation.PairedRequest(input: input, initialMessage: initialMessage)
+        let result = try await post(path: ["client", "v1", "projects", input.projectId, "worker-sessions"], body: body)
         guard result.matchesWorkerSessionCreation(input, sourceSessionID: "") else {
             throw ClientConnectionError.invalidResponse
         }
@@ -1504,7 +1506,9 @@ public struct ClientSessionAPI: Sendable {
         var request = try transport.endpoint.request(path: path)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        request.httpBody = try encoder.encode(body)
         return request
     }
     private func read<Value: Decodable>(_ request: URLRequest, supportedVersions: Set<Int> = [1]) async throws -> Value {

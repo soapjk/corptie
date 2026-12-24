@@ -292,7 +292,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   } finally { releaseAdmission(); }
 }
 
-function validImages(images) {
+export function validImages(images) {
   return Array.isArray(images) && images.length <= 8 && images.every(image => image
     && Object.keys(image).every(key => ["fileName", "dataBase64"].includes(key))
     && typeof image.fileName === "string" && image.fileName.length <= 256

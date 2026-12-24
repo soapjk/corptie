@@ -12,7 +12,7 @@ struct SessionAPITests {
         func fields(_ value: some Encodable) throws -> [String: String] {
             try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(value))
         }
-        var paired = try fields(input)
+        var paired = try fields(input.pairedRequest)
         var local = try fields(input.directUserRequest)
         let requestID = paired.removeValue(forKey: "requestId")
         let id = local.removeValue(forKey: "id")
@@ -21,8 +21,8 @@ struct SessionAPITests {
         #expect(id == requestID && key == requestID)
         #expect(paired == local)
         #expect(local["mainAgentId"] == "r")
-        #expect(local["parentWorkerSessionId"] == "logical:parent")
-        #expect(local["parentLogicalSessionId"] == nil)
+        #expect(local["parentWorkerSessionId"] == nil)
+        #expect(local["parentLogicalSessionId"] == "logical:parent")
         #expect(local["parentTaskId"] == nil)
         let raw = #"{"schemaVersion":1,"requestId":"session:1","sessionId":"source","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"projectId":"p","workerSessionId":"session:1","sessionId":"thread","logicalSessionId":"session:1"}}"#
         let receipt = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data(raw.utf8))

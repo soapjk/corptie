@@ -21,17 +21,21 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
         return legacy
     }
 
-    // The journal and desktop bridge store the worker ID. The device gateway
-    // resolves the logical parent against the target project on every new request.
+    // The journal stores the worker ID. Both HTTP routes resolve the logical parent.
     public func encode(to encoder: Encoder) throws {
         try encodeRequest(to: encoder, parentKey: .parentWorkerSessionId)
     }
 
+    private enum MessageKey: CodingKey { case initialMessage }
+
     struct PairedRequest: Encodable {
         let input: ClientWorkerSessionCreation
+        var initialMessage: ClientCreationMessage?
 
         func encode(to encoder: Encoder) throws {
             try input.encodeRequest(to: encoder, parentKey: .parentLogicalSessionId)
+            var values = encoder.container(keyedBy: MessageKey.self)
+            try values.encodeIfPresent(initialMessage, forKey: .initialMessage)
         }
     }
 
@@ -47,12 +51,14 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
     /// The reserved worker session ID doubles as the idempotency key.
     public struct DirectUserRequest: Encodable, Sendable {
         let input: ClientWorkerSessionCreation
-        private enum Keys: CodingKey { case id, idempotencyKey }
+        public var initialMessage: ClientCreationMessage?
+        private enum Keys: CodingKey { case id, idempotencyKey, initialMessage }
         public func encode(to encoder: Encoder) throws {
             var values = encoder.container(keyedBy: Keys.self)
             try values.encode(input.requestId, forKey: .id)
             try values.encode(input.requestId, forKey: .idempotencyKey)
-            try input.encodeFields(to: encoder, parentKey: .parentWorkerSessionId)
+            try values.encodeIfPresent(initialMessage, forKey: .initialMessage)
+            try input.encodeFields(to: encoder, parentKey: .parentLogicalSessionId)
         }
     }
 
