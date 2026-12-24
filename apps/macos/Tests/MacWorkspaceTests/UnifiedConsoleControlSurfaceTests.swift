@@ -284,24 +284,36 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @MainActor
-    @Test(arguments: [ColorScheme.light, .dark])
-    func projectHeaderClicksOnlyToggleDisclosureWithoutFillingBackground(_ scheme: ColorScheme) throws {
+    @Test(arguments: [ColorScheme.light, .dark], [false, true])
+    func groupHeaderClicksOnlyToggleDisclosureWithoutFillingBackground(_ scheme: ColorScheme, bot: Bool) throws {
         _ = NSApplication.shared
         var toggles = 0
-        var taskCreates = 0
+        var creates = 0
+        let state = AppStateStore()
+        let roleID = "role:header"
+        state.hydrate(roles: [Role(roleId: roleID, name: "BOT", description: "", status: "available",
+            systemPrompt: "", capabilities: [], avatarPath: nil, createdAt: "", updatedAt: "")])
         let project = Project(maintenanceBranch: "release/2.x", maintenanceBranchIsMain: false,
             id: "project:hit-test", workspaceId: "workspace:test", name: "Project",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
-        let host = NSHostingView(rootView: ConsoleProjectOutlineHeader(project: project,
-            device: .init(id: "device", icon: .macMini, name: "工作室的 Mac mini"),
-            isExpanded: false, isSelected: false, isWorking: false, hasUnread: false,
-            toggleExpanded: { toggles += 1 },
-            createTask: { taskCreates += 1 })
+        @ViewBuilder func header() -> some View {
+            if bot {
+                ConsoleChatSection.header(state: state, key: .init(roleID: roleID), firstID: "chat", count: 1,
+                    expanded: false, canCreate: true, toggle: { toggles += 1 }, create: { _ in creates += 1 })
+            } else {
+                ConsoleProjectOutlineHeader(project: project,
+                    device: .init(id: "device", icon: .macMini, name: "工作室的 Mac mini"),
+                    isExpanded: false, isSelected: false, isWorking: false, hasUnread: false,
+                    toggleExpanded: { toggles += 1 }, createTask: { creates += 1 })
+            }
+        }
+        let host = NSHostingView(rootView: header()
             .background(Color(white: 0.5))
             .environment(\.colorScheme, scheme)
             .environment(\.layoutDirection, .leftToRight))
-        let window = NSWindow(contentRect: NSRect(x: -10000, y: 0, width: 600, height: 28),
+        let height = ProjectOutlineMetrics.groupHeaderHeight
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: 0, width: 600, height: height),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         window.contentView = host
@@ -309,18 +321,23 @@ struct UnifiedConsoleControlSurfaceTests {
         defer { window.orderOut(nil) }
         host.layoutSubtreeIfNeeded()
 
-        func background(at x: CGFloat) throws -> CGFloat {
+        func backgroundSamples() throws -> [CGFloat] {
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            let pixel = Int(x * CGFloat(bitmap.pixelsWide) / host.bounds.width)
-            let color = try #require(bitmap.colorAt(x: pixel, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-            return color.redComponent
+            let gap = ProjectOutlineMetrics.headerIconSize + ProjectOutlineMetrics.headerTitleSpacing / 2
+            return try [gap, 400, 570].map { x in
+                let pixel = Int(x * CGFloat(bitmap.pixelsWide) / host.bounds.width)
+                let color = try #require(bitmap.colorAt(x: pixel, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                return color.redComponent
+            }
         }
 
-        // Sample the gap after the group icon and the blank hit area.
-        let baseline = try background(at: 400)
-        for point in [NSPoint(x: 44, y: 14), NSPoint(x: 400, y: 2),
-                      NSPoint(x: 400, y: 14), NSPoint(x: 400, y: 26)] {
+        // Press the title and empty space. Neither may add a narrower fill
+        // between the icon and the independent count / create slot.
+        let baseline = try backgroundSamples()
+        let points = [NSPoint(x: 11, y: height / 2), NSPoint(x: 40, y: height / 2),
+                      NSPoint(x: 400, y: 2), NSPoint(x: 400, y: height / 2), NSPoint(x: 400, y: height - 2)]
+        for point in points {
             let up = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: point,
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0))
@@ -329,25 +346,27 @@ struct UnifiedConsoleControlSurfaceTests {
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
             window.sendEvent(down)
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            let pressed = try background(at: point.x)
+            let pressed = try backgroundSamples()
             window.sendEvent(up)
             // SwiftUI completes the gesture after receiving the mouse up.
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            let released = try background(at: point.x)
-            #expect(abs(pressed - baseline) < 0.01)
-            #expect(abs(released - baseline) < 0.01)
+            let released = try backgroundSamples()
+            for index in baseline.indices {
+                #expect(abs(pressed[index] - baseline[index]) < 0.01)
+                #expect(abs(released[index] - baseline[index]) < 0.01)
+            }
         }
-        #expect(toggles == 4)
-        #expect(taskCreates == 0)
+        #expect(toggles == points.count)
+        #expect(creates == 0)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: 585, y: 14),
+            let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: 585, y: height / 2),
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
             window.sendEvent(event)
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         }
-        #expect(toggles == 4)
-        #expect(taskCreates == 1)
+        #expect(toggles == points.count)
+        #expect(creates == 1)
     }
 
     @MainActor @Test(arguments: [false, true], [ColorScheme.light, .dark])
@@ -425,9 +444,10 @@ struct UnifiedConsoleControlSurfaceTests {
                     return scheme == .light ? low < 0.8 : high > 0.2
                 }.count
             }
-            #expect(ink(in: 50..<94) > 4, "Empty project name at \(width) pt")
+            let start = ProjectOutlineMetrics.headerIconSize + ProjectOutlineMetrics.headerTitleSpacing
+            #expect(ink(in: (start + 2)..<(start + 46)) > 4, "Empty project name at \(width) pt")
             if let mask, !narrow {
-                let end = ProjectOutlineMetrics.disclosureChevronSize.width + ProjectOutlineMetrics.headerIconSize + 8 + mask.bounds.width
+                let end = start + mask.bounds.width
                 #expect(ink(in: (end - 32)..<end) > 3, "Missing suffix at \(width) pt")
             }
             if remote, scheme == .light, width == 320, let path = ProcessInfo.processInfo.environment["CORPTIE_PROJECT_TITLE_PNG"] {
@@ -442,14 +462,14 @@ struct UnifiedConsoleControlSurfaceTests {
         let headerStart = try #require(desktop.range(of: "struct ConsoleProjectOutlineHeader: View"))
         let headerEnd = try #require(desktop.range(of: "enum ConsoleTaskSelectionPolicy", range: headerStart.upperBound..<desktop.endIndex))
         let header = String(desktop[headerStart.lowerBound..<headerEnd.lowerBound])
-        #expect(header.components(separatedBy: "Button(action: toggleExpanded)").count == 2)
-        #expect(header.contains("ProjectOutlineHeaderRow(toggleExpanded: toggleExpanded)"))
+        let chat = try source(named: "Console/ConsoleChatSection.swift")
+        #expect(header.contains("OutlineGroupHeader(count: sessionCount"))
+        #expect(chat.contains("OutlineGroupHeader(botTitle: title"))
+        #expect(chat.contains("ConsoleGroupStatusIndicators(isExpanded: expanded"))
+        #expect(!chat.contains("disclosureChevronSize"))
         let titleStyle = ".buttonStyle(ProjectOutlineTitleButtonStyle())"
-        #expect(header.contains(titleStyle))
-        #expect(header.contains(".accessibilityLabel(project.displayName)"))
+        #expect(header.contains("label: Text(verbatim: project.displayName)"))
         #expect(!header.contains("project-header-empty-"))
-        #expect(header.contains("OutlineGroupAction(count: sessionCount"))
-        #expect(header.contains(".contentShape(Rectangle())"))
         #expect(header.contains("ConsoleGroupStatusIndicators(isExpanded: isExpanded"))
         #expect(header.contains("create: createTask)"))
         #expect(!header.contains(".onTapGesture"))
@@ -472,10 +492,19 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(mobile.contains("minimumHitHeight: 44"))
         #expect(mobile.contains(".lineLimit(typeSize.isAccessibilitySize ? 2 : 1)"))
         let shared = try sharedSource(named: "ProjectOutlineHeaderRow.swift")
+        for implementation in [shared, header, chat, mobile] {
+            #expect(!implementation.contains("ProjectOutlineDisclosureChevron"))
+        }
+        #expect(shared.contains("ProjectOutlineHeaderRow(minimumHeight: ProjectOutlineMetrics.groupHeaderHeight"))
+        #expect(shared.contains("OutlineGroupAction(count: count"))
+        #expect(shared.contains(".accessibilityLabel(label)"))
+        #expect(shared.contains(".contentShape(Rectangle())"))
+        #expect(shared.components(separatedBy: titleStyle).count == 3) // Title and blank area
+        #expect(!shared.contains(".buttonStyle(.corptieRow)"))
+        #expect(shared.components(separatedBy: ".onHover").count == 2)
         #expect(shared.contains("title.layoutPriority(1)"))
         #expect(shared.contains("Spacer(minLength: 4).layoutPriority(-1)"))
         #expect(shared.contains(".background {"))
-        #expect(shared.contains(titleStyle))
         #expect(shared.contains(".focusable(false)"))
         #expect(shared.contains(".accessibilityHidden(true)"))
         #expect(!shared.contains("GeometryReader"))

@@ -285,11 +285,12 @@ struct ConsoleGroupStatusIndicators: View {
     let isExpanded: Bool
     let isProcessing: Bool
     let hasUnread: Bool
+    var isActive = true
 
     var body: some View {
         if !isExpanded && (isProcessing || hasUnread) {
             HStack(spacing: 6) {
-                if isProcessing { TaskActivityIndicator(activity: .processing, runningColor: .green) }
+                if isProcessing { TaskActivityIndicator(activity: .processing, isActive: isActive, runningColor: .green) }
                 if hasUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
             }
         }
@@ -312,11 +313,6 @@ struct ConsoleProjectOutlineHeader: View {
     // lifetime. Actions in that scope must resolve current state when invoked.
     var actionOwner: AnyObject = NSObject()
     var isActive = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.controlActiveState) private var controlActiveState
-
-    @State private var isHovering = false
-    @FocusState private var titleFocused: Bool
 
     var body: some View {
         let _ = SessionSwitchTrace.shared.recordProjectHeader(projectID: project.id, inputs: .init(
@@ -324,41 +320,23 @@ struct ConsoleProjectOutlineHeader: View {
             selected: isSelected, working: isWorking, unread: hasUnread,
             chatSelected: false, chatRunning: false,
             unreadChat: false, active: isActive))
-        ProjectOutlineHeaderRow(toggleExpanded: toggleExpanded) {
-            Button(action: toggleExpanded) {
-                HStack(spacing: 0) {
-                    ProjectOutlineDisclosureChevron(isExpanded: isExpanded)
-                    ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
-                        isExpanded: isExpanded)
-                        .frame(width: ProjectOutlineMetrics.headerIconSize)
-                    ProjectTitleLabel(project.projectTitle, isWorking: isWorking && isExpanded, isActive: isActive,
-                        fontSize: 13.5, weight: .semibold, branchBelowName: branchBelowName, device: device)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .padding(.leading, 8)
-                }
-                .padding(.vertical, 3)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(ProjectOutlineTitleButtonStyle())
-            .accessibilityLabel(project.displayName)
-            .accessibilityValue(accessibilityValue)
-            .help(isExpanded ? L10n("Collapse Project") : L10n("Expand Project"))
-            .focused($titleFocused)
-        } discussion: {
+        OutlineGroupHeader(count: sessionCount, label: Text(verbatim: project.displayName),
+            value: Text(verbatim: accessibilityValue),
+            help: Text(isExpanded ? L10n("Collapse Project") : L10n("Expand Project")), action: toggleExpanded,
+            createLabel: Text(L10nFormat("Create Task in %@", project.displayName)), create: createTask) {
+            ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
+                               isExpanded: isExpanded)
+        } title: {
+            ProjectTitleLabel(project.projectTitle, isWorking: isWorking && isExpanded, isActive: isActive,
+                fontSize: 13.5, weight: .semibold, branchBelowName: branchBelowName, device: device)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .truncationMode(.middle)
+        } status: {
             ConsoleGroupStatusIndicators(isExpanded: isExpanded, isProcessing: isWorking,
-                hasUnread: hasUnread)
+                                         hasUnread: hasUnread, isActive: isActive)
                 .padding(.leading, !isExpanded && (isWorking || hasUnread) ? 5 : 0)
-                .fixedSize().layoutPriority(2)
-        } actions: {
-            OutlineGroupAction(count: sessionCount, hovering: isHovering || titleFocused,
-                label: Text(L10nFormat("Create Task in %@", project.displayName)), create: createTask)
         }
-        .padding(.trailing, 3)
-        .onHover { isHovering = $0 }
-        .onDisappear { isHovering = false }
-        .background(Color.primary.opacity(isHovering ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var accessibilityValue: String {

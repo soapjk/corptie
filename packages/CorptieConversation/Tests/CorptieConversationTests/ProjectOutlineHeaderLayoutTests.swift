@@ -42,13 +42,38 @@ import AppKit
         #expect(try frame("actions", hover) == frame("actions", present))
     }
 
+    @Test func groupIconStartsAtTheLeadingEdgeAndStatusFitsBesideLongTitles() throws {
+        for width: CGFloat in [180, 312] {
+            let capture = FrameCapture()
+            let host = NSHostingView(rootView: OutlineGroupHeader(count: 12, label: Text("Project"),
+                value: Text("Collapsed"), help: Text("Expand"), action: {}, createLabel: Text("New"), create: {}) {
+                Color.clear.background(FrameProbe(id: "icon", capture: capture))
+            } title: {
+                Text(String(repeating: "长标题", count: 20)).background(FrameProbe(id: "name", capture: capture))
+            } status: {
+                UnreadSessionDot().background(FrameProbe(id: "status", capture: capture))
+            }.frame(width: width).environment(\.layoutDirection, .leftToRight))
+            host.frame = .init(x: 0, y: 0, width: width, height: ProjectOutlineMetrics.groupHeaderHeight)
+            host.layoutSubtreeIfNeeded()
+            let frames = capture.views.mapValues { $0.convert($0.bounds, to: host) }
+            let icon = try #require(frames["icon"])
+            let name = try #require(frames["name"])
+            let status = try #require(frames["status"])
+            #expect(icon.minX == 0)
+            #expect(icon.width == ProjectOutlineMetrics.headerIconSize)
+            #expect(name.minX == icon.maxX + ProjectOutlineMetrics.headerTitleSpacing)
+            #expect(name.maxX <= status.minX)
+            #expect(status.maxX <= width - 24 - 3)
+            #expect(host.fittingSize.height == ProjectOutlineMetrics.groupHeaderHeight)
+        }
+    }
+
     @Test func tabletHeadersKeepDiscussionAtTheTrailingEdgeAndCollapseTo44Points() throws {
         for width in [240.0, 312.0, 600.0] {
             for name in ["短", String(repeating: "较长的项目名称", count: 10)] {
                 let capture = FrameCapture()
                 let host = NSHostingView(rootView: ProjectOutlineHeaderRow(minimumHeight: 44, trailingDiscussion: true, toggleExpanded: {}) {
                     HStack(spacing: 0) {
-                        ProjectOutlineDisclosureChevron(isExpanded: false)
                         Color.clear.frame(width: 24, height: 24).padding(.trailing, ProjectOutlineMetrics.rowSpacing)
                         Text(name).font(.system(size: 15, weight: .medium)).lineLimit(1)
                     }.background(FrameProbe(id: "title", capture: capture))
@@ -232,10 +257,7 @@ import AppKit
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("column")) } action: {
                         capture.frames[name] = $0
                     }
-                if name == "phone" {
-                    Text("2")
-                    ProjectOutlineDisclosureChevron(isExpanded: true)
-                }
+                if name == "phone" { Text("2") }
             } discussion: {
                 if name != "phone" { Color.clear.frame(width: 44, height: 44) }
             } actions: { EmptyView() }

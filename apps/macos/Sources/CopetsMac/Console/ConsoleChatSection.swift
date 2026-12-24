@@ -17,7 +17,7 @@ import CorptieConversation
             isSection: total == 0, usesSectionStyle: false, allowsCollapse: !searching, showsDisclosureIndicator: false,
             expansionChanged: expansionChanged,
             structureRevision: entries.count, chatPreviewExpanded: showsAll,
-            rowHeight: { $0.cardRowHeight ?? Self.rowHeight }, headerHeight: ProjectOutlineMetrics.botHeaderHeight)
+            rowHeight: { $0.cardRowHeight ?? Self.rowHeight }, headerHeight: ProjectOutlineMetrics.groupHeaderHeight)
     }
 
     static func header(state: AppStateStore = .shared, key: BotChatKey, firstID: String?, count: Int, expanded: Bool, canCreate: Bool,
@@ -34,27 +34,28 @@ import CorptieConversation
         } else {
             action = nil
         }
-        return BotChatHeader(title: title, expanded: expanded, count: count,
-                             hasUnread: hasUnread, isProcessing: isProcessing, isActive: isActive,
-                             toggle: toggle, create: action) {
+        return OutlineGroupHeader(botTitle: title, expanded: expanded, count: count,
+                                  toggle: toggle, create: action) {
             if let id = key.roleID {
                 RoleAvatarPicture(roleID: id, path: local?.avatarPath, animates: false)
                     .clipShape(Circle())
             } else {
                 ChatGroupIcon()
             }
+        } status: {
+            ConsoleGroupStatusIndicators(isExpanded: expanded, isProcessing: isProcessing,
+                                         hasUnread: hasUnread, isActive: isActive)
+                .padding(.leading, !expanded && (isProcessing || hasUnread) ? 5 : 0)
         }
         .font(.system(size: 13, weight: expanded && firstID != nil ? .semibold : .medium))
-        .padding(.trailing, 3)
     }
 }
 
 extension View {
     /// Center the guide under the group icon outside the selectable card.
-    func outlineGroupChild(narrow: Bool = false) -> some View {
+    func outlineGroupChild() -> some View {
         HStack(spacing: 0) {
             Divider().frame(width: ProjectOutlineMetrics.headerIconSize)
-                .padding(.leading, narrow ? 0 : ProjectOutlineMetrics.disclosureChevronSize.width)
             self
         }
     }
