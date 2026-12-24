@@ -74,6 +74,10 @@ struct SessionSyncProjection {
                      deleted: deleted, messageQueue: view.messageQueue, queueFormat: 1)
     }
 
+    func message(id: String) -> ClientMessage? {
+        index[id].map { view.messages[$0] }
+    }
+
     private mutating func put(_ item: ClientMessage) {
         deleted.remove(item.id)
         if let i = index[item.id] { view.messages[i] = item }
