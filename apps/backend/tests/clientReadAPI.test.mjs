@@ -8,6 +8,7 @@ import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs
 import {environmentName} from "../src/store/storeDataLocation.mjs";
 import {clientProjectionFixture} from "./helpers/clientProjectionFixture.mjs";
 import { ClientReadAPI } from "../src/application/clientReadAPI.mjs";
+import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
 test("real Store inventory is paginated and excludes private implementation fields", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-client-inventory-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
@@ -137,6 +138,63 @@ test("mobile, desktop and paired task lists only preview the current visible rep
   assert.equal(hierarchy().replyPreview, null);
   const next = (await api.list("sessions", new URLSearchParams())).items;
   assert.equal(next.find(row => row.id === task.id).replyPreview, null);
+  insert(chat, 2, "userMessage", "PRIVATE follow-up");
+  insert(chat, 3, "agentMessage", "正在查找资料", {presentationRole: "commentary"});
+  assert.equal((await api.realtimeSnapshot()).sessions.find(row => row.id === chat.id).replyPreview, "正在查找资料");
+  assert.equal((await store.readClientControlPlaneEntity("session", chat.id, {})).replyPreview, "正在查找资料");
+});
+
+test("session list deltas show commentary until the final reply without advancing message order", async t => {
+  const {seed, store, addSession} = await clientProjectionFixture(t);
+  const session = addSession();
+  const projector = new ProviderEventProjector({store: seed});
+  const binding = {sessionId: session.id, logicalSessionId: session.logicalSessionId,
+    providerId: "provider:test", bindingId: "binding:preview", routingVersion: 1, isCurrentRoute: true};
+  const turnId = "turn:preview";
+  const time = n => `2099-01-01T00:00:0${n}.000Z`;
+  function project(n, type, item) {
+    const revision = seed.stateRevision();
+    projector.project({binding, event: {...binding, type, turnId, providerEventId: "event:" + n,
+      occurredAt: time(n), receivedAt: time(n), itemId: item?.id,
+      payload: item ? {item: {turnId, type: "agentMessage", createdAt: time(n), ...item}} : {}}});
+    return revision;
+  }
+  project(0, "turn.started");
+  seed.appendSessionEvent({eventId: "prompt", sessionId: session.id, type: "user.message.accepted",
+    createdAt: time(1), payload: {}});
+  async function check(revision, expected) {
+    for (const delta of [await store.readClientControlPlaneChanges(revision, {}),
+      await store.readClientInventoryChanges(revision)]) {
+      const row = delta.upserts.sessions.find(row => row.id === session.id);
+      assert.equal(row.replyPreview, expected);
+      assert.equal(row.sortAt, time(1));
+      assert.equal(row.lastMessageAt, time(1));
+    }
+    const worker = seed.readOwnedSessionHierarchyPage(session.projectId).workerSessions
+      .find(row => row.logicalSessionId === session.logicalSessionId);
+    assert.equal(worker.replyPreview, expected);
+  }
+  const note = {id: "note", presentationRole: "commentary", text: "正在检查"};
+  await check(project(2, "assistant.message.delta", note), "正在检查");
+  await check(project(3, "assistant.message.completed", {...note, text: "正在检查项目"}), "正在检查项目");
+  const revision = project(4, "assistant.message.completed", {...note, id: "next", text: "raw",
+    presentationText: "**正在验证**\n第二项"});
+  for (const [id, item] of [
+    ["reasoning", {presentationRole: "reasoning", text: "private"}],
+    ["tool", {type: "toolCall", text: "private"}],
+    ["queued", {type: "userMessage", text: "queued prompt", queuePending: true}],
+    ["answer", {presentationRole: "final_answer", text: ""}]
+  ]) {
+    seed.upsertTimelineItemProjection(session.id, {...binding, turnId, type: "agentMessage",
+      createdAt: time(5), ...item, id});
+  }
+  await check(revision, "正在验证 第二项");
+  await check(project(6, "assistant.message.delta", {id: "answer", presentationRole: "final_answer",
+    text: "最终结果"}), "最终结果");
+  await check(project(7, "assistant.message.completed", {...note, id: "late"}), "最终结果");
+  seed.upsertTimelineItemProjection(session.id, {id: "new", turnId: "turn:next", type: "userMessage",
+    text: "next question", createdAt: time(8)});
+  assert.equal((await store.readClientControlPlaneEntity("session", session.id, {})).replyPreview, null);
 });
 
 test('real Worker device inventory projects task deletion flags and authoritative message cursors',async t=>{

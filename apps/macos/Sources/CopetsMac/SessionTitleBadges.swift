@@ -84,11 +84,10 @@ struct SessionTitleIdentityIcons: View {
     let identity: SessionTitleIdentity
     var size: CGFloat = 14
     var showsRole = true
-    var providerSize: CGFloat? = nil
 
     var body: some View {
         HStack(spacing: 4) {
-            SessionProviderIcon(identity: identity, size: providerSize ?? size)
+            SessionProviderIcon(identity: identity, size: size)
             if showsRole, let roleID = identity.roleID {
                 SessionRoleAvatar(identity: identity, roleID: roleID, size: size)
             }

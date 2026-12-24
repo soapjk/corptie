@@ -1517,14 +1517,8 @@ private struct PadOutlineRow: View {
                 } else {
                     Spacer(minLength: 0)
                 }
-                HStack(spacing: 3) {
-                    CorptieBrandLogo().frame(width: 16, height: 16)
-                    if let icon = ConversationProviderIcon(provider: session.providerId) {
-                        Image(icon.mobileAsset).resizable().scaledToFit().frame(width: 14, height: 14)
-                    }
-                    if let roleID = session.roleId {
-                        PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 16)
-                    }
+                if let roleID = session.roleId {
+                    PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 16)
                 }
             }
             .foregroundStyle(.secondary)

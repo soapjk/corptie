@@ -414,12 +414,8 @@ struct ConsoleSessionListItem: View {
                     Spacer(minLength: 0)
                 }
                 rowActions
-                if let identity {
-                    if let icon = CorptieBrandAssets.appIcon {
-                        Image(nsImage: icon).resizable().frame(width: 16, height: 16)
-                            .accessibilityHidden(true).allowsHitTesting(false)
-                    }
-                    SessionTitleIdentityIcons(identity: identity, size: 17, providerSize: 14)
+                if let identity, let roleID = identity.roleID {
+                    SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
                         .allowsHitTesting(false)
                 }
             }
