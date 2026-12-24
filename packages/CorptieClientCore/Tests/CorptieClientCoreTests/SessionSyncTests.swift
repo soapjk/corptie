@@ -629,6 +629,85 @@ struct SessionSyncTests {
         await client.shutdown()
     }
 
+    @Test(arguments: ["succeeded", "stopped", "failed"])
+    func committedTurnRetiresPendingAndLateReplyFragments(_ outcome: String) async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let window = await client.openSession("s1")
+        let sub = try await socket.handshake()
+        let snapshot = try json(#"""
+        {"items":[{"id":"m","type":"agentMessage","turnId":"t","text":"已保存","status":"inProgress"}],
+         "execution":{"activeTurnId":"t","turns":[{"turnId":"t","status":"running"}]}}
+        """#)
+        socket.push(["type": .string("snapshot"), "subscriptionId": .string(sub), "revision": .string("1"), "snapshot": snapshot])
+        socket.push(["type": .string("caughtUp"), "subscriptionId": .string(sub), "revision": .string("1")])
+        let fragment = try json(#"{"op":"timeline.upsert","itemId":"m","item":{"id":"m","type":"agentMessage","turnId":"t","text":"因为一个视频包含多个工序，而","status":"inProgress"}}"#)
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "operation": fragment])
+        let live = await window.updates.first { $0.messages.first?.text == fragment["item"]["text"].text }
+        #expect(live?.revision == "1")
+
+        var ops: [SyncValue] = []
+        switch outcome {
+        case "succeeded":
+            ops.append(try json(#"{"op":"message.upsert","messageId":"m","turnId":"t","role":"assistant","phase":"final","text":"因为一个视频包含多个工序，而每个工序都需要标注。","item":{"status":"completed"}}"#))
+            ops.append(try json(#"{"op":"turn.finish","turnId":"t","outcome":"succeeded","finalMessageIds":["m"]}"#))
+        case "failed":
+            ops.append(try json(#"{"op":"turn.finish","turnId":"t","outcome":"failed","error":{"code":"FAILED","message":"失败","retryable":false}}"#))
+        default:
+            ops.append(try json(#"{"op":"turn.finish","turnId":"t","outcome":"stopped"}"#))
+        }
+        socket.push(["type": .string("delta"), "subscriptionId": .string(sub), "baseRevision": .string("1"),
+                     "revision": .string("2"), "changes": .array([.object(["revision": .string("2"), "ops": .array(ops)])])])
+        let committed = await window.updates.first { $0.revision == "2" }
+        let expected = outcome == "succeeded" ? "因为一个视频包含多个工序，而每个工序都需要标注。" : "已保存"
+        #expect(committed?.turns["t"]?.status == outcome)
+        #expect(committed?.messages.map(\.text) == [expected])
+        if outcome == "succeeded" {
+            #expect(committed?.messages.first?.presentationRole == "final_answer")
+            #expect(committed?.messages.first?.status == "completed")
+        }
+
+        // Use a new turn's live text as a barrier, without another durable update.
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "operation": fragment])
+        let next = try json(#"{"op":"timeline.upsert","itemId":"n","item":{"id":"n","type":"agentMessage","turnId":"next","text":"下一轮"}}"#)
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "operation": next])
+        let afterLate = await window.updates.first { $0.messages.last?.id == "n" }
+        #expect(afterLate?.revision == "2")
+        #expect(afterLate?.messages.map(\.text) == [expected, "下一轮"])
+        await window.close()
+        await client.shutdown()
+    }
+
+    @Test func liveFinishKeepsStreamingTextUntilCommittedFinalBodyArrives() async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let window = await client.openSession("s1")
+        let sub = try await socket.handshake()
+        let snapshot = try json(#"""
+        {"items":[{"id":"m","type":"agentMessage","turnId":"t","text":"草稿","presentationRole":"final_answer","status":"streaming"}],
+         "execution":{"activeTurnId":"t","turns":[{"turnId":"t","status":"running"}]}}
+        """#)
+        socket.push(["type": .string("snapshot"), "subscriptionId": .string(sub), "revision": .string("1"), "snapshot": snapshot])
+        socket.push(["type": .string("caughtUp"), "subscriptionId": .string(sub), "revision": .string("1")])
+        let live = try json(#"{"op":"timeline.upsert","itemId":"m","item":{"id":"m","type":"agentMessage","turnId":"t","text":"草稿的实时后文","status":"streaming"}}"#)
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "operation": live])
+        let finish = try json(#"{"op":"turn.finish","turnId":"t","outcome":"succeeded","finalMessageIds":["m"]}"#)
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "operation": finish])
+        let early = await window.updates.first { $0.latestFinishedTurnID == "t" }
+        #expect(early?.revision == "1")
+        #expect(early?.messages.first?.text == "草稿的实时后文")
+
+        // The final body can be shorter, omit item status and precede the durable turn.finish.
+        let change = try json(#"{"revision":"2","ops":[{"op":"message.upsert","messageId":"m","turnId":"t","role":"assistant","phase":"final","text":"定稿"}]}"#)
+        socket.push(["type": .string("delta"), "subscriptionId": .string(sub), "baseRevision": .string("1"),
+                     "revision": .string("2"), "changes": .array([change])])
+        let final = await window.updates.first { $0.revision == "2" }
+        #expect(final?.messages.map(\.text) == ["定稿"])
+        #expect(final?.messages.first?.presentationRole == "final_answer")
+        await window.close()
+        await client.shutdown()
+    }
+
     @Test func committedResultSupersedesLiveToolEvenIfCompletionWasMissed() async throws {
         let socket = TestSessionSocket()
         let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })

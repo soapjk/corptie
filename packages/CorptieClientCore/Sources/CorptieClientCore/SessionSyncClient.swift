@@ -73,36 +73,55 @@ public actor SessionSyncClient {
         func receiveLive(_ operation: SyncValue) {
             let field = operation["itemId"].text == nil ? "turnId" : "itemId"
             guard let id = operation[field].text else { return }
-            if let index = liveOperations.firstIndex(where: { $0[field].text == id && ($0["itemId"].text == nil) == (field == "turnId") }) {
-                if liveOperations[index]["op"].text == "turn.finish", operation["op"].text == "turn.start" { return }
+            let index = liveOperations.firstIndex { $0[field].text == id && ($0["itemId"].text == nil) == (field == "turnId") }
+            if let index, liveOperations[index]["op"].text == "turn.finish", operation["op"].text == "turn.start" { return }
+            if isSuperseded(operation) {
+                // An echo of a committed item can retire an earlier live version.
+                guard let index else { return }
+                liveOperations.remove(at: index)
+            } else if let index {
                 liveOperations[index] = operation
             } else {
                 if liveOperations.count >= 128 { liveOperations.removeFirst() }
                 liveOperations.append(operation)
             }
-            publish()
+            // Only the incoming operation changed. The others already passed this check.
+            publish(reconcileLive: false)
         }
 
-        func publish() {
+        // Consult only the committed projection. A live turn.finish can precede
+        // the final body and must not discard the text still being displayed.
+        private func isSuperseded(_ op: SyncValue) -> Bool {
+            guard let id = op["itemId"].text else {
+                guard let turnID = op["turnId"].text, let turn = projection.view.turns[turnID] else { return false }
+                return ["succeeded", "stopped", "failed"].contains(turn.status)
+                    || (turn.status == "running" && op["op"].text == "turn.start")
+            }
+            if projection.deleted.contains(id) { return true }
+            let row = projection.message(id: id)
+            let item = op["item"]
+            let type = item["type"].text
+            let isReply = type == "agentMessage"
+            if isReply || ClientMessage.isToolType(type) {
+                let turnID = item["turnId"].text ?? row?.turnId
+                if let turnID, let turn = projection.view.turns[turnID],
+                   ["succeeded", "stopped", "failed"].contains(turn.status) { return true }
+                if let row {
+                    let sameKind = isReply ? row.type == "agentMessage" : ClientMessage.isToolType(row.type)
+                    if !sameKind || row.turnId != turnID || ["completed", "failed", "cancelled"].contains(row.status ?? "") { return true }
+                    // As in the journal, final_answer can still be streaming.
+                    if isReply, row.presentationRole == "final_answer",
+                       !["inProgress", "streaming", "running"].contains(row.status ?? "") { return true }
+                }
+            }
+            guard let row else { return false }
+            return type == "userMessage" || (row.text == item["text"].text && row.status == item["status"].text)
+        }
+
+        func publish(reconcileLive: Bool = true) {
             var visible = projection
             liveOperations.removeAll { op in
-                if let id = op["itemId"].text {
-                    if projection.deleted.contains(id) { return true }
-                    let row = projection.view.messages.first(where: { $0.id == id })
-                    // Tool progress has no journal entry. A missed live result
-                    // must never hide the committed result or reopen a Turn.
-                    if ClientMessage.isToolType(op["item"]["type"].text), let turnID = op["item"]["turnId"].text {
-                        if let turn = projection.view.turns[turnID],
-                           ["succeeded", "stopped", "failed"].contains(turn.status) { return true }
-                        if let row, row.turnId != turnID || !ClientMessage.isToolType(row.type)
-                            || ["completed", "failed", "cancelled"].contains(row.status ?? "") { return true }
-                    }
-                    if let row,
-                       (op["item"]["type"].text == "userMessage" ||
-                        (row.text == op["item"]["text"].text && row.status == op["item"]["status"].text)) { return true }
-                } else if let id = op["turnId"].text, let turn = projection.view.turns[id],
-                          ["succeeded", "stopped", "failed"].contains(turn.status)
-                            || (turn.status == "running" && op["op"].text == "turn.start") { return true }
+                if reconcileLive && isSuperseded(op) { return true }
                 do { try visible.perform(op); return false } catch { return true }
             }
             if let pause = confirmedPause {
