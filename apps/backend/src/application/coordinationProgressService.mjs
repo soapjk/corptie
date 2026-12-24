@@ -39,13 +39,15 @@ export class CoordinationProgressService {
     this.store.records.coordinationProgress.createBatch(id, scope.parent.id, scope.logicalSessionId, sourceTurnId, now);
     return this.batch(id);
   }
-  attach(batch,row){
-    // One assignment per child in a batch; pending creations use their durable dispatch identity.
-    const assignmentId=row.target_worker_session_id ?? row.dispatch_id;
-    const old=row.target_worker_session_id && this.store.records.coordinationProgress.assignmentMatch(batch.batch_id, row.target_worker_session_id, row.target_worker_session_id);
-    this.store.records.coordinationProgress.insertAssignment(batch.batch_id, old?.assignment_id??assignmentId, row.dispatch_id, row.target_worker_session_id, batch.created_at);
-    this.store.records.coordinationProgress.bindDispatch(batch.batch_id, batch.source_turn_id, row.dispatch_id);
-    this.schedule(batch.batch_id);
+  attach(batch,rows){
+    for (const row of rows) {
+      // Pending creations use their durable dispatch identity.
+      const assignmentId=row.target_worker_session_id ?? row.dispatch_id;
+      const old=row.target_worker_session_id && this.store.records.coordinationProgress.assignmentMatch(batch.batch_id, row.target_worker_session_id, row.target_worker_session_id);
+      this.store.records.coordinationProgress.insertAssignment(batch.batch_id, old?.assignment_id??assignmentId, row.dispatch_id, row.target_worker_session_id, batch.created_at);
+      this.store.records.coordinationProgress.bindDispatch(batch.batch_id, batch.source_turn_id, row.dispatch_id);
+    }
+    if (rows.length) this.schedule(batch.batch_id);
   }
   scheduleDispatch(id){for(const row of this.store.records.coordinationProgress.batchesForDispatch(id))this.schedule(row.batch_id);}
   schedule(batchId){if(this.pending.has(batchId))return;this.pending.add(batchId);setImmediate(()=>{this.pending.delete(batchId);if(!this.store.storageOpen)return;try{this.refresh(batchId);}catch(error){console.warn('[coordination-progress]',error.code??error.message);}});}
@@ -117,10 +119,12 @@ export class CoordinationProgressService {
     const updatedAt=facts.reduce((value,row)=>row.updatedAt>value?row.updatedAt:value,batch.created_at);
     const {groups,remaining}=this.groupedFacts(batch,facts);
     const grouped=groups.size>0 && !remaining.length;
-    const snapshot=projectCoordinationProgress({batchId,parentSessionId:batch.source_session_id,revision:batch.revision,updatedAt,assignments:grouped?facts:remaining,focus:batch.focus,decision:batch.decision});
+    const projected = new Map();
+    for (const fact of facts) projected.set(fact, projectCoordinationAssignment(fact));
+    const snapshot=projectCoordinationProgress({batchId,parentSessionId:batch.source_session_id,revision:batch.revision,updatedAt,
+      assignments:grouped?facts:remaining,focus:batch.focus,decision:batch.decision}, fact => projected.get(fact));
     if(this.publishAttention) {
-      for(const fact of facts) {
-        const item=projectCoordinationAssignment(fact);
+      for (const [fact, item] of projected) {
         const owner=fact.attentionOwner;
         const old=fact.notice;
         const needsAttention=item.state==='waiting_input' && fact.waitingInput;
@@ -150,18 +154,16 @@ export class CoordinationProgressService {
       }
     }
     let preparedChanged=false;
-    for (const fact of facts) {
-      const prepared = projectCoordinationAssignment(fact);
+    for (const [fact, prepared] of projected) {
       // Keep the receipt identity private to the cached assignment. A child can
       // be used again while its previous delivery is still in the inventory.
-      if (prepared.phase === 'delivery' && fact.deliveryOperationId && !fact.deliveryVerified)
-        prepared.deliveryOperationId = fact.deliveryOperationId;
-      const data = JSON.stringify(prepared);
+      const data = JSON.stringify(prepared.phase === 'delivery' && fact.deliveryOperationId && !fact.deliveryVerified
+        ? { ...prepared, deliveryOperationId: fact.deliveryOperationId } : prepared);
       if (data === fact.preparedState) continue;
       this.store.records.coordinationProgress.updateAssignment(data, fact.failedCreationWorkerSessionId ? null : fact.workerSessionId, batchId, fact.assignmentId);
       preparedChanged = true;
     }
-    for(const id of groups)this.refreshGroup(id);
+    for (const id of groups) this.refreshGroup(id, preparedChanged ? {} : { batchId, facts });
     const requestId = /^coordination:(request:[^:]+):\d+$/.exec(batch.source_turn_id)?.[1];
     const reply = !grouped && this.replyAnchor(session.id,batch.source_session_id,requestId,batch.source_turn_id);
     if (reply) snapshot.replyItemId=reply.id;
@@ -188,7 +190,7 @@ export class CoordinationProgressService {
     if(grouped||!snapshot.total)this.removeBatchCard(session.id,batch);
     this.store.touchSessionProjectionDependency?.(session.id);this.store.scheduleSave();this.onChanged?.(batch.parent_worker_session_id);return snapshot;
   }
-  refreshGroup(planId,{readOnly=false,all=false}={}){
+  refreshGroup(planId,{readOnly=false,all=false,batchId=null,facts=null}={}){
     if(!this.checklists)return null;
     const repository=this.checklists.repository,row=this.store.records.coordinationProgress.planTask(planId);
     const plan=row&&this.checklists.read(row.worker_session_id,{planId});if(!plan)return null;
@@ -196,7 +198,7 @@ export class CoordinationProgressService {
     const dispatchIds=[...new Set(plan.steps.map(s=>s.assignment?.dispatchId).filter(Boolean))];
     const batches=this.store.records.coordinationProgress.planBatches(planId, JSON.stringify(dispatchIds));
     const latest=new Map(),byDispatch=new Map();
-    for(const batch of batches)for(const fact of this.facts(batch)){
+    for(const batch of batches)for(const fact of batch.batch_id === batchId && facts ? facts : this.facts(batch)){
       if(fact.dispatchId)byDispatch.set(fact.dispatchId,fact);
       const key=fact.failedCreationWorkerSessionId ? fact.assignmentId : fact.workerSessionId??fact.assignmentId, previous=latest.get(key);
       if (!previous || (previous.dispatchedAt??'') <= (fact.dispatchedAt??'')) latest.set(key,fact);

@@ -79,7 +79,7 @@ function check(args = [], expectedExit = 0) {
 
 test("checkout migrates all independent snapshots and can reopen and allocate sessions", () => {
   const result = check();
-  for (const label of ["fresh", "v43", "v44 missing tier", "v44 with tier", "v45", "v48"]) {
+  for (const label of ["fresh", "v43", "v44 missing tier", "v44 with tier", "v45", "v46", "v47", "v48", "v49", "v50", "v51", "v52"]) {
     assert.ok(result.includes(`PASS ${label} -> v${EXPECTED_SCHEMA_VERSION}`), result);
   }
 });
@@ -94,6 +94,18 @@ async function stageBackend(t) {
   }
   return stage;
 }
+
+test("regeneration cannot bless a changed or removed released migration", async t => {
+  const stage = await stageBackend(t);
+  const file = join(stage, "src/store/migrations/versions/0052-startup-permissions.mjs");
+  const manifest = join(stage, "src/store/migrations/manifest.mjs");
+  const original = await readFile(manifest, "utf8");
+  await appendFile(file, "\n// historical drift");
+  await assert.rejects(syncManifest(stage, true), /Released migration v52/);
+  await rm(file);
+  await assert.rejects(syncManifest(stage, true), /Released migration v52/);
+  assert.equal(await readFile(manifest, "utf8"), original);
+});
 
 test("retiring a Worker during Store module evaluation leaves the backend alive", async t => {
   const stage = await stageBackend(t);
@@ -260,5 +272,11 @@ test("both package builders verify the staged backend before signing or archivin
   const mac = await readFile(join(scripts, "package-macos-installer.sh"), "utf8");
   const linux = await readFile(join(scripts, "package-backend-release.mjs"), "utf8");
   assert.match(mac, /Helpers\/node" .*check-database-upgrades\.mjs" --package "\$\{BACKEND_DEST\}"[\s\S]+codesign "\$\{SIGN_FLAGS/);
-  assert.match(linux, /await stamp\(dest[\s\S]+run\(join\(stage, "node"\), .*check-database-upgrades\.mjs.*"--package", dest[\s\S]+run\("tar", \["--hard-dereference"/);
+  const components = linux.slice(linux.indexOf("export async function packageLinuxComponents("),
+    linux.indexOf("async function buildLinuxArchive("));
+  const build = linux.slice(linux.indexOf("async function buildLinuxArchive("),
+    linux.indexOf("export async function buildLinuxInDocker("));
+  assert.match(components, /execFileSync\("tar", \["--hard-dereference"/);
+  assert.match(build, /await stamp\(dest[\s\S]+run\(join\(stage, "node"\), .*check-database-upgrades\.mjs.*"--package", dest[\s\S]+await packageLinuxComponents\(stage, output\)/);
+  assert.ok(build.indexOf("check-database-upgrades.mjs") < build.indexOf("await packageLinuxComponents("));
 });

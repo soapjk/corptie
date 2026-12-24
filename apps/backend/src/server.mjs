@@ -6,7 +6,6 @@ import { AGENT_PROVIDER_CAPABILITIES } from "./agent-provider/contracts.mjs";
 import { AsyncCollaborationCore, AsyncSessionChannelService, AsyncSessionChannelMailboxService,
   AsyncSessionMailboxService, AsyncExecutionChecklistService } from "./application/asyncCoordinationServices.mjs";
 import { CoordinationEffectDispatcher } from "./application/coordinationEffectDispatcher.mjs";
-import { createAdaptivePollTimer } from "./application/adaptivePollTimer.mjs";
 import { ChildArtifactReadPool } from "./store/childArtifactReadPool.mjs";
 import { normalizeConversationMessage } from "./application/conversationMessage.mjs";
 import { McpInteractionBroker } from "./application/mcpInteractionBroker.mjs";
@@ -135,7 +134,7 @@ import { handleBenchmarkHttpRequest } from "./benchmark/httpApi.mjs";
 import { handleArtifactHttpRequest } from "./application/artifactHttpApi.mjs";
 import { clientCapabilities } from "./application/clientCapabilities.mjs";
 import { startClientDeviceGateway } from "./application/clientDeviceGatewayComposition.mjs";
-import { createFirstScreenMaintenanceGate, reconcileStartupQueue, scheduleBackendStartupMaintenance } from "./application/backendStartupMaintenance.mjs";
+import { createRuntimeFollowups, reconcileStartupQueue, runStartupMaintenanceSeries, scheduleBackendStartupMaintenance } from "./application/backendStartupMaintenance.mjs";
 import { createSessionMessageReceiptReader } from "./application/sessionMessageReceiptReader.mjs";
 import { createSessionInteractionCommands } from "./application/sessionInteractionCommands.mjs";
 import { ToolHostService } from "./application/toolHostService.mjs";
@@ -421,15 +420,8 @@ const startupStallWatchdog = setInterval(() => {
   console.warn("[backend-startup]", JSON.stringify({ stage: `${openStartupStage}.stalled`, stalledMs }));
 }, 5_000);
 startupStallWatchdog.unref();
-// Readiness means store-backed APIs can answer, not that the first screen has
-// rendered. Defer all Store-hungry post-ready maintenance until the first
-// /state/snapshot is actually delivered; otherwise the App stalls on a 10s
-// queue deadline while health already reports ready.
-const firstScreenMaintenance = createFirstScreenMaintenanceGate({
-  onRelease: tasks => console.info("[backend-startup]", JSON.stringify({
-    stage: "firstScreenMaintenanceReleased", elapsedMs: Math.round(performance.now() - startupBegin), tasks
-  }))
-});
+const runtimeFollowups = createRuntimeFollowups();
+const historyFollowups = createRuntimeFollowups();
 let clientDeviceGateway = null;
 const maintenance = new BackendRuntimeMaintenance();
 let detailActionService = null;
@@ -478,7 +470,9 @@ const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true,
     sessionBindingReadinessProbe?.scheduleOpenScopeRefresh();
   },
   onQueueProductEvents: ids => {
-    if (developmentPreview) return;
+    // Events emitted by recovery are already durable. The startup replay
+    // below picks them up once all of their consumers can run.
+    if (developmentPreview || !backendStoreReady) return;
     if (ids) return getProductEventPublisher().publishPendingIds(ids);
     return replayPendingProductEvents();
   }
@@ -2104,12 +2098,14 @@ worktreeIntegrationJobService.authorizeShadowDelivery = async id => {
   try { await childTaskDeliveryService.assertAuthority(id); return true; }
   catch { return false; }
 };
-let coordinationEffects = null;
-let coordinationEffectPoller = null;
-function makeCoordinationEffectDispatcher() {
-  return new CoordinationEffectDispatcher({ store: domainStore,
+let coordinationEffects = null, coordinationStart = null;
+function startCoordinationEffects() {
+  if (developmentPreview || coordinationEffects) return coordinationStart;
+  const dispatcher = new CoordinationEffectDispatcher({ store: domainStore,
     onCapacity: () => setImmediate(() => drainCoordinationEffects().catch(error => logError("coordination.effect.drain",error))),
-    onError: (error, effect) => logError("coordination.effect", error, { kind: effect.kind, effectId: effect.effectId }),
+    onError: (error, effect) => effect
+      ? logError("coordination.effect", error, { kind: effect.kind, effectId: effect.effectId })
+      : logError("coordination.effect.poll", error),
     handlers: {
       "queue.wake": ({ sessionId, operationId, drainOnly }) => operationId || drainOnly
         ? scheduleAgentWorkDrain(sessionId, null, operationId) : tickAgentWorkQueue(),
@@ -2155,33 +2151,31 @@ function makeCoordinationEffectDispatcher() {
       "child.purge_page": ({ workerSessionId }) => childTaskReclamationService.purgePage(workerSessionId)
     }
   });
+  coordinationEffects = dispatcher;
+  coordinationStart = (async () => {
+    try {
+      await handleCommittedProviderTerminalLifecycle.recover();
+      if (dispatcher.closed) return;
+      await dispatcher.start();
+      if (!dispatcher.closed) handleCommittedProviderTerminalLifecycle.start();
+    } catch (error) {
+      if (coordinationEffects === dispatcher) coordinationEffects = null;
+      await dispatcher.close();
+      throw error;
+    } finally {
+      coordinationStart = null;
+    }
+  })();
+  return coordinationStart;
 }
 async function drainCoordinationEffects() {
-  if (developmentPreview || !coordinationEffects) return;
+  if (developmentPreview || !coordinationEffects?.poller) return;
   return coordinationEffects.drain();
 }
-async function startCoordinationEffects() {
-  if (developmentPreview || coordinationEffects) return;
-  let after = "";
-  do {
-    const page = await domainStore.recoverCoordinationEffects({ after, limit: 100 });
-    after = page.nextCursor;
-  } while (after);
-  coordinationEffects = makeCoordinationEffectDispatcher();
-  // Adaptive backoff instead of a fixed 250ms interval: idle/failed drains
-  // back off so a saturated single-writer SQLite queue can recover instead of
-  // being re-fed claim/settle writes every quarter second.
-  coordinationEffectPoller = createAdaptivePollTimer({
-    drain: drainCoordinationEffects,
-    onError: error => logError("coordination.effect.poll", error)
-  });
-  coordinationEffectPoller.start();
-  await drainCoordinationEffects();
-}
-async function closeCoordinationEffects() {
-  coordinationEffectPoller?.stop(); coordinationEffectPoller = null;
+async function closeCoordinationEffects(final = false) {
   const dispatcher = coordinationEffects; coordinationEffects = null;
-  await dispatcher?.close();
+  const stopTerminal = final ? handleCommittedProviderTerminalLifecycle.close() : handleCommittedProviderTerminalLifecycle.pause();
+  await Promise.all([dispatcher?.close(), stopTerminal, coordinationStart]);
   const pool = childArtifactReadPool; childArtifactReadPool = null;
   await pool?.close();
 }
@@ -2360,7 +2354,7 @@ function getProductEventPublisher() {
 
   productEventPublisher ??= createProductEventPublisher({
     getStore: () => domainStore,
-    eventLog, sseClients, now,
+    eventLog, sseClients, now, waitForFollowups: runtimeFollowups.idle,
     reconcileDispatch: (type, payload) => taskCoordinationService.onRuntimeEvent(type, payload),
     onCommittedEvent: (type, payload, options = {}) => {
       const runtimePayload = options.sessionId ? { ...payload, sessionId: options.sessionId } : payload;
@@ -2371,17 +2365,8 @@ function getProductEventPublisher() {
       if (acceptsCoordinationEvent(type, runtimePayload)) services.push(taskCoordinationService);
       for (const service of services) {
         if (service === taskCoordinationService && isDispatchExecutionEvent(type, payload)) continue;
-        // These follow-ups are all Store commands. During a startup outbox
-        // replay they used to hit the single-slot write Worker in parallel and
-        // starve the first /state/snapshot. Hold them behind the same first-
-        // screen gate, then drain serially so one terminal event cannot queue a
-        // burst of multi-second verification/checklist scans at once.
-        const followup = async () => {
-          try { await service?.onRuntimeEvent(type, runtimePayload); }
-          catch (error) { logError("product-event.followup", error, { type }); }
-        };
-        try { firstScreenMaintenance.runSerial(followup); }
-        catch (error) { logError("product-event.followup", error, { type }); }
+        runtimeFollowups.run(() => service?.onRuntimeEvent(type, runtimePayload))
+          .catch(error => logError("product-event.followup", error, { type }));
       }
     },
     getClientDeviceGateway: () => clientDeviceGateway,
@@ -2729,7 +2714,8 @@ const persistentRuntimeLifecycle = createPersistentRuntimeLifecycle({
   openClackyManager, feishuGateway, codexRuntime,
   claudeManager: claudeProviderRuntime.manager,
   closeTimelineReadPool: closeInteractiveReadPools, domainStore, activateStoredBackendLogging,
-  pauseDomainEffects: async () => { await closeCoordinationEffects(); await pauseKnowledgeEffects(); },
+  pauseDomainEffects: () => Promise.all([closeCoordinationEffects(), pauseKnowledgeEffects()]),
+  waitForFollowups: () => backendStoreReady && !developmentPreview && runtimeFollowups.idle(),
   resumeDomainEffects: async () => { await resumeKnowledgeEffects(); await startCoordinationEffects(); }
 });
 
@@ -2933,7 +2919,6 @@ const backendHttpPorts = Object.freeze({
   get handleStateSyncHttpRequest() {
     return input => handleStateSyncHttpRequest({
       ...input, store: domainStore,
-      onSnapshotReady: () => firstScreenMaintenance.release(),
       onStreamReady: () => stateSyncPublisher.scheduleStateSyncPublish()
     });
   },
@@ -3217,15 +3202,8 @@ await activateStartupSessions({
   enableMockSessions: process.env.CORPTIE_ENABLE_MOCK_SESSIONS === "1"
 });
 
-async function replayPendingProductEvents() {
-  let cursor = 0;
-  for (;;) {
-    const rows = await domainStore.query("readPendingProductEventIds", [cursor]);
-    if (!rows.length) break;
-    await getProductEventPublisher().publishPendingIds(rows.map(row => row.outboxId));
-    cursor = rows.at(-1).cursor;
-    if (rows.length < 100) break;
-  }
+function replayPendingProductEvents() {
+  return getProductEventPublisher().replayBacklog();
 }
 
 async function recoverCoordinationAtStartup() {
@@ -3252,14 +3230,16 @@ function startBackendRuntime() {
   }
   publishedContexts.start();
   codexQuotaMonitor.start();
-  firstScreenMaintenance.run(() => trackStartupMaintenance(replayPendingProductEvents()));
-  firstScreenMaintenance.run(() => trackStartupMaintenance(restoreTurnExecutionProbes()));
-  firstScreenMaintenance.run(() => trackStartupMaintenance(handleCommittedProviderTerminalLifecycle.start()));
-  firstScreenMaintenance.run(() => trackStartupMaintenance(startCoordinationEffects()));
-  firstScreenMaintenance.run(() => trackStartupMaintenance(startKnowledgeEffects()));
-  firstScreenMaintenance.run(() => trackStartupMaintenance(memoryExtractionScheduler.start()));
-  firstScreenMaintenance.run(() => trackStartupMaintenance(taskSummaryService.start()));
-  firstScreenMaintenance.run(() => worktreeAutoFollowService.start());
+  runtimeFollowups.start();
+  historyFollowups.start();
+  trackStartupMaintenance(startKnowledgeEffects());
+  trackStartupMaintenance(replayPendingProductEvents().catch(error => logError("product-event.replay", error)));
+  trackStartupMaintenance(restoreTurnExecutionProbes().catch(error => logError("turn-probes.restore", error)));
+  trackStartupMaintenance(runStartupMaintenanceSeries({
+    "memory-extraction.start": () => memoryExtractionScheduler.start(),
+    "task-summary.start": () => taskSummaryService.start()
+  }));
+  worktreeAutoFollowService.start();
   startClientDeviceGateway({
     engineSettings, getSshWorkspaceServices,
     feishuGateway, mcpRegistryService, proxyChanged: () => codexRuntime.close(),
@@ -3307,13 +3287,12 @@ function startBackendRuntime() {
       if (gateway?.resourceWritesAllowed && process.platform === "darwin") getSshWorkspaceServices();
     }
   });
-  firstScreenMaintenance.run(() => scheduleBackendStartupMaintenance({
+  scheduleBackendStartupMaintenance({
     taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
     readMovedWorktrees: () => domainStore.prepareStartupSessionInventory(), worktreeIntegrationJobService, reconcileEntityWorkerSessionsAtStartup,
-    reconcileProjectChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
-    tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
+    reconcileProjectChatsAtStartup, artifactService, feishuGateway,
     skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService
-  }));
+  });
 }
 
 const {
@@ -3329,7 +3308,7 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
     onRestoredBinding(reference, preparedAt) {
       const capability = AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE;
       if (!agentProviderRegistry.supports(reference.providerId, capability)) return;
-      firstScreenMaintenance.runSerial(async () => {
+      trackStartupMaintenance(historyFollowups.run(async () => {
         const { items } = await agentProviderRegistry.invoke(reference.providerId, capability, reference);
         const before = performance.timeOrigin;
         const turnIds = new Set(items.filter(item => {
@@ -3342,7 +3321,7 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
           reference: { sessionId, bindingId, providerId, providerSessionId, routingVersion },
           items: items.filter(item => turnIds.has(item.turnId))
         });
-      });
+      }).catch(error => logError("provider-turns.restore", error)));
     }
   }),
   projectSessionStartupCoordinator, projectToolsetInitializer,
@@ -3359,9 +3338,8 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   reconcileMovedWorkspaceRoutes, sessionRuntimeReleaseService
 });
 
-// Keep message admission closed until the single recovery transaction commits.
-// Otherwise the startup sweep could fail a new message accepted while the
-// Worker was reconciling old work. The transport/health loop remains live.
+// Keep admission closed until recovery commits and the coordination consumer
+// is installed. The transport/health loop remains live throughout.
 let startupExecutionRecovered = developmentPreview;
 if (!developmentPreview) {
   try {
@@ -3370,11 +3348,15 @@ if (!developmentPreview) {
     startupStage("queueRecovered");
     startupStage("coordinationRecovery");
     await recoverCoordinationAtStartup();
+    await startCoordinationEffects();
+    scheduledSessionTaskService.start();
+    runtimeActivity.startQueueTimer();
     startupExecutionRecovered = true;
     if (Object.values(reconciled).some(count => count > 0)) {
       console.warn(`[startup-interruption-reconcile] ${JSON.stringify(reconciled)}`);
     }
   } catch (error) {
+    await Promise.allSettled([closeCoordinationEffects(), scheduledSessionTaskService.stop(), runtimeActivity.stopTimers()]);
     console.error(`[startup-interruption-reconcile] readiness blocked code=${error?.code ?? "STARTUP_RECOVERY_FAILED"} error=${error?.message ?? error}`);
     emitEvent("BackendStartupRecoveryFailed", {
       code: error?.code ?? "STARTUP_RECOVERY_FAILED", error: error?.message ?? String(error)
@@ -3384,29 +3366,25 @@ if (!developmentPreview) {
 if (startupExecutionRecovered) {
   backendStoreReady = true;
   startupStage("storeReady");
-  trackStartupMaintenance(backfillHistoryOffMainThread(dataLocation).then(() => console.info("[backend-startup]",
-    JSON.stringify({stage: "historyBackfillComplete", elapsedMs: Math.round(performance.now() - startupBegin)})))
-    .catch(error => logError("store.history-backfill", error, { stage: "post-ready" })));
-  firstScreenMaintenance.run(() => {
-    if (!dataRootMigrationCoordinator.isMaintaining())
-      return turnObservability.initialize().catch(error => logError("turn-observability.initialize", error));
-  });
   emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
   startBackendRuntime();
 
-  // Post-startup, detached cleanup. Both jobs are idempotent and can hold a
-  // long SQLite write transaction on a large/slow database (bounded duplicate-
-  // summary repair, and pruning hundreds of thousands of receipt rows). They
-  // used to sit on the awaited startup path or inside the single-slot write
-  // Worker, where they starved the ready handshake and the first startup write.
-  // storeReady alone is not enough: the App still has to fetch the first
-  // snapshot. Release this Worker only after that snapshot is delivered, so a
-  // 19G database cannot starve the launch screen through write contention.
-  firstScreenMaintenance.run(() => void repairCoordinationSummariesOffMainThread({
-    dbPath: dataLocation.dbPath,
-    configPath: dataLocation.configPath,
-    dataRoot: dataLocation.dataRoot
-  }).catch(error => logError("coordination.repair", error, { stage: "startup" })));
+  if (!developmentPreview) {
+    if (!dataRootMigrationCoordinator.isMaintaining()) {
+      trackStartupMaintenance(turnObservability.initialize().catch(error => logError("turn-observability.initialize", error)));
+    }
+    // Both Workers use the same WAL. Keep the resumable history pass last
+    // since it may wait for foreground writers for an unbounded time.
+    trackStartupMaintenance(runStartupMaintenanceSeries({
+      "coordination.repair": () => repairCoordinationSummariesOffMainThread(dataLocation),
+      "store.history-backfill": async () => {
+        await backfillHistoryOffMainThread(dataLocation);
+        console.info("[backend-startup]", JSON.stringify({
+          stage: "historyBackfillComplete", elapsedMs: Math.round(performance.now() - startupBegin)
+        }));
+      }
+    }));
+  }
 }
 
 
@@ -3419,13 +3397,14 @@ const shutdownBackend = createBackendShutdown({
   openClackyManager, feishuGateway, codexRuntime, skillMcpGateway,
   runIsolationCoordinator, projectCodeFreshnessMonitor,
   closeProjectDatabaseWorkers: () => projectCodeProduction.closeDatabaseWorkers(),
+  stopConsumers: () => closeCoordinationEffects(true),
   closeProviderIngress: async () => {
     await domainStore.conversationPersistence?.shutdown();
     await Promise.all([codexNotificationReceiver.close(), claudeNotificationReceiver.close(), openClackyManager.closeIngress()]);
-    await handleCommittedProviderTerminalLifecycle.close();
+    if (backendStoreReady && !developmentPreview) await runtimeFollowups.idle();
     await providerEventPublisher.close();
   },
-  closeDomainEffects: async () => { publishedContexts.close(); await closeLiveWrites(); await domainStore.conversationPersistence?.close(); await closeCoordinationEffects(); await closeKnowledgeEffects(); },
+  closeDomainEffects: async () => { publishedContexts.close(); await closeLiveWrites(); await domainStore.conversationPersistence?.close(); await closeKnowledgeEffects(); },
   closeTimelineReadPool: closeInteractiveReadPools, domainStore, dataRootMigrationCoordinator,
   backendDataRootOwnership
 });

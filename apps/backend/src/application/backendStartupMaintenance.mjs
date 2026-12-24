@@ -1,51 +1,34 @@
 import { recoverStartupExecutionOffMainThread } from "../store/startupExecutionRecoveryRunner.mjs";
+import { setImmediate as yieldTurn } from "node:timers/promises";
+import { logError } from "../utils/errorDiagnostics.mjs";
+import { SerializedOperationQueue } from "./serializedOperationQueue.mjs";
 
-// Startup maintenance is real work: provider preflights, cleanup scans and
-// detached SQLite repair. None of it may compete with the first successful
-// /state/snapshot, otherwise the App waits on a 10s Store queue deadline
-// while health already says the backend is ready. Hold every maintenance
-// callback until the first screen can actually render, then release once.
-export function createFirstScreenMaintenanceGate({ onRelease = () => {} } = {}) {
-  let released = false;
-  const pending = [];
-  const serialPending = [];
-  let serialTail = Promise.resolve();
-  const report = error => console.error("[first-screen-maintenance] task failed", error);
-  const start = task => { void Promise.resolve().then(task).catch(report); };
-  const runSerial = task => {
-    if (!released) {
-      serialPending.push(task);
-      return;
-    }
-    // Runtime-event follow-ups are durable but not latency-critical. Draining
-    // them one at a time (with a loop turn between) keeps a replayed outbox
-    // from turning into a burst of 8-second SQLite commands on the single-slot
-    // write Worker after the first screen has rendered.
-    serialTail = serialTail
-      .catch(() => {})
-      .then(() => new Promise(resolve => setImmediate(resolve)))
-      .then(task)
-      .catch(report);
-    return serialTail;
-  };
+// Recovery itself can publish events. Keep their follow-ups in order and
+// yield between Store commands once the backend has finished recovery.
+export function createRuntimeFollowups() {
+  const queue = new SerializedOperationQueue();
+  const ready = Promise.withResolvers();
+  queue.run(() => ready.promise);
   return {
+    start: ready.resolve,
+    idle: () => queue.tail,
     run(task) {
-      if (released) start(task);
-      else pending.push(task);
-    },
-    runSerial,
-    release() {
-      if (released) return false;
-      released = true;
-      const tasks = pending.splice(0);
-      const deferred = serialPending.splice(0);
-      for (const task of tasks) start(task);
-      for (const task of deferred) runSerial(task);
-      onRelease(tasks.length + deferred.length);
-      return true;
-    },
-    get isReleased() { return released; }
+      return queue.run(async () => {
+        await yieldTurn();
+        return task();
+      });
+    }
   };
+}
+
+// Independent maintenance jobs on the same SQLite file share a writer.
+// A failed job must not prevent the remaining maintenance from starting.
+export async function runStartupMaintenanceSeries(jobs) {
+  for (const [name, run] of Object.entries(jobs)) {
+    await yieldTurn();
+    try { await run(); }
+    catch (error) { logError(name, error, { stage: "post-ready" }); }
+  }
 }
 
 export async function reconcileStartupQueue(location, registerQueuedWork, onCommitted = () => {}) {
@@ -66,27 +49,22 @@ export async function reconcileStartupQueue(location, registerQueuedWork, onComm
 export function scheduleBackendStartupMaintenance({
   taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
   readMovedWorktrees, worktreeIntegrationJobService, reconcileEntityWorkerSessionsAtStartup,
-  reconcileProjectChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
-  tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
+  reconcileProjectChatsAtStartup, artifactService, feishuGateway,
   skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService
 }) {
-  // Store-backed APIs and state streams are the Backend readiness boundary.
-  // Provider runtimes, recovery, and route verification are optional
-  // capabilities: start them only after the frontend can connect, and contain
-  // every failure inside the affected background capability.
-  setImmediate(() => {
+  // Track the deferred callbacks as well as their jobs so a pause cannot miss them.
+  trackStartupMaintenance(yieldTurn().then(() => {
     trackStartupMaintenance(taskDeletionService.recoverInterruptedDeletions().then(recoveredWorkerSessionDeletions => {
       if (recoveredWorkerSessionDeletions > 0) console.warn(`[task-deletion-recovery] ${JSON.stringify({recoveredWorkerSessionDeletions})}`);
     }));
     if (taskCoordinationService) trackStartupMaintenance(taskCoordinationService.recover());
     trackStartupMaintenance(runProviderStartupMaintenance(readMovedWorktrees));
-    trackStartupMaintenance(reconcileEntityWorkerSessionsAtStartup());
-    trackStartupMaintenance(reconcileProjectChatsAtStartup());
-    scheduledSessionTaskService.start();
-    runtimeActivity.startQueueTimer();
-    tickAgentWorkQueue().catch((error) => emitEvent("AgentWorkQueueError", { error: error.message }));
-  });
-  setImmediate(() => {
+    trackStartupMaintenance(runStartupMaintenanceSeries({
+      "entity.sessions": reconcileEntityWorkerSessionsAtStartup,
+      "project.chats": reconcileProjectChatsAtStartup
+    }));
+  }));
+  trackStartupMaintenance(yieldTurn().then(() => {
     trackStartupMaintenance((async () => {
       const run = async (name, recover) => {
         try { return await recover(); }
@@ -103,13 +81,13 @@ export function scheduleBackendStartupMaintenance({
       ]);
       await run("child-delivery", () => childTaskDeliveryService?.recover());
     })());
-  });
+  }));
   // Provider callbacks converge truth into SQLite before wake publication.
   // There is intentionally no periodic read/repair loop here.
   // Feishu reconciliation may stop daemons and call remote identity/model
   // services for every configured bot. It is maintenance, not an API
   // readiness dependency, so never hold the loopback server closed for it.
-  setImmediate(() => {
+  trackStartupMaintenance(yieldTurn().then(() => {
     trackStartupMaintenance(feishuGateway.initialize()
       .then(() => {
         const status = feishuGateway.status();
@@ -118,12 +96,12 @@ export function scheduleBackendStartupMaintenance({
       .catch((error) => {
         console.warn(`[feishu] gateway initialization failed error=${error?.message ?? error}`);
       }));
-  });
+  }));
   // Legacy Skill repair is maintenance, not a readiness dependency. Run it
   // only after the API is healthy so an invalid external package cannot block
   // every App launch. Persistent failure fingerprints suppress unchanged,
   // deterministic failures on later starts.
-  setImmediate(() => {
+  trackStartupMaintenance(yieldTurn().then(() => {
     trackStartupMaintenance(skillRegistryService.repairLegacyRegistrations()
       .then((result) => {
         if (result.repaired.length > 0) {
@@ -136,12 +114,12 @@ export function scheduleBackendStartupMaintenance({
       .catch((error) => {
         console.warn(`[skills] legacy Skill repair failed error=${error?.message ?? error}`);
       }));
-  });
+  }));
   // The 2026-08-26 Store-authority cutover deliberately removed Provider
   // history reads from GET. Repair pre-cutover Sessions once, after readiness,
   // and retain an audit row for every import, empty history, limitation or
   // failure. Timeline revisions wake connected clients after each commit.
-  setImmediate(() => {
+  trackStartupMaintenance(yieldTurn().then(() => {
     trackStartupMaintenance(legacySessionHistoryRepairService.run()
       .then((result) => {
         console.log(`[legacy-history-repair] ${JSON.stringify({
@@ -158,5 +136,5 @@ export function scheduleBackendStartupMaintenance({
       .catch((error) => {
         console.warn(`[legacy-history-repair] run failed code=${error?.code ?? "unknown"} error=${error?.message ?? error}`);
       }));
-  });
+  }));
 }

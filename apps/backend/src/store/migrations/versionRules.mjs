@@ -3,10 +3,13 @@
 export const LEGACY_BASE_VERSION = 45;
 export const SESSION_IDENTITY_VERSION = 49;
 
-// The identity cutover replaces resource owners and rewrites authorization.
-// Only an existing database crossing that boundary needs a recovery copy.
-export function requiresIdentityBackup(source, target) {
-  return source < SESSION_IDENTITY_VERSION && target >= SESSION_IDENTITY_VERSION;
+// Declare high-risk boundaries here, without changing a released migration.
+// Both local startup and remote upgrade preflight take one recovery copy even
+// if an upgrade crosses multiple boundaries.
+const backupVersions = Object.freeze([SESSION_IDENTITY_VERSION]);
+
+export function requiresSchemaBackup(source, target) {
+  return backupVersions.some(version => source < version && version <= target);
 }
 
 export function validateManifest(entries) {

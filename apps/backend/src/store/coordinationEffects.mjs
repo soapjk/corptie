@@ -29,12 +29,28 @@ export function coordinationEffectId(kind, identity) {
   return `coordination-effect:${createHash("sha256").update(stable([kind, identity])).digest("hex")}`;
 }
 
+// Match the partial-index predicate literally. A bound event_type alone
+// cannot tell SQLite that the query is restricted to these two kinds.
+const pendingRefreshSql = `SELECT * FROM coordination_effect_queue
+  WHERE topic=? AND event_type=? AND event_type IN ('checklist.reconcile','progress.refresh')
+    AND status='pending' AND json_extract(payload_json,'$.phase')='pending'
+    AND json_extract(payload_json,'$.readyAt') IS NULL AND json_extract(payload_json,'$.input')=?
+  LIMIT 1`;
+
 export function enqueueCoordinationEffect(store, kind, input, identity = null) {
   checkedKind(kind);
   const encoded = stable(input ?? {});
   if (Buffer.byteLength(encoded, "utf8") > 128 * 1024) fail("COORDINATION_EFFECT_TOO_LARGE", undefined, 413);
-  const effectId = coordinationEffectId(kind, identity ?? input);
-  const old = readOutboxById(store,effectId);
+  // These two consumers read the latest state. Only an unclaimed wake can
+  // cover this change. A claim or a completed receipt must never absorb it.
+  // The producer holds the write transaction, so a claim cannot race this lookup.
+  const refresh = identity === null && (kind === "checklist.reconcile" || kind === "progress.refresh");
+  if (refresh) {
+    const pending = store.selectOne(pendingRefreshSql, [COORDINATION_EFFECT_TOPIC, kind, encoded]);
+    if (pending) return present(pending);
+  }
+  const effectId = coordinationEffectId(kind, refresh ? { request: randomUUID() } : identity ?? input);
+  const old = refresh ? null : readOutboxById(store,effectId);
   if (old) {
     if (old.topic !== COORDINATION_EFFECT_TOPIC || old.event_type !== kind
       || stable(JSON.parse(old.payload_json).input) !== encoded) fail("COORDINATION_EFFECT_IDEMPOTENCY_CONFLICT");

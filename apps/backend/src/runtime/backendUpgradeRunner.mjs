@@ -510,12 +510,12 @@ async function activate(input) {
   const replacement = replaceRelease(source, target.buildId);
   const { dataRootDatabaseOperation: database, closeDataRootDatabaseWorkers: close } =
     await import("./dataRootDatabasePort.mjs");
-  const { requiresIdentityBackup } = await import("../store/migrations/versionRules.mjs");
+  const { requiresSchemaBackup } = await import("../store/migrations/versionRules.mjs");
   let stopped = false, launched = false, moved = false;
   await record("draining");
   try {
     if (await lstat(destination).then(() => true, e => e.code === "ENOENT" ? false : Promise.reject(e))) fail("release_exists");
-    if (Number.isSafeInteger(info.current.schemaVersion) && requiresIdentityBackup(info.current.schemaVersion, target.schemaVersion)) {
+    if (Number.isSafeInteger(info.current.schemaVersion) && requiresSchemaBackup(info.current.schemaVersion, target.schemaVersion)) {
       await ensureCapacity(dataRoot, (await stat(db)).size * 3);
     }
     if (info.pid) {
@@ -528,7 +528,7 @@ async function activate(input) {
     if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > target.schemaVersion) fail("schema_conflict");
     // The stopped database is authoritative, even if the previous release
     // advertised a different version. Match the candidate migration worker.
-    const backupRequired = requiresIdentityBackup(schemaVersion, target.schemaVersion);
+    const backupRequired = requiresSchemaBackup(schemaVersion, target.schemaVersion);
     const sourceFile = backupRequired ? await stat(db) : null;
     if (backupRequired) await ensureCapacity(dataRoot, sourceFile.size * 3);
     await close();

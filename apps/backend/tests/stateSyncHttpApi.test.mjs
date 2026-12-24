@@ -97,18 +97,20 @@ test("a failed catch-up keeps the live stream connected and reports synchronizat
   request.emit("close");
 });
 
-test("a successful snapshot is the only signal that releases first-screen maintenance", async () => {
+test("snapshot reads return their own result without starting the event stream", async () => {
   const f = fixture();
-  let releases = 0;
-  f.dependencies.onSnapshotReady = () => { releases += 1; };
-  const ok = await f.dispatch("/state/snapshot");
-  assert.equal(ok.response.status, 200);
-  assert.equal(releases, 1);
-
+  let streams = 0;
+  f.dependencies.onStreamReady = () => { streams++; };
   f.dependencies.stateSyncService.snapshot = () => { throw new Error("not ready"); };
   const failed = await f.dispatch("/state/snapshot");
   assert.equal(failed.response.status, 503);
-  assert.equal(releases, 1, "a failed snapshot must never release deferred maintenance");
+  assert.equal(failed.response.body.code, "STATE_SNAPSHOT_FAILED");
+  f.dependencies.stateSyncService.snapshot = async () => ({ revision: 11 });
+  const ok = await f.dispatch("/state/snapshot");
+  assert.equal(ok.response.status, 200);
+  assert.deepEqual(ok.response.body, { revision: 11 });
+  assert.equal(streams, 0);
+  assert.equal(f.timers.length, 0);
 });
 
 test("diagnostics remain opt-in and snapshot-required changes retain HTTP 410", async () => {

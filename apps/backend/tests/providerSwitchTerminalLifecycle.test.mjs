@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createProviderTerminalLifecycle } from "../src/application/providerTerminalLifecycle.mjs";
 
-function fixture({ status = "completed", mayContinue = true, suppressed = false, claim = null, switchResult = null } = {}) {
+function fixture({ autoStart = true, status = "completed", mayContinue = true, suppressed = false, claim = null, switchResult = null } = {}) {
   const calls = [], pending = new Map();
   const effect = { effectId: "terminal:one", event: { type: `turn.${status}`, turnId: "turn",
     payload: { suppressAutomaticContinuation: suppressed } }, sessionId: "session", terminalStatus: status,
@@ -23,6 +23,7 @@ function fixture({ status = "completed", mayContinue = true, suppressed = false,
     continuePendingWorkspaceTransition: async () => calls.push(["workspace"]),
     scheduleAgentWorkDrain: async () => calls.push(["drain"]), logger: { warn() {} }
   });
+  if (autoStart) handle.start();
   return { calls, handle, effect, store };
 }
 
@@ -98,4 +99,49 @@ test("external outcome unknown is retained and never automatically retried", asy
   assert.deepEqual(f.calls.at(-1), ["receipt", "unknown"]);
   assert.equal(f.calls.filter(([name]) => name === "switch").length, 1);
   await f.handle.close();
+});
+
+test("terminal recovery finishes all pages before admission, pause drains and close is final", async t => {
+  const f = fixture({ autoStart: false });
+  t.after(() => f.handle.close());
+  let reads = 0, pages = 0;
+  const release = Promise.withResolvers();
+  const read = f.store.readPendingProviderTerminalEffects;
+  f.store.recoverProviderTerminalEffects = async () => {
+    if (++pages === 1) await release.promise;
+    return { recovered: pages === 1 ? 100 : 0 };
+  };
+  f.store.readPendingProviderTerminalEffects = async () => { reads++; return read(); };
+  const recovering = f.handle.recover();
+  f.handle({ event: f.effect.event });
+  assert.equal(reads, 0);
+  release.resolve();
+  await recovering;
+  assert.equal(pages, 2);
+  f.handle.start();
+  f.handle.start();
+  await f.handle.drain();
+  assert.equal(reads, 1);
+  await f.handle.pause();
+  f.handle({ event: f.effect.event });
+  assert.equal(reads, 1);
+  await f.handle.recover();
+  f.handle.start();
+  await f.handle.drain();
+  assert.equal(reads, 2);
+  await f.handle.close();
+  f.handle.start();
+  await f.handle.drain();
+  assert.equal(reads, 2);
+  assert.equal(f.calls.filter(([name]) => name === "receipt").length, 1);
+});
+
+test("failed terminal recovery cannot claim new work", async t => {
+  const f = fixture({ autoStart: false });
+  t.after(() => f.handle.close());
+  f.store.recoverProviderTerminalEffects = async () => { throw new Error("recovery fault"); };
+  await assert.rejects(f.handle.recover(), /recovery fault/);
+  f.handle({ event: f.effect.event });
+  await f.handle.drain();
+  assert.deepEqual(f.calls, []);
 });

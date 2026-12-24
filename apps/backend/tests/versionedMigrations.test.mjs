@@ -9,7 +9,7 @@ import { migrateStoreOffMainThread } from "../src/store/storeMigrationRunner.mjs
 import { LEGACY_BASE_VERSION, EXPECTED_SCHEMA_VERSION, validateManifest, readSchemaVersion } from "../src/store/schemaVersion.mjs";
 import { loadMigrationSteps, runVersionedMigrations } from "../src/store/migrations/runVersionedMigrations.mjs";
 import { checkUpgradeSpace } from "../src/store/migrations/schemaBackup.mjs";
-import { requiresIdentityBackup } from "../src/store/migrations/versionRules.mjs";
+import { requiresSchemaBackup } from "../src/store/migrations/versionRules.mjs";
 import { configureStoreDatabase } from "../src/store/storeDatabaseConnection.mjs";
 import { baselines, baselineSql, restoreBaseline } from "../../../scripts/database-upgrades/baselines.mjs";
 import { addWorker, projectSeed } from "./helpers/sessionIdentityFixture.mjs";
@@ -230,12 +230,14 @@ test("unknown v0, missing or wrongly typed current columns fail without silent r
 });
 
 test("only a populated store crossing the session identity boundary needs a backup", () => {
-  assert.equal(requiresIdentityBackup(0, 49), true); // populated, unversioned legacy store
-  assert.equal(requiresIdentityBackup(44, 48), false);
-  assert.equal(requiresIdentityBackup(48, 49), true);
-  assert.equal(requiresIdentityBackup(48, 50), true);
-  assert.equal(requiresIdentityBackup(49, 49), false);
-  assert.equal(requiresIdentityBackup(49, 50), false);
+  assert.equal(requiresSchemaBackup(0, 49), true); // populated, unversioned legacy store
+  assert.equal(requiresSchemaBackup(44, 48), false);
+  assert.equal(requiresSchemaBackup(48, 49), true);
+  assert.equal(requiresSchemaBackup(48, 50), true);
+  assert.equal(requiresSchemaBackup(49, 49), false);
+  assert.equal(requiresSchemaBackup(49, 50), false);
+  assert.equal(requiresSchemaBackup(48, EXPECTED_SCHEMA_VERSION), true);
+  assert.equal(requiresSchemaBackup(52, EXPECTED_SCHEMA_VERSION), false);
 });
 
 test("capacity reserves both SQLite rebuild space and the backup on their own volumes", () => {
@@ -325,4 +327,35 @@ test("ambiguous v48 owners leave the live database and the protected backup at v
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
     } finally { db.close(); }
   }
+});
+
+test("v52 duplicate pending effects survive v53, including failure rollback and reopen", async t => {
+  const store = await memory(t);
+  const entries = loadMigrationSteps();
+  upgrade(store, entries.filter(step => step.version <= 52));
+  const step = entries.find(step => step.version === 53);
+  store.db.run(projectSeed);
+  store.db.run(`INSERT INTO logical_sessions(logical_session_id,project_id,title,session_kind,role_id,created_at,updated_at)
+    VALUES('session:one','p','Reserved','worker','agent:1','now','now');
+    INSERT INTO session_deletion_operations(operation_id,worker_session_id,idempotency_key,state,stage,input_json,created_at,updated_at)
+    VALUES('delete:one','session:one','one','failed','outcome_unknown','{}','then','then'),
+          ('delete:two','session:one','two','failed','cleanup','{}','then','then')`);
+  const stages = () => store.selectAll("SELECT stage FROM session_deletion_operations ORDER BY operation_id").map(r => r.stage);
+  for (const id of ["old:1", "old:2"]) {
+    store.enqueueEventOutbox({ outboxId: id, topic: "coordination-effects:v1", eventType: "checklist.reconcile",
+      payload: { phase: "pending", input: { planId: "same" } }, createdAt: "2026-01-01T00:00:00Z" });
+  }
+  const rows = () => store.selectAll("SELECT * FROM coordination_effect_queue ORDER BY outbox_id");
+  const before = rows();
+  assert.equal(before.length, 2);
+  assert.throws(() => upgrade(store, entries.map(entry => entry === step ? { ...entry, verify: () => false } : entry)), /v53/);
+  assert.equal(readSchemaVersion(store.db), 52);
+  assert.deepEqual(stages(), ["outcome_unknown", "cleanup"]);
+  assert.equal(store.db.get("SELECT 1 FROM sqlite_schema WHERE name='coordination_pending_refresh_input'"), null);
+  assert.deepEqual(rows(), before);
+  assert.equal(upgrade(store, entries), true);
+  assert.equal(step.verify(store.db), true);
+  assert.deepEqual(stages(), ["receipt_missing", "cleanup"]);
+  assert.equal(upgrade(store, entries), false);
+  assert.deepEqual(rows(), before);
 });

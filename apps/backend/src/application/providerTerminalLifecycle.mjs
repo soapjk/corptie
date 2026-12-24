@@ -42,12 +42,12 @@ export function createProviderTerminalLifecycle({
   }
 
   function drain() {
-    if (closed) return Promise.resolve();
+    if (!timer || closed) return Promise.resolve();
     if (inflight) return inflight;
     inflight = (async () => {
       const rows = await store.readPendingProviderTerminalEffects({ limit: 50 });
       for (const effect of rows) {
-        if (closed) break;
+        if (!timer || closed) break;
         try { await processEffect(effect); } catch (error) { report(error); }
       }
     })().finally(() => { inflight = null; });
@@ -61,19 +61,27 @@ export function createProviderTerminalLifecycle({
     void drain().catch(report);
   }
   handleCommittedProviderTerminalLifecycle.drain = drain;
-  handleCommittedProviderTerminalLifecycle.start = async () => {
+  // Recovery runs while both consumers are stopped. Never sweep a fresh claim.
+  handleCommittedProviderTerminalLifecycle.recover = async () => {
+    if (timer || closed) return;
+    let page;
+    do { page = await store.recoverProviderTerminalEffects({ limit: 100 }); }
+    while (!closed && page.recovered === 100);
+  };
+  handleCommittedProviderTerminalLifecycle.start = () => {
     if (closed || timer) return;
-    let recovered;
-    do { recovered = await store.recoverProviderTerminalEffects({ limit: 100 }); }
-    while (recovered.recovered === 100);
     timer = setInterval(() => { void drain().catch(report); }, 2000);
     timer.unref?.();
-    await drain();
+    void drain().catch(report);
   };
-  handleCommittedProviderTerminalLifecycle.close = async () => {
-    closed = true;
+  handleCommittedProviderTerminalLifecycle.pause = async () => {
     clearInterval(timer);
+    timer = null;
     await inflight;
+  };
+  handleCommittedProviderTerminalLifecycle.close = () => {
+    closed = true;
+    return handleCommittedProviderTerminalLifecycle.pause();
   };
   return handleCommittedProviderTerminalLifecycle;
 }

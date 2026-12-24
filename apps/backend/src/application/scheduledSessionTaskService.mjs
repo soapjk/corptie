@@ -44,7 +44,8 @@ export class ScheduledSessionTaskService {
     this.tickMs = options.tickMs ?? 1_000;
     this.missedGraceMs = options.missedGraceMs ?? Math.max(1_000, this.tickMs * 2);
     this.timer = null;
-    this.ticking = false;
+    this.tickFlight = null;
+    this.stopped = false;
     if (options.maintenance) this.tick = options.maintenance.guard(this.tick.bind(this), { skip: true });
     if (!this.store || !this.environment || typeof this.resolveRoute !== "function"
       || typeof this.authorize !== "function" || typeof this.enqueue !== "function") {
@@ -54,14 +55,17 @@ export class ScheduledSessionTaskService {
 
   start() {
     if (this.timer) return;
+    this.stopped = false;
     this.timer = setInterval(() => this.#requestTick("interval"), this.tickMs);
     this.timer.unref?.();
     this.#requestTick("startup");
   }
 
-  stop() {
+  async stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.stopped = true;
+    await this.tickFlight?.catch(() => {});
     return Promise.allSettled(this.eventWrites.values());
   }
 
@@ -266,32 +270,33 @@ export class ScheduledSessionTaskService {
     return this.#dispatch(task, run, { preserveSchedule: true });
   }
 
-  async tick() {
-    if (this.ticking) return;
-    this.ticking = true;
-    try {
-      const now = this.now();
-      await this.#expireDueTasks(now);
-      await this.#recoverExpiredRuns(now);
-      const tasks = await this.store.claimDueScheduledSessionTasks({
-        environment: this.environment,
-        now: now.toISOString(),
-        leaseOwner: this.leaseOwner,
-        leaseUntil: new Date(now.getTime() + this.leaseMs).toISOString(),
-        limit: 50
-      });
-      for (const task of tasks) {
-        try {
-          if (task.scheduleType === "condition") await this.#tickCondition(task, now);
-          else if (task.scheduleType === "process") await this.#tickProcess(task, now);
-          else await this.#tickTime(task, now);
-        } catch (error) {
-          logError("scheduled-task.trigger", error, { automationId: task.automationId, stage: "trigger" });
-          await this.#handleTriggerFailure(task, null, error, now);
-        }
+  tick() {
+    if (this.stopped) return Promise.resolve();
+    this.tickFlight ??= this.#tick().finally(() => { this.tickFlight = null; });
+    return this.tickFlight;
+  }
+
+  async #tick() {
+    const now = this.now();
+    await this.#expireDueTasks(now);
+    await this.#recoverExpiredRuns(now);
+    if (this.stopped) return;
+    const tasks = await this.store.claimDueScheduledSessionTasks({
+      environment: this.environment,
+      now: now.toISOString(),
+      leaseOwner: this.leaseOwner,
+      leaseUntil: new Date(now.getTime() + this.leaseMs).toISOString(),
+      limit: 50
+    });
+    for (const task of tasks) {
+      try {
+        if (task.scheduleType === "condition") await this.#tickCondition(task, now);
+        else if (task.scheduleType === "process") await this.#tickProcess(task, now);
+        else await this.#tickTime(task, now);
+      } catch (error) {
+        logError("scheduled-task.trigger", error, { automationId: task.automationId, stage: "trigger" });
+        await this.#handleTriggerFailure(task, null, error, now);
       }
-    } finally {
-      this.ticking = false;
     }
   }
 

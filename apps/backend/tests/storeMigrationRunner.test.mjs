@@ -53,15 +53,12 @@ test("startup migration stays free of the bounded duplicate-summary repair", asy
   const source = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
   const migration = source.slice(source.indexOf("await migrateStoreOffMainThread({"), source.indexOf("startupStage(\"migrated\")"));
   assert.ok(!migration.includes("repairCoordinationSummaries"), "repair must not be passed into the awaited migration");
-  // The repair is dispatched only after readiness and the first screen,
-  // detached from startup and from the single-slot write Worker.
-  const readiness = source.indexOf("startupStage(\"historyReadable\")");
-  const dispatch = source.indexOf("repairCoordinationSummariesOffMainThread({");
-  assert.ok(dispatch > readiness, "repair must be dispatched after historyReadable");
-  assert.ok(source.slice(dispatch - 8, dispatch + 40).includes("void "), "repair must be fire-and-forget");
-  const gateIndex = source.lastIndexOf("firstScreenMaintenance.run(", dispatch);
-  assert.ok(gateIndex >= 0 && dispatch - gateIndex < 160,
-    "detached repair must wait for the first successful snapshot");
+  const readiness = source.indexOf('startupStage("storeReady")');
+  const series = source.indexOf("trackStartupMaintenance(runStartupMaintenanceSeries({", readiness);
+  const repair = source.indexOf("repairCoordinationSummariesOffMainThread(");
+  const history = source.indexOf("backfillHistoryOffMainThread(");
+  assert.ok(readiness > 0 && series > readiness && repair > series && history > repair,
+    "detached repair and resumable backfill must run serially after readiness");
 });
 
 test("history backfill resumes after a foreground writer outlasts SQLite's busy timeout", async t => {

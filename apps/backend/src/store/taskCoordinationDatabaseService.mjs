@@ -416,10 +416,8 @@ export class TaskCoordinationDatabaseService {
       const candidate = allReused && rows[0].progress_batch_id ? this.progress.batch(rows[0].progress_batch_id) : null;
       const reuseBatch = candidate?.source_session_id===scope.logicalSessionId ? candidate.batch_id : null;
       batch=this.progress.ensure(progressScope,sourceTurnId,progressContext.batchId??reuseBatch);
-      for (const row of rows) {
-        if (row.error_code===skippedReclamation.error_code) continue;
-        if (row.status!=="failed" || !unavailableTarget.has(row.error_code) || row.mailbox_message_id) this.progress.attach(batch,row);
-      }
+      this.progress.attach(batch, rows.filter(row => row.error_code !== skippedReclamation.error_code &&
+        (row.status !== "failed" || !unavailableTarget.has(row.error_code) || row.mailbox_message_id)));
       if (shadowOwner && amendments.length) this.shadow.revise(scope.logicalSessionId);
     });
     this.store.scheduleSave();

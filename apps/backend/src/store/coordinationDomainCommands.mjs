@@ -200,8 +200,8 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
 
   // Scheduling inside a database command is a durable intent, not a timer or
   // Promise that can escape its transaction and mutate this connection later.
-  progress.schedule = batchId => effect("progress.refresh", { batchId });
-  continuations.schedule = planId => effect("checklist.reconcile", { planId });
+  progress.schedule = batchId => enqueueCoordinationEffect(store, "progress.refresh", { batchId });
+  continuations.schedule = planId => enqueueCoordinationEffect(store, "checklist.reconcile", { planId });
   dispatch.scheduleReports = () => effect("coordination.reports", {});
   dispatch.runDispatch = dispatchId => effect("coordination.dispatch", { dispatchId }, {
     dispatchId, generation: JSON.parse(dispatch.get(dispatchId)?.request_json??"{}").executionGeneration??0 });

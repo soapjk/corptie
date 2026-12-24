@@ -6,7 +6,7 @@ export function createPersistentRuntimeLifecycle({
   dshLivePublisher, taskSessionProjection, codexChoiceProjection,
   turnObservability, runtimeActivity, stateSyncPublisher, scheduledSessionTaskService,
   getResetForecastMonitor, openClackyManager, feishuGateway, codexRuntime,
-  claudeManager, closeTimelineReadPool, domainStore, activateStoredBackendLogging, pauseDomainEffects, resumeDomainEffects,
+  claudeManager, closeTimelineReadPool, domainStore, activateStoredBackendLogging, pauseDomainEffects, resumeDomainEffects, waitForFollowups,
   chatResourceService,memoryExtractionScheduler,memoryTopicService
 }) {
 function withRuntimeBlockers(blockers) {
@@ -25,11 +25,11 @@ async function inspectBackendUpgradeBlockers(includeDetails) {
 }
 
 async function quiescePersistentRuntime() {
+  await Promise.all([runtimeActivity.stopTimers(), scheduledSessionTaskService.stop(), pauseDomainEffects?.()]);
+  await runtimeActivity.waitForMaintenance();
   await turnObservability.flush();
-  runtimeActivity.stopTimers();
   stateSyncPublisher.cancelPendingPublish();
   runtimeActivity.closeTimelinePublisher();
-  await scheduledSessionTaskService.stop();
   await getResetForecastMonitor()?.stop();
   await openClackyManager.stop();
   const stopped = await Promise.allSettled([
@@ -39,8 +39,8 @@ async function quiescePersistentRuntime() {
   ]);
   const failure = stopped.find(result => result.status === "rejected");
   if (failure) throw failure.reason;
-  await runtimeActivity.waitForMaintenance();
-  await Promise.all([pauseDomainEffects?.(),chatResourceService?.pause(),memoryExtractionScheduler?.pause(),memoryTopicService?.pause()]);
+  await waitForFollowups?.();
+  await Promise.all([chatResourceService?.pause(),memoryExtractionScheduler?.pause(),memoryTopicService?.pause()]);
   await closeTimelineReadPool();
   await turnObservability.close();
   await domainStore?.suspend();

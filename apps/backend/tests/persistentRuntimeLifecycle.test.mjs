@@ -56,10 +56,32 @@ test("resume reads the current monitor and restarts services in the original ord
   ]);
 });
 
-test("migration before first snapshot can flush an unopened observation queue", async () => {
+test("migration before observation startup can flush an unopened queue", async () => {
   const { ObservationWorkerPort } = await import("../src/observability/observationWorkerPort.mjs");
   const port = new ObservationWorkerPort(() => assert.fail("flush must not create a worker"));
   await port.flush();
   await assert.rejects(port.summary(), {code:"OBSERVATION_STORE_UNAVAILABLE"});
   await port.close();
+});
+
+test("suspension stops all consumers before closing Provider resources and drains follow-ups before the Store", async () => {
+  const order = [], finish = Promise.withResolvers();
+  const lifecycle = createPersistentRuntimeLifecycle({
+    runtimeActivity: { stopTimers() { order.push("queue"); }, closeTimelinePublisher() {},
+      waitForMaintenance() { order.push("maintenance"); } },
+    stateSyncPublisher: { cancelPendingPublish() {} },
+    scheduledSessionTaskService: { stop() { order.push("scheduled"); } },
+    pauseDomainEffects() { order.push("effects"); return finish.promise; },
+    turnObservability: { async flush() { order.push("flush"); }, async close() {} },
+    getResetForecastMonitor: () => null, openClackyManager: { async stop() { order.push("provider"); } },
+    feishuGateway: { async close() {} }, codexRuntime: { async close() {} }, claudeManager: { async close() {} },
+    closeTimelineReadPool() {}, waitForFollowups() { order.push("followups"); },
+    domainStore: { suspend() { order.push("store"); } }
+  });
+  const pause = lifecycle.quiescePersistentRuntime();
+  await Promise.resolve();
+  assert.deepEqual(order, ["queue", "scheduled", "effects"]);
+  finish.resolve();
+  await pause;
+  assert.deepEqual(order.slice(3), ["maintenance", "flush", "provider", "followups", "store"]);
 });

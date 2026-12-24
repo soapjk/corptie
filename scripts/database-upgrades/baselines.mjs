@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
+import { releasedVersions, checkReleasedSteps } from "./released.mjs";
 import { withDatabase } from "./sandbox.mjs";
 import { loadMigrationSteps, runVersionedMigrations } from "../../apps/backend/src/store/migrations/runVersionedMigrations.mjs";
 import { NativeDatabase } from "../../apps/backend/src/store/nativeDatabase.mjs";
@@ -18,7 +19,7 @@ export const baselines = [
   { version: 44, label: "v44 with tier", snapshot: withTier },    // 316563dc6 (0.5.347)
   { version: 43, label: "v43", snapshot: original },              // 3b30dce82
   { version: 45, label: "v45", snapshot: withTier },              // ea51186ed
-  { version: 48, label: "v48", snapshot: withTier }
+  ...releasedVersions.map(version => ({ version, label: `v${version}`, snapshot: withTier }))
 ];
 
 export function baselineSql(snapshot = withTier) {
@@ -61,15 +62,19 @@ export async function restoreBaseline(paths, { snapshot, version }) {
     db.exec("COMMIT");
     return db.prepare("SELECT * FROM project_session_startup_operations WHERE startup_operation_id='startup:old'").get();
   });
-  // Only the released steps may turn the trusted v45 seed into v48.
+  // Reconstruct each released starting point from the checked v45 snapshot.
+  // Do not use the candidate's schema or an unpinned step as a baseline.
   if (version > 45) {
+    const steps = loadMigrationSteps();
+    checkReleasedSteps(steps);
+    if (!releasedVersions.includes(version)) throw new Error(`No released baseline for v${version}`);
     const db = new NativeDatabase(paths.dbPath);
     try {
       runVersionedMigrations({ db, runInTransaction(fn) {
         db.run("BEGIN IMMEDIATE");
         try { fn(); db.run("COMMIT"); }
         catch (error) { db.run("ROLLBACK"); throw error; }
-      } }, loadMigrationSteps().filter(step => step.version <= version));
+      } }, steps.filter(step => step.version <= version));
     } finally { db.close(); }
   }
   return originalRow;
