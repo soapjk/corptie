@@ -747,7 +747,7 @@ struct PadDeleteTaskSheet: View {
     @State private var inspectError: String?
     @State private var deletionOptions = ClientWorkerSessionDeletionOptions()
     @State private var deleteWorktree = true
-    @State private var artifactDisposition = "delete"
+    @State private var artifactDisposition = "retain"
     @State private var submitting = false
     @State private var deleteNotice: String?
     @Environment(\.dismiss) private var dismiss

@@ -53,14 +53,15 @@ struct SessionRestartInteractionTests {
         #expect(row.components(separatedBy: "systemImage: \"trash\"").count - 1 == 1)
         #expect(row.contains("requestTaskSessionDeletion(task, session: session)"))
         #expect(row.contains("!canStartSessionCleanup"))
-        #expect(row.contains("beginCleanup(projectId: task.projectId"))
-        #expect(row.contains("logicalSessionId: logicalID, sessionId: session.id"))
-        #expect(row.contains("session.executionTaskStatus == .complete"))
+        #expect(row.contains("DesktopTaskSessionDeletion.request(task, session: session"))
         #expect(row.contains("taskDeletionPresentation = task.deletionTarget(for: session)"))
-        #expect(row.contains("current.logicalSessionId == logicalID, current.currentSessionId == session.id"))
-        #expect(row.contains("taskDeletionPresentation = current.deletionTarget(for: session)"))
+        #expect(row.contains("taskDeletionPresentation = target"))
         let actions = try contents(of: "Console/UnifiedConsoleTaskActions.swift")
-        #expect(actions.contains("backendClient.isOnline && backendClient.storeReady"))
+        #expect(actions.contains("BackendClient.shared.isOnline && BackendClient.shared.storeReady"))
+        #expect(actions.contains("TaskDeletionConfirmationPolicy.canBeginCountdown(state)"))
+        #expect(actions.contains("current.logicalSessionId == logicalID"))
+        #expect(actions.contains("current.currentSessionId == sessionID"))
+        #expect(actions.contains("ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)"))
         #expect(actions.contains("review: review, submitting:"))
         #expect(try contents(of: "UnifiedConsoleView.swift").contains("taskSessionCleanup.cancelUnsent()"))
         #expect(try contents(of: "Console/UnifiedConsoleTaskActions.swift").contains("restartWorkerSession(workerSessionId: task.id)"))
@@ -208,7 +209,9 @@ struct SessionRestartInteractionTests {
         let menu = source[menuStart.lowerBound...]
 
         #expect(menu.contains("L10n(\"Restart Session\")"))
-        #expect(menu.contains("session?.actions?.restart?.available != true"))
+        #expect(menu.contains(".disabled(session?.canRequestRestart != true || isPending"))
+        #expect(try contents(of: "DesktopProjectDirectory.swift").contains("actions?.restart?.available ??"))
+        #expect(!menu.contains("if session.canRequestRestart"))
         #expect(!menu.contains("if session.actions?.restart?.available == true"))
     }
 

@@ -3,6 +3,13 @@ export function isTaskDeletionUser(actor) {
     /^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id ?? "")));
 }
 
+// Only a single-row operation can own additional, internal projections.
+export function cleanupPrimarySessionId(input) {
+  const ids = input.target.sessionIds;
+  if (ids.length === 1) return ids[0];
+  return input.cleanupIntent === "single" && ids.includes(input.expected.sessionId) ? input.expected.sessionId : null;
+}
+
 // A durable removalStarted checkpoint precedes Git removal. After it exists
 // the original pass must be reconciled against its own effect receipts.
 export function canInspectInterruptedDeletion(operation) {

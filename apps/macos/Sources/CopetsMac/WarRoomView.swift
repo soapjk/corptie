@@ -31,6 +31,7 @@ struct WarRoomView: View {
     @State private var projectDeletionError: String?
     @State private var taskPendingEdit: CorptieWorkerSession?
     @State private var deletionPresentation: CorptieWorkerSession?
+    @State private var deletionReason: String?
     @State private var deletionNotice: String?
     @State private var deletingWorkerSessionIds = Set<String>()
     /// 记录用户最后选中的 Project，跨窗口/重启恢复，避免有 Project 时看板空白。
@@ -151,6 +152,7 @@ struct WarRoomView: View {
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: plan,
+                    cleanupReason: deletionReason,
                     onCancel: { deletionPresentation = nil },
                     onMergeFirst: {
                         deletionPresentation = nil
@@ -435,7 +437,18 @@ struct WarRoomView: View {
     private func prepareDeletion(_ task: CorptieWorkerSession) {
         guard !pendingDeletionIds.contains(task.id) else { return }
         deletionNotice = nil
-        deletionPresentation = task
+        let session = task.currentSessionId.flatMap { backendClient.appState.session($0) }
+        DesktopTaskSessionDeletion.request(task, session: session, deleted: {
+            tasks.removeAll { $0.id == task.id }
+            if selectedWorkerSessionId == task.id { selectedWorkerSessionId = nil }
+            tasksReloadToken &+= 1
+        }) { target, reason in
+            guard deletionPresentation == nil, !pendingDeletionIds.contains(task.id),
+                  tasks.contains(where: { $0.id == target.id && $0.currentSessionId == target.currentSessionId }) else { return false }
+            deletionReason = reason
+            deletionPresentation = target
+            return true
+        }
     }
 
     private func enqueueDeletion(

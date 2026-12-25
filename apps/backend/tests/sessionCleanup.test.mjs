@@ -13,11 +13,14 @@ const safe = {status:"safe",artifacts:[],associatedSessionCount:1,risks:[],block
 
 test("quick cleanup refuses extra options, duplicated targets and indirect callers", async () => {
   const api = new SessionCleanup({store:{}});
-  const input = {projectId,requestId,targets:[target(row(1))]};
-  for (const change of [{force:true},{stopRunning:true},{deleteAssociatedWorkerSessions:true},{artifactDisposition:"delete"},
+  const input = {intent:"batch",projectId,requestId,targets:[target(row(1))]};
+  for (const change of [{intent:undefined},{intent:"single",targets:[target(row(1)),target(row(2))]},{force:true},{stopRunning:true},{deleteAssociatedWorkerSessions:true},{artifactDisposition:"delete"},
       {targets:[{...input.targets[0],logicalSessionId:"session:other"}]},{targets:[]},{targets:[...input.targets,...input.targets]},{targets:[{...input.targets[0],path:"/tmp"}]}]) {
     await assert.rejects(api.handle("submit",{...input,...change},actor),{code:"CLEANUP_INVALID_SCOPE"});
   }
+  await assert.rejects(api.handle("preview",{intent:"single",projectId,verify:true},actor),{code:"CLEANUP_INVALID_SCOPE"});
+  await assert.rejects(api.handle("preview",{intent:"single",projectId,targets:[{workerSessionId:"logical:1",logicalSessionId:"logical:1"}]},actor),
+    {code:"CLEANUP_INVALID_SCOPE"});
   await assert.rejects(api.handle("submit",input,{type:"parent_session",id:"logical:parent"}),{code:"TASK_DELETE_FORBIDDEN"});
   assert.equal(safePlanReason({...safe,artifacts:[{}]}),"ARTIFACT_ATTACHED");
   assert.equal(safePlanReason({...safe,childWorkerSessionIds:["child"]}),"RELATED_SESSIONS");
@@ -25,6 +28,18 @@ test("quick cleanup refuses extra options, duplicated targets and indirect calle
   assert.equal(safePlanReason({...safe,inspection:{status:"unavailable"}}),"WORKTREE_UNAVAILABLE");
   assert.equal(safePlanReason({...safe,parentWorkerSessionId:"parent",inspection:{status:"available",worktree:{mergedIntoMain:true}}}),
     "NOT_DELIVERED_TO_PARENT");
+});
+
+test("single deletion never expands to a different checkout, projection or child", () => {
+  const single = {...row(1),intent:"single",shadows:[row(2)],shared:true};
+  const plan = {...safe,sharedWorktree:true,sessionIds:[row(2).sessionId,row(1).sessionId],associatedSessionCount:2};
+  assert.equal(safePlanReason(plan,single),null);
+  assert.equal(safePlanReason(plan,{...single,intent:"batch"}),"RELATED_SESSIONS");
+  assert.equal(safePlanReason({...plan,sessionIds:[row(1).sessionId,row(3).sessionId]},single),"CLEANUP_SCOPE_CHANGED");
+  assert.equal(safePlanReason({...plan,worktree:{path:"/shared"}},single),"CLEANUP_SCOPE_CHANGED");
+  assert.equal(safePlanReason({...plan,childWorkerSessionIds:["session:child"]},single),"RELATED_SESSIONS");
+  for (const code of ["UNCOMMITTED_CHANGES","NOT_MERGED_INTO_MAIN","TASK_BACKGROUND_WORK_RUNNING"])
+    assert.equal(safePlanReason({...plan,risks:[{code}]},single),code);
 });
 
 test("mixed batch is fixed, bounded and independent; a changing task is retained", async () => {
@@ -44,7 +59,7 @@ test("mixed batch is fixed, bounded and independent; a changing task is retained
     item.operationId=item.workerSessionId;
     item.operationState="succeeded";
   }});
-  const input = {projectId,requestId,targets:rows.map(target)};
+  const input = {intent:"batch",projectId,requestId,targets:rows.map(target)};
   const receipt = await api.handle("submit",input,actor);
   assert.equal(receipt.finished,false);
   for(let n=0;n<100 && api.pending.size;n++) await delay(5);

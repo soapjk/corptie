@@ -242,7 +242,9 @@ function erasePage(store, job, page, limit) {
       (SELECT reference_id FROM artifact_references WHERE session_id=?)`, [job.sessionId]);
     store.db.run("DELETE FROM artifact_references WHERE session_id=?", [job.sessionId]);
     store.db.run("DELETE FROM artifact_storage_directories WHERE entity_kind='session' AND entity_id IN (?,?)", ids);
-    store.db.run("UPDATE artifacts SET bound_session_id=NULL WHERE bound_session_id=?", [job.sessionId]);
+    store.db.run(`UPDATE artifacts SET bound_session_id=NULL,
+      retained_after_deletion=(? AND project_id IS ? AND scope='session' AND visibility='session_private' AND status!='revoked')
+      WHERE bound_session_id=?`, [Number(job.retainPrivateArtifacts === true),job.projectId ?? null,job.sessionId]);
     for (const table of ["artifacts", "artifact_versions"]) {
       store.db.run(`UPDATE ${table} SET source_session_id=NULL,source_event_id=NULL WHERE source_session_id IN (?,?)`, ids);
     }

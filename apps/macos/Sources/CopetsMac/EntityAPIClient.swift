@@ -474,7 +474,7 @@ final class EntityAPIClient: ObservableObject {
         task: CorptieWorkerSession,
         force: Bool = false,
         deleteWorktree: Bool = true,
-        artifactDisposition: CorptieWorkerSessionArtifactDisposition = .delete,
+        artifactDisposition: CorptieWorkerSessionArtifactDisposition = .retain,
         options: ClientWorkerSessionDeletionOptions = .init()
     ) async -> Bool {
         var notificationOutcome: OperationNotificationOutcome = .failed

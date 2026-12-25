@@ -426,7 +426,7 @@ test("materialization binds the Session workspace, verifies fixed content and le
     assert.equal(f.store.listArtifactAudit("work:one", artifact.artifactId).filter(event => event.action === "artifact.materialized").length, 1);
     git("add", "--force", ".corptie/artifacts/report.md");
     await assert.rejects(() => f.service.materialize(workerContext(f), artifact.artifactId, { ...input, path: "artifacts/another.md" }), { code: "ARTIFACT_CORPTIE_TRACKED" });
-  } finally { f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
 test("Session ownership migration preserves populated legacy versions, references, audits and schema dependents", async () => {

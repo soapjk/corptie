@@ -221,7 +221,8 @@ function referenceAudience(context, artifact, reference) {
 export function hasArtifactAccess(context, artifact, store) {
   if (artifact.status === "revoked" || context.projectId !== artifact.projectId) return false;
   if (artifact.scope === "session") {
-    if (artifact.visibility !== "session_private" || !artifact.boundSessionId) return false;
+    if (artifact.visibility !== "session_private") return false;
+    if (!artifact.boundSessionId) return artifact.retainedAfterDeletion === true && ["local_user","platform_admin"].includes(context.kind);
     if (["worker", "projectChat", "assistantChat"].includes(context.kind))
       return artifact.boundSessionId === (context.productSessionId ?? context.sessionId)
         || artifact.boundSessionId === context.delegatedOwner;

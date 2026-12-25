@@ -7,10 +7,18 @@ const validRequest = id => typeof id === "string" && /^[A-Za-z0-9_-]{8,128}$/.te
 const fields = (value, names) => value && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).every(key => names.includes(key));
 
-export function safePlanReason(plan) {
+export function safePlanReason(plan, item) {
   if (plan.blockers.length || plan.risks.length) return plan.blockers[0]?.code ?? plan.risks[0]?.code ?? "INSPECTION_FAILED";
-  if (plan.sharedWorktree || plan.associatedSessionCount !== 1 || plan.childWorkerSessionIds?.length) return "RELATED_SESSIONS";
-  if (plan.artifacts.length) return "ARTIFACT_ATTACHED";
+  if (plan.childWorkerSessionIds?.length) return "RELATED_SESSIONS";
+  if (item?.intent === "single") {
+    const expected = new Set([item.sessionId,...item.shadows.map(s=>s.sessionId)]);
+    if (plan.sessionIds.length !== expected.size || plan.sessionIds.some(id=>!expected.has(id))
+        || !!plan.sharedWorktree !== item.shared || (item.shared && plan.worktree)) return "CLEANUP_SCOPE_CHANGED";
+    if (plan.artifacts.some(a=>a.writing)) return "RESOURCE_BUSY";
+  } else {
+    if (plan.sharedWorktree || plan.associatedSessionCount !== 1) return "RELATED_SESSIONS";
+    if (plan.artifacts.length) return "ARTIFACT_ATTACHED";
+  }
   if (plan.recoveryAvailable || plan.status !== "safe") return "RESOURCE_BUSY";
   const tree = plan.inspection?.worktree;
   if (!tree) return ["none","retired","removed"].includes(plan.inspection?.status) ? null : "WORKTREE_UNAVAILABLE";
@@ -51,9 +59,10 @@ export class SessionCleanup {
       return receipt(input, await this.store.readSessionCleanupBatch(actor.id,input));
     }
     const preview = action === "preview";
-    if ((!preview && action !== "submit") || !fields(input,preview ? ["projectId","targets","verify","cursor"] : ["projectId","targets","requestId"])
-      || !validId(input.projectId)) fail("CLEANUP_INVALID_SCOPE");
-    const {projectId,targets,requestId,verify,cursor} = input;
+    if ((!preview && action !== "submit") || !fields(input,preview ? ["intent","projectId","targets","verify","cursor"] : ["intent","projectId","targets","requestId"])
+      || !validId(input.projectId) || !["single","batch"].includes(input.intent)) fail("CLEANUP_INVALID_SCOPE");
+    const {projectId,targets,requestId,verify,cursor,intent} = input;
+    if (intent === "single" && (targets?.length !== 1 || (preview && verify !== true))) fail("CLEANUP_INVALID_SCOPE");
     if ((verify !== undefined && typeof verify !== "boolean") || (cursor !== undefined && (!validId(cursor) || targets)))
       fail("CLEANUP_INVALID_SCOPE");
     if (!(preview && targets === undefined)) {
@@ -65,7 +74,7 @@ export class SessionCleanup {
         || new Set(targets.map(t=>t.logicalSessionId)).size !== targets.length) fail("CLEANUP_INVALID_SCOPE");
     }
     if (preview) {
-      const rows = await this.store.readSessionCleanupCandidates(projectId,targets ?? null,cursor ?? "");
+      const rows = await this.store.readSessionCleanupCandidates(projectId,targets ?? null,cursor ?? "",intent);
       const next = !targets && rows.length > 100 ? rows[99].workerSessionId : null;
       if (next) rows.length = 100;
       const byId = new Map(rows.map(row => [row.workerSessionId,row]));
@@ -89,9 +98,9 @@ export class SessionCleanup {
           if (verify && !reason) {
             authenticate();
             try {
-              const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,processPreview);
-              reason = safePlanReason(plan);
-              if (!reason && !await this.deletion.canEraseSession?.(row.sessionId,row.providers)) reason = "PROVIDER_UNAVAILABLE";
+              const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,{item:row,preview:processPreview});
+              reason = safePlanReason(plan,row);
+              if (!reason && !await this.deletion.canEraseSelection(row)) reason = "PROVIDER_UNAVAILABLE";
             }
             catch (error) { reason = error.code === "IGNORED_FILES_PRESENT" ? error.code : "INSPECTION_FAILED"; }
           }
@@ -104,7 +113,7 @@ export class SessionCleanup {
       return {schemaVersion:1,items,next};
     }
     if (!validRequest(requestId)) fail("INVALID_REQUEST_ID");
-    const rows = await this.store.enqueueSessionCleanup(actor,requestId,projectId,targets);
+    const rows = await this.store.enqueueSessionCleanup(actor,requestId,projectId,targets,intent);
     this.enqueue(actor,requestId,rows,authenticate);
     return receipt(requestId,rows);
   }
@@ -162,11 +171,11 @@ export class SessionCleanup {
     try {
       await this.store.waitForSessionCleanupWindow?.();
       authenticate();
-      const [item] = await this.store.readSessionCleanupCandidates(row.projectId,[row]);
+      const [item] = await this.store.readSessionCleanupCandidates(row.projectId,[row],"",row.intent);
       if (!item || item.logicalSessionId !== row.logicalSessionId || item.stamp !== row.stamp || item.reason)
         fail(item?.reason ?? "CLEANUP_SCOPE_CHANGED",409);
-      const plan = await this.deletion.inspect(item.workerSessionId,selected(actor,item,row.projectId));
-      const reason = safePlanReason(plan);
+      const plan = await this.deletion.inspect(item.workerSessionId,selected(actor,item,row.projectId),null,true,{item});
+      const reason = safePlanReason(plan,item);
       if (reason) fail(reason,409);
       await this.start(actor,requestId,item,plan,authenticate);
     } catch (error) {

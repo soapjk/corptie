@@ -170,8 +170,11 @@ struct CorptieTaskColumnView: View {
                                     } label: {
                                         Label(L10n("删除 CorptieTask"), systemImage: "trash")
                                     }
-                                    .disabled(pendingDeletionIds.contains(item.id))
+                                    .disabled(pendingDeletionIds.contains(item.id) || !DesktopTaskSessionDeletion.available
+                                              || DesktopTaskSessionDeletion.cleanup.isPending(item.id))
                                 }
+                                .taskSessionCleanupRow(DesktopTaskSessionDeletion.cleanup, workerSessionID: item.id,
+                                                       sessionID: item.currentSessionId, title: item.title)
 
                             if index < items.count - 1 {
                                 Divider()
