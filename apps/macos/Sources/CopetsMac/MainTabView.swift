@@ -723,10 +723,9 @@ final class AppTabRouter: ObservableObject {
     }
 
     func failSessionNavigation(_ sessionId: String) {
+        guard pendingSessionId == sessionId else { return }
         navigationError = L10nFormat("Session %@ could not be loaded.", sessionId)
-        pendingSessionId = nil
-        pendingWorkerSessionId = nil
-        pendingSessionNavigationSource = nil
+        consumeSessionNavigation(sessionId)
     }
 }
 

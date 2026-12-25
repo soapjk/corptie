@@ -1055,6 +1055,14 @@ enum CorptiePalette {
 struct SessionsResponse: Decodable, Sendable {
     let sessions: [TaskSession]
     let page: SessionPageMetadata?
+
+    static func lookupURL(baseURL: URL, id: String, archived: Bool) -> URL {
+        baseURL.appending(path: "sessions").appending(queryItems: [
+            URLQueryItem(name: "archived", value: String(archived)),
+            URLQueryItem(name: "sessionId", value: id),
+            URLQueryItem(name: "limit", value: "1")
+        ])
+    }
 }
 
 struct SessionPageMetadata: Decodable, Sendable {

@@ -90,18 +90,13 @@ final class ArchivedSessionController: ObservableObject {
     /// not walk every archive page just to locate a single durable Session.
     func loadArchivedSession(id: String) async -> TaskSession? {
         do {
-            var components = URLComponents(url: baseURL.appending(path: "sessions"), resolvingAgainstBaseURL: false)!
-            components.queryItems = [
-                URLQueryItem(name: "archived", value: "true"),
-                URLQueryItem(name: "sessionId", value: id),
-                URLQueryItem(name: "limit", value: "1")
-            ]
-            let (data, response) = try await urlSession.data(from: components.url!)
+            let url = SessionsResponse.lookupURL(baseURL: baseURL, id: id, archived: true)
+            let (data, response) = try await urlSession.data(from: url)
             guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
                 throw URLError(.badServerResponse)
             }
             guard let session = try JSONDecoder().decode(SessionsResponse.self, from: data).sessions.first,
-                  session.archived == true else { return nil }
+                  session.id == id, session.archived == true else { return nil }
             if let index = archivedSessions.firstIndex(where: { $0.id == session.id }) {
                 archivedSessions[index] = session
             } else {

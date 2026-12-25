@@ -239,15 +239,14 @@ extension BackendClient {
                         }
                     }
                 }
-                switch update.status {
-                case .failed, .protocolUnsupported:
-                    state.setLoadError(page.activity)
+                if let error = update.status.pageLoadError {
+                    state.setLoadError(error)
                     if selectedSession?.id == session.id {
-                        selectedTimelineLoadError = page.activity
+                        selectedTimelineLoadError = error
                         isLoadingDetail = false
                     }
-                case .live: state.setLoadError(nil)
-                default: break
+                } else if update.status == .live {
+                    state.setLoadError(nil)
                 }
                 guard let revision = update.revision else {
                     if firstPageOnly {

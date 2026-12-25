@@ -25,9 +25,8 @@ public struct SessionSyncPagePresentation: Sendable {
         currentTurn = current.map { Self.turn($0, template: nil) }
         switch update.status {
         case .authenticationRequired: activity = "请重新连接账户"
-        case .protocolUnsupported: activity = "请升级客户端"
+        case .protocolUnsupported, .failed: activity = update.status.pageLoadError
         case .reconnecting: activity = "正在重新连接"
-        case .failed(let message): activity = message
         case .removed: activity = "无法访问该会话"
         case .synchronizing: activity = "正在同步"
         case .live:

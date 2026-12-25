@@ -238,7 +238,11 @@ struct UnifiedConsoleView: View {
             createdBotID = nil
             updateArchiveIndex(archivedSessionState.sessions)
         }
-        .onChange(of: router.pendingSessionId) { _, _ in
+        .onChange(of: [router.pendingSessionId, router.pendingWorkerSessionId]) { previous, _ in
+            if previous.contains(where: { $0 != nil }) {
+                pendingSelectionTask?.cancel()
+                pendingSelectionTask = nil
+            }
             attemptPendingSelection(backendClient.sessions)
         }
         .onReceive(selectionController.$selectedSessionID) { sessionID in
@@ -401,6 +405,7 @@ struct UnifiedConsoleView: View {
         .alert(L10n("操作失败"), isPresented: Binding(
             get: {
                 projectDeletionError != nil || taskDeletionError != nil || taskRestartError != nil || taskArchiveError != nil
+                    || (sidebarState.isSelected && router.navigationError != nil)
             },
             set: {
                 if !$0 {
@@ -408,6 +413,7 @@ struct UnifiedConsoleView: View {
                     taskDeletionError = nil
                     taskArchiveError = nil
                     taskRestartError = nil
+                    router.navigationError = nil
                 }
             }
         )) {
@@ -416,6 +422,7 @@ struct UnifiedConsoleView: View {
                 taskDeletionError = nil
                 taskRestartError = nil
                 taskArchiveError = nil
+                router.navigationError = nil
             }
         } message: {
             Text(
@@ -423,6 +430,7 @@ struct UnifiedConsoleView: View {
                     ?? taskDeletionError
                     ?? taskRestartError
                     ?? taskArchiveError
+                    ?? router.navigationError
                     ?? ""
             )
         }
@@ -804,20 +812,29 @@ struct UnifiedConsoleView: View {
         let pendingWorkerSessionId = router.pendingWorkerSessionId
         if let session = sessionMatchingPendingSelection(pendingId, in: sessions) {
             pendingSelectionTask?.cancel()
+            pendingSelectionTask = nil
             selectPendingRoute(session, requestedSessionId: pendingId, workerSessionId: pendingWorkerSessionId)
+            return
+        }
+        if ClientWorkspaceScope.isScoped(pendingId) {
+            if let session = backendClient.appState.session(pendingId) {
+                selectPendingRoute(session, requestedSessionId: pendingId, workerSessionId: pendingWorkerSessionId)
+            } else {
+                router.failSessionNavigation(pendingId)
+            }
             return
         }
         guard pendingSelectionTask == nil else { return }
         pendingSelectionTask = Task { @MainActor in
-            defer { pendingSelectionTask = nil }
-            var resolved = await AppStateSyncController.shared.hydrateSession(pendingId)
+            defer { if !Task.isCancelled { pendingSelectionTask = nil } }
+            var resolved = await AppStateSyncController.shared.hydrateSession(pendingId, workerSessionID: pendingWorkerSessionId)
+            guard !Task.isCancelled, router.pendingSessionId == pendingId,
+                  router.pendingWorkerSessionId == pendingWorkerSessionId else { return }
             if resolved == nil {
-                // A global snapshot intentionally contains active Sessions
-                // only. A deep link may explicitly target an archive, so fall
-                // back to the Corptie-local archive endpoint on demand.
+                // A deep link may explicitly target an archived session.
                 resolved = await backendClient.loadArchivedSession(id: pendingId)
             }
-            guard router.pendingSessionId == pendingId,
+            guard !Task.isCancelled, router.pendingSessionId == pendingId,
                   router.pendingWorkerSessionId == pendingWorkerSessionId else { return }
             if let session = resolved {
                 selectPendingRoute(session, requestedSessionId: pendingId, workerSessionId: pendingWorkerSessionId)
@@ -832,6 +849,12 @@ struct UnifiedConsoleView: View {
         requestedSessionId: String,
         workerSessionId: String?
     ) {
+        guard router.pendingSessionId == requestedSessionId,
+              router.pendingWorkerSessionId == workerSessionId else { return }
+        if let workerSessionId, session.workerSessionId != workerSessionId {
+            router.failSessionNavigation(requestedSessionId)
+            return
+        }
         selectedCategory = SessionCategory(session: session)
         if selectedCategory == .worker {
             selectedProjectId = session.projectId
@@ -841,7 +864,7 @@ struct UnifiedConsoleView: View {
             selectedProjectId = nil
             selectedWorkerSessionId = nil
         }
-        backendClient.select(session: session, focusComposer: router.pendingSessionNavigationSource == .userSelection
+        selectSessionAfterHighlight(session, focusComposer: router.pendingSessionNavigationSource == .userSelection
             || router.pendingSessionNavigationSource == .createdSession)
         router.consumeSessionNavigation(requestedSessionId)
     }
@@ -894,6 +917,7 @@ struct UnifiedConsoleView: View {
     }
 
     func openSessionFromUserSelection(_ session: TaskSession) {
+        if let pending = router.pendingSessionId { router.consumeSessionNavigation(pending) }
         selectSessionAfterHighlight(session, focusComposer: true)
         // Clicking an already selected row must also retry a failed receipt.
         markOpenedSessionRead(backendClient.appState.session(session.id) ?? session)

@@ -182,7 +182,30 @@ final class AppStateSyncController {
         }
     }
 
-    func hydrateSession(_ id: String) async -> TaskSession? {
+    func hydrateSession(_ id: String, workerSessionID: String? = nil) async -> TaskSession? {
+        if let session = store.session(id) {
+            guard workerSessionID == nil || session.workerSessionId == workerSessionID else { return nil }
+            return session
+        }
+        guard !ClientWorkspaceScope.isScoped(id) else { return nil }
+        // A newly created conflict worker can precede its inventory event.
+        // Resolve an explicit pair without downloading the entire workspace.
+        if let workerSessionID {
+            guard !ClientWorkspaceScope.isScoped(workerSessionID) else { return nil }
+            do {
+                let url = SessionsResponse.lookupURL(baseURL: baseURL, id: id, archived: false)
+                let (data, response) = try await transport.data(for: URLRequest(url: url))
+                try Task.checkCancellation()
+                try Self.requireSuccess(response)
+                guard let row = try JSONDecoder().decode(SessionsResponse.self, from: data).sessions.first,
+                      row.id == id, row.workerSessionId == workerSessionID, row.archived != true,
+                      row.resolvedSessionKind == .worker, row.isVisibleInSessionList else { return nil }
+                return store.acceptCreatedSession(row)
+            } catch {
+                if !Task.isCancelled { ClientFailureDiagnostics.log(error, operation: "AppStateSync.hydrateWorker") }
+                return nil
+            }
+        }
         if let session = sessionMatchingPendingSelection(id, in: store.sessions) { return session }
         await refreshSnapshot()
         return sessionMatchingPendingSelection(id, in: store.sessions)
@@ -317,6 +340,7 @@ final class AppStateSyncController {
         guard repairTask == nil else { return }
         repairTask = Task { [weak self] in
             guard let self else { return }
+            var delay: Duration = .seconds(2)
             while !Task.isCancelled && generation == streamGeneration {
                 let before = successfulSnapshots
                 await refreshSnapshot(minimumRevision: repairRevision)
@@ -327,7 +351,8 @@ final class AppStateSyncController {
                     store.setLiveStateSyncPending(!streamConnected)
                     return
                 }
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: delay)
+                delay = min(delay * 2, .seconds(60))
             }
         }
     }

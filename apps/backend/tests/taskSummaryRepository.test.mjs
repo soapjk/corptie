@@ -3,6 +3,37 @@ import test from "node:test";
 import { TaskSummaryRepository, retainUnresolvedAttention } from "../src/store/taskSummaryRepository.mjs";
 import { presentTaskSummary, taskSummaryDefinitionHash, TASK_SUMMARY_PROMPT_VERSION } from "../src/application/taskSummaryContract.mjs";
 
+test("failure and blocker persist the same string code in the job and public summary", () => {
+  const workerSessionId = "session:one";
+  const content = { focus: "keep the last summary" };
+  const row = { user_summary_json: JSON.stringify({ state: "ready", content }) };
+  let job, saves = 0;
+  const repository = new TaskSummaryRepository({
+    runInTransaction: body => body(),
+    getWorkerSession: () => row,
+    selectOne: () => job,
+    scheduleSave: () => saves++,
+    db: {
+      getRowsModified: () => 1,
+      run(sql, args) {
+        if (sql.includes("UPDATE logical_sessions")) row.user_summary_json = args[0];
+        else if (sql.includes("INSERT INTO session_summary_jobs")) job = { status: "blocked", error_code: args[1] };
+        else job = { status: "failed", error_code: args[0] };
+      }
+    }
+  });
+  assert.equal(repository.fail({ workerSessionId, generation: 1, operationID: "op" }, -32603), true);
+  assert.equal(job.error_code, "-32603");
+  assert.deepEqual(presentTaskSummary(row), { state: "failed", content, errorCode: "-32603" });
+  repository.block(workerSessionId, 0);
+  repository.block(workerSessionId, 0);
+  assert.equal(job.error_code, "0");
+  assert.deepEqual(presentTaskSummary(row), { state: "blocked", content, errorCode: "0" });
+  assert.equal(saves, 2);
+  repository.block(workerSessionId, { message: "private" });
+  assert.equal(presentTaskSummary(row).errorCode, "TASK_SUMMARY_BLOCKED");
+});
+
 test("unknown preserves unresolved attention, explicit resolution and new scope clear it", () => {
   const basis = { sessionID: "session:one", taskRevision: 1 };
   const previous = { basis, intervention: "required", reason: "等待测试", nextAction: "查看效果" };

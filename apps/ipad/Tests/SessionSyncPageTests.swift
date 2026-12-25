@@ -11,6 +11,74 @@ import CorptieClientCore
 /// and the page's actual observation task, including its cancellation path.
 @Suite(.serialized) @MainActor
 struct SessionSyncPageTests {
+    #if !canImport(CorptieMac)
+    @Test(.timeLimit(.minutes(1)))
+    func onlyCaughtUpEmptyPageCanShowNoMessages() async throws {
+        let id = "empty-\(UUID().uuidString)"
+        let socket = PageSocket(fixture: .object(["empty": .bool(true)]))
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let defaults = try #require(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        let workspace = PadWorkspace(defaults: defaults)
+        workspace.selection = id
+        let connection = PadConnection()
+        connection.connected = true
+        let observation = Task { await workspace.observeSessionPage(connection, id: id, client: client) }
+        defer { observation.cancel() }
+        var entries = socket.subscriptions.stream.makeAsyncIterator()
+        let next = await entries.next()
+        let subscription = try #require(next)
+        for _ in 0..<200 where workspace.syncPageRevision == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(workspace.syncPageRevision == "0")
+        #expect(workspace.emptyTimelinePresentation(connected: true).title == "正在同步消息…")
+        try socket.caughtUp(subscription, revision: "0")
+        for _ in 0..<200 where workspace.syncStatus != .live {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(workspace.emptyTimelinePresentation(connected: true).title == "暂无消息")
+        await client.shutdown()
+    }
+    #endif
+
+    @Test(.timeLimit(.minutes(1)))
+    func incompatibleHostEndsLoadingWithoutAnEmptyPage() async throws {
+        let id = "incompatible-\(UUID().uuidString)"
+        let socket = PageSocket(fixture: .object(["missingInteractionVersion": .bool(true)]))
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let reason = try #require(SessionSyncStatus.protocolUnsupported.pageLoadError)
+        #if canImport(CorptieMac)
+        let store = AppStateStore()
+        let backend = BackendClient(appState: store)
+        let session = TaskSession(id: id, title: "Sync", agent: "Fixture", roleId: nil, status: .running,
+            progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
+            updatedAt: "2026-11-30T00:00:00Z", accent: .cyan, archived: false, pinned: false,
+            sortOrder: nil, capabilities: nil, external: nil)
+        store.acceptCreatedSession(session)
+        let state = SessionTimelineRepository.shared.state(for: id)
+        defer { SessionTimelineRepository.shared.remove(id) }
+        await backend.observeSessionPage(session, client: client)
+        #expect(state.loadError == reason)
+        #expect(state.syncRevision == nil)
+        #else
+        let defaults = try #require(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        let workspace = PadWorkspace(defaults: defaults)
+        let connection = PadConnection()
+        connection.connected = true
+        workspace.selection = id
+        #expect(workspace.emptyTimelinePresentation(connected: true).title == "正在同步消息…")
+        await workspace.observeSessionPage(connection, id: id, client: client)
+        #expect(!workspace.selectedTimelineReady)
+        #expect(!workspace.isLoadingDetail)
+        #expect(workspace.emptyTimelinePresentation(connected: true).title == reason)
+        workspace.selection = "another"
+        #expect(workspace.emptyTimelinePresentation(connected: true).title == "正在同步消息…")
+        #endif
+        await client.shutdown()
+    }
+
     #if canImport(CorptieMac)
     @Test func syncMessageRetainsHandlersAndReplyAssociation() throws {
         let data = Data(#"{"id":"message","type":"userMessage","text":"work","clientMessageId":"client","messageHandlers":[{"id":"child","title":"Worker","state":"running"}],"replyAssociation":{"replyToMessageId":"original"}}"#.utf8)
@@ -290,11 +358,22 @@ private final class PageSocket: SessionSyncSocket {
         let frame = try JSONDecoder().decode(ClientInspectorValue.self, from: Data(text.utf8))
         switch frame["type"].text {
         case "hello":
+            if fixture["missingInteractionVersion"].flag {
+                try push(["type": .string("ready"), "version": .number(1), "connectionId": .string("old"),
+                          "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
+                return
+            }
             try push(["type": .string("ready"), "version":.number(1), "interactionVersion":.number(1), "connectionId": .string("page-test"),
                       "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
         case "subscribe":
             #expect(frame["messageQueue"].flag)
             subscriptions.continuation.yield(try #require(frame["subscriptionId"].text))
+            if fixture["empty"].flag {
+                try push(["type": .string("page"), "sessionId": frame["sessionId"],
+                          "subscriptionId": frame["subscriptionId"], "revision": .string("0"),
+                          "page": .object(["items": .array([]), "execution": .object(["turns": .array([])])])])
+                return
+            }
             let initial = fixture["initial"]
             let active = initial["activeTurnId"]
             try push(["type": .string("snapshot"), "sessionId": initial["sessionId"],

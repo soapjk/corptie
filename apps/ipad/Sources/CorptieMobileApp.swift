@@ -942,9 +942,8 @@ struct ConversationView: View {
         }
         .overlay {
             if workspace.displayEntries.isEmpty && !showsShadowHistoryInline {
-                ConversationWelcomeContent(title: !connection.canWriteWorkspace && !workspace.isLoadingDetail && !workspace.selectedTimelineReady
-                    ? "此会话未缓存，连接后可查看" : (workspace.selectedTimelineReady ? "暂无消息" : "正在同步消息…"),
-                    symbol: workspace.selectedTimelineReady ? "text.bubble" : "arrow.triangle.2.circlepath")
+                let empty = workspace.emptyTimelinePresentation(connected: connection.canWriteWorkspace)
+                ConversationWelcomeContent(title: empty.title, symbol: empty.symbol)
                     .allowsHitTesting(false)
             }
         }

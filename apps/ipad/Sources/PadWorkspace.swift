@@ -1370,6 +1370,7 @@ final class PadWorkspace {
     var syncTurn: ConversationExecutionTurn?
     var syncExecutionStatus: String?
     var syncActivity: String?
+    private(set) var syncStatus: SessionSyncStatus = .synchronizing
     var syncActiveTurnID: String?
     var syncStoppingTurnID: String?
     var syncPageRevision: String?
@@ -2246,6 +2247,8 @@ final class PadWorkspace {
 
     func observeSessionPage(_ connection: PadConnection, id: String, client injected: SessionSyncClient? = nil) async {
         guard selection == id else { return }
+        syncStatus = .synchronizing
+        isLoadingDetail = !selectedTimelineReady
         if !connection.canWriteWorkspace {
             guard messages.isEmpty, let cacheScope = connection.inventoryScope, sessionsByID[id] != nil else {
                 isLoadingDetail = false
@@ -2282,6 +2285,16 @@ final class PadWorkspace {
                 break
             }
             messageQueue.receive(update)
+            if update.status != .live, syncStatus != update.status { syncStatus = update.status }
+            if let error = update.status.pageLoadError {
+                isLoadingDetail = false
+                syncActivity = error
+                if !displayEntries.isEmpty {
+                    reportNoticeError(error)
+                    conversationNoticeOperation = .messages
+                }
+                break
+            }
             let continuous = wasLive && update.status == .live
             wasLive = update.status == .live
             // A subscription merges every frame. Keep the first usable page on
@@ -2309,7 +2322,11 @@ final class PadWorkspace {
                       scope == connection.automationNotificationScope else { break }
                 applySyncPage(page, update: update, connection: connection)
             } catch {
+                guard !Task.isCancelled, syncHandle === handle, selection == id,
+                      scope == connection.automationNotificationScope else { break }
                 reportConversationReadFailure(error, operation: .messages)
+                syncStatus = .failed(conversationNotice.isEmpty ? "消息加载失败" : conversationNotice)
+                isLoadingDetail = false
             }
         }
         if syncHandle === handle { syncHandle = nil }
@@ -2370,11 +2387,16 @@ final class PadWorkspace {
         before = update.before
         lastTimelineRevision = Int(revision)
         isLoadingDetail = false
-        if update.status == .live { markTimelineAuthoritative(connection, sessionIDs: [id]) }
+        if update.status == .live {
+            if syncStatus != .live { syncStatus = .live }
+            clearConversationReadNotice(.messages)
+            markTimelineAuthoritative(connection, sessionIDs: [id])
+        }
         if windowChanged || contentChanged { saveResidentState(for: id) }
     }
 
     func selectSession(from oldID: String?, to newID: String?) {
+        syncStatus = .synchronizing
         holdsReadingWindow = false
         messageQueue = ClientMessageQueueState(sessionID: newID ?? "")
         syncTurn = nil
@@ -3126,6 +3148,7 @@ final class PadWorkspace {
     }
 
     func clearSelectionState() {
+        syncStatus = .synchronizing
         messageQueue = ClientMessageQueueState(sessionID: selection ?? "")
         syncTurn = nil
         syncExecutionStatus = nil
