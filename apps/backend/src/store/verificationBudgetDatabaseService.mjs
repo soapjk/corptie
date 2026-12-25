@@ -64,8 +64,16 @@ export class VerificationBudgetDatabaseService {
   writable() { if (this.readOnly) fail("DEVELOPMENT_PREVIEW_READ_ONLY", 403); }
   defaultLimit() { return this.store.selectOne("SELECT limit_count FROM verification_budget_defaults WHERE id=1")?.limit_count ?? 3; }
   defaultEnabled() { return this.store.selectOne("SELECT enabled FROM verification_budget_defaults WHERE id=1")?.enabled === 1; }
-  setDefault(limit, { enabled = true } = {}) {
+  defaults() {
+    const row = this.store.selectOne("SELECT enabled,limit_count FROM verification_budget_defaults WHERE id=1");
+    return { limit: row?.limit_count ?? 3, enabled: row?.enabled === 1 };
+  }
+  setDefault(limit, { enabled = true, before } = {}) {
     this.writable(); count(limit); if(typeof enabled!=='boolean')fail('VERIFICATION_POLICY_INVALID',400);
+    if (before) {
+      const current = this.defaults();
+      if (before.limit !== current.limit || before.enabled !== current.enabled) fail("SETTINGS_CHANGED", 409);
+    }
     this.store.db.run("INSERT INTO verification_budget_defaults(id,limit_count,enabled) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET limit_count=excluded.limit_count,enabled=excluded.enabled", [limit,Number(enabled)]);
     this.store.scheduleSave();
     return { limit, enabled, limitation: VERIFICATION_LIMITATION };

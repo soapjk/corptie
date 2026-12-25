@@ -88,3 +88,31 @@ test('session capability updates carry a revision, reject stale receipts and use
   await assert.rejects(changeAbility({ call }, 'owner:1', fields), /RESOURCE_VERSION_CONFLICT/)
   assert.equal(calls, 2)
 })
+
+test('workspace engine defaults bind exact target, preserve disabled budget and never return a credential', async () => {
+  const before = { limit: 3, enabled: false }
+  const { api, visits } = fixture({ serverId: 'peer', readOnly: false, enabled: false, limit: 7 })
+  const edit = preferenceAction.parse({ op: 'saveBudget', enabled: false, limit: 7, before })
+  await assert.rejects(preferences(api, host, host.scope, true, edit), /CAPABILITY_UNSUPPORTED/)
+  assert.equal(visits.length, 0)
+  const saved = await preferences(api, host, host.scope, true, edit, 'peer')
+  assert.equal(saved.budget?.enabled, false)
+  assert.deepEqual(visits, [{ path: 'settings/verification-budget', body: { serverId: 'peer', enabled: false, limit: 7, before } }])
+  await assert.rejects(preferences(api, host, host.scope, true, { op: 'budget' }, 'other'), /TARGET_CHANGED/)
+  assert.equal(preferenceAction.safeParse({ ...edit, serverId: 'spoofed' }).success, false)
+  const value = { mode: 'api', providerId: '', model: 'text', reasoning: '', baseURL: 'https://example.invalid', hasApiKey: true }
+  const model = fixture({ serverId: 'server', revision: 'v1', readOnly: false, canEditAPI: true, value: { ...value, apiKey: 'redact' } })
+  const reply = await model.run({ op: 'foundation' })
+  assert.deepEqual(reply.foundation?.value, value)
+  assert.ok(!JSON.stringify(reply).includes('redact'))
+})
+
+test('scene writes reject arbitrary fields and cannot override shadow permissions', () => {
+  const permissions = { sandbox: 'workspace-write', approvalPolicy: 'on-request' }
+  const body = { op: 'saveCreation', value: { scenes: { shadow: { providerId: 'p' } } },
+    permissions, permissionOverrides: { childTask: permissions }, revision: 'base' }
+  assert.ok(preferenceAction.safeParse(body).success)
+  for (const extra of [{ permissionOverrides: { shadow: permissions } }, { value: { apiKey: 'secret' } }, { route: 'settings' }]) {
+    assert.equal(preferenceAction.safeParse({ ...body, ...extra }).success, false)
+  }
+})

@@ -30,7 +30,7 @@ final class UnifiedCreationDraft: ObservableObject {
     var parentWorkerSessionID: String?
     var taskMode: Bool { projectID != nil }
     var creationScene: SessionCreationScene { !taskMode ? .chat : (parentWorkerSessionID == nil ? .task : .childTask) }
-    private var initializedScene: SessionCreationScene?
+    private(set) var initializedScene: SessionCreationScene?
     @Published var projectID: String? = nil
     @Published var roleID: String? = nil
     @Published var providerID: String = ""
@@ -196,10 +196,6 @@ final class UnifiedCreationDraft: ObservableObject {
             guard !Task.isCancelled, revision == optionsRevision, projectID == id, !submissionStarted else { return }
             guard directory.target(id)?.transport === target.transport else { throw ClientConnectionError.invalidCredential }
             optionsError = nil
-            if !permissionInitialized, let defaults = result.workspacePermissionDefaults {
-                permission = defaults
-                permissionInitialized = true
-            }
             projectCatalog = result
         } catch {
             guard !Task.isCancelled, revision == optionsRevision, projectID == id, !submissionStarted else { return }
@@ -221,6 +217,7 @@ final class UnifiedCreationDraft: ObservableObject {
         reasoningLevel = nil
         serviceTier = "default"
         initializedScene = nil
+        permissionInitialized = false
     }
 }
 
@@ -360,7 +357,7 @@ struct UnifiedConversationCreateView: View {
         .overlay(alignment: .topTrailing) {
             if !submissionStarted { MainWindowTaskSurfaceView().padding(.trailing, 12) }
         }
-        .task(id: directory.allowsCreation(in: projectID) ? draftState.optionsRevision : nil) {
+        .task(id: directory.allowsCreation(in: projectID) ? "\(draftState.optionsRevision):\(draftState.creationScene.rawValue)" : nil) {
             if directory.allowsCreation(in: projectID) { await loadProjectOptions() }
         }
         .onAppear { draftState.isPresented = true; completeVisibleCreation() }
@@ -554,11 +551,20 @@ struct UnifiedConversationCreateView: View {
         if draftState.usesWorkspace {
             await draftState.loadWorkspaceOptions(directory: directory, baseURL: backend.baseURL)
             guard !Task.isCancelled, let catalog else { return }
+            if draftState.initializedScene != draftState.creationScene,
+               let permissions = parentWorkerSessionID == nil ? catalog.workspacePermissionDefaults : catalog.workspaceChildPermissionDefaults {
+                draftState.permission = permissions
+                draftState.permissionInitialized = true
+            }
             draftState.applyDefaults(parentWorkerSessionID == nil ? catalog.workspaceTaskDefaults : catalog.workspaceChildDefaults)
         } else {
+            if draftState.initializedScene != draftState.creationScene {
+                await backend.loadSettings()
+                guard !Task.isCancelled, !draftState.usesWorkspace else { return }
+            }
             let defaults = backend.settingsController.settings?.newSessionDefaults
-            if !draftState.permissionInitialized {
-                draftState.permission = .init(sandbox: defaults?.sandbox ?? "workspace-write",
+            if !draftState.permissionInitialized || draftState.initializedScene != draftState.creationScene {
+                draftState.permission = defaults?.permissionOverrides?[draftState.creationScene.rawValue] ?? .init(sandbox: defaults?.sandbox ?? "workspace-write",
                                                approval: defaults?.approvalPolicy ?? "on-request")
                 draftState.permissionInitialized = true
             }

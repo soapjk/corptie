@@ -242,7 +242,6 @@ final class BackendClient: ObservableObject {
     let baseURL = CorptieAppEnvironment.backendBaseURL
     lazy var settingsController = BackendSettingsController(
         baseURL: baseURL,
-        backendIsOnline: { [weak self] in self?.isOnline ?? false },
         currentError: { [weak self] in self?.lastError },
         reportError: { [weak self] in self?.lastError = $0 },
         onBackendReconnected: { [weak self] in self?.startEventStream() },
@@ -384,9 +383,6 @@ final class BackendClient: ObservableObject {
         loadSettings: { [weak self] in
             if let self { await self.loadSettings() }
         },
-        syncNewSessionDefaults: { [weak self] in
-            if let self { await self.syncNewSessionDefaultsFromPreferences(force: true) }
-        },
         loadProviders: { [weak self] in
             if let self { await self.loadProviders() }
         },
@@ -521,7 +517,6 @@ final class BackendClient: ObservableObject {
         Task {
             await recoverPendingDataRootMigrationIfNeeded()
             await loadSettings()
-            await syncNewSessionDefaultsFromPreferences()
             await loadProviders()
             // Startup requests race the production launch agent. If the
             // canonical Session stream is already connected, an earlier

@@ -219,7 +219,7 @@ export class ProjectSessionStartupCoordinator {
             runtimeWarmup ??= timing.measure("startup.provider.warmup", () => warm({
               cwd, model: operation.requested_model, reasoningLevel: operation.requested_reasoning_level,
               ...(operation.requested_service_tier && { serviceTier: operation.requested_service_tier }),
-              ...JSON.parse(operation.requested_permissions_json ?? "null"),
+              ...(context.delegatedPermissions ?? JSON.parse(operation.requested_permissions_json ?? "null")),
               signal: controller.signal
             })).catch(() => null);
           });
@@ -252,6 +252,7 @@ export class ProjectSessionStartupCoordinator {
           if (!session) {
             operation = await this.#runEffect(operation,"create_session",()=>timing.measure("startup.session.create", span => this.providerProjectSessionPort.createSession({
               ...this.#inputFor(operation),
+              ...(context.delegatedPermissions && { permissions: context.delegatedPermissions }),
               creationScene: context.creationScene,
               projectId: context.projectId,
               repositoryId: context.repositoryId,

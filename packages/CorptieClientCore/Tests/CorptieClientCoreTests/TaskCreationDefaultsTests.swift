@@ -26,16 +26,16 @@ struct TaskCreationDefaultsTests {
     }
 
     @Test func settingsDecodeProviderAdvertisedFastMode() throws {
-        let data = Data(#"{"schemaVersion":1,"value":{},"providers":[{"id":"p","name":"P","available":true,"supportsModels":true,"supportsReasoning":true,"supportsServiceTier":true}],"models":[{"id":"m","name":"M","reasoningLevels":["high"],"serviceTiers":[{"id":"priority","name":"Fast"}]}]}"#.utf8)
+        let data = Data(#"{"schemaVersion":2,"serverId":"device","revision":"revision","readOnly":false,"permissions":{"sandbox":"workspace-write","approvalPolicy":"on-request"},"permissionOverrides":{},"value":{},"providers":[{"id":"p","name":"P","available":true,"supportsPermissions":true,"supportsBackground":true,"supportsModels":true,"supportsReasoning":true,"supportsServiceTier":true}],"models":[{"id":"m","name":"M","reasoningLevels":["high"],"serviceTiers":[{"id":"priority","name":"Fast"}]}]}"#.utf8)
         let catalog = try JSONDecoder().decode(TaskCreationSettings.self, from: data)
         #expect(catalog.providers.first?.supportsServiceTier == true)
         #expect(ComposerServiceTier.fastID(catalog.models.first?.serviceTiers) == "priority")
     }
 
     @Test func settingsDecodeAndConfigurationRoundTrip() throws {
-        let json = #"{"schemaVersion":1,"value":{"providerId":"provider:test","model":"test-model","reasoningLevel":"high"},"defaultProviderId":"provider:default","selectedProviderId":"provider:test","providers":[{"id":"provider:test","name":"Test","available":true,"supportsModels":true,"supportsReasoning":true}],"models":[{"id":"test-model","name":"Test model","reasoningLevels":["low","high"],"defaultReasoningLevel":"low"}],"currentModel":"test-model","currentReasoningLevel":"low","modelError":null}"#
+        let json = #"{"schemaVersion":2,"serverId":"device","revision":"revision","readOnly":false,"permissions":{"sandbox":"workspace-write","approvalPolicy":"on-request"},"permissionOverrides":{},"value":{"providerId":"provider:test","model":"test-model","reasoningLevel":"high"},"defaultProviderId":"provider:default","selectedProviderId":"provider:test","providers":[{"id":"provider:test","name":"Test","available":true,"supportsPermissions":true,"supportsBackground":true,"supportsModels":true,"supportsReasoning":true}],"models":[{"id":"test-model","name":"Test model","reasoningLevels":["low","high"],"defaultReasoningLevel":"low"}],"currentModel":"test-model","currentReasoningLevel":"low","modelError":null}"#
         let value = try JSONDecoder().decode(TaskCreationSettings.self, from: Data(json.utf8))
-        #expect(value.schemaVersion == 1)
+        #expect(value.schemaVersion == 2)
         #expect(value.providers[0].supportsReasoning)
         #expect(value.models[0].reasoningLevels == ["low", "high"])
         #expect(value.value == TaskCreationDefaults(providerId: "provider:test", model: "test-model", reasoningLevel: "high"))

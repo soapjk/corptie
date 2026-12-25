@@ -42,11 +42,25 @@ public struct ClientVerificationBudgetAPI: Sendable {
         let _: Response = try await request(path: ["sessions", try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID), "verification-budgets", instructionID, stop ? "stop" : "extend"],
             body: JSONEncoder().encode(Body(requestId: requestID)))
     }
-    public func defaultLimit(_ value: Int? = nil) async throws -> Int {
-        struct Response: Decodable { let limit: Int }
-        struct Body: Encodable { let limit: Int }
-        let body = try value.map { try JSONEncoder().encode(Body(limit: $0)) }
-        let response: Response = try await request(path: ["settings", "verification-budget"], body: body)
-        return response.limit
+    func defaults(_ value: BudgetSettingsDraft? = nil, before: BudgetSettings? = nil) async throws -> BudgetSettings {
+        struct Body: Encodable {
+            let serverId: String
+            let limit: Int
+            let enabled: Bool
+            let before: BudgetSettingsDraft
+        }
+        guard paired else { throw ClientConnectionError.outsideEndpoint }
+        var body: Data?
+        if let value, let before {
+            body = try JSONEncoder().encode(Body(serverId: before.serverId, limit: value.limit, enabled: value.enabled, before: BudgetSettingsDraft(before)))
+        }
+        return try await request(path: ["settings", "verification-budget"], body: body)
     }
+}
+
+struct BudgetSettings: Decodable, Sendable {
+    let serverId: String
+    let limit: Int
+    let enabled: Bool
+    let readOnly: Bool
 }

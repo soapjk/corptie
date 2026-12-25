@@ -4,10 +4,6 @@ import CorptieClientCore
 extension BackendClient {
     func loadSettings() async { await settingsController.loadSettings() }
 
-    func syncNewSessionDefaultsFromPreferences(force: Bool = false) async {
-        await settingsController.syncNewSessionDefaultsFromPreferences(force: force)
-    }
-
     func updateDataRoot(_ dataRoot: String) async {
         await settingsController.updateDataRoot(dataRoot)
     }
@@ -16,12 +12,11 @@ extension BackendClient {
     func updateSettings(
         dataRoot: String, choiceParser: ChoiceParserSettings?,
         codexBackend: CodexBackendSettings? = nil, codeDiff: CodeDiffSettings? = nil,
-        agentProxy: AgentProxySettings? = nil, gateway: GatewaySettings? = nil,
-        sessionCreationDefaults: TaskCreationDefaults? = nil
+        agentProxy: AgentProxySettings? = nil, gateway: GatewaySettings? = nil
     ) async -> Bool {
         await settingsController.updateSettings(
             dataRoot: dataRoot, choiceParser: choiceParser, codexBackend: codexBackend,
-            codeDiff: codeDiff, agentProxy: agentProxy, gateway: gateway, sessionCreationDefaults: sessionCreationDefaults
+            codeDiff: codeDiff, agentProxy: agentProxy, gateway: gateway
         )
     }
 

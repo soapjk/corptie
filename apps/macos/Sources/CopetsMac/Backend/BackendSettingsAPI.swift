@@ -9,24 +9,9 @@ struct BackendSettingsAPI {
     static func updateBody(
         dataRoot: String, expectedSourceDataRoot: String?,
         choiceParser: ChoiceParserSettings?, codexBackend: CodexBackendSettings?,
-        codeDiff: CodeDiffSettings?, agentProxy: AgentProxySettings?, gateway: GatewaySettings?,
-        sessionCreationDefaults: TaskCreationDefaults? = nil
+        codeDiff: CodeDiffSettings?, agentProxy: AgentProxySettings?, gateway: GatewaySettings?
     ) -> [String: Any] {
         var body: [String: Any] = ["dataRoot": dataRoot]
-        if let value = sessionCreationDefaults {
-            func fields(_ selection: SessionModelSelection) -> [String: Any] {
-                var fields: [String: Any] = [
-                    "providerId": selection.providerId.map { $0 as Any } ?? NSNull(),
-                    "model": selection.model.map { $0 as Any } ?? NSNull(),
-                    "reasoningLevel": selection.reasoningLevel.map { $0 as Any } ?? NSNull()
-                ]
-                fields["serviceTier"] = selection.serviceTier
-                return fields
-            }
-            var settings = fields(value[.task])
-            settings["scenes"] = value.scenes?.mapValues(fields)
-            body["newSessionDefaults"] = ["taskCreation": settings]
-        }
         if let activeDataRoot = expectedSourceDataRoot {
             body["expectedSourceDataRoot"] = activeDataRoot
         }

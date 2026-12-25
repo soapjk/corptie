@@ -180,14 +180,14 @@ struct SessionAPITests {
                     #expect(query.contains(URLQueryItem(name: "q", value: "abc")))
                     reply = #"{"schemaVersion":1,"query":"abc","indexState":"ready","items":[]}"#
                 } else {
-                    #expect(url.path == (paired ? "/client/v1/provider-settings/task-creation" : "/settings/task-creation"))
+                    #expect(url.path == "/client/v1/provider-settings/task-creation")
                     #expect(query == [URLQueryItem(name: "providerId", value: "provider")])
-                    reply = #"{"schemaVersion":1,"value":{},"providers":[],"models":[]}"#
+                    reply = #"{"schemaVersion":2,"serverId":"device","revision":"revision","readOnly":false,"permissions":{"sandbox":"workspace-write","approvalPolicy":"on-request"},"permissionOverrides":{},"value":{},"providers":[],"models":[]}"#
                 }
                 return (Data(reply.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw CancellationError() })
             _ = try await ClientUnifiedSearchAPI(transport: transport, paired: paired).search(query: "abc", projectID: "p")
-            _ = try await ClientTaskDefaultsAPI(transport: transport, paired: paired).readTaskDefaults(providerId: "provider")
+            _ = try await ClientTaskDefaultsAPI(transport: transport).readTaskDefaults(providerId: "provider")
         }
     }
 

@@ -22,7 +22,6 @@ final class BackendEventRouter {
     struct Ports {
         let channelMessage: (TaskCollaborationFlowEvent.Envelope) -> Void
         let loadSettings: () async -> Void
-        let syncNewSessionDefaults: () async -> Void
         let loadProviders: () async -> Void
         let loadAutomations: () async -> Void
         let selectedSession: () -> TaskSession?
@@ -71,7 +70,6 @@ final class BackendEventRouter {
                 guard !Task.isCancelled else { return }
                 if events.contains("BackendStoreReady") {
                     await self.ports.loadSettings()
-                    await self.ports.syncNewSessionDefaults()
                     await self.ports.loadProviders()
                 }
                 guard !Task.isCancelled else { return }

@@ -35,7 +35,7 @@ export type Schedule = { sessionId: string; text: string; requestId: string; run
 export type Health = { automationCreation: boolean; controls: boolean; automationDetails: boolean; worktrees: boolean; resources: boolean; chat: boolean; tasks: boolean }
 export type Engine = { id: string; name: string; enabled: boolean; current: boolean; effective: boolean; controlled: boolean }
 export interface Management {
-  engines(): Promise<Engine[]>
+  engines(scope: string): Promise<Engine[]>
   schedule(scope: string, input: Schedule): Promise<void>
   automation(id: string): Promise<Automation>
   automationAction(scope: string, input: AutomationRequest): Promise<string>

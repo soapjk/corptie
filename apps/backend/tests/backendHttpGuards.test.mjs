@@ -35,7 +35,7 @@ test("local directory diagnosis is preview-readable but repairs remain forbidden
 });
 
 test("preview permits only the existing read surfaces and denies writes even on readable paths", () => {
-  for (const path of ["/health", "/settings", "/settings/task-creation", "/first-run", "/events", "/sessions", "/search", "/state/snapshot", "/state/changes", "/state/events",
+  for (const path of ["/health", "/settings", "/first-run", "/events", "/sessions", "/search", "/state/snapshot", "/state/changes", "/state/events",
     "/session-timelines/revisions", "/provider-model-usage?provider=fixture&model=model-a", "/projects", "/worker-sessions", "/agents", "/workspaces", "/repositories", "/worktree-management/repositories", "/worktree-management/repositories/id", "/worktree-management/repositories/id/branches", "/artifacts", "/memories",
     "/automations", "/scheduled-tasks", "/scheduled-session-tasks", "/scene-templates", "/scenes",
     "/sessions/id/stored-snapshot", "/sessions/id/timeline/window", "/sessions/id/fork", "/sessions/id/images", "/sessions/id/quick-messages",
@@ -89,14 +89,14 @@ test("maintenance permits only status reads and the exact restart handoff", () =
   assert.equal(check(rejectUnavailableStoreRequest, "/sessions", "GET", { ...overrides, backendStoreReady: false }).response.body.code, "BACKEND_STORE_INITIALIZING");
 });
 
-test("main router retains foundation-model exception between preview and Store guards", async () => {
+test("foundation configuration is confined to the authenticated client gateway", async () => {
   const source = await readFile(new URL("../src/application/backendHttpRouter.mjs", import.meta.url), "utf8");
   const route = source.slice(source.indexOf("function routeBackendHttpRequest(request, response, ports)"));
   const preview = route.indexOf("if (rejectDevelopmentPreviewWrite(");
-  const model = route.indexOf("if (handleFoundationModelUpdateHttpRequest(");
+  assert.ok(!route.includes("/settings/foundation-model"));
   const store = route.indexOf("if (rejectUnavailableStoreRequest(");
   const scene = route.indexOf("if (handleSceneHttpRequest(");
-  assert.ok(preview >= 0 && preview < model && model < store && store < scene);
+  assert.ok(preview >= 0 && preview < store && store < scene);
 });
 
 test("main loopback router delegates the closed client surface to the device gateway", () => {

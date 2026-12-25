@@ -119,9 +119,9 @@ export class StoreDataLocation {
     }
   }
 
-  async writeConfig() {
+  async writeConfig(config = this.config) {
     await atomicWriteJson(this.configPath, {
-      ...this.config,
+      ...config,
       dataRoot: this.dataRoot
     });
   }

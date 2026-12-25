@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseJson } from "../src/store/storedJson.mjs";
-import { handleFoundationModelUpdateHttpRequest } from "../src/application/modelSettingsHttpApi.mjs";
+import { FoundationSettingsService } from "../src/application/modelSettingsHttpApi.mjs";
 import { SshWorkspaceTransport } from "../src/runtime/sshWorkspaceTransport.mjs";
 
 async function capture(run) {
@@ -29,20 +29,13 @@ test("stored JSON keeps fallback semantics without quoting private payloads", as
 test("settings failure logs original system cause while preserving the exact HTTP result", async () => {
   const cause = Object.assign(new Error("write rejected"), { code: "EACCES", syscall: "open" });
   const error = new Error("save failed", { cause });
-  let result;
-  const response = new Promise(resolve => { result = resolve; });
+  const service = new FoundationSettingsService({
+    settings: { revision: "1", value: { mode: "default", model: "", reasoning: "", providerId: "", baseURL: "", apiKey: "" }, save() { throw error; } }
+  });
   const logs = await capture(async () => {
-    assert.equal(handleFoundationModelUpdateHttpRequest({
-      request: { method: "PUT" }, response: {},
-      url: new URL("http://localhost/settings/foundation-model"),
-      backendStoreReady: true, store: { migrationInProgress: false },
-      readJson: async () => ({ mode: "api" }),
-      foundationModelSettings: { save() { throw error; } },
-      sendJson: (_response, status, body) => result({ status, body })
-    }), true);
-    assert.deepEqual(await response, {
-      status: 400, body: { error: "模型设置无效，请检查 Provider、模型和 API 地址。" }
-    });
+    const value = { mode: "default", providerId: "", baseURL: "", model: "", reasoning: "" };
+    await assert.rejects(service.save({ value, revision: "1" }, true, () => {}),
+      { status: 500, code: "FOUNDATION_WRITE_FAILED", message: "FOUNDATION_WRITE_FAILED" });
   });
   assert.match(logs, /EACCES/);
   assert.match(logs, /open/);

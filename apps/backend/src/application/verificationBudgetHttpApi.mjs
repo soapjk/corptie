@@ -16,10 +16,9 @@ export function handleVerificationBudgetHttp({ request, response, url, service, 
     if (request.method === "GET" && match && url.searchParams.has('instructionId')) return sendJson(response,200,(await service.records(decodeURIComponent(match[1]),url.searchParams.get('instructionId'),url.searchParams.get('before'))));
     if (request.method === "GET") return sendJson(response, 200, defaults
       ? { limit: (await service.defaultLimit()), enabled:(await service.defaultEnabled()), enforcement: "entry_only", notices:(await service.pendingNotices()) } : { budgets: (await service.list(decodeURIComponent(match[1]))) });
-    if (request.method !== "POST") return sendJson(response, 405, { code: "METHOD_NOT_ALLOWED" });
+    if (defaults || request.method !== "POST") return sendJson(response, 405, { code: "METHOD_NOT_ALLOWED" });
     if (preview) throw Object.assign(new Error("DEVELOPMENT_PREVIEW_READ_ONLY"), { statusCode: 403 });
     const input = await readJson(request);
-    if (defaults) return sendJson(response, 200, (await service.setDefault(input.limit,{enabled:input.enabled ?? true})));
     const workerSessionId = decodeURIComponent(match[1]), id = decodeURIComponent(match[2] ?? "");
     if (!id || !match[3]) return sendJson(response, 400, { code: "VERIFICATION_ACTION_INVALID" });
     const budget = match[3] === "extend" ? (await service.extend(workerSessionId, id, input)) : (await service.stop(workerSessionId, id));

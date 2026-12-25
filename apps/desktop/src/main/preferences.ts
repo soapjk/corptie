@@ -22,6 +22,28 @@ const gateway = z.object({ bots: z.array(bot), trustedWorkspaceCount: z.int().no
 const memory = z.object({ items: z.array(z.object({ id, ownerType: z.string(), content: z.string(),
   kind: z.string(), version: z.int().positive(), reviewable: z.boolean() })).max(50), nextCursor: z.string().nullable() })
 
+const text = z.string().max(512)
+const permissions = z.strictObject({ sandbox: z.enum(['read-only','workspace-write','danger-full-access']),
+  approvalPolicy: z.enum(['on-request','ask-risky','on-failure','never']) })
+const selection = z.strictObject({ providerId: text.nullish(), model: text.nullish(), reasoningLevel: text.nullish(),
+  serviceTier: z.enum(['default','priority','fast']).optional() })
+const scene = z.enum(['chat','childTask','shadow','projectChat','temporaryProcessing'])
+const creation = z.strictObject({ revision: id, permissions, permissionOverrides: z.partialRecord(
+  z.enum(['chat','task','childTask','projectChat','temporaryProcessing']), permissions),
+  value: selection.extend({ scenes: z.partialRecord(scene, selection).optional() }) })
+const target = { serverId: id, readOnly: z.boolean() }
+const creationReply = z.object({ ...target, ...creation.shape, schemaVersion: z.literal(2), defaultProviderId: text.nullish(),
+  selectedProviderId: text.nullish(), modelError: text.nullish(),
+  providers: z.array(named.extend({ available: z.boolean(), supportsPermissions: z.boolean(), supportsReasoning: z.boolean(),
+    supportsBackground: z.boolean(), supportsModels: z.boolean(), supportsServiceTier: z.boolean() })),
+  models: z.array(named.extend({ id: text, reasoningLevels: z.array(text), serviceTiers: z.array(named) })) })
+const budget = z.strictObject({ enabled: z.boolean(), limit: z.int().min(1).max(100) })
+const budgetReply = z.object({ ...target, ...budget.shape })
+const background = z.strictObject({ mode: z.enum(['default','provider','api']), providerId: text, model: text, reasoning: text,
+  baseURL: z.string().max(2048) })
+const backgroundReply = z.object({ ...target, revision: id, canEditAPI: z.boolean(), refreshFailed: z.boolean().optional(),
+  value: z.object({ ...background.shape, hasApiKey: z.boolean() }) })
+
 export const preferenceAction = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('role'), id }),
   z.strictObject({ op: z.literal('newRole'), ...roleFields }),
@@ -36,12 +58,22 @@ export const preferenceAction = z.discriminatedUnion('op', [
     query: z.string().max(256), cursor: z.string().min(1).max(2048).optional(), roleId: id.optional() }),
   z.strictObject({ op: z.literal('review'), id, expectedVersion: z.int().positive(), action: z.enum(['confirm','reject','revoke']) }),
   z.strictObject({ op: z.literal('edit'), id, expectedVersion: z.int().positive(), content: z.string().trim().min(1).max(32768) }),
+  z.strictObject({ op: z.literal('creation'), providerId: text.optional() }),
+  z.strictObject({ op: z.literal('saveCreation'), ...creation.shape }),
+  z.strictObject({ op: z.literal('budget') }),
+  z.strictObject({ op: z.literal('saveBudget'), ...budget.shape, before: budget }),
+  z.strictObject({ op: z.literal('foundation') }),
+  z.strictObject({ op: z.literal('saveFoundation'), revision: id, value: background, apiKey: z.string().max(8192).optional() }),
   z.strictObject({ op: z.literal('engine'), id, enabled: z.boolean() })
 ])
 export type PreferenceAction = z.infer<typeof preferenceAction>
 export type RoleSettings = z.infer<typeof role>
 export type ProxySettings = z.infer<typeof proxy>
+export type CreationDefaults = z.infer<typeof creationReply>
+export type BudgetDefaults = z.infer<typeof budgetReply>
+export type FoundationDefaults = z.infer<typeof backgroundReply>
 export type PreferenceReply = {
+  creation?: CreationDefaults; budget?: BudgetDefaults; foundation?: FoundationDefaults
   role?: RoleSettings; mcps?: z.infer<typeof enabled>[]; gateway?: z.infer<typeof gateway>
   proxy?: ProxySettings[]; memory?: z.infer<typeof memory>; saved?: string
 }
@@ -53,12 +85,20 @@ function confirm(actual: string, expected: string) {
   return { saved: actual }
 }
 
-// A settings write always addresses the direct host shown in the panel.
-// Workspace grants carry no device-management authority.
+// Workspace access is limited to the engine settings exposed by the host relay.
 export async function preferences(api: Pick<Connection,'call'|'serverID'|'put'>, host: Host, scope: string,
-  delegated: boolean, input: PreferenceAction): Promise<PreferenceReply> {
+  delegated: boolean, input: PreferenceAction, workspaceID?: string): Promise<PreferenceReply> {
   if (host.scope !== scope) throw Error('TARGET_CHANGED')
-  if (delegated || host.demo || host.readOnly || !host.online) throw Error('CAPABILITY_UNSUPPORTED')
+  const serverId = delegated ? workspaceID : api.serverID
+  const engine = ['engine','creation','saveCreation','budget','saveBudget','foundation','saveFoundation'].includes(input.op)
+  const reading = ['creation','budget','foundation'].includes(input.op)
+  if ((delegated && (!engine || !workspaceID)) || host.demo || (host.readOnly && !reading) || !host.online)
+    throw Error('CAPABILITY_UNSUPPORTED')
+  if (engine && !serverId) throw Error('TARGET_CHANGED')
+  function checked<T extends { serverId: string }>(row: T) {
+    if (row.serverId !== serverId) throw Error('TARGET_CHANGED')
+    return row
+  }
   async function send<T>(path: string, schema: z.ZodType<T>, body?: object): Promise<T> {
     return z.object({ schemaVersion: z.literal(1), value: schema }).parse(await api.call('settings/' + path, body)).value
   }
@@ -96,13 +136,35 @@ export async function preferences(api: Pick<Connection,'call'|'serverID'|'put'>,
       const { op, id, ...fields } = input
       return confirm((await send('memory/' + enc(id), saved, op === 'edit' ? { ...fields, action: 'edit' } : fields)).id, id)
     }
+    case 'creation':
+    case 'saveCreation': {
+      const path = 'provider-settings/task-creation'
+      const { op, ...body } = input
+      const result = input.op === 'creation' ? await api.call(path + (input.providerId ? '?providerId=' + enc(input.providerId) : ''))
+        : await api.put(path, { ...body, serverId })
+      const row = checked(creationReply.parse(result))
+      if (input.op === 'creation' && input.providerId && row.selectedProviderId !== input.providerId) throw Error('TARGET_CHANGED')
+      return { creation: row }
+    }
+    case 'budget':
+    case 'saveBudget': {
+      const { op, ...body } = input
+      const result = await api.call('settings/verification-budget', op === 'budget' ? undefined : { ...body, serverId })
+      return { budget: checked(budgetReply.parse(result)) }
+    }
+    case 'foundation':
+    case 'saveFoundation': {
+      const path = 'provider-settings/foundation-model'
+      const { op, ...body } = input
+      const result = op === 'foundation' ? await api.call(path) : await api.put(path, { ...body, serverId })
+      return { foundation: checked(backgroundReply.parse(result)) }
+    }
     case 'engine': {
-      if (!api.serverID) throw Error('TARGET_CHANGED')
       const row = z.object({ serverId: id, outcomes: z.array(z.object({ providerId: id, field: z.literal('enabled'),
         state: z.literal('applied') })).length(1) }).safeParse(await api.put('provider-settings/engines', {
-          serverId: api.serverID, changes: [{ providerId: input.id, before: { enabled: !input.enabled }, values: { enabled: input.enabled } }]
+          serverId, changes: [{ providerId: input.id, before: { enabled: !input.enabled }, values: { enabled: input.enabled } }]
         }))
-      if (!row.success || row.data.serverId !== api.serverID) throw Error('ENGINE_NOT_APPLIED')
+      if (!row.success || row.data.serverId !== serverId) throw Error('ENGINE_NOT_APPLIED')
       return confirm(row.data.outcomes[0].providerId, input.id)
     }
   }

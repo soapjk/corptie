@@ -13,10 +13,10 @@ import { ClientSessionAPI } from "./clientSessionAPI.mjs";
 import { withResolvedSessionActions } from "../agent-provider/sessionActions.mjs";
 import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
-import { creationSelection, normalizeNewSessionDefaults, resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
+import { creationSelection, creationPermissions, resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 
 export function startClientDeviceGateway({
-  engineSettings, getSshWorkspaceServices, modelCatalogScope, reserveSessionTitle,
+  engineSettings, settingsReady, foundationSettings, getSshWorkspaceServices, modelCatalogScope, reserveSessionTitle,
   feishuGateway, mcpRegistryService, proxyChanged,
   store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, sessionForkService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
@@ -32,11 +32,6 @@ export function startClientDeviceGateway({
   warmMessageSession = null, liveToolItems = null, sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
 }) {
   const startDeviceAccess = process.env.CORPTIE_REMOTE_ACCESS === "1" ? startConfiguredDeviceGateway : createDeviceSetup;
-  // Only the two public permission fields belong in a creation catalog.
-  const permissionDefaults = () => {
-    const { sandbox, approvalPolicy } = normalizeNewSessionDefaults(storeSettings.settings().newSessionDefaults ?? {});
-    return { sandbox, approvalPolicy };
-  };
   const projectProviders = (project = true) => {
     const caps = AGENT_PROVIDER_CAPABILITIES;
     const required = [caps.SESSION_CREATE, caps.SESSION_RESUME, caps.CONVERSATION_SEND];
@@ -77,7 +72,7 @@ export function startClientDeviceGateway({
     sessionAPIFactory: () => new ClientSessionAPI({ store: messageStore, messageStore, warmMessageSession, liveToolItems,
       fork: developmentPreview ? null : sessionForkService,
       preparations: sessionPreparations,
-      engineSettings,
+      engineSettings, settingsReady, foundationSettings,
       managementSettings: new ClientManagementSettings({ store: messageStore, settings: storeSettings,
         gateway: feishuGateway, mcp: mcpRegistryService, proxyChanged, emit: emitEvent }),
       providerSettings: new TaskCreationSettingsService({ store: storeSettings, registry: agentProviderRegistry,
@@ -124,7 +119,7 @@ export function startClientDeviceGateway({
       },
       chatCreation: {
         options: () => ({ defaultProviderId: creationSelection(storeSettings.settings().newSessionDefaults, "chat").providerId ?? agentProviderRegistry.defaultProviderId,
-          permissionDefaults: permissionDefaults(),
+          permissionDefaults: creationPermissions(storeSettings.settings().newSessionDefaults, "chat"),
           providers: projectProviders(false).map(({ capabilities, ...provider }) => provider) }),
         create: input => launchAgentSession(input)
       },
@@ -147,7 +142,9 @@ export function startClientDeviceGateway({
           const defaultProviderId = defaults.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId;
           const taskDefaults = resolveTaskCreationDefaults({}, defaults, agentProviderRegistry.defaultProviderId);
           const childTaskDefaults = resolveTaskCreationDefaults({}, defaults, agentProviderRegistry.defaultProviderId, "childTask");
-          if (!selectedProviderId) return { providers, permissionDefaults: permissionDefaults(), models: [], defaultProviderId, taskDefaults, childTaskDefaults,
+          const permissions = { permissionDefaults: taskDefaults.permissions,
+            childPermissionDefaults: childTaskDefaults.permissions };
+          if (!selectedProviderId) return { providers, ...permissions, models: [], defaultProviderId, taskDefaults, childTaskDefaults,
             currentModel: defaults.taskCreation?.model ?? null,
             configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null };
           const selected = providers.find(provider => provider.id === selectedProviderId);
@@ -156,7 +153,7 @@ export function startClientDeviceGateway({
           }
           const catalog = selected.supportsModels ? await sessionApplicationService.listModels(selected.id) : {};
           const saved = defaults.taskCreation?.providerId === selected.id ? defaults.taskCreation : {};
-          return { providers, permissionDefaults: permissionDefaults(), defaultProviderId, taskDefaults, childTaskDefaults, configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null,
+          return { providers, ...permissions, defaultProviderId, taskDefaults, childTaskDefaults, configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null,
             models: catalog.models ?? [], currentModel: saved.model ?? catalog.currentModel ?? null,
             currentReasoningLevel: saved.reasoningLevel ?? catalog.currentReasoningLevel ?? null };
         },

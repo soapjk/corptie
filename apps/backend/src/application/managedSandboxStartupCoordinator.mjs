@@ -108,6 +108,7 @@ export class ManagedSandboxStartupCoordinator {
       if (!session) {
         const create = span => this.providerProjectSessionPort.createSession({
           ...command, reservedSessionId: row.reserved_session_id, startupOperationId: operationId, startupTiming: span,
+          ...(authorization.delegatedPermissions && { permissions: authorization.delegatedPermissions }),
           creationScene: authorization.creationScene,
           projectId: authorization.projectId, taskTitle: task.title, workspaceId, executionStrategy: "managedSandbox",
           workspace: { canonicalWorktreePath: rootPath, canonicalExecutionPath: rootPath },

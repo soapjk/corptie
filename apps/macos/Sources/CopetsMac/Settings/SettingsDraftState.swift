@@ -13,7 +13,6 @@ final class SettingsDraftState {
         var codeDiff: CodeDiffSettings
         var agentProxy: AgentProxySettings
         var gateway: GatewaySettings
-        var taskCreation: TaskCreationDefaults
 
         init(_ settings: BackendSettings) {
             dataRoot = settings.dataRoot
@@ -22,7 +21,6 @@ final class SettingsDraftState {
             codeDiff = settings.codeDiff ?? .defaults
             agentProxy = settings.agentProxy ?? .defaults
             gateway = settings.gateway ?? .defaults
-            taskCreation = settings.newSessionDefaults?.taskCreation ?? TaskCreationDefaults()
         }
     }
 
@@ -32,7 +30,6 @@ final class SettingsDraftState {
     var codeDiff = CodeDiffSettings.defaults { didSet { updateSummary(.general) } }
     var agentProxy = AgentProxySettings.defaults { didSet { updateSummary(.proxy) } }
     var gateway = GatewaySettings.defaults { didSet { updateSummary(.gateway) } }
-    var taskCreation = TaskCreationDefaults() { didSet { updateSummary(.provider) } }
     private(set) var baseline: Snapshot?
     var providerDraft = ProviderSettingsDraft()
     private(set) var sharedDirtyTabs: Set<SettingsTab> = []
@@ -60,7 +57,6 @@ final class SettingsDraftState {
         value.codeDiff = codeDiff
         value.agentProxy = agentProxy
         value.gateway = gateway
-        value.taskCreation = taskCreation
         return value
     }
 
@@ -88,7 +84,6 @@ final class SettingsDraftState {
         merge(\.codeDiff, tab: .general)
         merge(\.agentProxy, tab: .proxy)
         merge(\.gateway, tab: .gateway)
-        merge(\.taskCreation, tab: .provider)
         baseline = remote
         apply(merged)
         loadError = nil
@@ -138,7 +133,6 @@ final class SettingsDraftState {
         codeDiff = value.codeDiff
         agentProxy = value.agentProxy
         gateway = value.gateway
-        taskCreation = value.taskCreation
         applyingSnapshot = false
         updateSummary()
     }
@@ -156,7 +150,7 @@ final class SettingsDraftState {
                 ? L10n("Data root is required.") : nil
         }
         if tab == nil || tab == .provider {
-            set(.provider, taskCreation != baseline.taskCreation || choiceParser != baseline.choiceParser || codexBackend != baseline.codexBackend)
+            set(.provider, choiceParser != baseline.choiceParser || codexBackend != baseline.codexBackend)
         }
         if tab == nil || tab == .proxy { set(.proxy, agentProxy != baseline.agentProxy) }
         if tab == nil || tab == .gateway { set(.gateway, gateway != baseline.gateway) }

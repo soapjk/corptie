@@ -71,6 +71,9 @@ export async function clientWorkerSessionCreationCatalog(api, identity, sourceID
     ...(projectID !== null && options.permissionDefaults && { permissionDefaults: {
       sandbox: options.permissionDefaults.sandbox, approvalPolicy: options.permissionDefaults.approvalPolicy
     } }),
+    ...(projectID !== null && options.childPermissionDefaults && { childPermissionDefaults: {
+      sandbox: options.childPermissionDefaults.sandbox, approvalPolicy: options.childPermissionDefaults.approvalPolicy
+    } }),
     ...(options.taskDefaults && { taskDefaults: normalizeSelection(options.taskDefaults) }),
     ...(options.childTaskDefaults && { childTaskDefaults: normalizeSelection(options.childTaskDefaults) }),
     defaultProviderId: options.configuredDefaultProviderId

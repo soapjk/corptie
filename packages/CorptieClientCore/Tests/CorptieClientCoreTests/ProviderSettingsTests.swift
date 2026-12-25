@@ -194,3 +194,93 @@ struct ProviderSettingsTests {
         #expect(!model.loading)
     }
 }
+
+extension ProviderSettingsTests {
+    @Test @MainActor func sharedSettingsUseSelectedHostAndRequireExplicitDiscard() async throws {
+        let local = ProviderSettingsHost(id: "local", name: "Local") { try engineTransport("local") }
+        let grant = UUID()
+        let remote = ProviderSettingsHost(id: "remote", name: "Remote", expectedServer: "remote", principalID: grant) {
+            let endpoint = try BackendEndpoint(URL(string: "https://remote.example")!)
+            return BackendTransport(endpoint: endpoint, data: { request in
+                let url = try #require(request.url)
+                let reply = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                let raw: String
+                let writing = request.httpMethod != "GET"
+                if writing {
+                    let payload = try #require(request.httpBody)
+                    let data = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+                    #expect(data["serverId"] as? String == "remote")
+                    if url.lastPathComponent == "verification-budget" {
+                        #expect(request.httpMethod == "POST")
+                        #expect(data["enabled"] as? Bool == false)
+                        #expect((data["before"] as? [String: Any])?["limit"] as? Int == 3)
+                    } else {
+                        #expect(request.httpMethod == "PUT")
+                        #expect(data["revision"] as? String == "v1")
+                        #expect((data["permissionOverrides"] as? [String: Any])?["chat"] != nil)
+                    }
+                }
+                switch url.path {
+                case "/client/v1/provider-settings/engines": raw = #"{"serverId":"remote","engines":[]}"#
+                case "/client/v1/provider-settings/task-creation":
+                    raw = #"{"serverId":"remote","schemaVersion":2,"revision":"v1","readOnly":false,"value":{},"permissions":{"sandbox":"read-only","approvalPolicy":"on-request"},"permissionOverrides":{},"providers":[],"models":[]}"#
+                case "/client/v1/settings/verification-budget":
+                    raw = #"{"serverId":"remote","readOnly":false,"limit":\#(writing ? 7 : 3),"enabled":false}"#
+                default: throw ClientConnectionError.outsideEndpoint
+                }
+                return (Data(raw.utf8), reply)
+            }, bytes: { _ in throw CancellationError() })
+        }
+        let page = ProviderSettingsState()
+        page.install([local, remote])
+        page.select(remote)
+        await page.load()
+        let state = try #require(page.common)
+        await state.load(.creation)
+        await state.load(.budget)
+        state.creation?.permissionOverrides["chat"] = ComposerPermissionChoice.choices[1]
+        state.budget?.limit = 7
+        page.select(local)
+        #expect(page.pendingHost?.id == "local")
+        #expect(page.host?.id == "remote")
+        page.cancelSwitch()
+        await state.save(.budget)
+        #expect(state.budget?.enabled == false && state.budget?.limit == 7)
+        #expect(state.changed(.creation) && !state.changed(.budget))
+        await state.save(.creation)
+        #expect(!state.dirty)
+        state.budget?.limit = 8
+        page.select(local)
+        page.discard()
+        #expect(page.host?.id == "local" && page.common == nil)
+        await page.load()
+        #expect(page.common?.serverID == "local")
+        page.select(remote)
+        await page.load()
+        let previouslyAuthorized = try #require(page.common)
+        previouslyAuthorized.apiKey = "sensitive"
+        page.install([local, ProviderSettingsHost(id: "remote", name: "Remote", expectedServer: "remote", principalID: UUID()) {
+            try engineTransport("remote")
+        }])
+        #expect(previouslyAuthorized.apiKey.isEmpty)
+        #expect(page.common == nil)
+    }
+
+    @Test @MainActor func mismatchedSettingsReplyInvalidatesAccess() async throws {
+        let host = ProviderSettingsHost(id: "host", name: "Host") {
+            BackendTransport(endpoint: try BackendEndpoint(URL(string: "https://host.example")!), data: { request in
+                let url = try #require(request.url)
+                let reply = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                let raw = url.lastPathComponent == "engines" ? #"{"serverId":"host","engines":[]}"# :
+                    #"{"serverId":"wrong","readOnly":false,"limit":10,"enabled":true}"#
+                return (Data(raw.utf8), reply)
+            }, bytes: { _ in throw CancellationError() })
+        }
+        let page = ProviderSettingsState()
+        page.install([host])
+        await page.load()
+        let state = try #require(page.common)
+        await state.load(.budget)
+        #expect(page.offline && page.common == nil && state.budget == nil)
+    }
+}

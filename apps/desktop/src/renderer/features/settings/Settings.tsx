@@ -4,6 +4,7 @@ import type { Host, Theme } from '../../../bridge/api'
 import { AccountIdentity, AccountPage, CloudDevices } from './Account'
 import { DeviceSelector, DeviceNotice, deviceDetail, useDevices } from '../console/Devices'
 import { CodexAccounts, LocalHost } from './LocalHost'
+import { EngineDefaults } from './EngineDefaults'
 import { Preferences, useWrite } from './Preferences'
 import { Panel } from '../management/Panel'
 import { cn, explain, Field, Status, useLoad } from '../../ui/common'
@@ -39,12 +40,31 @@ function Pair({ host }: { host: Host }) {
     <p className="caption">配对信息只在本机处理。退出应用后需重新配对。断开配对会关闭会话悬浮窗并清空此主机的草稿，请先保留未发送内容。</p>
   </>
 }
-function Engines({ revision, retry, host }: { revision: number; retry: () => void; host: Host }) {
-  const { value, error } = useLoad(() => window.desktop.engines(), host.scope + revision)
-  const { save, notice, busy } = useWrite({ host, revision, retry })
+function EngineDevices({ revision, retry, host }: { revision: number; retry: () => void; host: Host }) {
+  const { selected } = useDevices()
+  const devices = selected.filter(item => item.kind !== 'projects')
+  const [scope, switchTo] = useState<string>()
+  const [locked, lock] = useState(false)
+  const current = scope ? devices.find(item => item.scope === scope) : devices.find(item => item.scope === host.scope) ?? devices[0]
+  useEffect(() => { if (!scope && current) switchTo(current.scope) }, [scope, current])
+  const target = host.demo ? host : current
   return <><h1>执行引擎</h1>
+    {!host.demo && <label>设备 <select className="manage-filter" disabled={locked} value={target?.scope ?? ''}
+      onChange={e => switchTo(e.target.value)}>
+      {!target && <option value="" disabled>请选择已连接设备</option>}
+      {devices.map(d => <option key={d.scope} value={d.scope} disabled={!d.online}>{d.name}</option>)}
+    </select></label>}
+    {locked && <p className="caption">请先保存或放弃修改，再切换设备。</p>}
+    {target && (target.online || target.demo) ? <Engines key={target.scope} host={target} {...{ revision, retry, lock }}/> :
+      <p className="caption">所选设备未连接或授权已失效。</p>}
+  </>
+}
+function Engines({ revision, retry, host, lock }: { revision: number; retry: () => void; host: Host; lock: (value: boolean) => void }) {
+  const { value, error } = useLoad(() => window.desktop.engines(host.scope), host.scope + revision)
+  const { save, notice, busy } = useWrite({ host, revision, retry })
+  return <>
     {host.local && <CodexAccounts changed={retry}/>}
-    <p className="caption">当前直连来源 · {host.name}</p>
+    <p className="caption">当前设备 · {host.name}</p>
     {!value ? <Status error={error} retry={retry}/> : <div className="group">
       {value.length === 0 && <section>主机没有可用引擎</section>}
       {value.map(p => <section key={p.id}><Cpu size={18}/><div><strong>{p.name}{p.current && ' · 默认'}</strong>
@@ -54,6 +74,7 @@ function Engines({ revision, retry, host }: { revision: number; retry: () => voi
         onChange={e => void save({ op: 'engine', id: p.id, enabled: e.target.checked })}/></label></section>)}
     </div>}
     {notice}
+    {!host.demo && <EngineDefaults host={host} revision={revision} lock={lock}/>}
     <p className="caption">{host.demo ? '本地演示仅展示示例引擎。' : '程序和账号由主机管理。新建会话时可选择已启用的引擎。'}</p>
   </>
 }
@@ -117,7 +138,7 @@ export function Settings({ host, theme, change, labels, changeLabels, accountReq
       </div></section>
       <section><label className="navigation-labels">显示导航文字<input type="checkbox" role="switch" checked={labels}
         onChange={e => changeLabels(e.target.checked)}/></label></section></div></>}
-      {page === 2 && <Engines key={host.scope} {...{ host, revision, retry }}/>}
+      {page === 2 && <EngineDevices key={host.scope} {...{ host, revision, retry }}/>}
       {page === 3 && <Diagnostics {...{ host, revision, retry }}/>}
       {section && <Preferences key={host.scope + section} title={pages[page][0]} {...{ host, section, revision, retry }}/>}
     </div>

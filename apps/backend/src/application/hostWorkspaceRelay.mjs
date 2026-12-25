@@ -79,7 +79,9 @@ export function workspacePath(method, raw, owner = false) {
   if (sessionOwnerRoute(method, path)) return raw === path;
   if (method === "DELETE" && /^\/client\/v1\/sessions\/[^/]+\/messages\/[^/]+$/.test(path)) return true;
   if (["GET", "PUT", "DELETE"].includes(method) && /^\/client\/v1\/sessions\/[^/]+\/image-uploads\/[a-zA-Z0-9_-]{8,128}$/.test(path)) return true;
-  if (raw === "/client/v1/provider-settings/engines") return method === "GET" || method === "PUT";
+  if (raw === "/client/v1/settings/verification-budget") return method === "GET" || method === "POST";
+  if (raw === "/client/v1/provider-settings/task-creation" || raw === "/client/v1/provider-settings/foundation-model"
+      || raw === "/client/v1/provider-settings/engines") return method === "GET" || method === "PUT";
   if (raw === "/client/v1/provider-settings/quotas") return method === "GET";
   if (raw === "/client/v1/provider-settings/quotas/refresh" || raw === "/client/v1/provider-settings/engines/programs") return method === "POST";
   const routes = method === "GET" ? reads : method === "POST" ? writes : [];

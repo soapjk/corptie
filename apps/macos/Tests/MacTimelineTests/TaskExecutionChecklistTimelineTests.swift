@@ -213,7 +213,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
     }
     private func makeEventRouter() -> BackendEventRouter {
         BackendEventRouter(ports: .init(channelMessage: { _ in }, loadSettings: {},
-            syncNewSessionDefaults: {}, loadProviders: {}, loadAutomations: {},
+            loadProviders: {}, loadAutomations: {},
             selectedSession: { nil }, loadScheduledTasks: { _ in }, repositoryStatus: { _ in }, terminalAutomation: { _ in },
             automationRefresh: { _ in }, workspaceSwitched: { _ in }, workspaceSwitchFailed: { _ in },
             usageEvent: { _ in }, inventoryEvent: { _ in }, timelineChanged: { _ in }, sessionCleared: { _ in }))

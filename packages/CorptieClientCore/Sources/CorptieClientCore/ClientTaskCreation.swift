@@ -143,6 +143,7 @@ public struct ClientWorkerSessionCreationOptions: Decodable, Sendable {
     public let taskDefaults: SessionModelSelection?
     public let childTaskDefaults: SessionModelSelection?
     public let permissionDefaults: ComposerPermissionChoice?
+    public let childPermissionDefaults: ComposerPermissionChoice?
     public let models: [ClientComposerConfiguration.Model]
     public let currentModel: String?
     public let currentReasoningLevel: String?
@@ -156,7 +157,7 @@ public struct ClientWorkerSessionCreationOptions: Decodable, Sendable {
         case providers
         case providerId
         case defaultProviderId
-        case taskDefaults, childTaskDefaults, permissionDefaults
+        case taskDefaults, childTaskDefaults, permissionDefaults, childPermissionDefaults
         case models
         case currentModel
         case currentReasoningLevel
@@ -212,6 +213,7 @@ extension ClientWorkerSessionCreationOptions {
         defaultProviderId = try values.decodeIfPresent(String.self, forKey: .defaultProviderId)
         taskDefaults = try values.decodeIfPresent(SessionModelSelection.self, forKey: .taskDefaults)
         childTaskDefaults = try values.decodeIfPresent(SessionModelSelection.self, forKey: .childTaskDefaults)
+        childPermissionDefaults = try values.decodeIfPresent(ComposerPermissionChoice.self, forKey: .childPermissionDefaults)
         permissionDefaults = try values.decodeIfPresent(ComposerPermissionChoice.self, forKey: .permissionDefaults)
         models = try values.decode([ClientComposerConfiguration.Model].self, forKey: .models)
         currentModel = try values.decodeIfPresent(String.self, forKey: .currentModel)

@@ -7,6 +7,7 @@ export function normalizeNewSessionDefaults(input = {}) {
   return {
     sandbox: normalizeCodexSandbox(input.sandbox),
     approvalPolicy: normalizeCodexApprovalPolicy(input.approvalPolicy),
+    ...(input.permissionOverrides && { permissionOverrides: input.permissionOverrides }),
     codexModel: nonEmptyText(input.codexModel),
     codexReasoningLevel: nonEmptyText(input.codexReasoningLevel)?.toLowerCase() ?? null,
     claudeModel: nonEmptyText(input.claudeModel),
@@ -28,7 +29,11 @@ export function normalizeSelection(input = {}) {
     ...(["fast", "priority", "default"].includes(input.serviceTier) && { serviceTier: input.serviceTier }) };
 }
 
-// The original flat fields remain the ordinary Task setting for older clients.
+// The ordinary task selection and permission overrides are independent.
+export function creationPermissions(defaults = {}, scene) {
+  const value = defaults.permissionOverrides?.[scene] ?? defaults;
+  return { sandbox: normalizeCodexSandbox(value.sandbox), approvalPolicy: normalizeCodexApprovalPolicy(value.approvalPolicy) };
+}
 export function normalizeTaskCreationDefaults(input = {}) {
   const scenes = {};
   for (const scene of creationScenes) {
@@ -46,8 +51,11 @@ export function creationSelection(defaults, scene) {
 // owner, including an owner's explicit model, until configured independently.
 export function shadowCreationDefaults(defaults, providerId, external) {
   const selection = defaults?.taskCreation?.scenes?.shadow;
-  if (selection?.providerId) return normalizeSelection(selection);
-  return { providerId, model: external?.currentModel ?? null,
+  // Both kinds of shadow execute under the owner's delegation.
+  const permissions = external?.sandbox && external?.approvalPolicy
+    ? { sandbox: external.sandbox, approvalPolicy: external.approvalPolicy } : {};
+  if (selection?.providerId) return { ...normalizeSelection(selection), ...permissions };
+  return { providerId, ...permissions, model: external?.currentModel ?? null,
     reasoningLevel: external?.currentReasoningLevel ?? null,
     ...(external?.currentServiceTier && { serviceTier: external.currentServiceTier }) };
 }
@@ -59,7 +67,9 @@ export function resolveTaskCreationDefaults(request = {}, defaults = {}, fallbac
   const sameProvider = providerId === saved.providerId;
   const sameModel = !nonEmptyText(request.model) || request.model.trim() === saved.model;
   const serviceTier = nonEmptyText(request.serviceTier) ?? (sameProvider && sameModel ? saved.serviceTier : null);
-  return { providerId, model: nonEmptyText(request.model) ?? (sameProvider ? saved.model : null),
+  return { providerId,
+    ...((defaults.sandbox || defaults.permissionOverrides?.[scene]) && { permissions: creationPermissions(defaults, scene) }),
+    model: nonEmptyText(request.model) ?? (sameProvider ? saved.model : null),
     reasoningLevel: nonEmptyText(request.reasoningLevel) ?? (sameProvider && sameModel ? saved.reasoningLevel : null),
     ...(serviceTier && { serviceTier }) };
 }

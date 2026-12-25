@@ -541,3 +541,22 @@ function createSessionApplicationComposition(options) {
   };
   return createProductionComposition({ ...options, store: port, readSettings: options.readSettings ?? seed.settings });
 }
+
+test("scene permissions are resolved once, explicit settings win, and shadows take their delegated values", () => {
+  const read = { sandbox: "read-only", approvalPolicy: "on-request" };
+  const device = { sandbox: "workspace-write", approvalPolicy: "on-request" };
+  const service = createSessionApplicationComposition({
+    store: { settings: () => ({ newSessionDefaults: { ...device, permissionOverrides: {
+      childTask: read, projectChat: read, temporaryProcessing: read, chat: read
+    } } }) },
+    agentProviderRegistry: { defaultProviderId: "enabled", supports: (id, feature) => id === "enabled" && feature === C.PERMISSIONS_UPDATE },
+    sessionBindingRepository: { resolve: () => null }, emitEvent: () => {}
+  });
+  for (const creationScene of ["childTask", "chat", "temporaryProcessing", "projectChat", "task"]) {
+    const result = service.resolveCreationDefaults("enabled", {}, { creationScene });
+    assert.equal(result.input.sandbox, creationScene === "task" ? device.sandbox : read.sandbox);
+    assert.equal(service.resolveCreationDefaults("enabled", device, { creationScene }).input.sandbox, device.sandbox);
+    assert.equal(service.resolveCreationDefaults("disabled", {}, { creationScene }).input.sandbox, undefined);
+  }
+  assert.deepEqual(service.resolveCreationDefaults("enabled", read, { shadowOwnerSessionId: "owner" }).input, read);
+});

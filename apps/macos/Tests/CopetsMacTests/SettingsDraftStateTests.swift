@@ -4,21 +4,12 @@ import CorptieClientCore
 @testable import CorptieMac
 
 @MainActor struct SettingsDraftStateTests {
-    @Test func sceneEditsUseSharedSaveAndCanBeDiscarded() throws {
+    @Test func deviceDefaultsCannotMarkTheLocalSettingsFormDirty() throws {
         let state = SettingsDraftState()
         state.receive(try settings())
-        state.taskCreation[.shadow] = .init(providerId: "other", model: "chosen", reasoningLevel: "high", serviceTier: "priority")
-        #expect(state.dirtyTabs == [.provider])
-        let body = BackendSettingsAPI.updateBody(dataRoot: "/test", expectedSourceDataRoot: nil,
-            choiceParser: nil, codexBackend: nil, codeDiff: nil, agentProxy: nil, gateway: nil,
-            sessionCreationDefaults: state.taskCreation)
-        let nested = try #require(body["newSessionDefaults"] as? [String: Any])
-        let data = try JSONSerialization.data(withJSONObject: nested)
-        let decoded = try JSONDecoder().decode([String: TaskCreationDefaults].self, from: data)
-        #expect(decoded["taskCreation"] == state.taskCreation)
-        state.discard()
-        #expect(state.taskCreation[.shadow] == .init())
-        #expect(state.dirtyTabs.isEmpty)
+        state.receive(try settings(["newSessionDefaults": ["sandbox": "read-only", "approvalPolicy": "on-request",
+            "permissionOverrides": ["task": ["sandbox": "workspace-write", "approvalPolicy": "on-request"]]]]))
+        #expect(state.dirtyTabs.isEmpty && !state.canSave)
     }
 
     @Test func legacyFirstMessagePreferenceIsIgnoredAndOmittedOnSave() throws {
@@ -44,13 +35,13 @@ import CorptieClientCore
         #expect(!state.canSave)
         state.codeDiff.tool = "vscode"
         state.agentProxy.codex.enabled = true
-        state.taskCreation = .init(providerId: "neutral", model: "chosen")
+        state.codexBackend.mode = "pty"
         #expect(state.dirtyTabs == [.general, .proxy, .provider])
         state.codeDiff = .defaults
         #expect(state.dirtyTabs == [.proxy, .provider])
         state.discard()
         #expect(state.dirtyTabs.isEmpty)
-        #expect(state.taskCreation == TaskCreationDefaults())
+        #expect(state.codexBackend == .defaults)
     }
 
     @Test func unrelatedRemoteFieldsMergeWhileEditedFieldsAndHiddenValuesSurvive() throws {
@@ -148,19 +139,21 @@ import CorptieClientCore
         #expect(state.conflictTabs.isEmpty)
     }
 
-    @Test func independentAPIValidationAndSecretIntentStaySeparateFromSharedDiscard() throws {
+    @Test func independentAPIValidationAndSecretIntentStaySeparateFromSharedDiscard() async throws {
         let shared = SettingsDraftState()
         shared.receive(try settings())
-        let model = FoundationModelDraft(baseURL: URL(string: "http://test.invalid")!)
-        model.loaded = true
-        model.value.mode = "api"
-        model.value.model = "test"
+        let model = try await commonSettingsFixture { _ in
+            (200, #"{"serverId":"device","revision":"first","readOnly":false,"canEditAPI":true,"value":{"mode":"default","providerId":"","model":"","baseURL":"","hasApiKey":false,"reasoning":""}}"#)
+        }
+        await model.load(.foundation)
+        model.model.mode = "api"
+        model.model.model = "test"
         for invalid in ["http://remote.invalid/v1", "https://user:secret@remote.invalid", "https://remote.invalid/?secret=value", "file:///tmp/model"] {
-            model.value.baseURL = invalid
+            model.model.baseURL = invalid
             #expect(model.validationError != nil)
         }
         for valid in ["https://remote.invalid/v1", "http://127.0.0.1:1234/v1", "http://[::1]:1234/v1"] {
-            model.value.baseURL = valid
+            model.model.baseURL = valid
             #expect(model.validationError == nil)
         }
         model.apiKey = "synthetic"
@@ -170,9 +163,9 @@ import CorptieClientCore
         #expect(!model.clearKey)
         shared.discard()
         #expect(model.apiKey == "replacement")
-        #expect(model.isDirty)
-        model.discard()
+        #expect(model.dirty)
+        await model.load(.foundation, discarding: true)
         #expect(model.apiKey.isEmpty)
-        #expect(!model.isDirty)
+        #expect(!model.dirty)
     }
 }

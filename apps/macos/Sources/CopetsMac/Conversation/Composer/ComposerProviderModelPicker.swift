@@ -69,6 +69,7 @@ struct SettingsComposerModelButton: View {
     let scene: SessionCreationScene
     @Binding var selection: SessionModelSelection
     let settings: TaskCreationSettings
+    let common: ProviderCommonSettings
     let backend: BackendClient
     @State private var chosen: (provider: String, model: CodexModel)?
 
@@ -108,7 +109,9 @@ struct SettingsComposerModelButton: View {
                     }
                 }), activeModels: initialModels, activeModelID: selection.model ?? "",
                 catalog: backend.modelCatalog, backend: backend, canAct: { settings.readOnly != true },
-                defaults: .init(providers: providers, resetTitle: scene.fallbackTitle,
+                defaults: .init(providers: providers, load: { id in
+                    ClientProviderModels(settings: try await common.models(id), scene: scene)
+                }, resetTitle: scene.fallbackTitle,
                                 reset: { selection = .init() }, onChoice: { chosen = ($0, $1) }))
         }
         .accessibilityLabel(description)
@@ -121,6 +124,7 @@ struct SettingsComposerModelButton: View {
 struct ComposerProviderModelPicker: View {
     struct Defaults {
         let providers: [AgentProviderDescriptor]
+        let load: @MainActor (String) async throws -> CodexModelsResponse
         let resetTitle: String
         let reset: () -> Void
         let onChoice: (String, CodexModel) -> Void
@@ -163,7 +167,7 @@ struct ComposerProviderModelPicker: View {
 
     private var selectedID: String {
         if !activeModelID.isEmpty { return activeModelID }
-        return (loadedID == target ? downloaded?.currentModel : nil) ?? catalog.defaultModel(for: target) ?? ""
+        return (loadedID == target ? downloaded?.currentModel : nil) ?? (defaults == nil ? catalog.defaultModel(for: target) : nil) ?? ""
     }
 
     private var supportsReasoning: Bool {
@@ -183,7 +187,9 @@ struct ComposerProviderModelPicker: View {
         let draft = context.session == nil
         let level = context.session.flatMap { backend.composerReasoningLevel($0, modelID: id) } ?? draftLevel
         let preset = SessionReasoningSelection.currentLevel(sessionLevel: nil,
-            providerDefaultLevel: id == catalog.defaultModel(for: target) ? catalog.defaultReasoning(for: target) : nil,
+            providerDefaultLevel: defaults == nil
+                ? (id == catalog.defaultModel(for: target) ? catalog.defaultReasoning(for: target) : nil)
+                : (id == downloaded?.currentModel ? downloaded?.currentReasoningLevel : nil),
             model: model)
         if loading {
             Text(L10n("Loading models")).font(.caption)
@@ -355,7 +361,9 @@ struct ComposerProviderModelPicker: View {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
             do {
-                let response = try await catalog.fetchModels(for: id, forceRefresh: reload > 0)
+                let response: CodexModelsResponse
+                if let defaults { response = try await defaults.load(id) }
+                else { response = try await catalog.fetchModels(for: id, forceRefresh: reload > 0) }
                 guard !Task.isCancelled else { return }
                 downloaded = response
                 if defaults == nil && current && canAct() { catalog.acceptModels(response, for: id) }
