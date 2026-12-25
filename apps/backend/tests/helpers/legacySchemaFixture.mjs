@@ -61,6 +61,8 @@ export function prepareLegacySchemaFixture(db) {
   raw.exec("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; SAVEPOINT legacy_fixture");
   try {
     raw.exec(`DROP TABLE IF EXISTS message_interaction_states;
+      DROP TABLE IF EXISTS turn_token_usage;
+      DELETE FROM data_migrations WHERE migration_id='turn-token-usage';
       DROP INDEX IF EXISTS coordination_pending_refresh_input;
       DROP TRIGGER IF EXISTS session_sort_formal;
       DROP TRIGGER IF EXISTS state_sync_user_message;
