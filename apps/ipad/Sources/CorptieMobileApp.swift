@@ -17,7 +17,7 @@ struct CorptieMobileApp: App {
     }
     @UIApplicationDelegateAdaptor(PadAppDelegate.self) private var appDelegate
     @State private var connection = PadConnection(
-        phoneScope: UIDevice.current.userInterfaceIdiom == .phone ? PadPhoneDeviceScope() : nil)
+        deviceScope: PadWorkspaceDeviceScope())
     private var runsIsolatedNativeTests: Bool {
         #if DEBUG
         ProcessInfo.processInfo.environment["CORPTIE_NATIVE_LAYOUT_TESTS"] == "1"
@@ -132,7 +132,7 @@ private struct AccountLayoutFixture: View {
                         cloudTargetMacID: pairing == "reconnect" ? AccountFixtureProtocol.firstMac : nil,
                         relayFactory: { _ in throw URLError(.timedOut) },
                         credentials: local, cloudAuthDependencies: .init(load: { _ in credential }, save: { _, _ in },
-                        refresh: { tokens, _ in tokens }, deviceClient: client), phoneScope: PadPhoneDeviceScope())
+                        refresh: { tokens, _ in tokens }, deviceClient: client), deviceScope: PadWorkspaceDeviceScope())
                     value.address = "192.0.2.1"
                     value.serverID = local.serverId
                     value.connected = true
@@ -233,8 +233,8 @@ private struct PadOfflineProjects: View {
                         Button("连接设备") { pairing = true }.buttonStyle(.corptieActionRow)
                     }
                     Spacer()
-                    if primary.phoneScope != nil {
-                        PadPhoneDeviceButton(connection: primary, workspace: workspace, workbench: workbench) { showDevices = true }
+                    if UIDevice.current.userInterfaceIdiom == .phone, primary.deviceScope != nil {
+                        PadWorkspaceDeviceButton(connection: primary, workspace: workspace, workbench: workbench) { showDevices = true }
                     }
                 }.padding(.horizontal)
             }
@@ -260,6 +260,7 @@ struct WorkspaceView: View {
     @Bindable var workspace: PadWorkspace
     let workbench: PadWorkbench
     let compactOpenSessionRequest: Int
+    var tabletBar: PadBottomTabBar? = nil
     var phoneBar: ((CGFloat) -> PadPhoneBottomBar)? = nil
     let onOpenWorktrees: () -> Void
     let openAutomation: (String, ClientControlItem?) -> Void
@@ -273,6 +274,7 @@ struct WorkspaceView: View {
     @State private var creationProjectID: String?
     @State private var chatPreset: PadChatPreset?
     @State private var compactPath: [CompactWorkspacePage] = []
+    @State private var showingInspector = false
     @State private var projectAvatars = PadProjectAvatarStore()
     @Environment(PadControlStore.self) private var controls
     @Environment(\.scenePhase) private var scenePhase
@@ -303,12 +305,17 @@ struct WorkspaceView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let wide = connection.phoneScope == nil && PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
-                isRegularWidth: horizontalSizeClass == .regular, width: geometry.size.width)
+            let layout = PadWorkspaceLayoutPolicy.columns(
+                isRegularWidth: UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular,
+                width: geometry.size.width)
+            let wide = layout != nil
             ZStack {
                 Group {
-                    if wide { columns }
-                    else { compactWorkspace(bottomSafeArea: geometry.safeAreaInsets.bottom) }
+                    if let layout { columns(layout) }
+                    else {
+                        compactWorkspace(bottomSafeArea: geometry.safeAreaInsets.bottom)
+                            .safeAreaInset(edge: .bottom, spacing: 0) { tabletBar }
+                    }
                 }
                 .allowsHitTesting(creationTarget == nil)
                 .accessibilityHidden(creationTarget != nil)
@@ -323,7 +330,10 @@ struct WorkspaceView: View {
                             select(source, id, compact: !wide)
                         })
                         .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
-                        .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(geometry.safeAreaInsets.bottom) }
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if let tabletBar { tabletBar }
+                            else { phoneBar?(geometry.safeAreaInsets.bottom) }
+                        }
                         .background(Color(uiColor: .systemBackground).ignoresSafeArea())
                 }
             }
@@ -339,6 +349,14 @@ struct WorkspaceView: View {
                         })
                 }
             }
+            .onChange(of: wide) { _, persistent in
+                if persistent {
+                    compactPath.removeAll()
+                } else if let current, let id = current.workspace.selection {
+                    showCompactConversation(current, id)
+                }
+            }
+            .onChange(of: layout?.showsDetails) { showingInspector = false }
             .onChange(of: readAcknowledgementKey(wide: wide), initial: true) { _, opened in
                 guard let opened, let current, current.ready, current.id == opened.source else { return }
                 current.workspace.acknowledgeOpenedSession(current.connection, isActive: opened.isActive)
@@ -378,17 +396,30 @@ struct WorkspaceView: View {
         }
     }
 
-    private var columns: some View {
+    private func columns(_ layout: PadWorkspaceLayoutPolicy.Columns) -> some View {
         HStack(spacing: 0) {
             projectColumn(wide: true)
-                .frame(width: PadWorkspaceLayoutPolicy.outlineWidth)
+                .safeAreaInset(edge: .bottom, spacing: 0) { tabletBar }
+                .frame(width: layout.listWidth)
                 .background(PadNavigationColors.sidebar)
             Divider()
             if let current, let id = current.workspace.selection {
-                conversation(current, id, compact: false)
+                conversation(current, id, compact: false, inspectorButton: !layout.showsDetails)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider()
-                inspector(current, id).frame(width: PadWorkspaceLayoutPolicy.detailsWidth)
+                    .sheet(isPresented: $showingInspector) {
+                        NavigationStack {
+                            inspector(current, id)
+                                .toolbar {
+                                    ToolbarItem(placement: .confirmationAction) {
+                                        Button("完成") { showingInspector = false }.buttonStyle(.corptieInline)
+                                    }
+                                }
+                        }
+                    }
+                if layout.showsDetails {
+                    Divider()
+                    inspector(current, id).frame(width: PadWorkspaceLayoutPolicy.detailsWidth)
+                }
             } else {
                 ContentUnavailableView("选择一个会话", systemImage: "bubble.left.and.text.bubble.right",
                     description: Text("消息与状态自动更新。"))
@@ -534,14 +565,16 @@ struct WorkspaceView: View {
         }
     }
 
-    private func conversation(_ source: PadOutlineDevice, _ id: String, compact: Bool) -> some View {
+    private func conversation(_ source: PadOutlineDevice, _ id: String, compact: Bool, inspectorButton: Bool = false) -> some View {
         let page = CompactWorkspacePage.conversation(source.id, id)
         return ConversationView(connection: source.connection, workspace: source.workspace, sessionID: id,
             deviceSource: source,
             messageImages: source.images, onBack: compact ? {
                 if compactPath.last == page { compactPath.removeLast() }
-            } : nil, onOpenDetail: compact ? {
-                if source.ready, compactPath.last == page { compactPath.append(.detail(source.id, id)) }
+            } : nil, onOpenDetail: compact || inspectorButton ? {
+                guard source.ready else { return }
+                if inspectorButton { showingInspector = true }
+                else if compactPath.last == page { compactPath.append(.detail(source.id, id)) }
             } : nil, onOpenWorktrees: {
                 if source.isPrimary { onOpenWorktrees() }
                 else if source.connection.supportsHostManagement { source.controlTab = .worktrees }
@@ -915,7 +948,7 @@ struct ConversationView: View {
                     .allowsHitTesting(false)
             }
         }
-        .modifier(CompactPageSwipe(onBack: onBack, onOpenDetail: onOpenDetail,
+        .modifier(CompactPageSwipe(onBack: onBack, onOpenDetail: onBack == nil ? nil : onOpenDetail,
                                   enabled: navigationGesturesEnabled))
         .overlay(alignment: .bottom) {
             PadFeedbackToast(feedback: $feedback).padding(.bottom, actionsHeight + 8)

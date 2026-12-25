@@ -2,6 +2,63 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+/// The phone pairs the labelled capsule with its device selector. On iPad
+/// the selector lives in the header, leaving a single row of icons below.
+struct PadBottomTabBar: View {
+    static let phoneHeight: CGFloat = 60
+    @Binding var selection: PadTab
+    let tabs: [PadTab]
+    let isPhone: Bool
+    @Namespace private var highlight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let selected = isPhone && !tabs.contains(selection) ? PadTab.workspace : selection
+        HStack(spacing: 0) {
+            ForEach(tabs) { tab in
+                Button {
+                    if selection != tab { selection = tab }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.symbol)
+                            .font(.system(size: isPhone ? 19 : 17, weight: .medium))
+                            .frame(height: 23)
+                        if isPhone {
+                            Text(tab.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                    }
+                    .foregroundStyle(tab == selected ? Color.primary : .secondary)
+                    .frame(minWidth: isPhone ? 0 : 44, maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        if tab == selected {
+                            PlatformTabSelectionIndicator(namespace: highlight)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieContainer)
+                .help(tab.title)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(tab == selected ? .isSelected : [])
+                .accessibilityIdentifier(!isPhone && tab == .settings ? "navigation-settings" : "tab-\(tab.rawValue)")
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selected)
+        .padding(4)
+        .frame(maxWidth: isPhone ? .infinity : CGFloat(tabs.count) * 64)
+        .frame(height: isPhone ? Self.phoneHeight : 52)
+        .padGlassSurface(in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
+        .accessibilityIdentifier(isPhone ? "phone-tab-bar" : "tablet-tab-bar")
+        .padding(.horizontal, isPhone ? 0 : 12)
+        .padding(.top, isPhone ? 0 : 4)
+        .padding(.bottom, isPhone ? 0 : 8)
+    }
+}
+
 /// Telegram iOS uses the closest supported body size, then rounds each
 /// chat-list font down independently. The navigation bar stays at 17/13.
 struct PadPhoneTypography {
@@ -53,7 +110,6 @@ enum PadOutlineMetrics {
 
 /// Keep the disclosure and its context menu out of the two action hit areas.
 struct PadBotSectionHeader: View {
-    let isPhone: Bool
     let expanded: Bool
     let searching: Bool
     let hasUnread: () -> Bool
@@ -67,24 +123,8 @@ struct PadBotSectionHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             disclosure
-            Button(action: collapse) {
-                Image(systemName: "chevron.up.2")
-                    .font(.system(size: isPhone ? 15 : 14, weight: .semibold))
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieInline)
-            .accessibilityLabel("全部收起")
-            .accessibilityIdentifier("outline-collapse-bots")
-            .disabled(searching || !expanded || !canCollapse())
-
-            Button(action: create) {
-                Image(systemName: "person.badge.plus")
-                    .font(.system(size: isPhone ? 18 : 17, weight: .medium))
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieInline)
-            .accessibilityLabel("新建 BOT")
-            .accessibilityIdentifier("outline-create-bot")
+            WorkbenchBotActions(edge: 44, canCollapse: !searching && expanded && canCollapse(),
+                                collapse: collapse, create: create)
         }
     }
 
@@ -94,7 +134,7 @@ struct PadBotSectionHeader: View {
                 Text("BOT").font(.subheadline.weight(.semibold))
                 Image(systemName: expanded || searching ? "chevron.down" : "chevron.right")
                     .font(.caption2.weight(.bold))
-                if !expanded && !searching && hasUnread() { UnreadSessionDot() }
+                if !expanded && !searching && hasUnread() { UnreadSessionDot(color: .blue) }
             }
             .foregroundStyle(.secondary)
             .padding(.leading, 8)
@@ -146,6 +186,7 @@ struct PadPhoneChildProgress: View {
     let hierarchy: TaskHierarchySummary?
     let count: Int
     let isActive: Bool
+    var compact = false
 
     var warning: String? {
         guard let hierarchy else { return nil }
@@ -166,7 +207,7 @@ struct PadPhoneChildProgress: View {
                     TaskActivityIndicator(activity: .processing, isActive: isActive, runningColor: .green)
                         .accessibilityHidden(true)
                 }
-                Text("子会话")
+                if !compact { Text("子会话") }
                 if let progress { Text(progress) }
             }
         }
@@ -183,7 +224,8 @@ struct PadSessionListRow: ViewModifier {
     let selected: Bool
     let showsSeparator: Bool
     var tablet = false
-    var depth = 0
+    var branch: PadSessionBranch?
+    var depth: Int { branch?.depth ?? 0 }
     var showsProjectAvatar = false
     var nextDepth: Int?
     @Environment(\.pixelLength) private var pixelLength
@@ -191,7 +233,7 @@ struct PadSessionListRow: ViewModifier {
     var phoneGroup: Bool { grouped && !tablet }
 
     private func leadingInset(for depth: Int) -> CGFloat {
-        let nesting = CGFloat(min(depth, 6)) * ConsoleProjectOutlineMetrics.childIndent
+        let nesting = CGFloat(min(depth, PadSessionBranch.maximumIndent)) * (tablet ? 14 : 16)
         if grouped { return (tablet ? 37 : 46) + nesting }
         return ProjectOutlineMetrics.rowSpacing + nesting
     }
@@ -260,19 +302,11 @@ struct PadSessionListRow: ViewModifier {
         content
             .projectOutlineRowFeedback(selected: selected)
             .overlay(alignment: .topLeading) {
-                if phoneGroup && depth > 0 {
-                    Path { path in
-                        path.move(to: .zero)
-                        path.addLine(to: CGPoint(x: 0, y: 11))
-                        path.addQuadCurve(to: CGPoint(x: 7, y: 18), control: CGPoint(x: 0, y: 18))
-                        path.addLine(to: CGPoint(x: 11, y: 18))
-                    }
-                    .stroke(.tertiary, lineWidth: 1)
-                    .frame(width: 11, height: 18)
-                    .padding(.leading, leadingInset(for: depth) - 19)
-                    .padding(.top, 6)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                if grouped, let branch {
+                    PadBranchGuide(branch: branch, step: tablet ? 14 : 16)
+                        .stroke(.primary.opacity(0.24), lineWidth: 1)
+                        .padding(.leading, leadingInset(for: 0) + 2)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -286,6 +320,41 @@ struct PadSessionListRow: ViewModifier {
                         .accessibilityHidden(true)
                 }
             }
+    }
+}
+
+/// Draw into the native row's proposed bounds, including Dynamic Type.
+private struct PadBranchGuide: Shape {
+    let branch: PadSessionBranch
+    let step: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let indent = min(branch.depth, PadSessionBranch.maximumIndent)
+        for level in 0..<indent {
+            let x = rect.minX + CGFloat(level) * step
+            if branch.continues(at: level) {
+                path.move(to: CGPoint(x: x, y: rect.minY))
+                path.addLine(to: CGPoint(x: x, y: rect.maxY))
+            }
+            if level + 1 == indent {
+                path.move(to: CGPoint(x: x, y: rect.minY))
+                path.addLine(to: CGPoint(x: x, y: rect.midY - 5))
+                path.addQuadCurve(to: CGPoint(x: x + 5, y: rect.midY), control: CGPoint(x: x, y: rect.midY))
+                path.addLine(to: CGPoint(x: x + step - 6, y: rect.midY))
+            }
+        }
+        return path
+    }
+}
+
+extension View {
+    func padGroupGuide(phone: Bool, last: Bool = true) -> some View {
+        background(alignment: .leading) {
+            Rectangle().fill(.primary.opacity(0.20)).frame(width: 1)
+                .padding(.leading, phone ? 24 : 19).padding(.bottom, last ? 8 : 0)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
 

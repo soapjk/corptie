@@ -15,11 +15,11 @@ extension DesktopProjectDirectory {
     }
 }
 
-/// Only the persistent bottom bar owns discovery. Other pages consume the
-/// shared directory without subscribing to individual session changes.
+/// One selector owns discovery at a time, in the workbench header or the tab bar.
 struct ConsoleDeviceFilter: View {
     @ObservedObject var directory: DesktopProjectDirectory
     var loadProjects = true
+    var inHeader = false
     @State private var online = BackendClient.shared.isOnline
 
     private var options: [GlobalDeviceOption] {
@@ -38,9 +38,8 @@ struct ConsoleDeviceFilter: View {
                     : directory.pages[host.id]?.loaded == true ? (L10n("已连接"), .online) : (L10n("正在同步"), .connecting)
             }
             let error = directory.pages[host.id]?.error ?? directory.pages[DesktopProjectDirectory.archiveKey(host.id)]?.error
-            let detail = error.map { status.text + " · " + $0 } ?? status.text
-            options.append(.init(id: host.id, name: host.label, icon: host.deviceIcon, detail: detail,
-                                 routes: [route], state: status.state))
+            options.append(.init(id: host.id, name: host.label, icon: host.deviceIcon, detail: status.text,
+                                 routes: [route], state: status.state, issue: error))
         }
         return options
     }
@@ -49,7 +48,7 @@ struct ConsoleDeviceFilter: View {
         GlobalDeviceSelector(devices: options, selection: Binding(
             get: { directory.selection.ids },
             set: { directory.selectDevices($0, loadProjects: loadProjects) }
-        ), diameter: MainWindowNavigationRail.height, refresh: {
+        ), diameter: inHeader ? 34 : MainWindowNavigationRail.height, showsName: inHeader, refresh: {
             Task { await directory.discover(loadProjects: loadProjects) }
         }, manageDevices: {
             AppTabRouter.shared.pendingSettingsTab = .devices

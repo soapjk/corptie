@@ -61,6 +61,7 @@ extension UnifiedConsoleView {
             language: AppLanguageController.shared.languageCode, search: searchText,
             fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedWorkerSessionIDs: expandedParentWorkerSessionIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
+            assistantCollapsed: outlineExpansionPreferences.isAssistantCollapsed, createdBotID: createdBotID,
             collapsedChatGroups: collapsedGroupKeys, fullChatGroups: fullChatGroups, flatLayout: navigationMode == .sessionList, narrowProjectHeaders: narrowProjectHeaders,
             childPresentationRevision: entityClient.childPresentationRevision, sidebarVersion: outlineProjectionStore.sidebarVersion,
             processingProjectIDs: sessionIndexStore.processingProjectIDs,
@@ -324,9 +325,37 @@ extension UnifiedConsoleView {
         return deviceProjects.visibleHosts.flatMap { deviceProjects.projects(on: $0) }
     }
 
-    func outlineChatHeader(hasUnread: Bool, isProcessing: Bool) -> some View {
-        ConsolePrimarySectionHeading(title: L10n("BOT"),
-            isProcessing: isProcessing, hasUnread: hasUnread, isActive: sidebarState.isSelected)
+    private func outlineChatHeader(hasUnread: Bool, isProcessing: Bool, expanded: Bool,
+                                   searching: Bool, openGroups: Set<String>) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                outlineAssistantExpandedBinding.wrappedValue.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Text(L10n("BOT")).font(.system(size: 13, weight: .semibold))
+                    ConsoleDisclosureChevron(isExpanded: expanded)
+                    ConsoleGroupStatusIndicators(isExpanded: expanded, isProcessing: isProcessing,
+                                                 hasUnread: hasUnread, isActive: sidebarState.isSelected)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+            .disabled(searching)
+            .accessibilityValue(expanded ? L10n("已展开") : L10n("已收起"))
+            .accessibilityIdentifier("outline-chat-header")
+            WorkbenchBotActions(edge: 32, canCollapse: expanded && !searching && !openGroups.isEmpty) {
+                collapseBotGroups(openGroups)
+            } create: {
+                if canCreateBotChat && deviceProjects.visibleHosts.isEmpty {
+                    isCreatingBot = true
+                } else {
+                    choosingBotHost = true
+                }
+            }
+            .disabled(isShowingWorkerArchive)
+        }
     }
 
     var availableChatRoleIDs: [String] {
@@ -334,8 +363,21 @@ extension UnifiedConsoleView {
         return entityClient.roles.compactMap { $0.status == "available" ? $0.roleId : nil }
     }
 
+    private func collapseBotGroups(_ visible: Set<String>) {
+        collapsedGroupKeys.formUnion(visible)
+        fullChatGroups.subtract(visible)
+        if case .bot = creationFocus { creationFocus = nil }
+        outlineExpansionPreferences.saveCollapsedBots(collapsedGroupKeys)
+    }
+
     func setChatGroup(_ id: String, expanded: Bool) {
-        if expanded { collapsedGroupKeys.remove(id) } else { collapsedGroupKeys.insert(id) }
+        if expanded {
+            collapsedGroupKeys.remove(id)
+        } else {
+            collapsedGroupKeys.insert(id)
+            fullChatGroups.remove(id)
+        }
+        outlineExpansionPreferences.saveCollapsedBots(collapsedGroupKeys)
     }
 
     private func outlineChatGroups(_ chats: [BotChatGroup<String>], index: SessionIndexStore,
@@ -344,20 +386,15 @@ extension UnifiedConsoleView {
             guard let first = group.rows.first else { return deviceProjects.includesLocal }
             return deviceProjects.includes(first)
         }
+        let sectionExpanded = searching || !outlineExpansionPreferences.isAssistantCollapsed
+        var openGroups = Set<String>()
         var anyUnread = false
         var anyRunning = false
         var result: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = []
         for group in visible {
             let id = group.id.outlineID
             let expanded = searching || !collapsedGroupKeys.contains(id)
-            let all = fullChatGroups.contains(id)
-            let count = ConsoleChatPreviewPolicy.visibleCount(total: group.rows.count, showsAll: all || searching)
-            let rows = group.rows.prefix(count).compactMap { index.row(id: $0) }.filter {
-                $0.session.isPersonalChat && $0.session.botChatKey == group.id
-            }
-            let change: (Bool) -> Void = { value in
-                if !searching { setChatGroup(id, expanded: value) }
-            }
+            if !sectionExpanded && anyUnread && anyRunning { break }
             var unread = false
             var running = false
             for rowID in group.rows {
@@ -368,17 +405,32 @@ extension UnifiedConsoleView {
             }
             anyUnread = anyUnread || unread
             anyRunning = anyRunning || running
+            guard sectionExpanded else { continue }
+            if expanded && !group.rows.isEmpty { openGroups.insert(id) }
+            let all = fullChatGroups.contains(id)
+            let count = BotChatPreview.visibleCount(total: group.rows.count, showsAll: all || searching)
+            let rows = group.rows.prefix(count).compactMap { index.row(id: $0) }.filter {
+                $0.session.isPersonalChat && $0.session.botChatKey == group.id
+            }
+            let key = group.id
+            let change: (Bool) -> Void = { value in
+                guard !searching else { return }
+                setChatGroup(id, expanded: value)
+                if value, key.roleID != nil { creationFocus = .bot(key) }
+            }
             let title = ConsoleChatSection.header(key: group.id, firstID: group.rows.first, count: group.rows.count,
                 expanded: expanded, canCreate: canCreateBotChat,
                 hasUnread: unread, isProcessing: running, isActive: sidebarState.isSelected, toggle: searching ? nil : { change(!expanded) }, create: beginBotChat)
             result.append(ConsoleChatSection.group(id: id, header: AnyView(title), rows: rows, showsAll: all,
                 expanded: expanded, expansionChanged: change, searching: searching, totalCount: group.rows.count))
         }
-        let heading = outlineChatHeader(hasUnread: anyUnread, isProcessing: anyRunning)
+        let heading = outlineChatHeader(hasUnread: anyUnread, isProcessing: anyRunning,
+                                        expanded: sectionExpanded, searching: searching, openGroups: openGroups)
+        let showEmpty = sectionExpanded && visible.isEmpty
         result.insert(.init(id: "assistant", header: AnyView(heading),
-            rows: visible.isEmpty ? [.empty("assistant-empty", L10n("No Chats"))] : [],
-            isExpanded: visible.isEmpty, isSection: !visible.isEmpty, usesSectionStyle: true,
-            allowsCollapse: false, showsDisclosureIndicator: false), at: 0)
+            rows: showEmpty ? [.empty("assistant-empty", L10n("No Chats"))] : [],
+            isExpanded: showEmpty, isSection: !showEmpty, usesSectionStyle: true,
+            allowsCollapse: false, showsDisclosureIndicator: false, headerHeight: 34), at: 0)
         return result
     }
 
@@ -433,6 +485,7 @@ extension UnifiedConsoleView {
                     return
                 }
                 outlineExpansionPreferences.setProjectExpanded(isExpanded, projectID: projectID)
+                if isExpanded { creationFocus = .project(projectID) }
                 if !isExpanded {
                     outlineFullyExpandedProjectIDs.remove(projectID)
                 }
@@ -590,7 +643,6 @@ extension UnifiedConsoleView {
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(.secondary)
         .padding(8)
-        .padding(.bottom, MainWindowNavigationRail.clearance)
     }
 
     var selectedProject: Project? {

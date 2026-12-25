@@ -24,7 +24,8 @@ struct PadStandardTimelineFixture: View {
 private struct OutlineFixture: View {
     private static var emptyBots: Bool { ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_EMPTY_BOTS"] == "1" }
     private static let server = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_SERVER_ID"] ?? UUID().uuidString
-    @State private var workbench = PadWorkbench()
+    @State private var navigation = PadMobileNavigation()
+    @State private var tabPreferences = PadTabPreferences(defaults: UserDefaults(suiteName: OutlineFixture.server)!)
     @State private var connection = PadConnection(fixtureData: { request in
         guard let url = request.url else { throw ClientConnectionError.invalidResponse }
         let body: String
@@ -66,7 +67,8 @@ private struct OutlineFixture: View {
         }
         return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
             headerFields: ["Content-Type": "application/json"])!)
-    }, fixtureBytes: { _ in throw ClientConnectionError.invalidResponse }, fixtureServerID: OutlineFixture.server)
+    }, fixtureBytes: { _ in throw ClientConnectionError.invalidResponse }, fixtureServerID: OutlineFixture.server,
+       fixtureWorkbench: ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_WORKBENCH"] == "1")
     @State private var workspace: PadWorkspace = {
         let workspace = PadWorkspace(defaults: UserDefaults(suiteName: OutlineFixture.server)!)
         workspace.sessions = [try! JSONDecoder().decode(ClientSession.self, from: Data("""
@@ -127,9 +129,7 @@ private struct OutlineFixture: View {
                 if state.pending != nil { prepareDeletion = false }
             }
         } else {
-            WorkspaceView(connection: connection, workspace: workspace, workbench: workbench, compactOpenSessionRequest: 0,
-                          onOpenWorktrees: {}, openAutomation: { _, _ in })
-                .environment(controls)
+            outline
                 .defaultAppStorage(defaults)
                 .onAppear {
                     guard ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_NOTICES"] == "1" else { return }
@@ -139,6 +139,17 @@ private struct OutlineFixture: View {
                     operations.complete(.init(id: "fixture-result", category: .worktree,
                         outcome: .failed, name: "Worktree synchronization", summary: "fixture-repository"))
                 }
+        }
+    }
+
+    @ViewBuilder private var outline: some View {
+        if UIDevice.current.userInterfaceIdiom == .pad && !connection.additionalHost {
+            PadTabletTabs(connection: connection, workspace: workspace, controls: controls,
+                          navigation: navigation, preferences: tabPreferences)
+        } else {
+            WorkspaceView(connection: connection, workspace: workspace, workbench: navigation.workbench,
+                          compactOpenSessionRequest: 0, onOpenWorktrees: {}, openAutomation: { _, _ in })
+                .environment(controls)
         }
     }
 }

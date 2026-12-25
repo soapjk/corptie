@@ -3409,3 +3409,14 @@
 
 "用量统计" = "Token usage";
 "未能读取远端设备列表" = "Couldn’t load the remote device list.";
+"有未读通知" = "Unread notifications";
+"暂无通知" = "No notifications";
+"选择创建位置" = "Choose a device";
+"无 BOT 管理权限" = "No permission to manage BOTs";
+"无法新建会话" = "Cannot create a conversation";
+"项目暂不可用" = "Project unavailable";
+"设备暂不可用" = "Device unavailable";
+"BOT 暂不可用" = "BOT unavailable";
+"当前设备不支持新建 BOT 聊天" = "This device does not support starting a new BOT chat";
+"新建" = "New";
+"通知" = "Notifications";

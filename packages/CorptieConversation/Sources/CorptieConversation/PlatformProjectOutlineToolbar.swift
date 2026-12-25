@@ -158,3 +158,113 @@ public extension View {
         modifier(PlatformProjectOutlineToolbarControlModifier())
     }
 }
+
+/// The workbench action row and its search editor occupy the same space.
+public struct WorkbenchActionRow<Notifications: View, Options: View, Creation: View>: View {
+    private let openSearch: () -> Void
+    private let notifications: Notifications
+    private let options: Options
+    private let creation: Creation
+
+    public init(openSearch: @escaping () -> Void, @ViewBuilder notifications: () -> Notifications,
+                @ViewBuilder options: () -> Options, @ViewBuilder creation: () -> Creation) {
+        self.openSearch = openSearch
+        self.notifications = notifications()
+        self.options = options()
+        self.creation = creation()
+    }
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            notifications
+                .frame(width: 44, height: 44)
+                .background { Circle().fill(WorkbenchCanvasSurface.defaultColor).frame(width: 36, height: 36)
+                    .overlay { Circle().strokeBorder(.primary.opacity(0.1), lineWidth: 0.7) } }
+            HStack(spacing: 0) {
+                Button(action: openSearch) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieInline)
+                .accessibilityLabel(Text("搜索项目和会话", bundle: .module))
+                #if os(macOS)
+                .keyboardShortcut("f", modifiers: .command)
+                .help(Text("搜索项目和会话 (⌘F)", bundle: .module))
+                .accessibilityIdentifier("project-outline-search-toggle")
+                #else
+                .accessibilityIdentifier("project-outline-search")
+                #endif
+                options.frame(width: 44, height: 44)
+            }
+            .background {
+                Capsule().fill(WorkbenchCanvasSurface.defaultColor)
+                    .overlay { Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 0.7) }
+                    .frame(height: 36)
+            }
+            Spacer(minLength: 0)
+            creation
+        }
+        .frame(height: 44)
+    }
+}
+
+public struct WorkbenchCreateLabel: View {
+    private let title: String
+    @Environment(\.colorScheme) private var scheme
+
+    public init(_ title: String) { self.title = title }
+
+    public var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "plus")
+            Text(title).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .font(.system(size: 14, weight: .semibold))
+        .padding(.horizontal, 12)
+        .frame(minWidth: 70, minHeight: 36)
+        .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+        .background(scheme == .dark ? Color.white : Color.black, in: Capsule())
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Section disclosure, closing the open groups and creating a BOT are independent actions.
+public struct WorkbenchBotActions: View {
+    private let edge: CGFloat
+    private let canCollapse: Bool
+    private let collapse: () -> Void
+    private let create: () -> Void
+
+    public init(edge: CGFloat, canCollapse: Bool, collapse: @escaping () -> Void, create: @escaping () -> Void) {
+        self.edge = edge
+        self.canCollapse = canCollapse
+        self.collapse = collapse
+        self.create = create
+    }
+
+    public var body: some View {
+        HStack(spacing: 0) {
+            Button(action: collapse) {
+                Image(systemName: "chevron.up.2")
+                    .font(.system(size: edge < 44 ? 12 : 15, weight: .semibold))
+                    .frame(width: edge, height: edge).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel(Text("全部收起", bundle: .module))
+            .help(Text("全部收起", bundle: .module))
+            .accessibilityIdentifier("outline-collapse-bots")
+            .disabled(!canCollapse)
+
+            Button(action: create) {
+                Image(systemName: "person.badge.plus")
+                    .font(.system(size: edge < 44 ? 15 : 18, weight: .medium))
+                    .frame(width: edge, height: edge).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel(Text("新建 BOT", bundle: .module))
+            .help(Text("新建 BOT", bundle: .module))
+            .accessibilityIdentifier("outline-create-bot")
+        }
+    }
+}

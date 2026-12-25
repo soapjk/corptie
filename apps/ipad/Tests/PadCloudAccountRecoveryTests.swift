@@ -39,7 +39,7 @@ struct PadCloudAccountRecoveryTests {
                 if reads == 1 { throw CredentialVaultError.keychain(-25308) }
                 return nil
             }, save: { _, _ in }, refresh: { tokens, _ in tokens }),
-            phoneScope: phone ? PadPhoneDeviceScope() : nil)
+            deviceScope: phone ? PadWorkspaceDeviceScope() : nil)
             connection.connected = true
             connection.serverID = "lan-host"
             await connection.restoreCloudConnection()
@@ -337,7 +337,7 @@ struct PadCloudAccountRecoveryTests {
         let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "test-only", configuration: config)
         defer { AccountProfileStore.shared.disconnect() }
         let parent = PadConnection()
-        #expect(parent.phoneScope == nil)
+        #expect(parent.deviceScope == nil)
         parent.connectProfile(client, deviceID: UUID())
         #expect(AccountProfileStore.shared.accountEndpoint?.baseURL == endpoint.baseURL)
         let second = try BackendEndpoint(URL(string: "https://other.example.test")!)

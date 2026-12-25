@@ -488,8 +488,8 @@ struct PadArchivedSettings: View {
     @State private var revision = 0
 
     var body: some View {
-        let devices = connection.phoneScope == nil ? [] : connection.visibleWorkspaceDevices
-        if connection.phoneScope != nil && !(devices.count == 1 && devices.first?.route == .current) {
+        let devices = connection.deviceScope == nil ? [] : connection.visibleWorkspaceDevices
+        if connection.deviceScope != nil && !(devices.count == 1 && devices.first?.route == .current) {
             List {
                 if devices.isEmpty {
                     PadPhoneDeviceEmptyState(connection: connection)

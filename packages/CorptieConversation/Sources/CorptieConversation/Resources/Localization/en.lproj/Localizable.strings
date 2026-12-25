@@ -1103,3 +1103,7 @@
 "未回报逐轮用量" = "Usage not reported";
 "%lld 轮" = "%lld turns";
 "已统计 %lld / %lld 轮" = "%lld of %lld turns reported";
+"搜索项目和会话" = "Search projects and conversations";
+"搜索项目和会话 (⌘F)" = "Search projects and conversations (⌘F)";
+"全部收起" = "Collapse all";
+"新建 BOT" = "New BOT";

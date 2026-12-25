@@ -39,6 +39,7 @@ public struct GlobalDeviceSelector: View {
     private let devices: [GlobalDeviceOption]
     @Binding private var selection: Set<String>?
     private let diameter: CGFloat
+    private let showsName: Bool
     private let refresh: (() -> Void)?
     private let retry: ((String) -> Void)?
     private let manageDevices: () -> Void
@@ -46,55 +47,98 @@ public struct GlobalDeviceSelector: View {
     @State private var pendingManagement = false
 
     public init(devices: [GlobalDeviceOption], selection: Binding<Set<String>?>,
-                diameter: CGFloat, refresh: (() -> Void)? = nil, retry: ((String) -> Void)? = nil,
+                diameter: CGFloat, showsName: Bool = false, refresh: (() -> Void)? = nil, retry: ((String) -> Void)? = nil,
                 manageDevices: @escaping () -> Void) {
         self.devices = devices
         _selection = selection
         self.diameter = diameter
+        self.showsName = showsName
         self.refresh = refresh
         self.retry = retry
         self.manageDevices = manageDevices
     }
 
     public var body: some View {
-        trigger
-        .conversationCard(isPresented: $presented, above: true, circularToggle: true, onMobileDismiss: {
-            guard pendingManagement else { return }
-            pendingManagement = false
-            manageDevices()
-        }) {
-            DeviceMenu(devices: devices, selection: $selection, refresh: refresh, retry: retry,
-                       manageDevices: { openManagement() }) { presented = false }
-                .deviceAccessCards()
-        }
+        trigger.conversationCard(isPresented: $presented, above: !showsName,
+                                 mobileAlignment: showsName ? .topLeading : .center,
+                                 circularToggle: !showsName, onMobileDismiss: finishManagement) { menu }
     }
 
-    private var trigger: some View {
+    private func finishManagement() {
+        guard pendingManagement else { return }
+        pendingManagement = false
+        manageDevices()
+    }
+
+    private var menu: some View {
+        DeviceMenu(devices: devices, selection: $selection, refresh: refresh, retry: retry,
+                   manageDevices: { openManagement() }) { presented = false }
+            .deviceAccessCards()
+    }
+
+    private func title(_ shown: [GlobalDeviceOption], total: Int) -> Text {
+        if total == 0 { return Text("选择设备", bundle: .module) }
+        if selection == nil { return Text("全部设备", bundle: .module) }
+        if total == 1, let device = shown.first { return Text(device.name) }
+        return Text("\(total) 台设备", bundle: .module)
+    }
+
+    @ViewBuilder private var trigger: some View {
         let (shown, remaining) = Self.preview(devices, selection: selection)
         let summary = selectionSummary(total: shown.count + remaining, hasDevices: !shown.isEmpty)
         let hasIssue = Self.hasIssue(devices, selection: selection)
-        return Button { presented.toggle() } label: {
-            symbols(shown, remaining: remaining)
-                .frame(width: diameter, height: diameter)
+        if showsName {
+            Button { presented.toggle() } label: {
+                HStack(spacing: 4) {
+                    symbols(shown, remaining: remaining)
+                        .frame(width: diameter, height: diameter)
+                        .accessibilityHidden(true)
+                    title(shown, total: shown.count + remaining)
+                        .lineLimit(1).truncationMode(.tail).font(.system(size: 13, weight: .medium))
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.leading, 3).padding(.trailing, 9)
+                .frame(height: 36)
+                .background(WorkbenchCanvasSurface.defaultColor, in: RoundedRectangle(cornerRadius: 11))
+                .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.primary.opacity(0.12), lineWidth: 0.7) }
                 .overlay(alignment: .topTrailing) {
                     if hasIssue {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.black, .orange)
-                            .font(.system(size: diameter * 0.3, weight: .bold))
-                            .background(WorkbenchCanvasSurface.defaultColor, in: Circle())
-                            .padding(2)
-                            .accessibilityHidden(true)
-                            .allowsHitTesting(false)
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                            .offset(x: 4, y: -4).accessibilityHidden(true)
                     }
                 }
-                .contentShape(Circle())
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+            .help(summary)
+            .accessibilityLabel(Text("筛选设备", bundle: .module))
+            .accessibilityValue(title(shown, total: shown.count + remaining))
+            .accessibilityHint(hasIssue ? Text("设备连接异常", bundle: .module) : Text(""))
+        } else {
+            Button { presented.toggle() } label: {
+                symbols(shown, remaining: remaining)
+                    .frame(width: diameter, height: diameter)
+                    .overlay(alignment: .topTrailing) {
+                        if hasIssue {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.black, .orange)
+                                .font(.system(size: diameter * 0.3, weight: .bold))
+                                .background(WorkbenchCanvasSurface.defaultColor, in: Circle())
+                                .padding(2)
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.corptieCircle)
+            .help(summary)
+            .accessibilityLabel(Text("筛选设备", bundle: .module))
+            .accessibilityValue(summary)
+            .accessibilityHint(hasIssue ? Text("设备连接异常", bundle: .module) : Text(""))
         }
-        .buttonStyle(.corptieCircle)
-        .help(summary)
-        .accessibilityLabel(Text("筛选设备", bundle: .module))
-        .accessibilityValue(summary)
-        .accessibilityHint(hasIssue ? Text("设备连接异常", bundle: .module) : Text(""))
     }
 
     static func hasIssue(_ devices: [GlobalDeviceOption], selection: Set<String>?) -> Bool {

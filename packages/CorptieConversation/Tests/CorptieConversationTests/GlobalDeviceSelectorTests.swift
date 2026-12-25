@@ -122,6 +122,28 @@ struct GlobalDeviceSelectorTests {
         #expect(missing.remaining == 1)
     }
 
+    @Test func workbenchIdentityFitsBesideLongNamesAndDeviceCounts() throws {
+        #expect(AccountIdentityLabel.Style.workbench.avatarSize == 32)
+        let scopes: [Set<String>?] = [nil, ["c"], ["a", "b"], ["pending"]]
+        for ids in scopes {
+            for scheme in [ColorScheme.light, .dark] {
+                let row = HStack(spacing: 6) {
+                    AccountIdentityLabel(signedIn: false, style: .workbench, needsLogin: false)
+                        .frame(minWidth: 44, minHeight: 44)
+                    Spacer(minLength: 0)
+                    GlobalDeviceSelector(devices: devices, selection: .constant(ids), diameter: 34,
+                                         showsName: true, manageDevices: {})
+                        .frame(maxWidth: 144, alignment: .trailing).layoutPriority(1)
+                }
+                .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: row)
+                renderer.proposedSize = ProposedViewSize(width: 218, height: nil)
+                let image = try #require(renderer.cgImage)
+                #expect(image.width == 218 && image.height == 44)
+            }
+        }
+    }
+
     @Test func bothButtonSizesAreStableAcrossCountsAndAppearances() throws {
         for options in [[], Array(devices.prefix(1)), devices, devices + [
             GlobalDeviceOption(id: "offline", name: "Remote", issue: "Offline")

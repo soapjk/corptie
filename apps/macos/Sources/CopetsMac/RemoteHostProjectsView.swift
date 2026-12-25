@@ -321,7 +321,7 @@ struct DesktopProjectPicker: View {
                         directory.acceptMaintenanceBranch(updated, on: host)
                         if selected?.host.id == host.id, selected?.id == updated.id { draft.objectWillChange.send() }
                     }
-                    OperationNotificationManager.shared.complete(event)
+                    directory.complete(event, on: host)
                 }) { previous, cursor in
                 let route: BackendTransport
                 guard directory.includesDevice(host) else { throw CancellationError() }

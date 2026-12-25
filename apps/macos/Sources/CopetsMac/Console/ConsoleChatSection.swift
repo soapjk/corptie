@@ -10,9 +10,9 @@ import CorptieConversation
                       expanded: Bool, expansionChanged: @escaping (Bool) -> Void,
                       searching: Bool = false, totalCount: Int? = nil) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
         let total = totalCount ?? rows.count
-        let count = ConsoleChatPreviewPolicy.visibleCount(total: total, showsAll: showsAll || searching)
+        let count = BotChatPreview.visibleCount(total: total, showsAll: showsAll || searching)
         var entries = rows.prefix(count).map { ConsoleNativeOutlineEntry.session($0) }
-        if !searching, total > ConsoleChatPreviewPolicy.limit { entries.append(.moreChats(id)) }
+        if !searching, total > BotChatPreview.limit { entries.append(.moreChats(id)) }
         return .init(id: id, header: header, rows: entries, isExpanded: expanded && total > 0,
             isSection: total == 0, usesSectionStyle: false, allowsCollapse: !searching, showsDisclosureIndicator: false,
             expansionChanged: expansionChanged,
@@ -24,9 +24,8 @@ import CorptieConversation
                        hasUnread: Bool = false, isProcessing: Bool = false, isActive: Bool = true,
                        toggle: (() -> Void)?, create: @escaping (String) -> Void) -> some View {
         let local = key.workspace == nil ? key.roleID.flatMap { state.agent($0) } : nil
-        let device = firstID.flatMap { state.deviceProjects.titleDevice(for: $0)?.name }
+        let device = firstID.flatMap { state.deviceProjects.titleDevice(for: $0) }
         let name = local?.name ?? key.roleID ?? L10n("未绑定 BOT")
-        let title = device.map { name + " · " + $0 } ?? name
         let action: (() -> Void)?
         if canCreate, let local, local.status == "available" {
             let id = local.roleId
@@ -34,7 +33,7 @@ import CorptieConversation
         } else {
             action = nil
         }
-        return OutlineGroupHeader(botTitle: title, expanded: expanded, count: count,
+        return OutlineGroupHeader(botTitle: name, expanded: expanded, count: count,
                                   toggle: toggle, create: action) {
             if let id = key.roleID {
                 RoleAvatarPicture(roleID: id, path: local?.avatarPath, animates: false)
@@ -43,9 +42,12 @@ import CorptieConversation
                 ChatGroupIcon()
             }
         } status: {
-            ConsoleGroupStatusIndicators(isExpanded: expanded, isProcessing: isProcessing,
-                                         hasUnread: hasUnread, isActive: isActive)
-                .padding(.leading, !expanded && (isProcessing || hasUnread) ? 5 : 0)
+            HStack(spacing: 5) {
+                if let device { ProjectTitleDeviceBadge(device) }
+                ConsoleGroupStatusIndicators(isExpanded: expanded, isProcessing: isProcessing,
+                                             hasUnread: hasUnread, isActive: isActive)
+            }
+            .padding(.leading, device != nil || (!expanded && (isProcessing || hasUnread)) ? 5 : 0)
         }
         .font(.system(size: 13, weight: expanded && firstID != nil ? .semibold : .medium))
     }

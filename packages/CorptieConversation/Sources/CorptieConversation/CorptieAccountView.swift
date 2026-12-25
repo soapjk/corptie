@@ -32,12 +32,12 @@ struct AccountAvatar: View {
 public struct AccountIdentityLabel: View {
     @Environment(\.conversationStrings) private var strings
     public enum Style: Sendable {
-        case phoneWorkbench, desktopWorkbench, settings, avatar
+        case phoneWorkbench, desktopWorkbench, workbench, settings, avatar
 
         var avatarSize: CGFloat {
             switch self {
             case .phoneWorkbench: 44
-            case .desktopWorkbench: 32
+            case .desktopWorkbench, .workbench: 32
             case .settings: 34
             case .avatar: 36
             }
@@ -86,6 +86,11 @@ public struct AccountIdentityLabel: View {
         switch style {
         case .avatar:
             avatar
+        case .workbench:
+            HStack(spacing: 7) {
+                avatar
+                Text(name).font(.system(size: 15, weight: .semibold))
+            }
         case .phoneWorkbench, .settings:
             HStack(spacing: 10) {
                 avatar

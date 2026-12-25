@@ -259,7 +259,12 @@ struct UnifiedConsoleControlSurfaceTests {
         let native = try source(named: "Console/ConsoleNativeOutline.swift")
         #expect(native.contains("let leading = rect(ofColumn: column).minX + ConsoleSessionItemLayout.compactLeadingInset"))
         #expect(native.contains("frame.origin.x = leading"))
-        #expect(mobile.contains("depth: session.workerSessionId.flatMap { hierarchyProjection.depthByWorkerSessionID[$0] } ?? 0"))
+        #expect(mobile.contains("branch: source.rows.branches[session.id]"))
+        let surface = try String(contentsOf: mobileURL.deletingLastPathComponent()
+            .appendingPathComponent("PadGlassSurface.swift"), encoding: .utf8)
+        #expect(surface.contains("var depth: Int { branch?.depth ?? 0 }"))
+        #expect(surface.contains("PadBranchGuide(branch: branch, step:"))
+        #expect(surface.contains("leadingInset(for: depth)"))
         #expect(mobile.contains(".frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())"))
         #expect(mobile.contains("childrenFooter(parentTask)"))
     }
@@ -627,14 +632,19 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!source.contains("consoleSidebarHeader"))
         #expect(source.contains("primary: AnyView(outlineCreationMenu)"))
         #expect(controls.contains("SidebarEditor(field: search"))
-        #expect(controls.contains("project-outline-search-toggle"))
+        let shared = try sharedSource(named: "PlatformProjectOutlineToolbar.swift")
+        #expect(shared.contains("project-outline-search-toggle"))
+        #expect(shared.contains(".keyboardShortcut(\"f\", modifiers: .command)"))
+        #expect(controls.contains("project-outline-search-close"))
         #expect(controls.contains("configuration?.loadsDeviceProjects"))
-        #expect(controls.contains("if tab != .console || showsSearch {"))
-        #expect(controls.contains("configuration?.primary?.fixedSize()"))
+        #expect(controls.contains("if showsSearch {"))
+        #expect(controls.contains("DesktopNotificationButton()"))
+        #expect(controls.contains("WorkbenchActionRow(openSearch:"))
+        #expect(controls.contains("configuration?.primary"))
         #expect(!controls.contains("configuration?.primary?.padding"))
         #expect(controls.contains("sidebar.controls.inset"))
         #expect(controls.contains("sidebar.controls.centerY"))
-        #expect(controls.contains("style: .desktopWorkbench"))
+        #expect(controls.contains("style: .workbench"))
         #expect(controls.contains("if let cancel"))
         #expect(!source.contains("var taskArchiveToggle:"))
         #expect(controls.contains("ConsoleToolbarGlyph.search"))
@@ -644,7 +654,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(controls.contains("SidebarMotion.search, value: showsSearch"))
         #expect(!controls.contains("isSearching"))
         #expect(MainWindowPageLayoutMetrics.headerRowHeight == 52)
-        #expect(source.contains("Picker(\"排序方式\", selection:"))
+        #expect(source.contains("Picker(L10n(\"排序方式\"), selection:"))
         #expect(source.contains("setWorkerArchiveVisible(!isShowingWorkerArchive)"))
         #expect(source.contains(".modifier(ConsoleTopEdgeEffectModifier())"))
         #expect(controls.contains(".platformProjectOutlineToolbarDensity(.titlebar)"))
@@ -662,9 +672,9 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(PlatformProjectOutlineToolbarDensity.compact.symbolSize == 14)
         #expect(!source.contains("ConsoleSidebarTitlebarControls("))
         let mobile = try self.source(named: "../../../../apps/ipad/Sources/PadProjectOutline.swift")
-        #expect(mobile.contains("PlatformProjectOutlineToolbar("))
-        #expect(mobile.contains(".platformProjectOutlineToolbarControl()"))
-        #expect(source.contains(".platformProjectOutlineToolbarControl()"))
+        #expect(mobile.contains("WorkbenchActionRow(openSearch:"))
+        #expect(mobile.contains(".corptieIconMenuStyle()"))
+        #expect(source.contains(".corptieIconMenuStyle()"))
     }
 
     @Test @MainActor
@@ -692,7 +702,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func consoleHeaderKeepsAccountAndCreationBelowSearchAndOptions() async throws {
+    func consoleHeaderKeepsIdentityAndReplacesOnlyTheActionRowDuringSearch() async throws {
         _ = NSApplication.shared
         let configuration = UnifiedConsoleView().sidebarConfiguration
         let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
@@ -711,7 +721,7 @@ struct UnifiedConsoleControlSurfaceTests {
         func collectSwiftUIFrames(_ node: NSObject, into frames: inout [String: NSRect]) {
             if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
                let id = node.value(forKey: "accessibilityIdentifier") as? String,
-               id.hasPrefix("project-outline-"), let frame = (node as AnyObject).accessibilityFrame?() {
+               id.hasPrefix("project-outline-") || id == "outline-notifications", let frame = (node as AnyObject).accessibilityFrame?() {
                 if id == "project-outline-search-toggle" { searchButton = node }
                 frames[id] = frame
                 return
@@ -724,8 +734,8 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.fittingSize.height == height)
         let cases: [(CGFloat, NSAppearance.Name)] = [
-            (MainWindowMinimumSizePolicy.projectColumnMinimumWidth, .aqua),
-            (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
+            (MainWindowMinimumSizePolicy.projectColumnMinimumWidth - 57, .aqua),
+            (MainWindowMinimumSizePolicy.projectColumnDefaultWidth - 57, .darkAqua),
             (540, .aqua)
         ]
         #expect(height > MainWindowLayoutMetrics.titlebarHeight + 50)
@@ -748,19 +758,23 @@ struct UnifiedConsoleControlSurfaceTests {
             #expect(editor == nil)
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
             let account = try #require(frames["project-outline-account"])
-            #expect(abs(account.minX - row.minX - 16) < 1)
-            #expect(frames["project-outline-devices"] == nil)
+            let devices = try #require(frames["project-outline-devices"])
+            let bell = try #require(frames["outline-notifications"])
             let search = try #require(frames["project-outline-search-toggle"])
-            #expect(search.minX >= row.minX + MainSidebar.shared.controls.inset + MainSidebarHeading.toggleInset - 1)
             let options = try #require(frames["project-outline-view"])
             let create = try #require(frames["project-outline-create"])
-            #expect(search.maxX <= options.minX && abs(options.midY - search.midY) < 1)
-            #expect(account.width >= 32 && account.maxX + 8 <= create.minX)
-            #expect(abs(create.maxX - row.maxX + 16) < 1)
-            #expect(create.width == 32 && create.height == 32)
-            #expect(abs(create.midX - options.midX) < 1)
-            #expect(abs(create.midY - account.midY) < 1)
-            #expect(create.maxY < search.minY)
+            #expect(abs(account.minX - row.minX - 14) < 1)
+            #expect(account.width >= 32 && account.maxX <= devices.minX)
+            #expect(abs(account.midY - devices.midY) < 1)
+            #expect(abs(devices.maxX - row.maxX + 14) < 1)
+            #expect(abs(bell.minX - account.minX) < 1)
+            #expect(bell.maxX <= search.minX && search.maxX <= options.minX)
+            #expect(options.maxX <= create.minX && create.width >= 70 && create.height >= 44)
+            #expect(abs(create.maxX - devices.maxX) < 1)
+            for action in [bell, search, options, create] {
+                #expect(action.maxY <= account.minY)
+                #expect(abs(action.midY - search.midY) < 1)
+            }
         }
 
         let button = try #require(searchButton)
@@ -771,12 +785,15 @@ struct UnifiedConsoleControlSurfaceTests {
         host.layoutSubtreeIfNeeded()
         let fields = descendants(host).compactMap { $0 as? NSTextField }
         let editor = try #require(fields.first { $0.isEditable })
-        #expect(host.fittingSize.height > height)
+        #expect(host.fittingSize.height == height)
         var expandedFrames: [String: NSRect] = [:]
         collectSwiftUIFrames(host, into: &expandedFrames)
-        let create = try #require(expandedFrames["project-outline-create"])
-        let toggle = try #require(expandedFrames["project-outline-search-toggle"])
-        #expect(create.maxY < toggle.minY)
+        #expect(expandedFrames["project-outline-account"] != nil)
+        #expect(expandedFrames["project-outline-devices"] != nil)
+        #expect(expandedFrames["project-outline-search-close"] != nil)
+        #expect(expandedFrames["project-outline-create"] == nil)
+        #expect(expandedFrames["project-outline-search-toggle"] == nil)
+        #expect(expandedFrames["outline-notifications"] == nil)
         let handled = editor.delegate?.control?(editor, textView: NSTextView(),
                                                  doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         #expect(handled == true)
@@ -1050,7 +1067,11 @@ struct UnifiedConsoleControlSurfaceTests {
         let unifiedSource = try source(named: "UnifiedConsoleView.swift")
 
         #expect(unifiedSource.contains("outlineCreationMenu"))
-        #expect(unifiedSource.contains("beginCreation(.resolve(session: backendClient.selectedSession, projectID: selectedProjectId, chatSpace: selectedCategory == .assistant))"))
+        #expect(unifiedSource.contains("Button(action: createFromOutline)"))
+        #expect(unifiedSource.contains("switch creationFocus"))
+        #expect(unifiedSource.contains("beginBotChat(roleID)"))
+        #expect(unifiedSource.contains("chatSpace: selectedCategory == .assistant"))
+        #expect(unifiedSource.contains("deviceProjects.allowsCreation(in: id)"))
         #expect(unifiedSource.contains("UnifiedConversationCreateView(draft: draft)"))
         #expect(unifiedSource.contains("ProjectCreateView()"))
         #expect(unifiedSource.contains("presentTaskCreation(for: project.id)"))
@@ -1067,7 +1088,13 @@ struct UnifiedConsoleControlSurfaceTests {
 
         let createSource = try source(named: "CorptieTaskCreateView.swift")
         #expect(createSource.contains("Text(L10n(\"新建会话\"))"))
-        #expect(createSource.contains("TextField(L10n(\"会话标题\")"))
+        // Creation derives the initial title from the request or the generated fields.
+        #expect(createSource.contains("generatedTitle = fields[\"title\"]"))
+        #expect(createSource.contains("generatedTitle.isEmpty ? \"新任务_\" + creationId.prefix(6) : generatedTitle"))
+        #expect(createSource.contains("title: requestTitle"))
+        let composer = try source(named: "UnifiedConversationCreateView.swift")
+        #expect(composer.contains("initialTitle: draftState.submission?.initialTitle"))
+        #expect(composer.contains("DesktopProjectPicker(draft: draftState, projectTitle:"))
         #expect(createSource.contains("Picker(L10n(\"Project\"), selection: $selectedProjectId)"))
         #expect(createSource.contains("initialProjectId: String? = nil"))
         #expect(!createSource.contains("新建工作项"))
@@ -1285,8 +1312,12 @@ struct UnifiedConsoleControlSurfaceTests {
         preferences.setProjectExpanded(true, projectID: "project:a")
         preferences.setProjectExpanded(true, projectID: "project:b")
         preferences.setAssistantExpanded(true)
+        let bot = BotChatKey(roleID: "review").outlineID
+        preferences.saveCollapsedBots([bot, "other-category"])
 
         let restored = ConsoleOutlineExpansionPreferences(defaults: defaults)
+        #expect(restored.loadCollapsedBots() == [bot])
+        restored.saveCollapsedBots([])
         #expect(restored.expandedProjectIDs == ["project:a", "project:b"])
         #expect(!restored.isAssistantCollapsed)
         #expect(!restored.expandedProjectIDs.contains("project:new"))
@@ -1298,6 +1329,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let updated = ConsoleOutlineExpansionPreferences(defaults: defaults)
         #expect(updated.expandedProjectIDs.isEmpty)
         #expect(updated.isAssistantCollapsed)
+        #expect(updated.loadCollapsedBots().isEmpty)
     }
 
     @Test

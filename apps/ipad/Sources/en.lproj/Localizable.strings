@@ -1077,3 +1077,5 @@
 "主机状态已变化，请刷新后再操作。" = "The host state changed. Refresh and try again.";
 "创建目标已变化，请重新选择设备。" = "The destination changed. Choose a device again.";
 "用量统计" = "Token usage";
+"清空搜索" = "Clear search";
+"%@，父会话 %@，第 %lld 层" = "%@, parent session %@, level %lld";

@@ -184,10 +184,10 @@ struct PadManagedDevice: Identifiable {
     }
 }
 
-/// Owned by the root phone connection, outside the tab and session lifetimes.
+/// Owned by the root mobile connection, outside the tab and session lifetimes.
 /// Only a complete directory for the selecting gateway can retire an absent ID.
 @MainActor @Observable
-final class PadPhoneDeviceScope {
+final class PadWorkspaceDeviceScope {
     private static let key = "corptie.mobile.deviceScope.v1"
     private static let ownerKey = key + ".gateway"
     private let defaults: UserDefaults
@@ -568,16 +568,23 @@ enum PadServerConnectionStatus: Equatable {
 }
 
 enum PadWorkspaceLayoutPolicy {
-    static let outlineWidth: CGFloat = 238
+    static let outlineWidth: CGFloat = 294
+    static let preferredOutlineWidth: CGFloat = 368
     static let detailsWidth: CGFloat = 250
     static let minimumConversationWidth: CGFloat = 440
 
-    // Six controls fit the 238pt sidebar and 320pt split view without shrinking hit targets.
-    // The compact 30pt circles already have 6pt of clearance inside adjacent 36pt controls.
-    static func outlineControlSpacing(persistent: Bool) -> CGFloat { persistent ? 0 : 6 }
+    struct Columns: Equatable {
+        let listWidth: CGFloat
+        let showsDetails: Bool
+    }
 
-    static func showsPersistentOutlineSelection(isRegularWidth: Bool, width: CGFloat) -> Bool {
-        isRegularWidth && width >= outlineWidth + detailsWidth + minimumConversationWidth + 2
+    // The tabs sit inside the list. Use the full safe width for the columns.
+    static func columns(isRegularWidth: Bool, width: CGFloat) -> Columns? {
+        let available = width - minimumConversationWidth - 1
+        guard isRegularWidth, available >= outlineWidth else { return nil }
+        let hasDetails = available >= outlineWidth + detailsWidth + 1
+        return Columns(listWidth: min(preferredOutlineWidth, available - (hasDetails ? detailsWidth + 1 : 0)),
+                       showsDetails: hasDetails)
     }
 }
 
@@ -595,6 +602,8 @@ enum PadStatusBarBackdropLayout {
 }
 
 enum PadSettingsNavigationPolicy {
+    static let outlineWidth: CGFloat = 238
+
     static func usesStack(isCompactWidth: Bool) -> Bool {
         isCompactWidth
     }
@@ -680,13 +689,14 @@ extension ProjectOutlineSort {
 /// Index overflow integrations when the order changes so a read receipt
 /// or selection never rescans the whole group.
 struct PadProjectWorkerGroup {
-    var count: Int { workers.count }
+    let count: Int
     private let workers: [ClientSession]
     private var previewEnd: Int
     private var overflowCount = 0
     private var integrations: [Range<Int>] = []
 
-    init(_ workers: [ClientSession], rootIDs: Set<String>) {
+    init(_ workers: [ClientSession], rootIDs: Set<String>, hiddenChildren: Int = 0) {
+        count = workers.count + hiddenChildren
         self.workers = workers
         previewEnd = workers.endIndex
         let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
@@ -719,6 +729,27 @@ struct PadProjectWorkerGroup {
     }
 }
 
+/// One bit per visible sibling column. Build only while traversing the
+/// filtered session tree, so a hidden sibling cannot leave a dangling line.
+struct PadSessionBranch: Equatable {
+    static let maximumIndent = 4
+    let depth: Int
+    let continuations: UInt8
+    let parentTitle: String
+
+    func continues(at level: Int) -> Bool {
+        continuations & (1 << level) != 0
+    }
+
+    static func child(of parent: Self?, title: String, hasNext: Bool) -> Self {
+        let depth = (parent?.depth ?? 0) + 1
+        let level = min(depth, maximumIndent) - 1
+        let ancestors = (parent?.continuations ?? 0) & ((UInt8(1) << level) - 1)
+        return Self(depth: depth, continuations: hasNext ? ancestors | (1 << level) : ancestors,
+                    parentTitle: title)
+    }
+}
+
 struct PadDeviceRows {
     // Publish the keys used to merge devices with their rows in one update.
     // Only timeline messages ahead of inventory need a separate session key.
@@ -731,6 +762,15 @@ struct PadDeviceRows {
     var projectsByID: [String: ClientProject] = [:]
     var hierarchyProjection = PadTaskOutlineHierarchy()
     var workerSessions: [ClientSession] = []
+    private(set) var branches: [String: PadSessionBranch] = [:]
+    private var hiddenDescendants: [String: [String]] = [:]
+
+    func showsUnread(_ id: String, unread: Set<String>) -> Bool {
+        if unread.contains(id) { return true }
+        guard !unread.isEmpty, let descendants = hiddenDescendants[id] else { return false }
+        return !unread.isDisjoint(with: descendants)
+    }
+
     var workersByProject: [String: PadProjectWorkerGroup] = [:]
     var taskMetadata: [String: ClientWorkerSession] = [:]
     private(set) var visibleChats: [ClientSession] = []
@@ -795,17 +835,35 @@ struct PadDeviceRows {
         let rootWorkerIDs = Set(roots.map(\.id))
         var ordered: [ClientSession] = []
         var visited = Set<String>()
-        func append(_ session: ClientSession) {
+        var hiddenCount: [String: Int] = [:]
+        var descendants: [String: [String]] = [:]
+        var lines: [String: PadSessionBranch] = [:]
+        func append(_ session: ClientSession, branch: PadSessionBranch? = nil, hiddenBy: String? = nil) {
             guard visited.insert(session.id).inserted else { return }
-            ordered.append(session)
-            if hasSearch || session.workerSessionId.map(expandedParentIDs.contains) == true {
-                for child in children[session.id] ?? [] { append(child) }
+            if let hiddenBy {
+                descendants[hiddenBy, default: []].append(session.id)
+                hiddenCount[session.projectId ?? "", default: 0] += 1
+            } else {
+                ordered.append(session)
+                if let branch { lines[session.id] = branch }
+            }
+            guard let siblings = children[session.id] else { return }
+            let expanded = hasSearch || session.workerSessionId.map(expandedParentIDs.contains) == true
+            let owner = hiddenBy ?? (expanded ? nil : session.id)
+            for (offset, child) in siblings.enumerated() {
+                let path: PadSessionBranch? = owner == nil
+                    ? .child(of: branch, title: session.title, hasNext: offset + 1 < siblings.count) : nil
+                append(child, branch: path, hiddenBy: owner)
             }
         }
         for root in roots { append(root) }
+        branches = lines
+        hiddenDescendants = descendants
         workerSessions = ordered
-        workersByProject = Dictionary(grouping: ordered, by: { $0.projectId ?? "" })
-            .mapValues { PadProjectWorkerGroup($0, rootIDs: rootWorkerIDs) }
+        workersByProject = Dictionary(grouping: ordered, by: { $0.projectId ?? "" }).mapValues { rows in
+            PadProjectWorkerGroup(rows, rootIDs: rootWorkerIDs,
+                                  hiddenChildren: hiddenCount[rows.first?.projectId ?? "", default: 0])
+        }
         if !query.isEmpty || showingArchived {
             orderedProjects = orderedProjects.filter {
                 workersByProject[$0.id] != nil || (!showingArchived && $0.displayName.localizedCaseInsensitiveContains(query))

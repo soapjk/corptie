@@ -728,11 +728,11 @@ final class PadOperationNotifications {
     private let defaults: UserDefaults
     private var scope = ""
     private var isSecondary = false
-    @ObservationIgnored private var ledger: OperationNotificationLedger?
+    private var inbox: OperationNotificationInbox?
+    private var ledger: OperationNotificationLedger? { inbox?.ledger }
     @ObservationIgnored private var recovery: Task<Void, Never>?
     @ObservationIgnored var deliver: ((OperationNotificationEvent) -> Void)?
-    private var unreadByID: [String: Bool] = [:]
-    private(set) var history: [OperationNotificationEvent] = []
+    var history: [OperationNotificationEvent] { inbox?.history ?? [] }
     var banner: OperationNotificationEvent?
 
     init(defaults: UserDefaults = .standard) {
@@ -756,36 +756,15 @@ final class PadOperationNotifications {
         scope = value
         isSecondary = connection.additionalHost
         banner = nil
-        ledger = OperationNotificationLedger(defaults: defaults, scope: connection.operationLedgerKey)
-        unreadByID = defaults.dictionary(forKey: inboxKey) as? [String: Bool] ?? [:]
-        refreshHistory()
+        inbox = OperationNotificationInbox(defaults: defaults, scope: connection.operationLedgerKey, inboxKey: inboxKey)
     }
 
-    private func refreshHistory() {
-        history = (ledger?.results ?? []).reversed().filter { unreadByID[$0.id] != nil }
-        if unreadByID.count > history.count {
-            let retained = Set(history.map(\.id))
-            unreadByID = unreadByID.filter { retained.contains($0.key) }
-        }
-    }
-
-    var hasUnread: Bool { unreadByID.values.contains(true) }
-    func markRead(_ id: String? = nil) {
-        if let id {
-            guard unreadByID[id] == true else { return }
-            unreadByID[id] = false
-        } else {
-            guard hasUnread else { return }
-            unreadByID = unreadByID.mapValues { _ in false }
-        }
-        defaults.set(unreadByID, forKey: inboxKey)
-    }
+    var hasUnread: Bool { inbox?.hasUnread == true }
+    func markRead(_ id: String? = nil) { inbox?.markRead(id) }
 
     func resolve(_ id: String) {
-        guard unreadByID.removeValue(forKey: id) != nil else { return }
         if banner?.id == id { banner = nil }
-        history.removeAll { $0.id == id }
-        defaults.set(unreadByID, forKey: inboxKey)
+        inbox?.resolve(id)
     }
 
     func result(_ id: String) -> OperationNotificationEvent? { history.first { $0.id == id } }
@@ -795,15 +774,7 @@ final class PadOperationNotifications {
     }
     func complete(_ event: OperationNotificationEvent, expectedScope: String? = nil) {
         if let expectedScope, expectedScope != scope { return }
-        guard ledger?.consume(event) == true else { return }
-        guard preferences.allows(event),
-              event.outcome != .succeeded || Date().timeIntervalSince(event.occurredAt) < 86400 else {
-            refreshHistory()
-            return
-        }
-        unreadByID[event.id] = event.outcome != .succeeded && event.outcome != .cancelled
-        refreshHistory()
-        defaults.set(unreadByID, forKey: inboxKey)
+        guard inbox?.record(event, preferences: preferences) == .included else { return }
         if isSecondary {
             // A remote result can be opened locally but must never deep-link
             // a repository or Session ID into the primary host.

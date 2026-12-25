@@ -160,7 +160,7 @@ struct PadControlTests {
         #expect(inspector.contains("if let id { onOpenAutomation(id) }"))
         #expect(inspector.contains("PadControlPresentation.date(time)"))
         let workspace = try String(contentsOf: sources.appendingPathComponent("CorptieMobileApp.swift"), encoding: .utf8)
-        for entry in ["inspector(current, id)", "inspector(source, id)", "conversation(current, id, compact: false)",
+        for entry in ["inspector(current, id)", "inspector(source, id)", "conversation(current, id, compact: false, inspectorButton: !layout.showsDetails)",
                       "conversation(source, id, compact: true)", "onOpenAutomation: { automation(source, $0, nil) }",
                       "automation(source, $0.id, $0)", "source.controls.selectAutomation(id: id, preview: preview)",
                       "openScheduledTask: openScheduledTask"] {
@@ -175,9 +175,10 @@ struct PadControlTests {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/PadProjectOutline.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
-        #expect(source.contains("PlatformProjectOutlineToolbar("))
-        #expect(source.contains("PlatformProjectOutlineToolbarGlyph("))
-        #expect(source.contains(".platformProjectOutlineToolbarControl()"))
+        #expect(source.contains("WorkbenchActionRow(openSearch: beginSearch)"))
+        #expect(source.contains("if isSearching { searchEditor } else { tabletToolbar }"))
+        #expect(source.contains("PadWorkspaceDeviceButton(connection: connection"))
+        #expect(source.contains("style: .workbench"))
         #expect(!source.contains("PadOutlineToolbarControlStyle"))
     }
 
@@ -225,14 +226,81 @@ struct PadControlTests {
         }
     }
 
+    @Test func workbenchActionsFitTheMinimumTabletColumnInBothAppearances() throws {
+        _ = NSApplication.shared
+        for width in [CGFloat(238 - 20), PadWorkspaceLayoutPolicy.outlineWidth - 20] {
+            for scheme in [ColorScheme.light, .dark] {
+                let row = WorkbenchActionRow(openSearch: {}) {
+                    PadOutlineNotificationButton(isPhone: false, hasUnread: { true }, open: {})
+                        .buttonStyle(.corptieInline)
+                } options: {
+                    Image(systemName: "ellipsis")
+                } creation: {
+                    WorkbenchCreateLabel("新建")
+                }
+                .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: row)
+                renderer.proposedSize = .init(width: width, height: nil)
+                let image = try #require(renderer.cgImage)
+                #expect(image.width == Int(width) && image.height == 44)
+            }
+        }
+    }
+
+    @Test func bottomTabsFitBothTabletWidthsAndKeepPhoneHeight() throws {
+        _ = NSApplication.shared
+        for scheme in [ColorScheme.light, .dark] {
+            for tabs in [PadTab.allCases, [.workspace, .settings]] {
+                for (phone, width, height) in [(false, 294, 64), (false, 368, 64), (true, 273, 60)] {
+                    let bar = PadBottomTabBar(selection: .constant(.workspace), tabs: tabs, isPhone: phone)
+                        .environment(\.colorScheme, scheme)
+                    let renderer = ImageRenderer(content: bar)
+                    renderer.proposedSize = .init(width: CGFloat(width), height: nil)
+                    let image = try #require(renderer.cgImage)
+                    #expect(image.height == height)
+                    #expect(image.width == (phone ? width : min(width, tabs.count * 64 + 24)))
+                }
+            }
+        }
+    }
+
+    @Test func bottomTabsRouteEveryVisibleButtonInTheNarrowestTabletList() throws {
+        _ = NSApplication.shared
+        let width = PadWorkspaceLayoutPolicy.outlineWidth
+        var selection = PadTab.workspace
+        let bar = PadBottomTabBar(selection: Binding(get: { selection }, set: { selection = $0 }),
+                                  tabs: PadTab.allCases, isPhone: false)
+        let host = NSHostingView(rootView: bar.environment(\.layoutDirection, .leftToRight))
+        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: width, height: 64),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let step = (width - 32) / CGFloat(PadTab.allCases.count)
+        for index in [1, 2, 3, 4, 0] {
+            let x = 16 + (CGFloat(index) + 0.5) * step
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: x, y: 34),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                    pressure: type == .leftMouseUp ? 0 : 1))
+                window.sendEvent(event)
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            #expect(selection == PadTab.allCases[index])
+        }
+    }
+
     @Test func botHeaderKeepsBothIconsVisibleAndDimsOnlyCollapse() throws {
         _ = NSApplication.shared
-        for (phone, width) in [(false, 226), (true, 361)] {
+        for width in [226, 361] {
             for scheme in [ColorScheme.light, .dark] {
                 for size in [DynamicTypeSize.large, .accessibility3] {
                     for (expanded, searching, anyOpen) in [(true, false, true), (true, false, false),
                                                            (false, false, true), (true, true, true)] {
-                        let header = PadBotSectionHeader(isPhone: phone, expanded: expanded, searching: searching,
+                        let header = PadBotSectionHeader(expanded: expanded, searching: searching,
                             hasUnread: { true }, canCollapse: { anyOpen }, toggle: {}, collapse: {}, create: {},
                             canCreateChat: { true }, createChat: {})
                             .environment(\.layoutDirection, .leftToRight)
@@ -264,10 +332,10 @@ struct PadControlTests {
 
     @Test func botHeaderSeparatesDisclosureCollapseAndCreationHitAreas() throws {
         _ = NSApplication.shared
-        for (phone, width) in [(false, CGFloat(226)), (true, CGFloat(361))] {
+        for width in [CGFloat(226), 361] {
             var actions: [String] = []
             func header(canCollapse: Bool) -> some View {
-                PadBotSectionHeader(isPhone: phone, expanded: true, searching: false, hasUnread: { false },
+                PadBotSectionHeader(expanded: true, searching: false, hasUnread: { false },
                     canCollapse: { canCollapse }, toggle: { actions.append("toggle") },
                     collapse: { actions.append("collapse") }, create: { actions.append("create") },
                     canCreateChat: { true }, createChat: { actions.append("chat") })
@@ -305,7 +373,8 @@ struct PadControlTests {
 
     @Test func tabletSessionOwnsIndentationButDoesNotOpenOnDisclosureOrCancellation() throws {
         _ = NSApplication.shared
-        let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true, tablet: true, depth: 2)
+        let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true, tablet: true,
+                                       branch: PadSessionBranch(depth: 2, continuations: 1, parentTitle: "父任务"))
         var opens = 0
         var toggles = 0
         let host = NSHostingView(rootView: HStack(spacing: 0) {
@@ -465,7 +534,8 @@ struct PadControlTests {
     }
 
     @Test func narrowPhoneGroupReservesTheSameTrailingInsetAtLargeTextSizes() throws {
-        let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: false, depth: 1)
+        let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: false,
+                                       branch: .child(of: nil, title: "父任务", hasNext: false))
         for large in [false, true] {
             let row = layout.groupedContent(String(repeating: "长标题", count: 12),
                                           dynamicTypeSize: large ? .accessibility2 : .large) {
@@ -494,7 +564,7 @@ struct PadControlTests {
     @Test func sessionListDrawsOnlyOneInsetPixelBetweenRows() throws {
         for (scheme, scale, grouped, tablet, showsAvatar, depth, nextDepth, titleEdge) in [
             (ColorScheme.light, CGFloat(2), true, false, false, 0, 0, CGFloat(46)),
-            (.dark, 3, true, false, false, 0, 1, 70),
+            (.dark, 3, true, false, false, 0, 1, 62),
             (.light, 2, true, false, false, 1, 0, 46),
             (.dark, 3, false, false, false, 0, 0, 30),
             (.light, 2, true, true, false, 0, 0, 37),
@@ -504,7 +574,8 @@ struct PadControlTests {
                 ForEach(0..<2) { index in
                     Color.clear.frame(height: 44)
                         .modifier(PadSessionListRow(grouped: grouped, selected: false, showsSeparator: index == 0,
-                                                    tablet: tablet, depth: index == 0 ? depth : nextDepth,
+                                                    tablet: tablet, branch: (index == 0 ? depth : nextDepth) == 0
+                                                        ? nil : .child(of: nil, title: "父任务", hasNext: false),
                                                     showsProjectAvatar: showsAvatar, nextDepth: nextDepth))
                 }
             }
@@ -569,7 +640,7 @@ struct PadControlTests {
             .deletingLastPathComponent().appendingPathComponent("Sources/PadAppShell.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
         #expect(source.components(separatedBy: "PadUnifiedStatusBarBackdrop()").count == 2)
-        #expect(source.contains("if usesNavigationRail, tab == .workspace"))
+        #expect(source.contains("if isTablet, tab == .workspace"))
         #expect(source.contains("content.scrollEdgeEffectHidden(true, for: .top)"))
         let backdrop = source.components(separatedBy: "private struct PadUnifiedStatusBarBackdrop: View")[1]
             .components(separatedBy: "private struct PadUnifiedTopScrollEdges")[0]

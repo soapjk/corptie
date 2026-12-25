@@ -236,3 +236,64 @@ public final class OperationNotificationLedger {
 
     private func persistJobs() { defaults.set(try? JSONEncoder().encode(tracked), forKey: key + ".jobs") }
 }
+
+
+/// Per-principal inclusion and read state. Only IDs are stored here. Content,
+/// deduplication and the history bound belong to the operation ledger.
+@MainActor @Observable
+public final class OperationNotificationInbox {
+    public let ledger: OperationNotificationLedger
+    private let defaults: UserDefaults
+    private let key: String
+    private var unreadByID: [String: Bool]
+    public private(set) var history: [OperationNotificationEvent] = []
+    public var hasUnread: Bool { unreadByID.values.contains(true) }
+
+    public init(defaults: UserDefaults, scope: String, inboxKey: String? = nil) {
+        self.defaults = defaults
+        key = inboxKey ?? "corptie.notifications.inbox." + scope
+        ledger = OperationNotificationLedger(defaults: defaults, scope: scope)
+        unreadByID = defaults.dictionary(forKey: key) as? [String: Bool] ?? [:]
+        refresh()
+    }
+
+    private func refresh() {
+        history = ledger.results.reversed().filter { unreadByID[$0.id] != nil }
+        if unreadByID.count > history.count {
+            let retained = Set(history.map(\.id))
+            unreadByID = unreadByID.filter { retained.contains($0.key) }
+        }
+    }
+
+    public enum Receipt: Equatable { case duplicate, suppressed, included }
+
+    /// Consume even suppressed results so changing preferences cannot replay them.
+    @discardableResult
+    public func record(_ event: OperationNotificationEvent, preferences: OperationNotificationPreferences) -> Receipt {
+        guard ledger.consume(event) else { return .duplicate }
+        let included = preferences.allows(event) &&
+            (event.outcome != .succeeded || Date().timeIntervalSince(event.occurredAt) < 86400)
+        let count = unreadByID.count
+        if included { unreadByID[event.id] = event.outcome != .succeeded && event.outcome != .cancelled }
+        refresh()
+        if included || count != unreadByID.count { defaults.set(unreadByID, forKey: key) }
+        return included ? .included : .suppressed
+    }
+
+    public func markRead(_ id: String? = nil) {
+        if let id {
+            guard unreadByID[id] == true else { return }
+            unreadByID[id] = false
+        } else {
+            guard hasUnread else { return }
+            unreadByID = unreadByID.mapValues { _ in false }
+        }
+        defaults.set(unreadByID, forKey: key)
+    }
+
+    public func resolve(_ id: String) {
+        guard unreadByID.removeValue(forKey: id) != nil else { return }
+        history.removeAll { $0.id == id }
+        defaults.set(unreadByID, forKey: key)
+    }
+}

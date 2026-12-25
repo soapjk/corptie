@@ -305,21 +305,21 @@ final class PadConnection {
 
     var visibleWorkspaceDevices: [PadWorkspaceDevice] {
         let devices = workspaceDevices
-        guard let selection = phoneScope?.selection, selection.ids != nil else { return devices }
+        guard let selection = deviceScope?.selection, selection.ids != nil else { return devices }
         return devices.filter { selection.includes($0.id) }
     }
 
     var showsCurrentDevice: Bool { includesDevice(serverID) }
 
     func includesDevice(_ id: String) -> Bool {
-        guard let selection = phoneScope?.selection, selection.ids != nil else { return true }
+        guard let selection = deviceScope?.selection, selection.ids != nil else { return true }
         return selection.includes(PadWorkspaceDevice.key(id))
     }
 
     func selectWorkspaceDevices(_ ids: Set<String>?) {
-        guard let phoneScope else { return }
+        guard let deviceScope else { return }
         let available = Set(workspaceDevices.map(\.id))
-        phoneScope.select(ids, available: available.union(phoneScope.selection.ids ?? []),
+        deviceScope.select(ids, available: available.union(deviceScope.selection.ids ?? []),
                           gateway: automationNotificationScope)
     }
 
@@ -386,8 +386,8 @@ final class PadConnection {
                         if let scope = sharedInventoryScope(old) { purgeInventory(scope) }
                     }
                     if hosts != sharedHosts { sharedHosts = hosts }
-                    if let phoneScope, phoneScope.selection.ids != nil {
-                        phoneScope.reconcile(available: Set(workspaceDevices.map(\.id)), gateway: scope)
+                    if let deviceScope, deviceScope.selection.ids != nil {
+                        deviceScope.reconcile(available: Set(workspaceDevices.map(\.id)), gateway: scope)
                     }
                 }
             } catch {
@@ -659,18 +659,18 @@ final class PadConnection {
     @ObservationIgnored private var signingOutCloud = false
 
     let additionalHost: Bool
-    let phoneScope: PadPhoneDeviceScope?
+    let deviceScope: PadWorkspaceDeviceScope?
 
     init(additionalHost: Bool = false, transportOverride: BackendTransport? = nil, cloudTargetMacID: UUID? = nil,
          relayFactory: RelayFactory? = nil, credentials: DeviceCredentials? = nil,
          cloudAuthDependencies: CloudAuthDependencies? = nil,
-         lanAuthDependencies: LANAuthDependencies? = nil, phoneScope: PadPhoneDeviceScope? = nil,
+         lanAuthDependencies: LANAuthDependencies? = nil, deviceScope: PadWorkspaceDeviceScope? = nil,
          defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.routePreferences = DeviceRoutePreferences(defaults: defaults)
         self.pairedHosts = defaults === UserDefaults.standard ? .shared : PadPairedHosts(defaults: defaults)
         self.additionalHost = additionalHost
-        self.phoneScope = additionalHost ? nil : phoneScope
+        self.deviceScope = additionalHost ? nil : deviceScope
         self.transportOverride = transportOverride
         self.cloudTargetMacID = cloudTargetMacID
         self.relayFactory = relayFactory
@@ -687,13 +687,15 @@ final class PadConnection {
     #if DEBUG && os(iOS)
     /// Give the in-process UI fixture its own Detail scope, without pairing or opening a socket.
     convenience init(fixtureData: @escaping BackendTransport.DataHandler,
-                     fixtureBytes: @escaping BackendTransport.ByteHandler, fixtureServerID: String = UUID().uuidString) {
+                     fixtureBytes: @escaping BackendTransport.ByteHandler, fixtureServerID: String = UUID().uuidString,
+                     fixtureWorkbench: Bool = false) {
         let endpoint = try! BackendEndpoint(URL(string: "http://127.0.0.1")!)
         let transport = BackendTransport(endpoint: endpoint, data: fixtureData, bytes: fixtureBytes)
         let identity = DeviceCredentials(serverId: fixtureServerID, deviceId: "composer-fixture",
             accessToken: "", refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
-        self.init(additionalHost: true, transportOverride: transport, credentials: identity,
-                  defaults: UserDefaults(suiteName: identity.serverId)!)
+        let defaults = UserDefaults(suiteName: identity.serverId)!
+        self.init(additionalHost: !fixtureWorkbench, transportOverride: transport, credentials: identity,
+                  deviceScope: fixtureWorkbench ? PadWorkspaceDeviceScope(defaults: defaults) : nil, defaults: defaults)
         self.endpoint = endpoint
         serverID = identity.serverId
         connected = true

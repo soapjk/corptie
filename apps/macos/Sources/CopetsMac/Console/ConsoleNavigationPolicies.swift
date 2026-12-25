@@ -1,5 +1,6 @@
 import Combine
 import Observation
+import CorptieClientCore
 import CorptieConversation
 import AppKit
 import SwiftUI
@@ -190,6 +191,12 @@ enum ConsoleProjectActivityPolicy {
     }
 }
 
+/// A deliberate expansion overrides the current conversation until the next open.
+enum ConsoleCreationFocus: Equatable {
+    case project(String)
+    case bot(BotChatKey)
+}
+
 /// Local disclosure preference for the grouped console outline.
 @MainActor @Observable
 final class ConsoleOutlineExpansionPreferences {
@@ -202,8 +209,19 @@ final class ConsoleOutlineExpansionPreferences {
     }
     private(set) var isAssistantCollapsed: Bool
     private let store: ProjectOutlineExpansionStore
+    private let defaults: UserDefaults
+    private static let collapsedBotsKey = "console.outline.collapsedBots"
+
+    func loadCollapsedBots() -> Set<String> {
+        Set(defaults.stringArray(forKey: Self.collapsedBotsKey) ?? [])
+    }
+
+    func saveCollapsedBots(_ keys: Set<String>) {
+        defaults.set(Array(keys.filter { $0.hasPrefix("bot:") }), forKey: Self.collapsedBotsKey)
+    }
 
     init(defaults: UserDefaults = CorptieAppEnvironment.userDefaults) {
+        self.defaults = defaults
         store = ProjectOutlineExpansionStore(defaults: defaults)
         expandedProjectIDs = store.load()
         isAssistantCollapsed = !store.loadChat()
@@ -495,14 +513,6 @@ struct ProjectOutlineFolderIcon: Shape {
         path.closeSubpath()
         return path.applying(CGAffineTransform(a: rect.width / 18, b: 0, c: 0,
             d: rect.height / 14, tx: rect.minX, ty: rect.minY))
-    }
-}
-
-/// Chat always exposes a recent preview; explicit expansion only reveals more.
-enum ConsoleChatPreviewPolicy {
-    static let limit = 5
-    static func visibleCount(total: Int, showsAll: Bool) -> Int {
-        showsAll ? max(0, total) : min(limit, max(0, total))
     }
 }
 

@@ -17,7 +17,6 @@ struct PadAppShell: View {
     @State private var sheet: Sheet?
     @State private var wasBackgrounded = false
     private let notificationManager = PadNotificationManager.shared
-    @AppStorage("corptie.mobile.navigationRailExpanded") private var navigationRailExpanded = false
     private enum Sheet: Identifiable {
         case operation(OperationNotificationEvent)
         case conflict(ConflictProcessingTarget)
@@ -27,14 +26,14 @@ struct PadAppShell: View {
         }
     }
 
-    private var usesNavigationRail: Bool {
+    private var isTablet: Bool {
         UIDevice.current.userInterfaceIdiom == .pad
     }
 
     private var tab: PadTab {
         get { navigation.selection }
         nonmutating set {
-            navigation.open(newValue, visibleTabs: tabPreferences.visibleTabs, usesRail: usesNavigationRail)
+            navigation.open(newValue, visibleTabs: tabPreferences.visibleTabs, isTablet: isTablet)
         }
     }
     private var keyboardViewport: PadKeyboardViewport {
@@ -62,40 +61,22 @@ struct PadAppShell: View {
 
     private var appContent: some View {
         GeometryReader { geometry in
-        HStack(spacing: 0) {
-            if usesNavigationRail {
-                PadNavigationRail(
-                    selection: $navigation.selection,
-                    isExpanded: $navigationRailExpanded,
-                    visibleTabs: tabPreferences.visibleTabs
-                )
-                .frame(width: navigationRailExpanded ? 188 : 56)
+        Group {
+            if isTablet {
+                PadTabletTabs(connection: connection, workspace: workspace, controls: controls,
+                              navigation: navigation, preferences: tabPreferences)
+            } else {
+                phoneTabs(bottomSafeArea: geometry.safeAreaInsets.bottom)
             }
-
-            Group {
-                if usesNavigationRail {
-                    ZStack {
-                        ForEach(PadTab.allCases) { page in
-                            tabPage(page)
-                                .opacity(tab == page ? 1 : 0)
-                                .allowsHitTesting(tab == page)
-                                .accessibilityHidden(tab != page)
-                        }
-                    }
-                } else {
-                    phoneTabs(bottomSafeArea: geometry.safeAreaInsets.bottom)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             Color(uiColor: .systemBackground).ignoresSafeArea()
         }
         .background { PadKeyboardDismissal().frame(width: 0, height: 0) }
-        .modifier(PadUnifiedTopScrollEdges(enabled: usesNavigationRail && tab == .workspace))
+        .modifier(PadUnifiedTopScrollEdges(enabled: isTablet && tab == .workspace))
         .overlay(alignment: .top) {
-            if usesNavigationRail, tab == .workspace {
+            if isTablet, tab == .workspace {
                 PadUnifiedStatusBarBackdrop()
             }
         }
@@ -159,7 +140,11 @@ struct PadAppShell: View {
 
     private func phoneTabs(bottomSafeArea: CGFloat) -> some View {
         PadPhoneTabs(navigation: navigation, visibleTabs: tabPreferences.visibleTabs,
-                     selection: navigation.selection, secondaryTab: navigation.secondaryTab, page: tabPage)
+                     selection: navigation.selection, secondaryTab: navigation.secondaryTab) { page in
+            PadResidentTabPage(page: page, connection: connection, workspace: workspace,
+                               controls: controls, navigation: navigation, preferences: tabPreferences,
+                               isTablet: false)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: tab == .workspace || keyboardViewport.isVisible ? .vertical : .top)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -168,12 +153,6 @@ struct PadAppShell: View {
                                   bottomSafeArea: bottomSafeArea)
             }
         }
-    }
-
-    private func tabPage(_ page: PadTab) -> PadResidentTabPage {
-        PadResidentTabPage(page: page, connection: connection, workspace: workspace,
-                           controls: controls, navigation: navigation, preferences: tabPreferences,
-                           usesRail: usesNavigationRail)
     }
 
     private func updateKeyboardViewport(_ notification: Notification, changing: Bool) {
@@ -359,78 +338,10 @@ private struct PadUnifiedTopScrollEdges: ViewModifier {
     }
 }
 
-private struct PadNavigationRail: View {
-    @Binding var selection: PadTab
-    @Binding var isExpanded: Bool
-    let visibleTabs: [PadTab]
-
-    var body: some View {
-        PlatformNavigationRail(
-            items: visibleTabs.filter { $0 != .settings }.map {
-                PlatformNavigationItem(id: String($0.rawValue), title: $0.title,
-                                       symbol: $0.symbol,
-                                       accessibilityID: "tab-\($0.rawValue)")
-            },
-            selectedID: String(selection.rawValue),
-            expanded: isExpanded,
-            settingsSelected: selection == .settings,
-            settingsTitle: "设置",
-            settingsAccessibilityID: "navigation-settings",
-            onSelect: { id in
-                if let rawValue = Int(id), let tab = PadTab(rawValue: rawValue) { selection = tab }
-            },
-            onSettings: { selection = .settings }
-        )
-        .padding(.horizontal, 6)
-        .padding(.bottom, 8)
-        .frame(maxHeight: .infinity)
-        .tint(PadNavigationColors.accent)
-        .background(Color(uiColor: .systemBackground))
-        .overlay(alignment: .trailing) { Divider() }
-        .overlay(alignment: .trailing) {
-            Rectangle()
-                .fill(Color.clear)
-                .frame(width: 12)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 8)
-                        .onEnded { value in
-                            let translation = value.translation.width
-                            let predicted = value.predictedEndTranslation.width
-                            let distance = abs(predicted) > abs(translation) ? predicted : translation
-                            if distance <= -32 {
-                                isExpanded = false
-                            } else if distance >= 32 {
-                                isExpanded = true
-                            }
-                        }
-                )
-                .accessibilityElement()
-                .accessibilityLabel("调整导航栏宽度")
-                .accessibilityValue(isExpanded ? PadL10n("已展开") : PadL10n("已折叠"))
-                .accessibilityHint("向左拖动收起，向右拖动展开")
-                .accessibilityAction(named: isExpanded ? "收起导航" : "展开导航") {
-                    isExpanded.toggle()
-                }
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: isExpanded = true
-                    case .decrement: isExpanded = false
-                    @unknown default: break
-                    }
-                }
-                .accessibilityIdentifier("navigation-rail-resizer")
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("navigation-rail")
-    }
-
-}
-
 /// Presentation state crosses the SwiftUI/UIKit boundary without replacing any
 /// hosting root on message delivery. Business stores remain owned by PadAppShell.
 @MainActor @Observable
-private final class PadMobileNavigation {
+final class PadMobileNavigation {
     let workbench = PadWorkbench()
     var quotaDestination: ProviderQuotaDestination?
     var openDevices = false
@@ -441,14 +352,37 @@ private final class PadMobileNavigation {
     var keyboardViewport = PadKeyboardViewport()
     var scenePhase = ScenePhase.active
 
-    func open(_ destination: PadTab, visibleTabs: [PadTab], usesRail: Bool) {
-        if usesRail || visibleTabs.contains(destination) {
+    func open(_ destination: PadTab, visibleTabs: [PadTab], isTablet: Bool) {
+        if isTablet || visibleTabs.contains(destination) {
             secondaryTab = nil
             selection = destination
         } else {
             // A business link may open a hidden module, but must not change the
             // user's Tab configuration or insert a sixth/temporary Tab.
             secondaryTab = destination
+        }
+    }
+}
+
+/// Keep each page and its navigation state mounted at the full window width.
+struct PadTabletTabs: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let controls: PadControlStore
+    let navigation: PadMobileNavigation
+    let preferences: PadTabPreferences
+
+    var body: some View {
+        ZStack {
+            ForEach(PadTab.allCases) { page in
+                let visible = navigation.selection == page
+                PadResidentTabPage(page: page, connection: connection, workspace: workspace,
+                                   controls: controls, navigation: navigation, preferences: preferences,
+                                   isTablet: true)
+                    .opacity(visible ? 1 : 0)
+                    .allowsHitTesting(visible)
+                    .accessibilityHidden(!visible)
+            }
         }
     }
 }
@@ -460,10 +394,15 @@ private struct PadResidentTabPage: View {
     let controls: PadControlStore
     @Bindable var navigation: PadMobileNavigation
     let preferences: PadTabPreferences
-    let usesRail: Bool
+    let isTablet: Bool
 
     private var active: Bool {
         navigation.secondaryTab == page || (navigation.secondaryTab == nil && navigation.selection == page)
+    }
+
+    private var tabletBar: PadBottomTabBar? {
+        guard isTablet else { return nil }
+        return PadBottomTabBar(selection: $navigation.selection, tabs: preferences.visibleTabs, isPhone: false)
     }
 
     var body: some View {
@@ -475,6 +414,9 @@ private struct PadResidentTabPage: View {
                 open(.settings)
             })
             .environment(\.scenePhase, navigation.scenePhase)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if page != .workspace && active { tabletBar }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if navigation.secondaryTab == page {
                     HStack {
@@ -493,7 +435,8 @@ private struct PadResidentTabPage: View {
             WorkspaceView(connection: connection, workspace: workspace,
                 workbench: navigation.workbench,
                 compactOpenSessionRequest: navigation.compactOpenSessionRequest,
-                phoneBar: usesRail ? nil : { bottomSafeArea in
+                tabletBar: tabletBar,
+                phoneBar: isTablet ? nil : { bottomSafeArea in
                     PadPhoneBottomBar(navigation: navigation, preferences: preferences, connection: connection, workspace: workspace,
                                       bottomSafeArea: bottomSafeArea)
                 },
@@ -520,7 +463,7 @@ private struct PadResidentTabPage: View {
     }
 
     private func open(_ destination: PadTab) {
-        navigation.open(destination, visibleTabs: preferences.visibleTabs, usesRail: usesRail)
+        navigation.open(destination, visibleTabs: preferences.visibleTabs, isTablet: isTablet)
     }
     private func openSession(_ id: String) {
         workspace.selection = id
@@ -556,15 +499,16 @@ private extension PadWorkspaceDevice {
     }
 }
 
-struct PadPhoneDeviceButton: View {
+struct PadWorkspaceDeviceButton: View {
     @ObservedObject private var profile = AccountProfileStore.shared
     let connection: PadConnection
     let workspace: PadWorkspace
     let workbench: PadWorkbench
+    var inHeader = false
     let manageDevices: () -> Void
 
     var body: some View {
-        if let scope = connection.phoneScope {
+        if let scope = connection.deviceScope {
             let rows = connection.managedDevices(includeCloud: !profile.requiresProfileLogin)
             let sources = Dictionary(uniqueKeysWithValues: workbench.devices.map { ($0.device.id, $0) })
             let options = rows.compactMap { row -> GlobalDeviceOption? in
@@ -589,15 +533,19 @@ struct PadPhoneDeviceButton: View {
                     routes: device.routeIcons(using: connection, hasCloud: row.registration != nil),
                     state: status.state, issue: issue)
             }
-            GlobalDeviceSelector(devices: options, selection: Binding(
+            let selector = GlobalDeviceSelector(devices: options, selection: Binding(
                 get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
-            ), diameter: PadPhoneBottomBar.height, retry: { id in
+            ), diameter: inHeader ? 34 : PadPhoneBottomBar.height, showsName: inHeader, retry: { id in
                 guard let source = sources[id], workbench.contains(source),
                       source.gatewayScope == connection.automationNotificationScope else { return }
                 source.retryRemote()
             }, manageDevices: manageDevices)
-            .padGlassSurface(in: Circle(), interactive: true)
-            .accessibilityIdentifier("phone-device-selector")
+            if inHeader {
+                selector.accessibilityIdentifier("project-outline-devices")
+            } else {
+                selector.padGlassSurface(in: Circle(), interactive: true)
+                    .accessibilityIdentifier("phone-device-selector")
+            }
         }
     }
 }
@@ -605,8 +553,8 @@ struct PadPhoneDeviceButton: View {
 /// The workbench owns its bottom controls so the native push moves them with
 /// the list. Other tabs keep their bar outside their own navigation stacks.
 struct PadPhoneBottomBar: View {
-    static let height: CGFloat = 60
-    fileprivate let navigation: PadMobileNavigation
+    static let height = PadBottomTabBar.phoneHeight
+    @Bindable fileprivate var navigation: PadMobileNavigation
     let preferences: PadTabPreferences
     let connection: PadConnection
     let workspace: PadWorkspace
@@ -617,10 +565,10 @@ struct PadPhoneBottomBar: View {
         let tabs = preferences.visibleTabs
         PlatformNavigationGlassContainer {
             HStack(spacing: 10) {
-                PadPhoneTabBar(navigation: navigation, tabs: tabs)
-                PadPhoneDeviceButton(connection: connection, workspace: workspace, workbench: navigation.workbench) {
+                PadBottomTabBar(selection: $navigation.selection, tabs: tabs, isPhone: true)
+                PadWorkspaceDeviceButton(connection: connection, workspace: workspace, workbench: navigation.workbench) {
                     navigation.openDevices = true
-                    navigation.open(.settings, visibleTabs: tabs, usesRail: false)
+                    navigation.open(.settings, visibleTabs: tabs, isTablet: false)
                 }
             }
         }
@@ -634,54 +582,6 @@ struct PadPhoneBottomBar: View {
         .opacity(hidden ? 0 : 1)
         .allowsHitTesting(!hidden)
         .accessibilityHidden(hidden)
-    }
-}
-
-/// The glass capsule and the device button share their visible bounds. A
-/// standalone UITabBar also includes system margins in its reported size.
-private struct PadPhoneTabBar: View {
-    let navigation: PadMobileNavigation
-    let tabs: [PadTab]
-    @Namespace private var highlight
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let selected = tabs.contains(navigation.selection) ? navigation.selection : .workspace
-        HStack(spacing: 0) {
-            ForEach(tabs) { tab in
-                Button {
-                    if navigation.selection != tab { navigation.selection = tab }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: tab.symbol)
-                            .font(.system(size: 19, weight: .medium))
-                            .frame(height: 23)
-                        Text(tab.title)
-                            .font(.system(size: 10, weight: .medium))
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                    }
-                    .foregroundStyle(tab == selected ? Color.primary : .secondary)
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                    .background {
-                        if tab == selected {
-                            PlatformTabSelectionIndicator(namespace: highlight)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.corptieContainer)
-                .accessibilityLabel(tab.title)
-                .accessibilityAddTraits(tab == selected ? .isSelected : [])
-                .accessibilityIdentifier("tab-\(tab.rawValue)")
-            }
-        }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selected)
-        .padding(4)
-        .frame(height: PadPhoneBottomBar.height)
-        .padGlassSurface(in: Capsule())
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isTabBar)
-        .accessibilityIdentifier("phone-tab-bar")
     }
 }
 
@@ -996,7 +896,7 @@ private struct PadSettingsView: View {
                     .frame(height: 44).accessibilityAddTraits(.isHeader)
                 categories
             }
-            .frame(width: PadWorkspaceLayoutPolicy.outlineWidth)
+            .frame(width: PadSettingsNavigationPolicy.outlineWidth)
             .background(PadNavigationColors.sidebar)
             Divider()
             NavigationStack {
@@ -1293,7 +1193,7 @@ struct PadDeviceSettingsView: View {
         case .restoring: PadL10n("正在恢复账号…")
         case .storageUnavailable: PadL10n("重试读取账号凭据")
         case .temporarilyUnavailable: PadL10n("暂时无法验证登录状态")
-        case .authenticated: connection.phoneScope != nil ? PadL10n("同一账号下的 Mac") : PadL10n("选择同一账号下的 Mac")
+        case .authenticated: connection.deviceScope != nil ? PadL10n("同一账号下的 Mac") : PadL10n("选择同一账号下的 Mac")
         }
     }
 
@@ -1308,7 +1208,7 @@ private struct PadCloudConnectionSheet: View {
     @State private var installingLogin = false
 
     var body: some View {
-        if connection.phoneScope == nil && (!connection.cloudSignedIn || installingLogin) {
+        if connection.deviceScope == nil && (!connection.cloudSignedIn || installingLogin) {
             // Keep the login view mounted until the new credential's device registration finishes.
             MobileCloudLogin(connection: connection, onClose: {
                 if !connection.cloudSignedIn { dismiss() }
@@ -1569,7 +1469,7 @@ private struct PadDeviceDetails: View {
                 cloudSection(live)
             }
             if !feedback.isEmpty { Text(feedback).foregroundStyle(.secondary) }
-            if device.isLocal, connection.phoneScope == nil, connection.cloudSignedIn {
+            if device.isLocal, connection.deviceScope == nil, connection.cloudSignedIn {
                 Button("退出 Cloud 账号", role: .destructive) {
                     Task {
                         await connection.signOutCloud()

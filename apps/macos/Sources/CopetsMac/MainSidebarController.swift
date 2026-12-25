@@ -163,8 +163,8 @@ extension View {
             SidebarSource(tab: tab, configuration: configuration, content: AnyView(content()
                 .modifier(AppLanguageEnvironment())
                 .scrollContentBackground(.hidden)
-                .contentMargins(.bottom, MainWindowNavigationRail.clearance, for: .scrollContent)
-                .environment(\.sidebarScrollInset, MainWindowNavigationRail.clearance)
+                .contentMargins(.bottom, tab == .console ? 0 : MainWindowNavigationRail.clearance, for: .scrollContent)
+                .environment(\.sidebarScrollInset, tab == .console ? 0 : MainWindowNavigationRail.clearance)
                 .modifier(ConversationSkinHost())))
                 .frame(width: 0, height: 0)
         }
@@ -184,18 +184,29 @@ private struct MainSidebarFrame: View {
     let slot: NSView
 
     var body: some View {
-        VStack(spacing: 0) {
-            MainSidebarHeader(tab: tab, configuration: configuration, search: search)
-            SidebarContentSlot(slot: slot)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottom) {
-                    MainWindowNavigationRail(selection: Binding(get: { tab }, set: {
-                        AppTabRouter.shared.selectFromNavigationRail($0)
-                    }), deviceFilter: ConsoleDeviceFilter(
-                        directory: AppStateStore.shared.deviceProjects,
-                        loadProjects: configuration?.loadsDeviceProjects ?? false
-                    ))
+        let selection = Binding(get: { tab }, set: { AppTabRouter.shared.selectFromNavigationRail($0) })
+        return VStack(spacing: 0) {
+            if tab == .console {
+                Color.clear.frame(height: MainWindowLayoutMetrics.titlebarHeight)
+            }
+            HStack(alignment: .top, spacing: 0) {
+                if tab == .console {
+                    MainWindowNavigationRail(selection: selection, vertical: true)
+                    Divider()
                 }
+                VStack(spacing: 0) {
+                    MainSidebarHeader(tab: tab, configuration: configuration, search: search)
+                    SidebarContentSlot(slot: slot)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay(alignment: .bottom) {
+                            if tab != .console {
+                                MainWindowNavigationRail(selection: selection, deviceFilter: ConsoleDeviceFilter(
+                                    directory: AppStateStore.shared.deviceProjects,
+                                    loadProjects: configuration?.loadsDeviceProjects ?? false))
+                            }
+                        }
+                }
+            }
         }
         .ignoresSafeArea(.container, edges: .top)
         .modifier(ConversationSkinHost())
@@ -207,9 +218,9 @@ private struct DesktopAccountButton: View {
 
     var body: some View {
         Button { AppTabRouter.shared.openAccount() } label: {
-            AccountIdentityLabel(signedIn: cloud.signedIn, style: .desktopWorkbench, needsLogin: cloud.needsLogin,
+            AccountIdentityLabel(signedIn: cloud.signedIn, style: .workbench, needsLogin: cloud.needsLogin,
                                  recovery: cloud.accountState.recovery)
-                .frame(minHeight: 32).contentShape(Rectangle())
+                .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.corptieContainer)
         .accessibilityIdentifier("project-outline-account")
@@ -238,59 +249,57 @@ struct MainSidebarHeader: View {
     }
 
     var body: some View {
-        VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
-            HStack(spacing: 3) {
-                if tab == .console {
+        if tab == .console {
+            VStack(spacing: 2) {
+                HStack(spacing: 6) {
+                    DesktopAccountButton()
                     Spacer(minLength: 0)
-                    Button {
-                        if showsSearch { closeSearch() } else { searching = true }
-                    } label: {
-                        if showsSearch {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .light))
-                                .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
-                                .frame(width: 28, height: 28).contentShape(Rectangle())
-                        } else {
-                            ConsoleToolbarGlyph.search
-                        }
+                    ConsoleDeviceFilter(directory: AppStateStore.shared.deviceProjects,
+                                        loadProjects: configuration?.loadsDeviceProjects ?? false, inHeader: true)
+                        .frame(maxWidth: 144, alignment: .trailing).layoutPriority(1)
+                }
+                if showsSearch {
+                    HStack(spacing: 6) {
+                        toolbar
+                        Button(L10n("取消"), action: closeSearch)
+                            .buttonStyle(.corptieInline)
+                            .accessibilityLabel(L10n("关闭搜索"))
+                            .accessibilityIdentifier("project-outline-search-close")
                     }
-                    .buttonStyle(.corptieInline)
-                    .keyboardShortcut("f", modifiers: .command)
-                    .accessibilityIdentifier("project-outline-search-toggle")
-                    .accessibilityLabel(showsSearch ? L10n("关闭搜索") : L10n("搜索项目和会话记录"))
-                    configuration?.tools?.fixedSize().frame(width: 32)
+                    .frame(height: 44)
                 } else {
+                    WorkbenchActionRow(openSearch: { searching = true }) {
+                        DesktopNotificationButton()
+                    } options: {
+                        configuration?.tools
+                    } creation: {
+                        configuration?.primary
+                    }
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 5)
+            .overlay(alignment: .bottom) { Divider().padding(.horizontal, 14) }
+            .animation(reduceMotion ? nil : SidebarMotion.search, value: showsSearch)
+        } else {
+            VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
+                HStack(spacing: 3) {
                     Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))
                         .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     configuration?.primary
                 }
+                .padding(.leading, sidebar.controls.inset + MainSidebarHeading.toggleInset)
+                .padding(.trailing, 6)
+                .frame(height: MainWindowLayoutMetrics.titlebarHeight)
+                .offset(y: sidebar.controls.centerY - MainWindowLayoutMetrics.titlebarHeight / 2)
+                .opacity(sidebar.animationTarget == nil ? 1 : 0)
+                .allowsHitTesting(sidebar.animationTarget == nil)
+                .animation(reduceMotion || sidebar.animationTarget != nil ? nil : .easeOut(duration: 0.10),
+                           value: sidebar.animationTarget)
+                toolbar
             }
-            .padding(.leading, sidebar.controls.inset + MainSidebarHeading.toggleInset)
-            .padding(.trailing, tab == .console ? 16 : 6)
-            .frame(height: MainWindowLayoutMetrics.titlebarHeight)
-            .offset(y: sidebar.controls.centerY - MainWindowLayoutMetrics.titlebarHeight / 2)
-            // Only the moving titlebar controls share space with the fixed window controls.
-            .opacity(sidebar.animationTarget == nil ? 1 : 0)
-            .allowsHitTesting(sidebar.animationTarget == nil)
-            .animation(reduceMotion || sidebar.animationTarget != nil ? nil : .easeOut(duration: 0.10),
-                       value: sidebar.animationTarget)
-            if tab == .console {
-                HStack(spacing: 0) {
-                    DesktopAccountButton()
-                    Spacer(minLength: 8)
-                    configuration?.primary?.fixedSize()
-                }
-                .frame(height: 50)
-                .padding(.horizontal, 16)
-                Divider().padding(.horizontal, 16)
-            }
-            if tab != .console || showsSearch {
-                toolbar.transition(.opacity.combined(with: .offset(y: 3)))
-            }
+            .padding(.bottom, 6)
         }
-        .padding(.bottom, tab == .console && !showsSearch ? 0 : 6)
-        .animation(reduceMotion ? nil : SidebarMotion.search, value: showsSearch)
     }
 
     private var cancelSearchAction: (() -> Void)? {
@@ -336,7 +345,7 @@ struct MainSidebarHeader: View {
         .platformProjectOutlineToolbarDensity(.titlebar)
         .frame(height: tab == .console ? MainWindowPageLayoutMetrics.sidebarActionHeight
                                        : MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, tab == .console ? 0 : 10)
     }
 }
 
