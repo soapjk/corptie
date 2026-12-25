@@ -42,6 +42,15 @@ public struct SessionStopFailure: LocalizedError, Sendable {
 public enum SessionSyncStatus: Sendable, Equatable {
     case synchronizing, live, reconnecting, protocolUnsupported, removed, authenticationRequired
     case failed(String)
+
+    /// A rejected handshake has no page revision. Surface it even on a cold open.
+    public var pageLoadError: String? {
+        switch self {
+        case .protocolUnsupported: return "客户端与服务端的消息同步版本不一致，请更新至配套版本。"
+        case .failed(let reason): return reason.isEmpty ? "消息同步失败" : reason
+        default: return nil
+        }
+    }
 }
 
 public struct SessionSyncTurn: Codable, Sendable, Equatable {

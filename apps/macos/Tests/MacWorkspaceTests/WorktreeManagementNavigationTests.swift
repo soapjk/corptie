@@ -73,6 +73,21 @@ final class WorktreeManagementNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testLateConflictNavigationFailureCannotClearNewerSelection() {
+        let router = AppTabRouter()
+        router.openTaskSession(workerSessionId: "session:a", sessionId: "session:a", source: .userSelection)
+        router.openTaskSession(workerSessionId: "session:b", sessionId: "session:b", source: .userSelection)
+        router.failSessionNavigation("session:a")
+        XCTAssertEqual(router.pendingSessionId, "session:b")
+        XCTAssertEqual(router.pendingWorkerSessionId, "session:b")
+        XCTAssertNil(router.navigationError)
+        router.failSessionNavigation("session:b")
+        XCTAssertNil(router.pendingSessionId)
+        XCTAssertNil(router.pendingWorkerSessionId)
+        XCTAssertTrue(router.navigationError?.contains("session:b") == true)
+    }
+
+    @MainActor
     func testConflictNavigationCarriesTheExactTaskAndSessionUntilConsumed() {
         let router = AppTabRouter()
 

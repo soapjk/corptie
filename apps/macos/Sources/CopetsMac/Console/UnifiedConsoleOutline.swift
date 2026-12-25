@@ -673,7 +673,7 @@ extension UnifiedConsoleView {
         guard let selectedProjectId else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return sortedOutlineTasks(backendClient.appState.outlineTasks
-            .filter { ($0.sessionPurpose ?? .ordinary) == .ordinary && $0.projectId == selectedProjectId && $0.archived != true }
+            .filter { $0.projectId == selectedProjectId && $0.archived != true && $0.isVisibleInSessionList }
             .filter { task in
                 query.isEmpty
                     || task.title.localizedCaseInsensitiveContains(query)

@@ -698,6 +698,65 @@ struct SessionCollectionPatchTests {
     }
 
     @Test
+    func explicitConflictRouteHydratesOnlyItsWorkerWithoutReadingAWorkspaceSnapshot() async throws {
+        let target = "session:conflict"
+        var session = makeSession(id: target, sessionKind: .worker, workerSessionId: target, projectId: "project:1")
+        session.logicalSessionId = target
+        session.sessionPurpose = .temporaryProcessing
+        session.processingSource = "worktree_management"
+        let body = try JSONEncoder().encode(["sessions": [session]])
+        let url = try #require(URL(string: "http://127.0.0.1:54321"))
+        let transport = BackendTransport(endpoint: try BackendEndpoint(url), data: { request in
+            let lookup = try #require(request.url)
+            #expect(lookup.path == "/sessions")
+            let params = URLComponents(url: lookup, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(params.contains(URLQueryItem(name: "sessionId", value: target)))
+            #expect(params.contains(URLQueryItem(name: "archived", value: "false")))
+            #expect(params.contains(URLQueryItem(name: "limit", value: "1")))
+            return (body, HTTPURLResponse(url: lookup, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let store = AppStateStore()
+        let controller = AppStateSyncController(store: store, baseURL: url, transport: transport, artifactsChanged: {})
+        let wrong = await controller.hydrateSession(target, workerSessionID: "session:other")
+        #expect(wrong == nil)
+        #expect(store.sessions.isEmpty)
+        let result = await controller.hydrateSession(target, workerSessionID: target)
+        #expect(result?.id == target)
+        #expect(store.session(target)?.isVisibleInSessionList == true)
+        #expect(sessionMatchingPendingSelection(target, in: store.activeSessions)?.id == target)
+        let wrongCached = await controller.hydrateSession(target, workerSessionID: "session:other")
+        #expect(wrongCached == nil)
+    }
+
+    @Test
+    func conflictWorkersShareVisibilityAcrossOutlineAndCards() async throws {
+        let project = makeProject(id: "project:1", name: "Work")
+        var conflict = makeCorptieTask(id: "session:opaque", lifecycleState: "in_progress")
+        conflict.sessionPurpose = .temporaryProcessing
+        conflict.processingSource = "worktree_management"
+        conflict.logicalSessionId = conflict.id
+        var internalTask = makeCorptieTask(id: "internal", lifecycleState: "in_progress")
+        internalTask.sessionPurpose = .temporaryProcessing
+        var shadow = makeCorptieTask(id: "shadow", lifecycleState: "in_progress")
+        shadow.sessionPurpose = .coordinationShadow
+        let tasks = [conflict, internalTask, shadow]
+        var session = makeSession(id: "runtime", sessionKind: .worker, workerSessionId: conflict.id,
+                                  projectId: project.id, status: .running)
+        session.logicalSessionId = conflict.id
+        session.sessionPurpose = .temporaryProcessing
+        session.processingSource = conflict.processingSource
+        #expect(sessionMatchingPendingSelection(conflict.id, in: [session])?.id == session.id)
+        let key = ConsoleOutlineProjectionKey(entityRevision: 1, sessionRevision: 1, search: "", sort: .standard)
+        let outline = ConsoleOutlineSnapshot(key: key, tasks: tasks, projects: [project], sessions: [session], archivedSessions: [])
+        #expect(outline.tasks.map(\.id) == [conflict.id])
+        let request = ProjectCanvasRequest(entities: 1, devices: 0, sessions: 1, selectedWorkerSessionID: conflict.id,
+            query: "", sort: .standard, archive: false, expanded: [], fixed: Set(tasks.map(\.id)), deferralRevision: 0)
+        let cards = await ProjectCanvasPlanner().prepare(request, projects: [project], tasks: tasks,
+            orderedIDs: [session.id], lookup: TaskSessionLookup(sessions: [session]), previous: .init(), deferred: [:])
+        #expect(cards?.members[project.id] == [conflict.id])
+    }
+
+    @Test
     func pendingSelectionMatchesWhenTheSessionSnapshotArrivesFirst() {
         let session = makeSession(id: "codex:new-session")
 

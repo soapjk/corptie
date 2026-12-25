@@ -41,7 +41,7 @@ extension UnifiedConsoleView {
 
     func archivedTasks(for projectID: String, activity: [String: String]? = nil) -> [CorptieWorkerSession] {
         sortedOutlineTasks(entityClient.tasks.filter {
-            ($0.sessionPurpose ?? .ordinary) == .ordinary && $0.projectId == projectID && $0.archived == true
+            $0.projectId == projectID && $0.archived == true && $0.isVisibleInSessionList
                 && (searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText))
         }, activity: activity)
     }

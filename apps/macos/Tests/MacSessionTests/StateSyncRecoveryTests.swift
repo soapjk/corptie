@@ -20,6 +20,36 @@ private actor SnapshotTestServer {
     func release() { gate?.resume(); gate = nil }
 }
 @MainActor final class StateSyncRecoveryTests: XCTestCase {
+    func testNumericSummaryErrorDoesNotDiscardWorkerSnapshotOrLoosenOwnerValidation() async throws {
+        let decoder = StateStreamDecoder()
+        func snapshot(owner: String) -> Data {
+            Data("""
+            {"revision":9,"state":{"sessions":[],"projects":[],"agents":[],"skills":[],
+            "repositories":[],"integrationRuns":[],"workerSessions":[
+              {"id":"session:broken","logicalSessionId":"\(owner)","projectId":"p","title":"a",
+               "lifecycleState":"in_progress","resourceVersion":1,"revision":1,"createdAt":"now","updatedAt":"now",
+               "userSummary":{"state":"failed","errorCode":-32603}},
+              {"id":"session:conflict","projectId":"p","title":"b","lifecycleState":"in_progress",
+               "resourceVersion":1,"revision":1,"createdAt":"now","updatedAt":"now",
+               "sessionPurpose":"temporaryProcessing","processingSource":"worktree_management",
+               "userSummary":{"state":"failed","errorCode":"-32603"}}
+            ]}}
+            """.utf8)
+        }
+        let value = try await decoder.decodeSnapshot(snapshot(owner: "session:broken"))
+        let store = AppStateStore()
+        _ = store.apply(snapshot: value)
+        XCTAssertEqual(store.revision, 9)
+        XCTAssertEqual(store.tasks.count, 2)
+        XCTAssertNil(store.task("session:broken")?.userSummary)
+        XCTAssertEqual(store.task("session:conflict")?.userSummary?.errorCode, "-32603")
+        XCTAssertTrue(store.task("session:conflict")?.isVisibleInSessionList == true)
+        do {
+            _ = try await decoder.decodeSnapshot(snapshot(owner: "session:wrong"))
+            XCTFail("A mismatched worker owner must still reject the snapshot")
+        } catch ClientConnectionError.invalidResponse { }
+    }
+
     private func makeController(_ server: SnapshotTestServer) throws -> (AppStateSyncController, AppStateStore) {
         let url = URL(string: "http://127.0.0.1:54321")!
         let transport = BackendTransport(endpoint: try BackendEndpoint(url), data: { request in

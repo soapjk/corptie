@@ -5,6 +5,32 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct SessionSyncTests {
+    @Test func rejectedHandshakeEndsBeforeSubscriptionAndNewOpenCanReachUpgradedHost() async throws {
+        let old = TestSessionSocket(), upgraded = TestSessionSocket()
+        let pool = SocketPool([old, upgraded])
+        let client = SessionSyncClient(connect: { try await pool.open() }, history: { _, _ in throw CancellationError() })
+        let handle = await client.openSession("s")
+        var outgoing = old.outgoing.stream.makeAsyncIterator()
+        let hello = await outgoing.next()
+        #expect(hello?["interactionVersion"].number == 1)
+        old.push(["type": .string("ready"), "version": .number(1), "connectionId": .string("c"),
+                  "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
+        var end: SessionViewUpdate?
+        for await update in handle.updates { end = update }
+        let rejected = try #require(end)
+        #expect(rejected.revision == nil)
+        #expect(rejected.status == .protocolUnsupported)
+        #expect(rejected.status.pageLoadError?.contains("版本") == true)
+        let extra = await outgoing.next()
+        #expect(extra == nil)
+        let remaining = await pool.sockets.count
+        #expect(remaining == 1)
+        let reopened = await client.openSession("s")
+        _ = try await upgraded.handshake()
+        await reopened.close()
+        await client.shutdown()
+    }
+
     #if os(macOS)
     @Test func inventoryDecodesBackendProjection() throws {
         // Use the production projector in a database worker, with only the row source stubbed.

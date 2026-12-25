@@ -114,8 +114,18 @@ extension PadWorkspace {
     /// Capabilities can arrive before the timeline snapshot. They describe
     /// permission, not whether the selected conversation has any message data.
     var selectedTimelineReady: Bool {
-        lastTimelineRevision != nil || !messages.isEmpty
-            || (capabilities != nil && !isLoadingDetail)
+        syncPageRevision != nil || lastTimelineRevision != nil || !messages.isEmpty
+    }
+
+    func emptyTimelinePresentation(connected: Bool) -> (title: String, symbol: String) {
+        if let error = syncStatus.pageLoadError { return (error, "exclamationmark.triangle") }
+        if !connected && !isLoadingDetail {
+            return (selectedTimelineReady ? "当前没有缓存消息，连接后可查看" : "此会话未缓存，连接后可查看", "wifi.slash")
+        }
+        if syncStatus == .live, syncPageRevision != nil {
+            return (messages.isEmpty && before == nil ? "暂无消息" : "暂无可显示的消息", "text.bubble")
+        }
+        return (syncStatus == .reconnecting ? "正在重新连接…" : "正在同步消息…", "arrow.triangle.2.circlepath")
     }
 
     func waitForRealtimeTimelineOrFallback(

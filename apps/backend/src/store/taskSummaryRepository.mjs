@@ -3,6 +3,13 @@ import { createHash } from "node:crypto";
 import { TASK_SUMMARY_PROMPT_VERSION, taskSummaryDefinitionHash } from "../application/taskSummaryContract.mjs";
 import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 
+// Providers may use numeric JSON-RPC codes. Keep the job and its public
+// summary identical before SQLite applies TEXT affinity to the job column.
+function summaryErrorCode(value, fallback) {
+  if (typeof value === "string" && value.trim()) return value;
+  return Number.isFinite(value) ? String(value) : fallback;
+}
+
 export function migrateTaskSummary(store) {
   store.ensureColumn("tasks", "user_summary_json", "TEXT");
   store.db.run(`CREATE TABLE IF NOT EXISTS task_summary_jobs (
@@ -152,7 +159,8 @@ export class TaskSummaryRepository {
     });
   }
 
-  fail(claim, errorCode) {
+  fail(claim, code) {
+    const errorCode = summaryErrorCode(code, "TASK_SUMMARY_FAILED");
     return this.store.runInTransaction(() => {
       this.store.db.run(`UPDATE session_summary_jobs SET status='failed', error_code=?, finished_at=?
         WHERE worker_session_id=? AND generation=? AND operation_id=? AND status='running'`,
@@ -163,7 +171,8 @@ export class TaskSummaryRepository {
     });
   }
 
-  block(workerSessionId, errorCode) {
+  block(workerSessionId, code) {
+    const errorCode = summaryErrorCode(code, "TASK_SUMMARY_BLOCKED");
     return this.store.runInTransaction(() => {
       const job = this.get(workerSessionId);
       if (!this.store.getWorkerSession(workerSessionId)) return;

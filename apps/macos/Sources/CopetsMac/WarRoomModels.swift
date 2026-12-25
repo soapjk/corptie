@@ -103,6 +103,10 @@ func repositoryIDs(for project: Project?, in repositories: [GitRepository]) -> [
 }
 
 struct CorptieWorkerSession: Identifiable, Codable, Hashable {
+    var isVisibleInSessionList: Bool {
+        (sessionPurpose ?? .ordinary).isVisibleInSessionList(workerSessionID: id, processingSource: processingSource)
+    }
+
     var creationScene: SessionCreationScene {
         if sessionPurpose == .temporaryProcessing { return .temporaryProcessing }
         return outlineParentID == nil ? .task : .childTask
@@ -218,7 +222,14 @@ extension CorptieWorkerSession {
         currentSessionId = try values.decodeIfPresent(String.self, forKey: .currentSessionId)
         executionStatus = try values.decodeIfPresent(String.self, forKey: .executionStatus)
         hasPendingScheduledWake = try values.decodeIfPresent(Bool.self, forKey: .hasPendingScheduledWake)
-        userSummary = try values.decodeIfPresent(TaskUserSummary.self, forKey: .userSummary)
+        // A malformed optional summary must not discard the whole workspace
+        // snapshot. Ownership, routing and revision fields remain strict.
+        do {
+            userSummary = try values.decodeIfPresent(TaskUserSummary.self, forKey: .userSummary)
+        } catch let error as DecodingError {
+            ClientFailureDiagnostics.log(error, operation: "CorptieWorkerSession.userSummary")
+            userSummary = nil
+        }
         deletionStatus = try values.decodeIfPresent(String.self, forKey: .deletionStatus)
         deletionError = try values.decodeIfPresent(String.self, forKey: .deletionError)
         acceptanceAssessment = try values.decodeIfPresent(CorptieWorkerSessionAcceptanceAssessment.self, forKey: .acceptanceAssessment)

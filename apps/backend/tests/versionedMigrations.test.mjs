@@ -12,7 +12,7 @@ import { checkUpgradeSpace } from "../src/store/migrations/schemaBackup.mjs";
 import { requiresSchemaBackup } from "../src/store/migrations/versionRules.mjs";
 import { configureStoreDatabase } from "../src/store/storeDatabaseConnection.mjs";
 import { baselines, baselineSql, restoreBaseline } from "../../../scripts/database-upgrades/baselines.mjs";
-import { addWorker, projectSeed } from "./helpers/sessionIdentityFixture.mjs";
+import { addWorker, installV48, projectSeed } from "./helpers/sessionIdentityFixture.mjs";
 
 async function memory(t) {
   const store = new CorptieStore({ dbPath: ":memory:", manageProcessEnvironment: false });
@@ -38,6 +38,35 @@ function assertDeliveryTargets(db, table) {
   db.get(`EXPLAIN UPDATE ${table} SET state='completed' WHERE operation_id='probe'`);
   db.get("EXPLAIN UPDATE child_reclamation_receipts SET completed_at='now' WHERE operation_id='probe'");
 }
+
+test("v57 repairs numeric summary codes once without changing other sessions, content or sort times", async t => {
+  const store = await memory(t);
+  const { db } = store;
+  installV48(db);
+  db.run(`INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at)
+    VALUES('t:p','p','agent:1','then','now'),('t:c','p','agent:1','then','now')`);
+  addWorker(db, "t:p", "public:p", "logical:p");
+  addWorker(db, "t:c", "public:c", "logical:c");
+  upgrade(store, loadMigrationSteps().filter(step => step.version <= 56));
+  const failed = { state: "failed", content: { focus: "Keep", progress: "75%" }, errorCode: -32603 };
+  db.run("UPDATE logical_sessions SET user_summary_json=? WHERE logical_session_id='logical:p'", [JSON.stringify(failed)]);
+  db.run("UPDATE logical_sessions SET user_summary_json=? WHERE logical_session_id='logical:c'",
+    [JSON.stringify({ state: "blocked", errorCode: "DENIED" })]);
+  db.run(`INSERT INTO session_summary_jobs(worker_session_id,status,error_code,requested_at)
+    VALUES('logical:p','failed','-32603.0','then')`);
+  const row = id => db.get(`SELECT ownership_revision, updated_at, user_summary_json
+    FROM logical_sessions WHERE logical_session_id=?`, [id]);
+  const before = row("logical:p"), untouched = row("logical:c");
+  assert.equal(upgrade(store), true);
+  const after = row("logical:p");
+  assert.deepEqual(JSON.parse(after.user_summary_json), { ...failed, errorCode: "-32603" });
+  assert.equal(after.ownership_revision, before.ownership_revision + 1);
+  assert.equal(after.updated_at, before.updated_at);
+  assert.deepEqual(row("logical:c"), untouched);
+  assert.equal(db.get("SELECT error_code FROM session_summary_jobs WHERE worker_session_id='logical:p'").error_code, "-32603");
+  assert.equal(upgrade(store), false);
+  assert.deepEqual(row("logical:p"), after);
+});
 
 test("CorptieStore.initialize installs delivery triggers directly on the final table", async t => {
   const store = new CorptieStore({ dbPath: ":memory:", manageProcessEnvironment: false });

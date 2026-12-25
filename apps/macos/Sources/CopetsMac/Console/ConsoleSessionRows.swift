@@ -599,8 +599,11 @@ func sessionMatchingPendingSelection(_ pendingSessionId: String?, in sessions: [
     if let exact = sessions.first(where: { $0.id == pendingSessionId }) {
         return exact
     }
+    guard !ClientWorkspaceScope.isScoped(pendingSessionId) else { return nil }
     return sessions.first { session in
-        [
+        guard !ClientWorkspaceScope.isScoped(session.id) else { return false }
+        return [
+            session.logicalSessionId,
             session.external?.logicalSessionId,
             session.external?.threadId,
             session.external?.sessionId

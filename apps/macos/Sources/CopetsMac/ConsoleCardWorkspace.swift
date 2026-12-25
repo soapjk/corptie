@@ -79,7 +79,7 @@ actor ProjectCanvasPlanner {
             key: \.botChatKey, row: { $0 })
         next.deferred = deferred.filter { !request.fixed.contains($0.key) }
         next.tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let grouped = Dictionary(grouping: tasks.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }, by: \.projectId)
+        let grouped = Dictionary(grouping: tasks.filter { $0.isVisibleInSessionList }, by: \.projectId)
         let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         next.order = previous.order.filter { byID[$0] != nil }
         let known = Set(next.order)
@@ -467,7 +467,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private func returnAfterDeferring(_ id: String) {
         let projectIDs = Set(projects.map(\.id))
         let candidates = Dictionary((tasks + pageTasks).filter { task in
-            (task.sessionPurpose ?? .ordinary) == .ordinary && task.id != id && task.archived != true && task.deletionStatus == nil
+            task.isVisibleInSessionList && task.id != id && task.archived != true && task.deletionStatus == nil
                 && projectIDs.contains(task.projectId) && !isDeferred(task)
                 && (query.isEmpty || task.title.localizedCaseInsensitiveContains(query)
                     || projects.first(where: { $0.id == task.projectId })?.name.localizedCaseInsensitiveContains(query) == true)
@@ -531,7 +531,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                 let page = try await EntityAPIClient.shared.workerPage(projectID: project.id, cursor: nextCursor)
                 guard generation == browseGeneration else { return }
                 let known = Set(pageTasks.map(\.id))
-                let visiblePage = page.workerSessions.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }
+                let visiblePage = page.workerSessions.filter { $0.isVisibleInSessionList }
                 pageTasks = reset ? visiblePage : pageTasks + visiblePage.filter { !known.contains($0.id) }
                 cursor = page.nextCursor
                 hasMore = page.hasMore == true

@@ -212,7 +212,12 @@ public actor SessionSyncClient {
         }, stopGate: stopGate)
     }
 
-    public func openSession(_ id: String) -> SessionHandle { observe(.init(scope: "session", id: id)) }
+    public func openSession(_ id: String) -> SessionHandle {
+        // The host may have been upgraded on the same route. Only a new page
+        // request may initiate another handshake. Failed commands stay closed.
+        if stopped && stoppedStatus == .protocolUnsupported { stopped = false }
+        return observe(.init(scope: "session", id: id))
+    }
     public func observeSessions(in project: String) -> SessionHandle { observe(.init(scope: "summaries", id: project)) }
     /// Use the page subscription itself so opening a warming page joins the same
     /// read. One speculative read at a time leaves capacity for visible pages.
@@ -582,6 +587,7 @@ public actor SessionSyncClient {
 
     public func shutdown() {
         stopped = true
+        stoppedStatus = .authenticationRequired
         preloadWorker?.cancel()
         pendingPreloads.removeAll()
         disconnect()
