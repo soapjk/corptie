@@ -26,6 +26,7 @@ export class PreviewManagement implements Management {
       sourceSessionId: 'corptie-0', sourceTitle: '桌面工作台布局', capabilities: ['read','metadata','keep','publish'] },
       versions: [v2, v1], versionsTruncated: false })
   }
+  async tokenUsage(): Promise<never> { throw new Error('CAPABILITY_UNSUPPORTED') }
   async engines() {
     return [{ id: 'codex', name: 'Codex', enabled: true, current: true, effective: true, controlled: true },
       { id: 'claude', name: 'Claude', enabled: true, current: false, effective: true, controlled: false }]

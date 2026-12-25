@@ -18,6 +18,7 @@ enum SettingsTab: Hashable, CaseIterable {
     case account
     case general
     case provider
+    case tokenUsage
     case appearance
     case notifications
     case devices
@@ -29,7 +30,7 @@ enum SettingsTab: Hashable, CaseIterable {
 
     /// These pages own their scrolling and don't use the settings save bar.
     var isEmbeddedManagementPage: Bool {
-        self == .account || self == .roles || self == .memory
+        self == .account || self == .roles || self == .memory || self == .tokenUsage
     }
 
     var titleKey: String {
@@ -37,6 +38,7 @@ enum SettingsTab: Hashable, CaseIterable {
         case .account: "我的账号"
         case .general: "General"
         case .provider: "Provider"
+        case .tokenUsage: "用量统计"
         case .appearance: "外观"
         case .notifications: "Notifications"
         case .devices: "设备管理"
@@ -53,6 +55,7 @@ enum SettingsTab: Hashable, CaseIterable {
         case .account: "person.crop.circle"
         case .general: "gearshape"
         case .provider: "cpu"
+        case .tokenUsage: "chart.bar"
         case .appearance: "paintpalette"
         case .notifications: "bell"
         case .devices: "ipad.and.iphone"
@@ -191,6 +194,10 @@ struct SettingsView: View {
     @State private var selectedTab = SettingsTab.general
     @ObservedObject private var appSelection = AppTabRouter.shared.selectionState
     @State private var providerPage = ProviderSettingsState()
+    @State private var usageHosts: [ProviderSettingsHost] = []
+    @State private var usageOnline = BackendClient.shared.isOnline
+    @State private var usageDirectoryFailed = false
+    @State private var usageDirectoryRevision = 0
     @State private var managedEngine: String?
     @State private var archivedSessionPendingDeletion: TaskSession?
     @State private var draft = SettingsDraftState()
@@ -452,6 +459,8 @@ struct SettingsView: View {
             RoleManagementView(topInset: 0)
         case .memory:
             MemoryCenterView(focus: memoryNavigation.focus)
+        case .tokenUsage:
+            tokenUsageTab
         default:
             EmptyView()
         }
@@ -640,7 +649,7 @@ struct SettingsView: View {
             feishuSettingsTab
         case .archivedSessions:
             archivedSessionsTab
-        case .account, .roles, .memory:
+        case .account, .roles, .memory, .tokenUsage:
             // Rendered by `embeddedManagementPage`, which owns the full column.
             EmptyView()
         }
@@ -801,24 +810,60 @@ struct SettingsView: View {
         router.pendingQuota = nil
     }
 
-    private func loadProviderDevices() async {
-        let local = ProviderSettingsHost(id: "local", name: ProcessInfo.processInfo.hostName.split(separator: ".").first.map(String.init) ?? "本机", isLocal: true) {
+    private var tokenUsageTab: some View {
+        let active = appSelection.selectedTab == .settings && usageOnline
+        let directory = backendClient.appState.deviceProjects
+        return VStack(alignment: .leading) {
+            TokenUsagePanel(hosts: usageHosts, active: active)
+            if usageDirectoryFailed {
+                Text(L10n("未能读取远端设备列表")).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: 960).padding(20)
+        .onDisappear { usageHosts = [] }
+        .onReceive(backendClient.$isOnline.removeDuplicates()) { usageOnline = $0 }
+        .onReceive(directory.hostListChanged) { _ in
+            if active { usageDirectoryRevision += 1 }
+        }
+        .task(id: active ? usageDirectoryRevision : nil) {
+            guard active else { usageHosts = []; return }
+            usageHosts = [localProviderHost]
+            usageDirectoryFailed = false
+            do {
+                let remote = try await remoteProviderHosts()
+                try Task.checkCancellation()
+                usageHosts = [localProviderHost] + remote
+            } catch {
+                guard !Task.isCancelled else { return }
+                usageDirectoryFailed = true
+            }
+        }
+    }
+
+    private var localProviderHost: ProviderSettingsHost {
+        ProviderSettingsHost(id: "local", name: ProcessInfo.processInfo.hostName.split(separator: ".").first.map(String.init) ?? "本机", isLocal: true) {
             try await DesktopSessionSync.authenticatedTransport()
         }
+    }
+
+    private func remoteProviderHosts() async throws -> [ProviderSettingsHost] {
+        try await ProjectDevice.available(enrolledOnly: true).map { device in
+            let principal: UUID? = if case .shared(let host) = device { host.principalId } else { nil }
+            return ProviderSettingsHost(id: device.id, name: device.label, expectedServer: device.id, principalID: principal) {
+                try await device.connect()
+            }
+        }
+    }
+
+    private func loadProviderDevices() async {
+        let local = localProviderHost
         if providerPage.hosts.isEmpty {
             providerPage.install([local])
             openPendingQuota()
         }
         do {
-            let devices = try await ProjectDevice.available(enrolledOnly: true)
+            let remote = try await remoteProviderHosts()
             guard !Task.isCancelled else { return }
-            let remote = devices.map { device in
-                let principal: UUID?
-                if case .shared(let host) = device { principal = host.principalId } else { principal = nil }
-                return ProviderSettingsHost(id: device.id, name: device.label, expectedServer: device.id, principalID: principal) {
-                    try await device.connect()
-                }
-            }
             providerPage.install([local] + remote)
             openPendingQuota()
         } catch {

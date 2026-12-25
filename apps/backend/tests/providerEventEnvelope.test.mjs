@@ -365,3 +365,22 @@ test("OpenClacky adapter-normalized ids are preserved for Timeline projection", 
   assert.equal(envelope.payload.item.id, "openclacky:event:stable");
   assert.equal(envelope.payload.item.turnId, "turn:open");
 });
+
+test("only live final usage is projected, separate from diagnostic or context payloads", () => {
+  const turnUsage = { total: 25 };
+  const codex = mapCodexProviderNotification({ binding: bindings.codex,
+    message: { method: "turn/completed", params: { turn: { id: "t", status: "failed" }, turnUsage } } });
+  const claude = mapClaudeTurnSettled({ binding: bindings.claude, event: { status: "cancelled", turnId: "t", turnUsage } });
+  for (const result of [codex, claude]) {
+    assert.deepEqual(result.turnUsage, turnUsage);
+    assert.equal(result.payload.turnUsage, undefined);
+    assert.equal(result.rawPayload.turnUsage, undefined);
+  }
+  const replay = mapCodexProviderNotification({ binding: bindings.codex,
+    message: { method: "turn/completed", params: { turn: { id: "historical", status: "completed" } } } });
+  assert.equal(replay.turnUsage, undefined);
+  const clacky = type => mapOpenClackyProviderChange({ binding: bindings.openClacky,
+    change: { event: { type, turn_id: "t", token_usage: { total: 2000 } } } });
+  assert.equal(clacky("token_usage").turnUsage, undefined);
+  for (const type of ["task_finished", "task_failed", "task_cancelled"]) assert.deepEqual(clacky(type).turnUsage, {});
+});

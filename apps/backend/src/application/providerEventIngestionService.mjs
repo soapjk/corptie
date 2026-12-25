@@ -117,7 +117,9 @@ export class ProviderEventIngestionService {
       );
       if (!inserted) return duplicateResult(this.store, event);
 
-      const projection = this.project({ event, binding, store: this.store }) ?? {};
+      // Metering belongs only to the projection. Do not duplicate it in the
+      // inbox, session log, outbox, or alter the replay identity of a turn.
+      const projection = this.project({ event, binding, store: this.store, turnUsage: input.turnUsage }) ?? {};
       const sessionEvent = this.store.appendSessionEvent({
         eventId: domainEventId(event),
         sessionId: binding.sessionId,

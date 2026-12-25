@@ -3,6 +3,7 @@ import { sessionBusyBeforeDispatch } from "../utils/dispatchDecision.mjs";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { validateInteractionAnswers } from "../application/interactionInput.mjs";
+import { acpTurnUsage } from "./turnTokenUsage.mjs";
 import { elicitationInput, elicitationResponse, interactionError } from "../application/structuredInteraction.mjs";
 import { acpMcpServers, acpPromptContent, openAcpConversation } from "./acpConversation.mjs";
 import { projectAcpUpdate } from "./acpTimeline.mjs";
@@ -287,22 +288,29 @@ export class ClaudeAgentManager {
     });
     console.log(`[claude-acp] send queued id=${id} chars=${value.length}`);
     session.acpPlans = new Map();
+    session.interruptedUsage = null;
+    let turnUsage = {};
     session.queryTask = conversation.prompt(content, { corptie: { turnId } }).then(result => {
-      if (session.query !== conversation || session.interruptRequested) return;
+      if (session.query !== conversation) return;
+      turnUsage = acpTurnUsage(result.usage);
+      if (session.interruptRequested) {
+        session.interruptedUsage = turnUsage;
+        return;
+      }
       if (result.stopReason === "cancelled") {
         session.turnState = "idle";
         session.phase = "ready";
         session.status = "complete";
-        this.notifyTurnSettled(session, { turnId, status: "cancelled" });
+        this.notifyTurnSettled(session, { turnId, status: "cancelled", turnUsage });
       } else if (result.stopReason !== "end_turn") {
         throw new Error("ACP: " + result.stopReason);
       } else {
-        this.settleClaudeResult(session, { turnId, succeeded: true });
+        this.settleClaudeResult(session, { turnId, succeeded: true, turnUsage });
       }
     }).catch(error => {
       if (session.interruptRequested) return;
       const failure = normalizeClaudeProviderError(error, { secretValues: this.secretValues() });
-      this.settleClaudeResult(session, { turnId, succeeded: false, failure, text: failure.message });
+      this.settleClaudeResult(session, { turnId, succeeded: false, failure, text: failure.message, turnUsage });
     }).finally(() => this.resolveAllPendingChoices(session, "Turn ended"));
 
     return { ...this.toSessionSummary(session), turnId, delivery: "accepted" };
@@ -465,6 +473,7 @@ export class ClaudeAgentManager {
     this.notifyTurnSettled(session, {
       turnId: session.currentTurnId,
       status: "cancelled",
+      turnUsage: session.interruptedUsage ?? {},
       error: null
     });
     return this.toSessionSummary(session);
@@ -889,6 +898,7 @@ export class ClaudeAgentManager {
       });
       this.notifyTurnSettled(session, {
         turnId: result.turnId,
+        turnUsage: result.turnUsage,
         status: result.succeeded ? "completed" : "failed",
         error: result.succeeded ? null : {
           code: result.failure?.code ?? "CLAUDE_REQUEST_FAILED",

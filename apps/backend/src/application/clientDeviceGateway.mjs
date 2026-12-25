@@ -618,7 +618,25 @@ export class ClientDeviceGateway {
           if (serverId !== this.authority.state.serverId || current.deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_REQUIRED", 401);
         };
         let result;
-        if (path === "/client/v1/provider-settings/engines" && request.method === "GET") {
+        const usage = /^\/client\/v1\/provider-settings\/token-usage\/(1|7|30)$/.exec(path);
+        if (usage) {
+          if (request.method !== "GET") throw deviceError("REQUEST_NOT_ALLOWED", 405);
+          if (!identity.desktopOwner && !identity.pairedDevice && !identity.sshWorkspace)
+            throw deviceError("HOST_ACCESS_DENIED", 403);
+          const controller = new AbortController();
+          const cancel = () => controller.abort();
+          response.once("close", cancel);
+          try {
+            // Superseded requests leave the queue. A bounded query already in
+            // SQLite can finish without tearing down the shared read worker.
+            const report = await this.sessionAPI.store.query("readTurnTokenReport", [Number(usage[1])],
+              { signal: controller.signal, cancelQueuedOnly: true });
+            if (controller.signal.aborted) return;
+            result = { schemaVersion: 1, serverId, ...report };
+          } finally {
+            response.off("close", cancel);
+          }
+        } else if (path === "/client/v1/provider-settings/engines" && request.method === "GET") {
           result = await engineSettings.readEngines(serverId);
         } else if (path === "/client/v1/provider-settings/engines" && request.method === "PUT") {
           const input = await body(request, 16384);

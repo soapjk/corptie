@@ -161,6 +161,13 @@ public struct ClientProviderSettingsAPI: Sendable {
         return .init(account: usage, context: nil, accountFresh: false)
     }
 
+    public func readTokenUsage(_ period: TokenUsagePeriod) async throws -> TokenUsageReport {
+        let result: TokenUsageReport = try await perform(["token-usage", String(period.rawValue)])
+        try check(result.serverId)
+        try result.validate(period: period)
+        return result
+    }
+
     public func readQuotaOverview() async throws -> ProviderQuotaOverview {
         let result: ProviderQuotaOverview = try await perform(["quotas"])
         try check(result.serverId)

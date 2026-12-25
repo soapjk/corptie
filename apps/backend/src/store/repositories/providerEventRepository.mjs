@@ -157,6 +157,7 @@ export class ProviderEventRepository {
     routingVersion,
     turnId,
     nativeTurnId = null,
+    turnUsage, providerId,
     executionStatus,
     finalItemId = null,
     startedAt = null,
@@ -209,6 +210,23 @@ export class ProviderEventRepository {
         nativeTurnId
       ]
     );
+    if (turnUsage) {
+      // Only a later, independently accepted result may fill a missing reading.
+      const endMs = Date.parse(endedAt);
+      this.db.run(
+        `INSERT INTO turn_token_usage (
+          session_id, binding_id, turn_id, ended_ms, provider_id, total, input, output, cache_read, cache_write, thought
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(session_id,binding_id,turn_id) DO UPDATE SET
+            total=excluded.total, input=excluded.input, output=excluded.output,
+            cache_read=excluded.cache_read, cache_write=excluded.cache_write, thought=excluded.thought
+          WHERE turn_token_usage.total IS NULL AND excluded.total IS NOT NULL
+            AND turn_token_usage.provider_id=excluded.provider_id`,
+        [sessionId, bindingId, turnId, Number.isFinite(endMs) ? endMs : Date.parse(timestamp), providerId,
+          turnUsage.total ?? null, turnUsage.input ?? null, turnUsage.output ?? null,
+          turnUsage.read ?? null, turnUsage.write ?? null, turnUsage.thought ?? null]
+      );
+    }
   }
 
   getSessionTurn(sessionId, bindingId, turnId) {

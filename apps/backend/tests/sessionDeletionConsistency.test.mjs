@@ -814,3 +814,28 @@ test("a failed reserved binding keeps only its retryable placeholder", async t =
   assert.equal(f.seed.selectOne("SELECT 1 FROM provider_thread_bindings WHERE binding_id='binding:delete'"), null);
   assert.equal(f.seed.getSession(f.input.id).awaitingStartupBinding, true);
 });
+
+test("deleting a long chat pages turn usage without changing the persisted erasure cursor or other chats", async t => {
+  const { input, seed, store, resolve } = await fixture(t);
+  seed.runInTransaction(() => {
+    for (let n = 0; n < 260; n++) {
+      seed.upsertSessionTurn({ sessionId: n === 259 ? "session:unrelated" : input.id, providerId: "test",
+        bindingId: "binding:delete", turnId: "turn:" + n, routingVersion: 1, executionStatus: "completed",
+        endedAt: new Date().toISOString(), turnUsage: { total: 10 } });
+    }
+  });
+  const count = id => seed.selectOne("SELECT count(*) n FROM turn_token_usage WHERE session_id=?", [id]).n;
+  let job = await store.removeSessionApplicationBinding(await resolve(input.id));
+  let before = count(input.id);
+  assert.equal(before, 259);
+  const pages = [];
+  for (let i = 0; job?.historyPage != null && i < 100; i++) {
+    job = await store.drainSessionErasurePage(input.id);
+    const remaining = count(input.id);
+    if (remaining !== before) pages.push(before - remaining);
+    before = remaining;
+  }
+  assert.deepEqual(pages, [128, 128, 3]);
+  assert.equal(count("session:unrelated"), 1);
+  assert.deepEqual(seed.selectAll("PRAGMA foreign_key_check"), []);
+});

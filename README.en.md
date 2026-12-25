@@ -22,6 +22,7 @@ Corptie lets coding agents build on what your project has learned. Split work in
 - **Super Agent mode.** Split a request into subtasks, develop each in its own Git worktree, and review the changes together.
 - **Direct collaboration.** One session can ask another about an API without you relaying messages.
 - **Long-running tasks.** Resume a session when a build or test process exits.
+- **Token usage.** In Settings → Token usage, select a device and compare providers for today or the last 7 or 30 days. Recording starts when that device upgrades. Totals use its time zone and include only visible, finished turns. Turns without reported usage count toward coverage only.
 
 ## Get started
 

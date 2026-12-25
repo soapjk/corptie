@@ -34,7 +34,17 @@ export type ResourceDraft = { projectId: string; title: string; summary: string;
 export type Schedule = { sessionId: string; text: string; requestId: string; runAt: string; intervalSeconds?: number; expiresAt?: string }
 export type Health = { automationCreation: boolean; controls: boolean; automationDetails: boolean; worktrees: boolean; resources: boolean; chat: boolean; tasks: boolean }
 export type Engine = { id: string; name: string; enabled: boolean; current: boolean; effective: boolean; controlled: boolean }
+export type UsagePeriod = 1 | 7 | 30
+export type UsageReading = {
+  providerId: string; turns: number; measured: number; total: number | null; input: number | null; output: number | null
+  cacheRead: number | null; cacheWrite: number | null; thought: number | null
+}
+export type UsageReport = {
+  days: UsagePeriod; asOfMs: number; sinceMs: number; timeZone: string; status: 'ready' | 'rangeTooLarge'
+  buckets: { startMs: number; label: string; engines: UsageReading[] }[]
+}
 export interface Management {
+  tokenUsage(days: UsagePeriod, scope: string): Promise<UsageReport>
   engines(scope: string): Promise<Engine[]>
   schedule(scope: string, input: Schedule): Promise<void>
   automation(id: string): Promise<Automation>
@@ -47,6 +57,19 @@ export interface Management {
   editResource(scope: string, change: ResourceEdit): Promise<ResourceDetail>
   addResource(scope: string, draft: ResourceDraft): Promise<ResourceDetail>
   health(): Promise<Health>
+}
+
+export function usageSummary(rows: UsageReading[]) {
+  const turns = rows.reduce((a, row) => a + row.turns, 0)
+  const measured = rows.reduce((a, row) => a + row.measured, 0)
+  const reported = rows.filter(row => row.measured > 0)
+  function sum(key: 'total' | 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'thought') {
+    if (!reported.length || reported.some(row => row[key] === null)) return null
+    return reported.reduce((a, row) => a + row[key]!, 0)
+  }
+  const coverage = !turns ? '无记录' : !measured ? '未回报逐轮用量 · ' + turns + ' 轮'
+    : '已统计 ' + measured + ' / ' + turns + ' 轮'
+  return { total: sum('total'), coverage, partial: measured > 0 && measured < turns, sum }
 }
 
 export function syncRestriction(tree: Tree, writable: boolean) {

@@ -343,7 +343,16 @@ test("real TLS route boundary and authenticated local approval", async () => {
       read: async (path, query) => ({ path, roleId: query.get("roleId") }),
       write: async (path, input, deviceId) => ({ path, input, deviceId })
     },
-    store: { getRuntimeState: key => f.state?.[key], setRuntimeState: (key, value) => { (f.state ??= {})[key] = value; } },
+    store: {
+      getRuntimeState: key => f.state?.[key], setRuntimeState: (key, value) => { (f.state ??= {})[key] = value; },
+      query: async (method, [days], { signal, cancelQueuedOnly }) => {
+        assert.equal(method, "readTurnTokenReport");
+        assert.equal(cancelQueuedOnly, true);
+        assert.equal(signal.aborted, false);
+        (f.usageRequests ??= []).push(days);
+        return { days, status: "ready", buckets: [] };
+      }
+    },
     engineSettings: {
       readEngines: async serverId => ({ serverId, engines: [] }),
       quotas: async (serverId, refresh) => ({ serverId, refresh: !!refresh, groups: [] }),
@@ -542,6 +551,19 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/client/v1/device-identity", binding)).body.bound, true);
     const inventory = await call("/internal/client-devices", { local: true, token });
     assert.equal(inventory.body.devices.find(device => device.id === creds.deviceId).deviceIcon, "ipad");
+    const usageRoute = "/client/v1/provider-settings/token-usage/";
+    assert.equal((await call(usageRoute + "7")).status, 401);
+    assert.equal((await call(usageRoute + "7", { local: true, token })).status, 403);
+    assert.equal((await call(usageRoute + "7?target=other", paired)).status, 403);
+    assert.ok((await call(usageRoute + "31", paired)).status >= 400);
+    assert.ok((await call(usageRoute + "7", { ...paired, method: "POST" })).status >= 400);
+    const stats = await call(usageRoute + "7", paired);
+    assert.equal(stats.status, 200);
+    assert.equal(stats.headers["cache-control"], "no-store");
+    assert.deepEqual(stats.body, { schemaVersion: 1, serverId: creds.serverId, days: 7, status: "ready", buckets: [] });
+    const localStats = await call(usageRoute + "1", { local: true, token, headers: { "X-Corptie-Local-Client": "desktop" } });
+    assert.equal(localStats.status, 200);
+    assert.deepEqual(f.usageRequests, [7, 1]);
     const settingsRolePath = "/client/v1/settings/roles/agent:demo";
     assert.equal((await call(settingsRolePath)).status, 401);
     assert.equal((await call(settingsRolePath, { local: true, token })).status, 403);
@@ -967,6 +989,8 @@ test("real TLS route boundary and authenticated local approval", async () => {
     remoteAgent.destroy();
     // Isolate revoked-token authentication from the read budget consumed above.
     assert.equal((await call("/client/v1/me", { token: creds.accessToken })).status, 401);
+    assert.equal((await call(usageRoute + "7", paired)).status, 401);
+    assert.deepEqual(f.usageRequests, [7, 1]);
     // This route-boundary fixture exercises more than a minute's command
     // budget; deletion assertions are independent of the limiter test.
     assert.equal((await call("/internal/client-devices/delete", deleteOptions)).status, 200);

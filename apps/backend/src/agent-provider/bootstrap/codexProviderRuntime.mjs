@@ -10,6 +10,7 @@ import Ajv from "ajv";
 import { join } from "node:path";
 import { runCodexStateOperation } from "../../runtime/codexStateWorkerRunner.mjs";
 import { codexUserInputItem } from "../../adapters/codexUserInput.mjs";
+import { acpTurnUsage } from "../../adapters/turnTokenUsage.mjs";
 import { asyncQuestionInput, elicitationInput, elicitationResponse } from "../../application/structuredInteraction.mjs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -343,7 +344,7 @@ export class CodexProviderRuntime {
       turn.done = result.then(reply => {
         this.markStarted(record, turn);
         return this.finish(record, turn, reply.stopReason === "end_turn" ? "completed" : reply.stopReason === "cancelled" ? "interrupted" : "failed",
-          ["end_turn", "cancelled"].includes(reply.stopReason) ? undefined : new Error("ACP: " + reply.stopReason));
+          ["end_turn", "cancelled"].includes(reply.stopReason) ? undefined : new Error("ACP: " + reply.stopReason), reply.usage);
       }, error => {
         if (turn.started || turn.receiptTimedOut) return this.finish(record, turn, "failed", error);
         clearTimeout(turn.retryTimer);
@@ -406,7 +407,7 @@ export class CodexProviderRuntime {
     this.markStarted(record, turn);
   }
 
-  finish(record, turn, status, error) {
+  finish(record, turn, status, error, usage) {
     if (record.turn !== turn) return;
     clearTimeout(turn.retryTimer);
     clearTimeout(turn.flush);
@@ -415,7 +416,7 @@ export class CodexProviderRuntime {
     }
     this.expirePermissions(record.id);
     record.lastTurn = { id: turn.id, status, ...(turn.nativeTurnId && { nativeTurnId: turn.nativeTurnId }), ...(error ? { error: { message: error.message } } : {}) };
-    this.emit(record, "turn/completed", { turn: record.lastTurn });
+    this.emit(record, "turn/completed", { turn: record.lastTurn, turnUsage: acpTurnUsage(usage) });
     record.turn = null;
     return record.lastTurn;
   }

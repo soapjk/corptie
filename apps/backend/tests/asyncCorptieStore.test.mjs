@@ -128,6 +128,27 @@ test("a blocked read does not block the event loop or independent writer, and it
   } finally { clearInterval(heartbeat); await store.close(); }
 });
 
+test("session sync overtakes pending usage reports and switching periods keeps the active reader", async () => {
+  const store = fakeStore();
+  await store.initialize();
+  const active = new AbortController(), stale = new AbortController();
+  try {
+    const completed = [];
+    const read = (method, args, controller) => store.query(method, args, {
+      signal: controller?.signal, cancelQueuedOnly: true
+    }).then(value => completed.push(value.method));
+    const started = read("readTurnTokenReport", [1], active);
+    const cancelled = assert.rejects(read("readTurnTokenReport", [7], stale),
+      { code: "STORE_CANCELLED", outcome: "not_submitted" });
+    const current = read("readTurnTokenReport", [30]);
+    const opening = read("readSessionSync", ["session:one", null]);
+    active.abort();
+    stale.abort();
+    await Promise.all([started, cancelled, current, opening]);
+    assert.deepEqual(completed, ["readTurnTokenReport", "readSessionSync", "readTurnTokenReport"]);
+  } finally { await store.close(); }
+});
+
 test("read cancellation retires the reader and queued project has a bounded deadline", async () => {
   const store = fakeStore({ readQueueCapacity: 1, readTimeoutMs: 3000 });
   await store.initialize();

@@ -82,6 +82,7 @@ export function workspacePath(method, raw, owner = false) {
   if (raw === "/client/v1/settings/verification-budget") return method === "GET" || method === "POST";
   if (raw === "/client/v1/provider-settings/task-creation" || raw === "/client/v1/provider-settings/foundation-model"
       || raw === "/client/v1/provider-settings/engines") return method === "GET" || method === "PUT";
+  if (/^\/client\/v1\/provider-settings\/token-usage\/(?:1|7|30)$/.test(raw)) return method === "GET";
   if (raw === "/client/v1/provider-settings/quotas") return method === "GET";
   if (raw === "/client/v1/provider-settings/quotas/refresh" || raw === "/client/v1/provider-settings/engines/programs") return method === "POST";
   const routes = method === "GET" ? reads : method === "POST" ? writes : [];

@@ -1,6 +1,28 @@
 import SwiftUI
 import CorptieClientCore
 
+struct ProviderSettingsHostPicker: View {
+    @Environment(\.conversationStrings) private var strings
+    @State private var presented = false
+    let hosts: [ProviderSettingsHost]
+    let host: ProviderSettingsHost?
+    let select: (ProviderSettingsHost) -> Void
+
+    var body: some View {
+        ProviderSelectionDropdown(title: strings("目标设备"), value: host?.name ?? strings("选择设备"),
+                                  compact: true, isPresented: $presented, showTitle: false, icon: "desktopcomputer",
+                                  longList: hosts.count > 6) {
+            ForEach(hosts) { item in
+                ProviderMenuItem(label: item.name, selected: host?.id == item.id,
+                                 detail: item.isLocal ? strings("本机") : nil) {
+                    presented = false
+                    select(item)
+                }
+            }
+        }
+    }
+}
+
 public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     @Environment(\.conversationStrings) private var strings
     @Bindable private var model: ProviderSettingsState
@@ -10,7 +32,6 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     private let manage: ((ProviderEngine) -> Void)?
     private let localAccountPicker: ((ProviderEngine) -> AnyView)?
     private let common: (ProviderCommonSettings) -> Common
-    @State private var deviceMenu = false
     @State private var filterMenu = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -108,17 +129,8 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     }
 
     private var devices: some View {
-        ProviderSelectionDropdown(title: strings("目标设备"), value: model.host?.name ?? strings("选择设备"),
-                                  compact: true, isPresented: $deviceMenu, showTitle: false, icon: "desktopcomputer",
-                                  longList: model.hosts.count > 6) {
-            ForEach(model.hosts) { host in
-                ProviderMenuItem(label: host.name, selected: model.host?.id == host.id,
-                                 detail: host.isLocal ? "本机" : nil) {
-                    deviceMenu = false
-                    model.select(host)
-                }
-            }
-        }.disabled(model.saving)
+        ProviderSettingsHostPicker(hosts: model.hosts, host: model.host, select: model.select)
+            .disabled(model.saving)
     }
 
     private var filter: some View {

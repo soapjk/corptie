@@ -46,7 +46,7 @@ const freshReads = new Set([
   "readClientCommandReceipt", "readProviderIngressContext", "readProviderEventReceipt", "taskCoordinationReceipt",
   "coordinationReadDiagnostics", "childDeliveryAuthorizesCleanup", "authorizeWorktreeAutoFollow", "readGitArtifactPromotionReceipts",
   "readWorkerSessionDeletionAuthorization", "readProjectSessionStartupReceipt", "authorizeProjectSessionStartup", "readManagedSandboxReceipt",
-  "readKnowledgeOperationReceipt", "readClientDatabaseQueryMetrics", "readClientStateDiagnostics", "readClientReadinessSnapshots",
+  "readKnowledgeOperationReceipt", "readTurnTokenReport", "readClientDatabaseQueryMetrics", "readClientStateDiagnostics", "readClientReadinessSnapshots",
   "readMessageQueue", "readRuntimeQueueSnapshot", "readOrdinaryMessageScope", "readReliableMessageIntent", "readClientIntentKeys",
   "readSessionInterruptTarget"
 ]);

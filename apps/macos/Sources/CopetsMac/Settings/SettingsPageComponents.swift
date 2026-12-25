@@ -32,7 +32,7 @@ extension SettingsTab {
     @MainActor var groupTitle: String {
         switch self {
         case .account: L10n("我的账号")
-        case .general, .provider, .appearance, .notifications: L10n("Preferences")
+        case .general, .provider, .tokenUsage, .appearance, .notifications: L10n("Preferences")
         case .devices, .proxy, .gateway: L10n("Connections")
         case .roles, .memory, .archivedSessions: L10n("Management")
         }

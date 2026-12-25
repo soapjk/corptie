@@ -157,7 +157,7 @@ type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWi
 type Operation = Exclude<keyof Desktop, 'onEvent'>
 const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command',
   'changeSession','changeAbility','inspect','files','usage','abilities','prepareVoice','media','receipt','float','floatingState'])
-const targeted = new Set<Operation>(['projects','sessions','search','catalog','create','engines'])
+const targeted = new Set<Operation>(['projects','sessions','search','catalog','create','engines','tokenUsage'])
 const management = new Set<Operation>(['preferences','control','schedule','automation','automationAction','inventory','syncTree',
   'resources','resource','readVersion','exportVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
@@ -334,6 +334,8 @@ register('changeAbility', z.tuple([id, abilityChange]), ({ hub, reader }, key, i
   return hub.source.changeAbility(key, input)
 })
 register('engines', z.tuple([id]), ({ hub }, scope) => hub.source.management.engines(scope))
+register('tokenUsage', z.tuple([z.literal([1, 7, 30]), z.uuid()]),
+  ({ hub }, days, scope) => hub.source.management.tokenUsage(days, scope))
 register('health', z.tuple([]), ({ hub }) => hub.source.management.health())
 register('cancelPair', z.tuple([]), () => {
   pending?.connection.close()

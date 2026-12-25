@@ -266,6 +266,12 @@ function erasePage(store, job, page, limit) {
     }
   }
   if (page.table === "sessions") {
+    // Stay on this persisted stage while the turn -> usage cascade has more
+    // work. A long session must not monopolize the writer on the final page.
+    store.db.run(`DELETE FROM session_turns WHERE rowid IN (
+      SELECT rowid FROM session_turns WHERE session_id=? ORDER BY binding_id,turn_id LIMIT ?
+    )`, [job.sessionId, limit]);
+    if (store.db.getRowsModified() === limit) return true;
     releaseStartupReservation(store.db, job.sessionId);
   }
   if (page.releaseProjection) {

@@ -5,7 +5,7 @@ public struct ProviderSettingsHost: Identifiable, Sendable {
     public let id: String
     public let name: String
     public let isLocal: Bool
-    let principalID: UUID?
+    public let principalID: UUID?
     let expectedServer: String?
     let connect: @MainActor @Sendable () async throws -> BackendTransport
 

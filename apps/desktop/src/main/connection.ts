@@ -71,6 +71,7 @@ export class Connection {
   }
   get local(): boolean { return !!this.desktop || !!this.relay?.gateway.desktop }
   get serverID() { return this.desktop?.serverId ?? this.auth?.serverId }
+  get targetServerID() { return this.relay?.grant.hostId ?? this.serverID }
   async discover() {
     const id = this.serverID
     if (!id || this.relay) throw new Error('AUTH_REQUIRED')

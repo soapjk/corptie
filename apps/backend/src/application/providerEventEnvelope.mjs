@@ -61,6 +61,7 @@ export function mapCodexProviderNotification({ message, binding, liveItems = [],
   // 1MB store-argument limit on long turns.
   return providerEnvelope(binding, {
     providerEventId: optionalText(params.providerEventId ?? params.eventId),
+    turnUsage: method === "turn/completed" ? params.turnUsage : undefined,
     providerSequence: optionalSequence(params.providerSequence ?? params.sequence),
     resumeToken: optionalText(params.resumeToken),
     turnId,
@@ -79,7 +80,7 @@ export function mapCodexProviderNotification({ message, binding, liveItems = [],
       tokenUsage: params.tokenUsage ?? params.usage,
       plan: type === "plan.updated" ? (structuredPlanEvents ? normalizedPlanSnapshot(params) : null) : undefined
     }),
-    rawPayload: params
+    rawPayload: params.turnUsage ? { ...params, turnUsage: undefined } : params
   });
 }
 
@@ -116,6 +117,7 @@ export function mapClaudeTurnSettled({ event, binding, receivedAt }) {
       ? "turn.cancelled"
       : "turn.failed";
   return providerEnvelope(binding, {
+    turnUsage: event.turnUsage,
     providerEventId: optionalText(event?.providerEventId),
     providerSequence: optionalSequence(event?.providerSequence),
     resumeToken: optionalText(event?.resumeToken),
@@ -132,7 +134,7 @@ export function mapClaudeTurnSettled({ event, binding, receivedAt }) {
     // Terminal events must not carry the turn's full item list: items are
     // already persisted by their own incremental events, and re-embedding
     // them here blows the 1MB store-argument limit on long turns.
-    rawPayload: compactObject({ ...event, items: undefined })
+    rawPayload: compactObject({ ...event, items: undefined, turnUsage: undefined })
   });
 }
 
@@ -181,6 +183,8 @@ export function mapOpenClackyProviderChange({ change, binding, receivedAt }) {
   const turnId = optionalText(event.turn_id ?? event.turnId);
   return providerEnvelope(binding, {
     providerEventId: optionalText(event.id ?? event.event_id),
+    // The bridge's token_usage is a context snapshot, not a turn total.
+    turnUsage: type === "turn.completed" || type === "turn.failed" || type === "turn.cancelled" ? {} : undefined,
     providerSequence: optionalSequence(event.sequence ?? event.seq),
     resumeToken: optionalText(event.resume_token ?? event.cursor),
     turnId,
@@ -228,6 +232,7 @@ export function providerEnvelope(binding, event) {
     type: event.type,
     occurredAt: event.occurredAt ?? null,
     receivedAt: event.receivedAt ?? new Date().toISOString(),
+    ...(event.turnUsage && { turnUsage: event.turnUsage }),
     payload: event.payload ?? {},
     rawPayload: event.rawPayload ?? {}
   };

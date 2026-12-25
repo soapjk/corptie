@@ -1,12 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Host } from '../bridge/api'
-import { syncRestriction, type Management, type Schedule, type AutomationRequest, type SyncRequest, type Inventory,
+import { syncRestriction, type Management, type UsagePeriod, type Schedule, type AutomationRequest, type SyncRequest, type Inventory,
   type ResourceFilter, type ResourceEdit, type Pin, type ResourceDraft } from '../bridge/management'
 import { actions, id } from '../client/session'
 import type { Connection } from './connection'
 
-type Transport = Pick<Connection, 'call'>
+type Transport = Pick<Connection, 'call'> & { readonly targetServerID?: string }
+const tokenCount = z.int().nonnegative().nullable()
+const reading = z.object({ providerId: id, turns: z.int().positive(), measured: z.int().nonnegative(),
+  total: tokenCount, input: tokenCount, output: tokenCount, cacheRead: tokenCount, cacheWrite: tokenCount, thought: tokenCount })
+  .refine(row => row.measured <= row.turns && (row.measured === 0) === (row.total === null))
+const report = z.object({ schemaVersion: z.literal(1), serverId: id, days: z.literal([1, 7, 30]),
+  status: z.enum(['ready', 'rangeTooLarge']), asOfMs: z.int(), sinceMs: z.int(), timeZone: z.string().min(1),
+  buckets: z.array(z.object({ startMs: z.int(), label: z.string(), engines: z.array(reading) })).max(30) })
 const field = z.string().nullish().transform(v => v ?? undefined)
 const count = z.int().nonnegative().nullish().transform(v => v ?? undefined)
 const flag = z.boolean().nullish().transform(v => v ?? undefined)
@@ -59,6 +66,17 @@ function same(actual: string, expected: string) {
 }
 export class RemoteManagement implements Management {
   constructor(private connection: Transport, private host: Host, private target?: (key: string) => string | undefined) {}
+  async tokenUsage(days: UsagePeriod, scope: string) {
+    same(scope, this.host.scope)
+    const target = this.connection.targetServerID
+    if (!target) throw new Error('AUTH_REQUIRED')
+    const result = report.parse(await this.connection.call('provider-settings/token-usage/' + days))
+    same(result.serverId.toLowerCase(), target.toLowerCase())
+    if (result.days !== days || target !== this.connection.targetServerID) throw new Error('TARGET_CHANGED')
+    // Check the time zone before handing it to the renderer.
+    new Intl.DateTimeFormat('zh-CN', { timeZone: result.timeZone })
+    return result
+  }
   async engines() {
     const data = z.object({ defaultProviderId: field, engines: z.array(z.object({ id, name,
       enabled: z.boolean(), controlled: z.boolean(), programs: z.array(z.object({ effective: z.boolean() })) })) })

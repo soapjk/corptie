@@ -47,7 +47,7 @@ export class ProviderEventProjector {
     this.store = store;
   }
 
-  project({ event, binding }) {
+  project({ event, binding, turnUsage }) {
     const sessionId = binding.sessionId;
     const persistOwnedItem = (id, item, bindingId, delivery = null, task = null) =>
       this.persistItem(id, item, bindingId, delivery, task, binding.logicalSessionId);
@@ -317,10 +317,11 @@ export class ProviderEventProjector {
         routingVersion: event.routingVersion,
         turnId: event.turnId,
         nativeTurnId: event.payload?.turn?.nativeTurnId,
+        ...(turnUsage && TERMINAL_EVENT_STATUS.has(event.type) && { turnUsage, providerId: event.providerId }),
         executionStatus: turnStatus,
         finalItemId: finalItem?.id ?? null,
         startedAt: event.type === "turn.started" ? event.occurredAt ?? event.receivedAt : null,
-        endedAt: TERMINAL_EVENT_STATUS.has(event.type) ? event.occurredAt ?? event.receivedAt : null,
+        endedAt: TERMINAL_EVENT_STATUS.has(event.type) ? existingTurn?.ended_at ?? event.occurredAt ?? event.receivedAt : null,
         providerSequence: event.providerSequence,
         failure: terminalOutcome?.status === "failed" ? terminalOutcome.failure ?? {} : null,
         updatedAt: event.receivedAt
