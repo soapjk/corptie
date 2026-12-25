@@ -282,12 +282,14 @@ private struct PadDeviceProjection: View {
     let focused: ClientProject?
     @Binding var expandedProjectIDs: Set<String>
     @State private var revealedSelection: String?
+    @State private var appliedInput: Input?
     private var workspace: PadWorkspace { source.workspace }
     private var connection: PadConnection { source.connection }
 
     private struct Input: Equatable {
         let projects: [ClientProject]
         let roleIDs: [String]
+        let focusedProjectID: String?
         let tasks: [ClientWorkerSession]
         let outlineRevision: Int
         let archived: [ClientSession]
@@ -299,13 +301,14 @@ private struct PadDeviceProjection: View {
         let archive: Bool
     }
 
-    private var input: Input? {
-        guard active else { return nil }
+    // The inventory drives the outline. A navigation transition only changes
+    // interaction and animation, never the identity or contents of the rows.
+    private var input: Input {
         let pending = Set(primary.creations.compactMap { item -> String? in
             guard item.connection.automationNotificationScope == connection.automationNotificationScope, item.matchesDevice, item.phase != .ready else { return nil }
             return item.receipt?.sessionID
         })
-        return Input(projects: workspace.projects, roleIDs: source.controls.roleIDs,
+        return Input(projects: workspace.projects, roleIDs: source.controls.roleIDs, focusedProjectID: focused?.id,
             tasks: workspace.tasks, outlineRevision: workspace.outlineRevision,
             archived: source.archived, parents: source.expandedParents, cleanup: workspace.cleanup.revision,
             creating: pending, sort: sort, query: search, archive: archive)
@@ -316,15 +319,32 @@ private struct PadDeviceProjection: View {
             .onChange(of: connection.inventoryScope, initial: true) { _, scope in
                 workspace.botExpansion.bind(to: scope)
             }
-            .onChange(of: input, initial: true) { _, input in
-                guard let input else { return }
+            .onChange(of: input, initial: true) { previous, input in
+                // NavigationStack can run the initial callback again on pop.
+                if previous.outlineRevision == input.outlineRevision, appliedInput == input { return }
+                appliedInput = input
                 workspace.prepareTaskChildrenScope(connection)
                 if !source.isPrimary { primary.retireSyncedCreations(remote: workspace, connection: connection) }
-                source.rows = PadDeviceRows(workspace: workspace, sort: sort, searchText: search,
+                let next = PadDeviceRows(workspace: workspace, sort: sort, searchText: search,
                     showingArchived: archive, archivedSessions: source.archived,
                     focusedProject: focused,
                     expandedParentIDs: source.expandedParents, creatingSessionIDs: input.creating, roleIDs: input.roleIDs)
-                revealSelectedChild()
+                // Only a live activity reorder should leave the absolute offset
+                // unchanged. Inserts, removals and navigation need native anchoring.
+                if active, sort == .updated, previous.sort == sort,
+                   previous.outlineRevision != input.outlineRevision,
+                   previous.parents == input.parents, previous.query == input.query, previous.archive == input.archive,
+                   next.isActivityReorder(of: source.rows) {
+                    var transaction = Transaction(animation: nil)
+                    transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+                    withTransaction(transaction) { source.rows = next }
+                } else {
+                    source.rows = next
+                }
+                if active { revealSelectedChild() }
+            }
+            .onChange(of: active) { _, visible in
+                if visible { revealSelectedChild() }
             }
             .onChange(of: workspace.selection) { _, _ in
                 revealedSelection = nil
@@ -755,8 +775,10 @@ struct PadProjectOutline: View {
     private var groups: some View {
         let rows = projects
         let visible = rows.map(\.id)
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(rows) { row in
+        let sections = ForEach(rows) { row in
+            Section {
+                projectSessions(row)
+            } header: {
                 items(row.source, .project(row.value))
                     .accessibilityActions {
                         if canReorder, let index = visible.firstIndex(of: row.id) {
@@ -772,7 +794,15 @@ struct PadProjectOutline: View {
                         }
                     }
             }
-            .reorderable()
+        }
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            if sort == .standard {
+                sections.reorderable()
+            } else {
+                // A project is the drag unit in manual order. For automatic
+                // ordering, expose each header and session as a separate lazy row.
+                ForEach(subviews: sections) { row in row }
+            }
         }
         .reorderContainer(for: PadOutlineItem<ClientProject>.self, isEnabled: canReorder) { difference in
             switch difference.destination.position {
@@ -784,6 +814,43 @@ struct PadProjectOutline: View {
         .onChange(of: visible, initial: true) { _, ids in
             if canReorder { workbench.remember(ids) }
         }
+    }
+
+    @ViewBuilder private func projectSessions(_ row: PadOutlineItem<ClientProject>) -> some View {
+        let source = row.source
+        let projectID = row.value.id
+        if (hasSearch || expandedProjectIDs.contains(row.id)), source.directoryOnly == nil,
+           let group = source.rows.workersByProject[projectID] {
+            let rows = group.rows(showsAll: source.fullyExpanded.contains(projectID) || hasSearch || showingArchived,
+                                  selection: source.workspace.selection, unreadIDs: source.workspace.unreadSessionIDs)
+            ForEach(rows.items.enumerated(), id: \.element.id) { index, session in
+                let next = rows.items.startIndex + index + 1
+                let depth = isPhone && next < rows.items.endIndex
+                    ? rows.items[next].workerSessionId.flatMap { source.rows.hierarchyProjection.depthByWorkerSessionID[$0] } ?? 0 : 0
+                items(source, .groupedWorker(session, next < rows.items.endIndex || (isPhone && rows.hiddenCount > 0), depth))
+            }
+            if rows.hiddenCount > 0 {
+                showAllTasksButton(source: source, projectID: projectID, hiddenCount: rows.hiddenCount)
+            }
+        }
+    }
+
+    private func showAllTasksButton(source: PadOutlineDevice, projectID: String, hiddenCount: Int) -> some View {
+        Button {
+            withAnimation(!isPhone || reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation) {
+                _ = source.fullyExpanded.insert(projectID)
+            }
+        } label: {
+            Label("展开其余 \(hiddenCount) 个会话", systemImage: "chevron.down")
+                .font(isPhone ? .caption : .system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.vertical, isPhone ? 8 : ProjectOutlineMetrics.rowPadding)
+                .frame(maxWidth: isPhone ? .infinity : nil, minHeight: isPhone ? 44 : nil)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.corptieInline)
+        .padding(.leading, isPhone ? 0 : ConsoleProjectOutlineMetrics.childIndent + 24)
+        .accessibilityLabel("展开全部会话，还剩 \(hiddenCount) 个")
     }
 
     @ViewBuilder private var mergedRows: some View {
@@ -825,7 +892,9 @@ struct PadProjectOutline: View {
 
     private var outlineList: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
+            // A small, fixed set of blocks. Only the actual row collections
+            // virtualize, so no lazy parent can discard a whole list on pop.
+            VStack(alignment: .leading, spacing: 8) {
                 if !connection.additionalHost, connection.networkAvailable || sustainedOutage {
                     PadPrimaryConnectionNotice(connection: connection, workspace: workspace)
                 }
@@ -840,11 +909,6 @@ struct PadProjectOutline: View {
             .environment(\.layoutDirection, .leftToRight)
         }
         .accessibilityIdentifier("project-outline-scroll")
-        // Apply the new order immediately, without following a moved row or
-        // compensating for its height. The user's gesture still owns scrolling.
-        .transaction { transaction in
-            transaction.scrollContentOffsetAdjustmentBehavior = .disabled
-        }
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { activeSwipeID = nil }
             if phase == .interacting || phase == .animating { activeDeviceBadge = nil }
@@ -1130,8 +1194,17 @@ struct PadProjectOutline: View {
                         ForEach(devices) { source in
                             let snapshot = source.rows
                             ForEach(snapshot.chatGroups) { group in
-                                botGroup(group, chats: snapshot.visibleChats, source: source)
-                                    .id(source.key(group.id.outlineID))
+                                Section {
+                                    if source.workspace.botExpansion.isExpanded(group.id, searching: hasSearch) {
+                                        let chats = group.rows.lazy.map { snapshot.visibleChats[$0] }
+                                        ForEach(chats.enumerated(), id: \.element.id) { index, session in
+                                            items(source, .chat(session, index + 1 < group.rows.count))
+                                        }
+                                    }
+                                } header: {
+                                    botHeader(group, chats: snapshot.visibleChats, source: source)
+                                        .id(source.key(group.id.outlineID))
+                                }
                             }
                         }
                     }
@@ -1184,7 +1257,6 @@ struct PadProjectOutline: View {
         guard !hasSearch, isChatExpanded else { return }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
-        transaction.scrollContentOffsetAdjustmentBehavior = .disabled
         withTransaction(transaction) {
             activeSwipeID = nil
             for source in devices { source.workspace.botExpansion.collapseAll() }
@@ -1192,7 +1264,7 @@ struct PadProjectOutline: View {
         }
     }
 
-    private func botGroup(_ group: BotChatGroup<Int>, chats: [ClientSession], source: PadOutlineDevice) -> some View {
+    private func botHeader(_ group: BotChatGroup<Int>, chats: [ClientSession], source: PadOutlineDevice) -> some View {
         let key = group.id
         let expansion = source.workspace.botExpansion
         let expanded = expansion.isExpanded(key, searching: hasSearch)
@@ -1211,45 +1283,33 @@ struct PadProjectOutline: View {
                 workbench.creationFocus.disclose(.bot(id), on: source.id, expanded: !expanded)
             }
         }
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            PadGroupHeader(expanded: empty ? nil : expanded, count: group.rows.count, compact: compactCounts,
-                           unread: !expanded && group.rows.contains { source.workspace.unreadSessionIDs.contains(chats[$0].id) },
-                           device: devices.count > 1 ? source.titleDevice : nil,
-                           identifier: "outline-" + source.key(key.outlineID),
-                           deviceIdentifier: "bot-device-" + source.key(key.outlineID),
-                           action: empty ? create : toggle) { size in
-                if let roleID = key.roleID {
-                    PadRoleAvatar(roleID: roleID, reference: source.controls.roleAvatars[roleID], size: size)
-                } else {
-                    ChatGroupIcon()
-                }
-            } title: {
-                Text(verbatim: title)
-            } trailing: {
-                EmptyView()
+        return PadGroupHeader(expanded: empty ? nil : expanded, count: group.rows.count, compact: compactCounts,
+                       unread: !expanded && group.rows.contains { source.workspace.unreadSessionIDs.contains(chats[$0].id) },
+                       device: devices.count > 1 ? source.titleDevice : nil,
+                       identifier: "outline-" + source.key(key.outlineID),
+                       deviceIdentifier: "bot-device-" + source.key(key.outlineID),
+                       action: empty ? create : toggle) { size in
+            if let roleID = key.roleID {
+                PadRoleAvatar(roleID: roleID, reference: source.controls.roleAvatars[roleID], size: size)
+            } else {
+                ChatGroupIcon()
             }
-            .contextMenu {
-                if let create {
-                    Button(action: create) { Label("新建聊天", systemImage: "plus.bubble") }
-                        .buttonStyle(.corptieInline)
-                }
-            }
-            if expanded && !group.rows.isEmpty {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(group.rows.lazy.map { chats[$0] }.enumerated(), id: \.element.id) { index, session in
-                        items(source, .chat(session, index + 1 < group.rows.count))
-                    }
-                }
+        } title: {
+            Text(verbatim: title)
+        } trailing: {
+            EmptyView()
+        }
+        .contextMenu {
+            if let create {
+                Button(action: create) { Label("新建聊天", systemImage: "plus.bubble") }
+                    .buttonStyle(.corptieInline)
             }
         }
     }
 
     private func toggleChat() {
         guard !hasSearch else { return }
-        var transaction = Transaction(animation: reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation)
-        // The rows change below the tapped header, so keep the current scroll offset.
-        transaction.scrollContentOffsetAdjustmentBehavior = .disabled
-        withTransaction(transaction) { isChatExpanded.toggle() }
+        withAnimation(reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation) { isChatExpanded.toggle() }
     }
 
 }
@@ -1336,6 +1396,7 @@ private struct PadOutlineRow: View {
     enum Content {
         case project(ClientProject)
         case worker(ClientSession, Bool)
+        case groupedWorker(ClientSession, Bool, Int)
         case chat(ClientSession, Bool)
     }
     let source: PadOutlineDevice
@@ -1397,6 +1458,8 @@ private struct PadOutlineRow: View {
         Group {
             switch content {
             case .project(let project): projectGroup(project)
+            case .groupedWorker(let session, let separator, let depth):
+                workerRow(session, grouped: true, showsSeparator: separator, nextDepth: depth)
             case .worker(let session, let separator):
                 workerRow(session, grouped: false, showsSeparator: separator)
             case .chat(let item, let separator):
@@ -1790,8 +1853,7 @@ private struct PadOutlineRow: View {
 
     private func projectGroup(_ project: ClientProject) -> some View {
         let isExpanded = expandedProjectIDs.contains(source.key(project.id)) || hasSearch
-        let showsAll = source.fullyExpanded.contains(project.id) || hasSearch || showingArchived
-        return LazyVStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             projectHeader(project, isExpanded: isExpanded)
             if isExpanded, connection.additionalHost {
                 PadRemoteDeviceNotice(source: source)
@@ -1801,21 +1863,8 @@ private struct PadOutlineRow: View {
             }
             if isExpanded, source.directoryOnly != nil {
                 emptyRow(PadL10n("此设备仅共享项目目录，无法读取会话。"))
-            } else if isExpanded, let group = workersByProject[project.id] {
-                let rows = group.rows(showsAll: showsAll, selection: workspace.selection, unreadIDs: workspace.unreadSessionIDs)
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows.items.enumerated(), id: \.element.id) { index, session in
-                        let next = rows.items.startIndex + index + 1
-                        workerRow(session, grouped: true,
-                                  showsSeparator: next < rows.items.endIndex || (isPhone && rows.hiddenCount > 0),
-                                  nextDepth: isPhone && next < rows.items.endIndex
-                                      ? rows.items[next].workerSessionId.flatMap { hierarchyProjection.depthByWorkerSessionID[$0] } ?? 0 : 0)
-                    }
-                    if rows.hiddenCount > 0 { showAllTasksButton(projectID: project.id, hiddenCount: rows.hiddenCount) }
-                }
             }
         }
-        // Lazy project avatar fetch; the store dedups by (project, updatedAt) so re-appearance is free.
         .onChange(of: project.updatedAt, initial: true) { if source.ready { projectAvatars.ensure(project, connection: connection) } }
     }
 
@@ -1920,24 +1969,6 @@ private struct PadOutlineRow: View {
                 expandedProjectIDs.insert(source.key(id))
             }
         }
-    }
-
-    private func showAllTasksButton(projectID: String, hiddenCount: Int) -> some View {
-        Button {
-            withAnimation(!isPhone || reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation) {
-                _ = source.fullyExpanded.insert(projectID)
-            }
-        } label: {
-            Label("展开其余 \(hiddenCount) 个会话", systemImage: "chevron.down")
-                .font(isPhone ? .caption : .system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.vertical, rowPadding)
-                .frame(maxWidth: isPhone ? .infinity : nil, minHeight: isPhone ? 44 : nil)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.corptieInline)
-        .padding(.leading, isPhone ? 0 : ConsoleProjectOutlineMetrics.childIndent + 24)
-        .accessibilityLabel("展开全部会话，还剩 \(hiddenCount) 个")
     }
 
     private func hierarchyTaskRow(_ task: ClientWorkerSession, session: ClientSession, layout: PadSessionListRow) -> some View {

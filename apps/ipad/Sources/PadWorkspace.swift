@@ -738,6 +738,18 @@ struct PadDeviceRows {
     private(set) var chatGroups: [BotChatGroup<Int>] = []
     var orderedProjects: [ClientProject] = []
 
+    func isActivityReorder(of old: Self) -> Bool {
+        guard projectActivity != old.projectActivity || newerSessionActivity != old.newerSessionActivity ||
+                !workerSessions.elementsEqual(old.workerSessions, by: { $0.id == $1.id }),
+              orderedProjects.elementsEqual(old.orderedProjects, by: { $0.id == $1.id }),
+              chatGroups.elementsEqual(old.chatGroups, by: { $0.id == $1.id && $0.rows.count == $1.rows.count }),
+              workerSessions.count == old.workerSessions.count else { return false }
+        guard visibleChats.elementsEqual(old.visibleChats, by: { $0.id == $1.id }) else { return false }
+        let projects = Dictionary(old.workerSessions.lazy.map { ($0.id, $0.projectId ?? "") },
+                                  uniquingKeysWith: { first, _ in first })
+        return workerSessions.allSatisfy { projects[$0.id] == ($0.projectId ?? "") }
+    }
+
     init() {}
 
     @MainActor init(workspace: PadWorkspace, sort: PadOutlineSort, searchText: String, showingArchived: Bool,
@@ -1358,6 +1370,9 @@ final class PadWorkspace {
     @ObservationIgnored private var projectedMessageLimit = 0
     @ObservationIgnored private var totalDisplayEntryCount = 0
     @ObservationIgnored private var visibleMessageLimits: [String: Int] = [:]
+    // While reading, a burst at the tail must not evict the rows under the
+    // finger. This flag never retains messages from a different projection.
+    @ObservationIgnored var holdsReadingWindow = false
     @ObservationIgnored private var inspectorStores: [String: PadInspectorStore] = [:]
     @ObservationIgnored private var lastDuplicateProjectionDiagnostic = ""
     private static let timelineLog = Logger(subsystem: "com.corptie.mobile", category: "TimelineProjection")
@@ -1689,7 +1704,8 @@ final class PadWorkspace {
             return plan.closed == true
         }
         totalDisplayEntryCount = allEntries.count
-        let visibleEntries = Self.visibleEntries(from: allEntries, limit: visibleMessageLimit)
+        let visibleEntries = Self.visibleEntries(from: allEntries, limit: visibleMessageLimit,
+            preserving: holdsReadingWindow && !isNavigatingHistory ? previousEntries.first?.id : nil)
         var entryPositions: [String: Int] = [:]
         entryPositions.reserveCapacity(visibleEntries.count)
         var nextEntries: [ConversationEntry<ClientMessage>] = []
@@ -1801,9 +1817,8 @@ final class PadWorkspace {
 
     private static func visibleEntries(
         from entries: [ConversationEntry<ClientMessage>],
-        limit: Int
+        limit: Int, preserving firstID: String?
     ) -> [ConversationEntry<ClientMessage>] {
-        guard entries.reduce(0, { $0 + $1.displayWeight }) > limit else { return entries }
         var remainingWeight = limit
         var startIndex = entries.endIndex
         while startIndex > entries.startIndex {
@@ -1812,7 +1827,10 @@ final class PadWorkspace {
             startIndex = candidateIndex
             if remainingWeight <= 0 { break }
         }
-        return Array(entries[startIndex...])
+        if let firstID, let previous = entries[..<startIndex].lastIndex(where: { $0.id == firstID }) {
+            startIndex = previous
+        }
+        return startIndex == entries.startIndex ? entries : Array(entries[startIndex...])
     }
 
     var hasHiddenDisplayHistory: Bool {
@@ -1831,7 +1849,8 @@ final class PadWorkspace {
     @discardableResult
     func revealEarlierDisplayEntries() -> Bool {
         guard hasHiddenDisplayHistory else { return false }
-        visibleMessageLimit += Self.historyDisplayWeightIncrement
+        let current = holdsReadingWindow ? displayEntries.reduce(0) { $0 + $1.displayWeight } : visibleMessageLimit
+        visibleMessageLimit = max(visibleMessageLimit, current) + Self.historyDisplayWeightIncrement
         if let selection { visibleMessageLimits[selection] = visibleMessageLimit }
         refreshDisplayEntries()
         return true
@@ -2195,6 +2214,7 @@ final class PadWorkspace {
             return
         }
         syncHandle = handle
+        var wasLive = false
         for await update in handle.updates {
             guard !Task.isCancelled, syncHandle === handle, selection == id,
                   scope == connection.automationNotificationScope else { break }
@@ -2204,13 +2224,25 @@ final class PadWorkspace {
                 break
             }
             messageQueue.receive(update)
-            if update.onlyQueueChanged(after: syncPageRevision), update.before == before,
+            let continuous = wasLive && update.status == .live
+            wasLive = update.status == .live
+            // A subscription merges every frame. Keep the first usable page on
+            // screen until caughtUp publishes the complete projection. Queue,
+            // connection and command state still reach their consumers immediately.
+            if (update.status == .synchronizing || update.status == .reconnecting),
+               update.revision != nil, syncPageRevision != nil || !messages.isEmpty,
+               !isLoadingEarlier, update.stoppingTurnID == syncStoppingTurnID,
+               update.rejectedCommands.isEmpty {
+                syncActivity = update.status == .synchronizing ? "正在同步" : "正在重新连接"
+                continue
+            }
+            if continuous, update.onlyQueueChanged(after: syncPageRevision), update.before == before,
                update.stoppingTurnID == syncStoppingTurnID {
                 syncPageRevision = update.revision
                 lastTimelineRevision = update.revision.flatMap(Int.init)
                 continue
             }
-            if applyVisibleTextChange(update) { continue }
+            if continuous, applyVisibleTextChange(update) { continue }
             do {
                 let page = try await Task.detached(priority: .userInitiated) {
                     try SessionSyncPagePresentation(update)
@@ -2285,6 +2317,7 @@ final class PadWorkspace {
     }
 
     func selectSession(from oldID: String?, to newID: String?) {
+        holdsReadingWindow = false
         messageQueue = ClientMessageQueueState(sessionID: newID ?? "")
         syncTurn = nil
         syncExecutionStatus = nil
@@ -2941,6 +2974,7 @@ final class PadWorkspace {
     }
 
     func returnToLatestMessages() {
+        holdsReadingWindow = false
         navigationEpoch = UUID() // also invalidates a pending explicit around read
         guard isNavigatingHistory else { return }
         navigationMessages = nil; navigationBefore = nil
@@ -3074,13 +3108,28 @@ final class PadWorkspace {
     func presentationReadKey(_ connection: PadConnection) -> String {
         let switches = "\(capabilities?.switchModel?.available == true)|\(capabilities?.switchReasoning?.available == true)"
         let tier = "\(capabilities?.currentServiceTier ?? "")|\(capabilities?.switchServiceTier?.available == true)|\(capabilities?.switchServiceTier?.reason ?? "")"
-        return "\(capabilities?.modelCatalogScope ?? "")|\(switches)|\(selection ?? "")|\(presentationScope(connection))|\(timelineGeneration)|\(messageRevision)|\(capabilities?.composer == true)|\(capabilities?.currentModel ?? "")|\(capabilities?.currentReasoningLevel ?? "")|\(tier)"
+        return "\(capabilities?.modelCatalogScope ?? "")|\(switches)|\(selection ?? "")|\(presentationScope(connection))|\(timelineGeneration)|\(capabilities?.readMessages == true)|\(capabilities?.composer == true)|\(capabilities?.currentModel ?? "")|\(capabilities?.currentReasoningLevel ?? "")|\(tier)"
     }
 
     /// View-owned, cancellable presentation reads. No inventory traversal or
     /// send readiness work is scheduled here; each endpoint can finish independently.
     func loadPresentation(_ connection: PadConnection) async {
-        guard let id = selection, connection.canWriteWorkspace else { return }
+        guard selection != nil, connection.canWriteWorkspace else { return }
+        async let catalog: Void = loadMissingCommandCatalog(connection)
+        async let composer: Void = loadComposerPresentation(connection)
+        _ = await (catalog, composer)
+    }
+
+    // A streaming turn can change the text many times. Refresh usage at its
+    // boundaries without cancelling the independent model and command reads.
+    func usageReadKey(_ connection: PadConnection) -> String {
+        let window = syncActiveTurnID.map { "turn:\($0)" } ?? "page:\(messageRevision)"
+        let route = selection.flatMap { detailSession($0)?.logicalSessionId } ?? capabilities?.sessionId ?? ""
+        return "\(selection ?? "")|\(route)|\(presentationScope(connection))|\(timelineGeneration)|\(window)"
+    }
+
+    func loadPresentationUsage(_ connection: PadConnection) async {
+        guard let id = selection, connection.canWriteWorkspace, usageRevision != messageRevision else { return }
         let scope = presentationScope(connection)
         let generation = timelineGeneration
         do {
@@ -3088,10 +3137,7 @@ final class PadWorkspace {
             guard !Task.isCancelled, selection == id, generation == timelineGeneration,
                   presentationScope(connection) == scope else { return }
             let routedID = detailSession(id)?.logicalSessionId ?? capabilities?.sessionId ?? id
-            async let usage: Void = loadUsage(api, sessionID: id, routedID: routedID, generation: generation, connection: connection)
-            async let catalog: Void = loadMissingCommandCatalog(connection)
-            async let composer: Void = loadComposerPresentation(connection)
-            _ = await (usage, catalog, composer)
+            await loadUsage(api, sessionID: id, routedID: routedID, generation: generation, connection: connection)
         } catch { }
     }
 

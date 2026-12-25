@@ -11,7 +11,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
         app.launch()
         let open = app.buttons["standard-fixture-open"]
         XCTAssertTrue(open.waitForExistence(timeout: 10)); open.tap()
-        XCTAssertTrue(app.scrollViews["conversation-timeline"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.collectionViews["conversation-timeline"].waitForExistence(timeout: 10))
         return app
     }
     @MainActor private func assertDocked(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
@@ -26,7 +26,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
     @MainActor func testSmallDragsKeepTheSameMarkdownCardUnderTheFinger() throws {
         let app = try open()
         assertDocked(app)
-        let timeline = app.scrollViews["conversation-timeline"]
+        let timeline = app.collectionViews["conversation-timeline"]
         let card = app.otherElements["conversation-latest-entry"].firstMatch
         let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
         let distance: CGFloat = 48
@@ -44,7 +44,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
 
     @MainActor func testRealFingerHistoryFlickAndSingleJump() throws {
         let app = try open(); assertDocked(app)
-        let timeline = app.scrollViews["conversation-timeline"]
+        let timeline = app.collectionViews["conversation-timeline"]
         for _ in 0..<3 {
             timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
                 .press(forDuration: 0.01, thenDragTo: timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)),
@@ -74,7 +74,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
         image.name = "sent-message-above-quick-replies"; image.lifetime = .keepAlways; add(image)
     }
     @MainActor func testActualMarkdownBackgroundGapsAfterRealDragging() throws {
-        let app = try open(); let timeline = app.scrollViews["conversation-timeline"]
+        let app = try open(); let timeline = app.collectionViews["conversation-timeline"]
         var checked = 0
         for _ in 0..<8 {
             timeline.swipeDown(velocity: .slow)
@@ -106,7 +106,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
             }, object: app)
             XCTAssertEqual(XCTWaiter.wait(for: [raised], timeout: 5), .completed)
             assertDocked(app)
-            app.scrollViews["conversation-timeline"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            app.collectionViews["conversation-timeline"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 abs(composer.frame.minY - restingY) < 3
             }, object: app)
@@ -115,7 +115,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
     }
     @MainActor func testManualReturnToBottomThenKeyboardKeepsLatestDocked() throws {
         let app = try open()
-        let timeline = app.scrollViews["conversation-timeline"]
+        let timeline = app.collectionViews["conversation-timeline"]
         assertDocked(app)
         timeline.swipeDown(velocity: .slow)
         timeline.swipeUp(velocity: .fast)
@@ -135,7 +135,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
     @MainActor func testPhoneInteractiveReturnCancelsThenCompletesOnTheSameConversation() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
         let app = try open()
-        let timeline = app.scrollViews["conversation-timeline"].firstMatch
+        let timeline = app.collectionViews["conversation-timeline"].firstMatch
         let root = app.buttons["standard-fixture-open"]
         let title = app.buttons["conversation-open-detail"]
         XCTAssertTrue(title.isHittable)
@@ -168,12 +168,12 @@ final class StandardTimelineFixtureTests: XCTestCase {
                 options: options) {
             app.navigationBars.firstMatch.buttons.firstMatch.tap()
             app.buttons["standard-fixture-open"].tap()
-            XCTAssertTrue(app.scrollViews["conversation-timeline"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.collectionViews["conversation-timeline"].waitForExistence(timeout: 5))
         }
     }
 
     @MainActor func testHistoryBookmarkSurvivesReopeningFixture() throws {
-        let app = try open(); let timeline = app.scrollViews["conversation-timeline"]
+        let app = try open(); let timeline = app.collectionViews["conversation-timeline"]
         timeline.swipeDown(); timeline.swipeDown()
         let rows = app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation-entry-message:standard:"))
         let anchor = try XCTUnwrap(rows.allElementsBoundByIndex.first {
@@ -196,7 +196,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
     @MainActor func testNewReplyFollowsOnlyWhenReadingLatest() throws {
         let app = try open(); assertDocked(app)
         app.buttons["standard-fixture-append"].tap(); assertDocked(app)
-        app.scrollViews["conversation-timeline"].swipeDown()
+        app.collectionViews["conversation-timeline"].swipeDown()
         XCTAssertTrue(app.buttons["conversation-jump-to-latest"].waitForExistence(timeout: 3))
         app.buttons["standard-fixture-append"].tap()
         XCTAssertTrue(app.buttons["conversation-jump-to-latest"].exists)
@@ -205,7 +205,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
     @MainActor func testDraggingWhileReplyStreamsKeepsHistoryPosition() throws {
         let app = try open()
         app.buttons["standard-fixture-stream"].tap()
-        let timeline = app.scrollViews["conversation-timeline"]
+        let timeline = app.collectionViews["conversation-timeline"]
         let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 140)),
                     withVelocity: .slow, thenHoldForDuration: 0.25)
@@ -242,7 +242,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
         let app = try open(longReply: true)
         let start = Date()
         app.buttons["standard-fixture-stream"].tap()
-        let timeline = app.scrollViews["conversation-timeline"]
+        let timeline = app.collectionViews["conversation-timeline"]
         let latest = app.otherElements["conversation-latest-entry"].firstMatch
         let tall = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             latest.exists && latest.frame.height > timeline.frame.height * 3
@@ -289,7 +289,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
     @MainActor func testReturnToLatestShowsFullLastLine() throws {
         let app = try open(longReply: true)
         app.buttons["standard-fixture-stream"].tap()
-        let timeline = app.scrollViews["conversation-timeline"]
+        let timeline = app.collectionViews["conversation-timeline"]
         Thread.sleep(forTimeInterval: 2)
         timeline.swipeDown()
         let jump = app.buttons["conversation-jump-to-latest"]
@@ -315,12 +315,12 @@ final class StandardTimelineFixtureTests: XCTestCase {
         // Attachment bytes are supplied locally; the real thumbnail and process
         // presentation are still exercised, without network or execution.
         assertDocked(app)
-        app.scrollViews["conversation-timeline"].swipeDown(velocity: .slow)
+        app.collectionViews["conversation-timeline"].swipeDown(velocity: .slow)
         XCTAssertTrue(app.buttons["conversation-jump-to-latest"].waitForExistence(timeout: 3))
         app.buttons["conversation-jump-to-latest"].tap(); assertDocked(app)
     }
     @MainActor func testScrollPerformanceOfComplexLocalCards() throws {
-        let app = try open(); let timeline = app.scrollViews["conversation-timeline"]
+        let app = try open(); let timeline = app.collectionViews["conversation-timeline"]
         let options = XCTMeasureOptions(); options.iterationCount = 3
         measure(metrics: [XCTClockMetric(), XCTOSSignpostMetric.scrollDecelerationMetric], options: options) {
             timeline.swipeDown(velocity: .fast); timeline.swipeUp(velocity: .fast)
@@ -337,7 +337,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
         XCTAssertFalse(app.buttons["message-processing-state"].exists)
         let image = XCTAttachment(screenshot: app.screenshot())
         image.name = "message-status-lights"; image.lifetime = .keepAlways; add(image)
-        let timeline = app.scrollViews["conversation-timeline"]
+        let timeline = app.collectionViews["conversation-timeline"]
         let options = XCTMeasureOptions(); options.iterationCount = 3
         measure(metrics: [XCTClockMetric(), XCTOSSignpostMetric.scrollDecelerationMetric], options: options) {
             timeline.swipeDown(velocity: .fast); timeline.swipeUp(velocity: .fast)

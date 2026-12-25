@@ -279,7 +279,12 @@ struct PadComposer: View {
                 }
             } usage: {
                 moreMenu.disabled(voiceDraft.busy)
-                PadComposerUsage(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
+                ScrollView(.horizontal) {
+                    PadComposerUsage(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .frame(height: 44)
             } voice: {
                 voiceButton
             } action: {

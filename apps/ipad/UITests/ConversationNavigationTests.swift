@@ -419,6 +419,39 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPhoneWorkbenchReturnsWithRenderedSessionsWithoutScrolling() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = launchOutline(deviceRows: true, serverID: UUID().uuidString)
+        let header = app.buttons["project-header-project:fixture"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        let row = app.buttons["outline-session-fixture-row"]
+        if !row.exists { header.tap() }
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        XCTAssertTrue(row.isHittable)
+        let original = row.frame.minY
+        let timeline = app.collectionViews["conversation-timeline"]
+        for cycle in 1...100 {
+            row.tap()
+            XCTAssertTrue(timeline.waitForExistence(timeout: 5), "Opening \(cycle)")
+            app.navigationBars.firstMatch.buttons.firstMatch.tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 4), "Return \(cycle)")
+            XCTAssertTrue(row.isHittable, "Return \(cycle)")
+            XCTAssertEqual(row.frame.minY, original, accuracy: 1, "Return \(cycle)")
+            // Accessibility can still report a row in a blank rendering.
+            // Sample its pixels in memory before any further interaction.
+            let pixels = try XCTUnwrap(row.screenshot().image.cgImage)
+            var gray = [UInt8](repeating: 0, count: 160 * 32)
+            try gray.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: 160, height: 32,
+                    bitsPerComponent: 8, bytesPerRow: 160, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+                context.draw(pixels, in: CGRect(x: 0, y: 0, width: 160, height: 32))
+            }
+            XCTAssertGreaterThan(Int(gray.max()!) - Int(gray.min()!), 20, "Blank session row after return \(cycle)")
+        }
+        print("workbench return cycles=100 with rendered and hittable session, no intervening scroll")
+    }
+
+    @MainActor
     func testPhoneProjectHeaderKeepsCreationInLongPressMenu() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
         let app = launchOutline()
@@ -470,11 +503,11 @@ final class ConversationNavigationTests: XCTestCase {
         let archive = app.buttons["session-swipe-archive"]
         XCTAssertTrue(archive.waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["session-swipe-delete"].isHittable)
-        XCTAssertFalse(app.scrollViews["conversation-timeline"].exists)
+        XCTAssertFalse(app.collectionViews["conversation-timeline"].exists)
         point(0.20).tap()
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: archive)
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 3), .completed)
-        XCTAssertFalse(app.scrollViews["conversation-timeline"].exists)
+        XCTAssertFalse(app.collectionViews["conversation-timeline"].exists)
 
         drag(point(0.28), dx: 104)
         let rename = app.buttons["session-swipe-rename"]
@@ -747,7 +780,7 @@ final class ConversationNavigationTests: XCTestCase {
             throw XCTSkip("Requires a paired iPhone with scrollable history")
         }
         session.tap()
-        let timeline = app.scrollViews["conversation-timeline"].firstMatch
+        let timeline = app.collectionViews["conversation-timeline"].firstMatch
         XCTAssertTrue(timeline.waitForExistence(timeout: 10))
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
@@ -774,7 +807,7 @@ final class ConversationNavigationTests: XCTestCase {
         }
         session.tap()
         let back = try compactBack(in: app)
-        let timeline = app.scrollViews["conversation-timeline"].firstMatch
+        let timeline = app.collectionViews["conversation-timeline"].firstMatch
         XCTAssertTrue(timeline.waitForExistence(timeout: 10))
         timeline.swipeDown()
         timeline.swipeDown()
@@ -807,7 +840,7 @@ final class ConversationNavigationTests: XCTestCase {
             throw XCTSkip("Requires a paired device and a conversation with scrollable history")
         }
         session.tap()
-        let timeline = app.scrollViews["conversation-timeline"].firstMatch
+        let timeline = app.collectionViews["conversation-timeline"].firstMatch
         XCTAssertTrue(timeline.waitForExistence(timeout: 10))
         let jump = app.buttons["conversation-jump-to-latest"]
         if jump.exists { jump.tap() }
@@ -834,7 +867,7 @@ final class ConversationNavigationTests: XCTestCase {
         }
         session.tap()
         _ = try compactBack(in: app)
-        let timeline = app.scrollViews["conversation-timeline"].firstMatch
+        let timeline = app.collectionViews["conversation-timeline"].firstMatch
         let composer = app.otherElements["conversation-composer"].firstMatch
         let latest = app.otherElements["conversation-latest-entry"].firstMatch
         let input = app.descendants(matching: .any)["conversation-composer-input"].firstMatch
@@ -888,7 +921,7 @@ final class ConversationNavigationTests: XCTestCase {
             XCTAssertTrue(app.buttons["conversation-actions"].isHittable)
         }
 
-        XCTAssertTrue(app.scrollViews["conversation-timeline"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.collectionViews["conversation-timeline"].waitForExistence(timeout: 10))
         let openDetail = app.buttons["conversation-open-detail"]
         XCTAssertTrue(openDetail.isHittable)
         openDetail.tap()
@@ -909,7 +942,7 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(openDetail.waitForExistence(timeout: 5),
                       "Opening the same Task again must return to its conversation")
 
-        let timeline = app.scrollViews["conversation-timeline"].firstMatch
+        let timeline = app.collectionViews["conversation-timeline"].firstMatch
         let message = app.otherElements["conversation-message"].firstMatch
         if message.exists {
             XCTAssertGreaterThanOrEqual(message.frame.minX, timeline.frame.minX - 1)
@@ -949,7 +982,7 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(session.waitForExistence(timeout: 20))
         session.tap()
 
-        let timeline = app.scrollViews["conversation-timeline"].firstMatch
+        let timeline = app.collectionViews["conversation-timeline"].firstMatch
         let inspector = app.descendants(matching: .any)["conversation-detail-inspector"].firstMatch
         XCTAssertTrue(timeline.waitForExistence(timeout: 20))
         XCTAssertTrue(inspector.waitForExistence(timeout: 20))
@@ -1109,7 +1142,7 @@ final class ConversationNavigationTests: XCTestCase {
         // The stop control is intentionally conditional: it only exists while the
         // displayed session is actively running and can be interrupted.
         // The removed toolbar must not be required to dismiss the keyboard.
-        app.scrollViews["conversation-timeline"].firstMatch
+        app.collectionViews["conversation-timeline"].firstMatch
             .coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.05)).tap()
         let dismissed = NSPredicate(format: "exists == false")
         expectation(for: dismissed, evaluatedWith: app.keyboards.firstMatch)

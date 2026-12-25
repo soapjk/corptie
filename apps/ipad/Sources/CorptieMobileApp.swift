@@ -723,20 +723,6 @@ struct ConversationView: View {
     let onOpenWorktrees: () -> Void
     var openScheduledTask: ((ClientControlItem) -> Void)?
     var navigationGesturesEnabled = true
-    // User-authorized iPhone trial. Keep Release and native baseline tests unchanged.
-    var standardTimeline = false
-    private var usesStandardTimeline: Bool {
-        #if DEBUG
-        if standardTimeline { return true }
-        let environment = ProcessInfo.processInfo.environment
-        if environment["CORPTIE_NATIVE_LAYOUT_TESTS"] == "1"
-            || environment["CORPTIE_STANDARD_TIMELINE"] == "0" { return false }
-        return UIDevice.current.userInterfaceIdiom == .phone
-            || environment["CORPTIE_STANDARD_TIMELINE"] == "1"
-        #else
-        return false
-        #endif
-    }
     @State private var confirmForget = false
     @State private var nativeTimeline = PadNativeTimelineHandle()
     @State private var timelineScrollView: UIScrollView?
@@ -838,6 +824,7 @@ struct ConversationView: View {
         } editor: {
             if connection.canWriteWorkspace {
                 composer
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("conversation-composer")
                     .environment(\.padKeyboardViewport, keyboardViewport)
@@ -873,7 +860,7 @@ struct ConversationView: View {
     private func conversationContent(actionsHeight: CGFloat) -> some View {
         let nativeScope = [connection.serverID, connection.deviceID ?? "", sessionID]
         let timeline = PadNativeTimeline(ids: ["__history__"] + nativeTimeline.motion.presentedIDs(visibleTimelineEntryIDs),
-            versions: usesStandardTimeline ? [:] : nativeRowVersions, ready: timelineReady && readingScope == nativeScope,
+            versions: nativeRowVersions, ready: timelineReady && readingScope == nativeScope,
             savedPosition: readingScope == nativeScope ? savedNativePosition
                 : workspace.readingPosition(serverID: nativeScope[0], deviceID: nativeScope[1], sessionID: nativeScope[2]),
             jumpRevision: explicitJumpRevision, keyboard: keyboardViewport, handle: nativeTimeline,
@@ -897,8 +884,6 @@ struct ConversationView: View {
         return Group {
             if showsShadowHistoryInline {
                 shadowHistory(compact: false).padding(.bottom, actionsHeight)
-            } else if usesStandardTimeline {
-                PadStandardTimeline(input: timeline, contentRevision: workspace.tailDisplayRevision)
             } else {
                 timeline
             }
@@ -916,8 +901,7 @@ struct ConversationView: View {
         .overlay(alignment: .trailing) {
             if !showsShadowHistoryInline {
                 TimelineDragOnlyScrollbar(scrollView: timelineScrollView,
-                jumpRevision: explicitJumpRevision,
-                onScroll: usesStandardTimeline ? { nativeTimeline.scrollToOffset?($0) } : nil) {
+                    jumpRevision: explicitJumpRevision) {
                     nativeTimeline.scrollbarInteraction?($0)
                 }
                 .frame(width: 24)
@@ -942,12 +926,16 @@ struct ConversationView: View {
             guard scenePhase == .active else { return }
             await workspace.observeSessionPage(connection, id: sessionID)
         }
-        .task(id: [connection.serverID, connection.deviceID ?? "", sessionID]) {
+        .task(id: nativeScope + [String(hasInitialTimeline)]) {
+            guard hasInitialTimeline, workspace.selection == sessionID,
+                  !timelineReady || readingScope != nativeScope else { return }
             await prepareNativeTimeline()
-            guard !Task.isCancelled else { return }
         }
         .task(id: workspace.presentationReadKey(connection)) {
             await workspace.loadPresentation(connection)
+        }
+        .task(id: workspace.usageReadKey(connection)) {
+            await workspace.loadPresentationUsage(connection)
         }
         .task(id: workspace.selectedCapabilityKey(connection)) {
             await workspace.refreshSelectedCapabilities(connection)
@@ -1193,7 +1181,7 @@ struct ConversationView: View {
                                 })
                             } else {
                                 MobileMessageBubble(message: message, openHandlerSession: { workspace.selection = $0 },
-                                    timelineEntryID: usesStandardTimeline ? id : nil,
+                                    timelineEntryID: id,
                                     replyQuestion: message.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] },
                                     locateReply: locateReplyAction(message.replyAssociation), groupedMessages: entry.mediaItems, deliveryState: workspace.outgoingStates[message.id],
                                     resend: connection.canWriteWorkspace && workspace.outgoingStates[message.id] == "发送失败" ? {
@@ -1231,6 +1219,7 @@ struct ConversationView: View {
 
     private func persistNativePosition(_ position: PadTimelineReadingPosition, scope: [String]) {
         guard timelineReady, !workspace.isNavigatingHistory, !preserveSavedPosition, readingScope.count == 3, scope == readingScope else { return }
+        if workspace.selection == sessionID { workspace.holdsReadingWindow = !position.followsLatest }
         workspace.saveReadingPosition(position, serverID: readingScope[0],
             deviceID: readingScope[1], sessionID: readingScope[2])
     }
@@ -1238,11 +1227,16 @@ struct ConversationView: View {
     // A user may start reading cached rows while the initial bookmark is
     // still paging in. The last position they chose now owns this page.
     private func takeTimelineControl() {
+        workspace.holdsReadingWindow = true
         preserveSavedPosition = false
         if !timelineReady {
             savedNativePosition = nil
             timelineReady = true
         }
+    }
+
+    private var hasInitialTimeline: Bool {
+        workspace.syncPageRevision != nil || workspace.lastTimelineRevision != nil || !workspace.displayEntries.isEmpty
     }
 
     private func prepareNativeTimeline() async {
@@ -1253,8 +1247,7 @@ struct ConversationView: View {
         readingScope = scope
         savedNativePosition = workspace.readingPosition(serverID: scope[0],
             deviceID: scope[1], sessionID: scope[2])
-        await workspace.waitForRealtimeTimelineOrFallback(connection)
-        guard !Task.isCancelled, !timelineReady, readingScope == scope, workspace.selection == sessionID else { return }
+        workspace.holdsReadingWindow = savedNativePosition?.followsLatest == false
         if let saved = savedNativePosition, !saved.followsLatest, saved.entryID != nil {
             for _ in 0..<20 {
                 guard !Task.isCancelled, !timelineReady, readingScope == scope, workspace.selection == sessionID else { return }
@@ -1967,12 +1960,11 @@ private struct PadExecutionStepCard: View {
 private struct TimelineDragOnlyScrollbar: UIViewRepresentable {
     let scrollView: UIScrollView?
     let jumpRevision: UInt64
-    var onScroll: ((CGFloat) -> Void)? = nil
     let onInteraction: (Bool) -> Void
 
     func makeUIView(context: Context) -> IndicatorView { IndicatorView() }
     func updateUIView(_ view: IndicatorView, context: Context) {
-        view.configure(scrollView: scrollView, jumpRevision: jumpRevision, onScroll: onScroll, onInteraction: onInteraction)
+        view.configure(scrollView: scrollView, jumpRevision: jumpRevision, onInteraction: onInteraction)
     }
     static func dismantleUIView(_ view: IndicatorView, coordinator: ()) { view.detach() }
 
@@ -1981,7 +1973,6 @@ private struct TimelineDragOnlyScrollbar: UIViewRepresentable {
         private var observations: [NSKeyValueObservation] = []
         private let thumb = UIView()
         private var onInteraction: ((Bool) -> Void)?
-        private var onScroll: ((CGFloat) -> Void)?
         private var jumpRevision: UInt64 = 0
         private var dragGeometry: PadTimelineScrollbarGeometry?
         private var dragStartOffset: CGFloat = 0
@@ -2002,9 +1993,8 @@ private struct TimelineDragOnlyScrollbar: UIViewRepresentable {
         }
         required init?(coder: NSCoder) { fatalError() }
 
-        func configure(scrollView: UIScrollView?, jumpRevision: UInt64, onScroll: ((CGFloat) -> Void)?, onInteraction: @escaping (Bool) -> Void) {
+        func configure(scrollView: UIScrollView?, jumpRevision: UInt64, onInteraction: @escaping (Bool) -> Void) {
             self.onInteraction = onInteraction
-            self.onScroll = onScroll
             if self.jumpRevision != jumpRevision {
                 // Explicit latest jumps cancel an active thumb drag too.
                 // Do not let its cancellation publish stale bottom proximity
@@ -2079,7 +2069,7 @@ private struct TimelineDragOnlyScrollbar: UIViewRepresentable {
             case .began:
                 dragGeometry = geometry
                 dragStartOffset = scrollView.contentOffset.y
-                if onScroll == nil { scrollView.setContentOffset(scrollView.contentOffset, animated: false) }
+                scrollView.setContentOffset(scrollView.contentOffset, animated: false)
                 onInteraction?(true)
                 applyDrag(gesture)
             case .changed: applyDrag(gesture)
@@ -2092,7 +2082,7 @@ private struct TimelineDragOnlyScrollbar: UIViewRepresentable {
         }
 
         private func applyDrag(_ gesture: UIPanGestureRecognizer) {
-            guard let scrollView, let dragGeometry else { return }
+            guard let dragGeometry else { return }
             let requested = dragGeometry.offset(start: dragStartOffset, translation: gesture.translation(in: self).y)
             let current = geometry
             move(to: min(current.maximumOffset, max(current.minimumOffset, requested)))
@@ -2109,8 +2099,7 @@ private struct TimelineDragOnlyScrollbar: UIViewRepresentable {
             onInteraction?(false)
         }
         private func move(to offset: CGFloat) {
-            if let onScroll { onScroll(offset) }
-            else if let scrollView {
+            if let scrollView {
                 scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: offset), animated: false)
             }
         }

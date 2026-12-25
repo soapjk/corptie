@@ -134,6 +134,70 @@ struct SessionSyncPageTests {
         await client.shutdown()
     }
 
+    #if !canImport(CorptieMac)
+    @Test(.timeLimit(.minutes(1)))
+    func catchUpKeepsOnePageThenCommitsAllFramesWithoutRestartingComposerReads() async throws {
+        let id = "catch-up-\(UUID().uuidString)"
+        let socket = PageSocket(fixture: .object([
+            "initial": .object(["sessionId": .string(id), "revision": .string("1"), "activeTurnId": .string("t7")]),
+            "holdCatchUp": .bool(true)
+        ]))
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in
+            Issue.record("Opening the tail must not fetch history")
+            throw CancellationError()
+        })
+        let workspace = PadWorkspace()
+        workspace.selection = id
+        let connection = PadConnection()
+        connection.connected = true
+        let observation = Task { await workspace.observeSessionPage(connection, id: id, client: client) }
+        defer { observation.cancel() }
+        var subscriptions = socket.subscriptions.stream.makeAsyncIterator()
+        let subscription = try #require(await subscriptions.next())
+        for _ in 0..<200 where workspace.syncPageRevision != "1" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(workspace.messages.map(\.id) == ["prompt-t7"])
+        let first = workspace.messageRevision
+        let key = workspace.presentationReadKey(connection)
+        let usage = workspace.usageReadKey(connection)
+        for revision in 2...49 {
+            try socket.delta(subscription, revision: revision, ops: #"""
+            {"op":"message.upsert","messageId":"m\#(revision)","turnId":"t7","role":"assistant","phase":"final","text":"row \#(revision)"},
+            {"op":"queue.update","messageQueue":{"schemaVersion":1,"revision":\#(revision),"generation":1,"count":1,"paused":false}}
+            """#)
+            // A queue watermark proves that the page has consumed this frame.
+            if revision % 8 == 1 {
+                for _ in 0..<200 where workspace.messageQueue.summary?.revision != revision {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try #require(workspace.messageQueue.summary?.revision == revision)
+                #expect(workspace.messageRevision == first)
+                #expect(workspace.messages.map(\.id) == ["prompt-t7"])
+            }
+        }
+        try socket.caughtUp(subscription, revision: "49")
+        for _ in 0..<200 where workspace.syncPageRevision != "49" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(workspace.messageQueue.live)
+        #expect(workspace.messageRevision == first + 1)
+        #expect(workspace.messages.map(\.id) == ["prompt-t7"] + (2...49).map { "m\($0)" })
+        #expect(workspace.presentationReadKey(connection) == key)
+        #expect(workspace.usageReadKey(connection) == usage)
+        try socket.delta(subscription, revision: 50, ops:
+            #"{"op":"turn.finish","turnId":"t7","outcome":"succeeded","finalMessageIds":["m49"]}"#)
+        for _ in 0..<200 where workspace.syncPageRevision != "50" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(workspace.syncPageRevision == "50")
+        #expect(workspace.syncActiveTurnID == nil)
+        #expect(workspace.usageReadKey(connection) != usage)
+        #expect(workspace.presentationReadKey(connection) == key)
+        await client.shutdown()
+    }
+    #endif
+
     @Test(arguments: ["final-body-and-terminal", "old-terminal-preserves-active-turn", "quota-error-without-text"])
     func pageCommitsBodyAndExecutionTogether(name: String) async throws {
         let fixture = try PageSocket.fixture(name)
@@ -246,10 +310,15 @@ private final class PageSocket: SessionSyncSocket {
                 fields["subscriptionId"] = frame["subscriptionId"]
                 try push(fields)
             }
+            if fixture["holdCatchUp"].flag { return }
             try push(["type": .string("caughtUp"), "subscriptionId": frame["subscriptionId"],
                       "revision": fixture["expect"]["revision"]])
         default: break
         }
+    }
+
+    func caughtUp(_ subscription: String, revision: String) throws {
+        try push(["type": .string("caughtUp"), "subscriptionId": .string(subscription), "revision": .string(revision)])
     }
 
     func delta(_ subscription: String, revision: Int, ops: String) throws {

@@ -3,7 +3,8 @@ import UIKit
 import Observation
 import CorptieConversation
 
-/// Isolated candidate sharing only the presentation contract, not ChatLayout.
+#if DEBUG
+/// Test harness for StandardTimelineLayoutTests. The app uses PadNativeTimeline.
 /// A reading bookmark is local to the viewport. Layout alone cannot opt into following.
 struct PadStandardTimeline<Row: View, Composer: View>: View {
     let input: PadNativeTimeline<Row, Composer>
@@ -646,6 +647,8 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
         withTransaction(transaction, action)
     }
 }
+
+#endif
 
 /// Safe-area inset changes can settle after the content/viewport size update.
 /// Offsets are intentionally excluded: ordinary scrolling must not rebind the tail.

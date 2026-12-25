@@ -7,6 +7,32 @@ import ChatLayout
 import CorptieClientCore
 import CorptieConversation
 
+private extension ConversationMessageRenderer {
+    // Use the same renderer and cache as the hosted rows. For full-lane
+    // replies the exact text width is already known before the first layout.
+    func prepareMessages(_ messages: [ClientMessage], session: String, isPhone: Bool,
+                         size: DynamicTypeSize, width: CGFloat) async {
+        for message in messages {
+            guard !Task.isCancelled else { return }
+            let raw = ConversationMessageDisplayText.resolve(text: message.text,
+                presentationText: message.presentationText, title: message.title, type: message.type,
+                hasImages: !message.images.isEmpty)
+            let body = MessageImageGalleryLayout.bodyText(
+                ConversationMessageImageReference.removing(ConversationMessageImageReference.parse(raw), from: raw),
+                hasImages: !message.images.isEmpty)
+            let user = message.type == "userMessage"
+            let request = ConversationMessageRenderer.Request(sessionID: session, messageID: message.id,
+                text: body, style: user ? .user : .agent,
+                typography: PadPhoneTypography.message(user ? .user : .assistant, isPhone: isPhone, size: size))
+            guard let content = try? await prepare(request), !Task.isCancelled else { continue }
+            if !user, message.messageOrigin != "scheduled_task", message.images.isEmpty,
+               ConversationSkin.defaultSessionSkin.surface(for: .assistant) == .plain {
+                _ = try? await layout(content, width: width)
+            }
+        }
+    }
+}
+
 struct PadNativeTimelineRowVersion: Equatable, Sendable {
     var messages: [ClientMessage] = []
     var decoration: String = ""
@@ -305,21 +331,9 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         prefetch?.cancel()
         let isPhone = UIDevice.current.userInterfaceIdiom == .phone
         let size = input.dynamicTypeSize
-        prefetch = Task.detached(priority: .utility) { [messageRenderer] in
-            for message in messages {
-                guard !Task.isCancelled else { return }
-                let raw = ConversationMessageDisplayText.resolve(text: message.text,
-                    presentationText: message.presentationText, title: message.title, type: message.type,
-                    hasImages: !message.images.isEmpty)
-                let body = MessageImageGalleryLayout.bodyText(
-                    ConversationMessageImageReference.removing(ConversationMessageImageReference.parse(raw), from: raw),
-                    hasImages: !message.images.isEmpty)
-                let user = message.type == "userMessage"
-                let request = ConversationMessageRenderer.Request(sessionID: session, messageID: message.id,
-                    text: body, style: user ? .user : .agent,
-                    typography: PadPhoneTypography.message(user ? .user : .assistant, isPhone: isPhone, size: size))
-                _ = try? await messageRenderer.prepare(request)
-            }
+        let width = PadMessageLayout.fullLaneTextWidth(collectionView.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin)
+        prefetch = Task(priority: .utility) { [messageRenderer] in
+            await messageRenderer.prepareMessages(messages, session: session, isPhone: isPhone, size: size, width: width)
         }
     }
 
@@ -451,7 +465,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             input = previous
             return
         }
-        if previous.ids != next.ids || versions != next.versions { applyRows() }
+        if previous.ids != next.ids || versions != next.versions || (!previous.ready && next.ready) { applyRows() }
         else { reconcileLayout(); publish() }
     }
 
@@ -502,26 +516,52 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         let width = effectiveCollectionWidth
         // Never create fixed-width card content before Auto Layout has given
         // the collection its real lane width.
-        guard width > 2 * PadTimelineLayoutMetrics.horizontalMargin else {
+        guard input.ready, width > 2 * PadTimelineLayoutMetrics.horizontalMargin else {
             needsRows = true
             return
         }
         needsRows = false
         let widthChanged = input.resizeMode == .baseline && width != configuredWidth
         let oldIDs = Set(dataSource.snapshot?.itemIdentifiers ?? [])
-        if !oldIDs.isEmpty, input.ids.count > 64 {
-            let ids = input.ids, next = input.versions, previous = versions
-            applying = true
-            preparation = Task { @MainActor [weak self, listPlanner] in
-                guard let changes = try? await listPlanner.refresh(ids: ids, installed: oldIDs,
-                    previous: previous, next: next, widthChanged: widthChanged),
-                    !Task.isCancelled, let self, !self.detached else { return }
-                self.preparation = nil
-                self.commitRows(width: width, oldIDs: oldIDs, changes: changes)
+        let ids = input.ids, next = input.versions, previous = versions
+        let planOffMain = !oldIDs.isEmpty && ids.count > 64
+        let incoming = ids.suffix(2).allSatisfy { !oldIDs.contains($0) }
+        let opening = !placed || (following && !userScrolling && incoming)
+        let session = input.renderSessionID
+        let initial: [ClientMessage]
+        if opening, session != nil {
+            let start = pendingRestore?.entryID.flatMap { ids.firstIndex(of: $0) } ?? max(0, ids.count - 4)
+            initial = ids[start...].prefix(4).compactMap { id in
+                guard let message = next[id]?.messages.first,
+                      message.type == "agentMessage" || message.type == "userMessage" else { return nil }
+                return message
             }
         } else {
-            let changes = input.ids.filter { oldIDs.contains($0) && (widthChanged || versions[$0] != input.versions[$0]) }
+            initial = []
+        }
+        let changes = planOffMain ? [] : ids.filter { oldIDs.contains($0) && (widthChanged || previous[$0] != next[$0]) }
+        guard planOffMain || !initial.isEmpty else {
             commitRows(width: width, oldIDs: oldIDs, changes: changes)
+            return
+        }
+        applying = true
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        let size = input.dynamicTypeSize
+        let textWidth = PadMessageLayout.fullLaneTextWidth(width - 2 * PadTimelineLayoutMetrics.horizontalMargin)
+        preparation = Task { @MainActor [weak self, listPlanner, messageRenderer] in
+            var refresh = changes
+            if planOffMain {
+                guard let planned = try? await listPlanner.refresh(ids: ids, installed: oldIDs,
+                    previous: previous, next: next, widthChanged: widthChanged) else { return }
+                refresh = planned
+            }
+            if let session, !initial.isEmpty {
+                await messageRenderer.prepareMessages(initial, session: session, isPhone: isPhone, size: size,
+                                                       width: textWidth)
+            }
+            guard !Task.isCancelled, let self, !self.detached else { return }
+            self.preparation = nil
+            self.commitRows(width: width, oldIDs: oldIDs, changes: refresh)
         }
     }
 
@@ -537,8 +577,11 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(input.ids)
-        if placed, following, !userScrolling, !oldIDs.isEmpty, let id = input.ids.last, !oldIDs.contains(id) {
+        if placed, following, !userScrolling, input.ids.count >= 2,
+           oldIDs.contains(input.ids[input.ids.count - 2]), let id = input.ids.last, !oldIDs.contains(id) {
             liveInsertion = (id, CACurrentMediaTime())
+        } else {
+            liveInsertion = nil
         }
         snapshot.reconfigureItems(changes)
         let nextVersions = input.versions
@@ -602,7 +645,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     private func reconcileLayout() {
         guard !detached, !suspended, !reconciling, !updatingInsets else { return }
         synchronizeReadingInsets()
-        if !applying, collection.bounds.width > 2 * PadTimelineLayoutMetrics.horizontalMargin,
+        if input.ready, !applying, collection.bounds.width > 2 * PadTimelineLayoutMetrics.horizontalMargin,
            needsRows || configuredWidth != effectiveCollectionWidth {
             if placed, !following, !userScrolling, pendingRestore == nil {
                 pendingRestore = resizeAnchor ?? position()
