@@ -78,6 +78,7 @@ struct PadControlTests {
         #expect(tabs.count == PadSettingsTab.allCases.count)
         #expect(Set(tabs) == Set(PadSettingsTab.allCases))
         #expect(PadSettingsGroup.management.phoneTabs.contains(.provider))
+        #expect(PadSettingsGroup.management.phoneTabs == [.roles, .provider, .tokenUsage, .memory, .archivedSessions])
         #expect(PadSettingsGroup.preferences.tabs.contains(.provider))
     }
     @Test func shortcutFollowsSessionSelectionAndCanOpenATaskBeyondTheManagementPage() throws {
@@ -595,11 +596,11 @@ struct PadControlTests {
         #expect(PadTab.settings.resources.isEmpty)
         #expect(PadTab.worktrees.resources == [.repositories])
         #expect(PadSettingsGroup.allCases.map(\.tabs) == [
-            [.general, .provider, .appearance, .notifications],
+            [.general, .provider, .tokenUsage, .appearance, .notifications],
             [.devices, .proxy, .gateway], [.roles, .memory, .archivedSessions]
         ])
         #expect(PadSettingsGroup.allCases.flatMap(\.tabs) == PadSettingsTab.allCases)
-        #expect(PadSettingsTab.allCases.map(\.titleKey) == ["通用", "执行引擎", "外观", "通知", "设备管理",
+        #expect(PadSettingsTab.allCases.map(\.titleKey) == ["通用", "执行引擎", "用量统计", "外观", "通知", "设备管理",
             "代理", "网关", "BOT", "记忆", "已归档会话"])
     }
 

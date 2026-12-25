@@ -1044,3 +1044,5 @@
 "离线只读" = "Offline · Read only";
 
 "此会话未缓存，连接后可查看" = "This conversation is not cached. Connect to view it.";
+
+"用量统计" = "Token usage";

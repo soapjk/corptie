@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Cpu, Laptop, Monitor, Moon, QrCode, Sun, Activity, Archive } from 'lucide-react'
+import { ChartColumn, Cpu, Laptop, Monitor, Moon, QrCode, Sun, Activity, Archive } from 'lucide-react'
 import type { Host, Theme } from '../../../bridge/api'
+import { TokenUsage } from './TokenUsage'
 import { AccountIdentity, AccountPage, CloudDevices } from './Account'
 import { DeviceSelector, DeviceNotice, deviceDetail, useDevices } from '../console/Devices'
 import { Panel } from '../management/Panel'
@@ -66,7 +67,7 @@ function Diagnostics({ revision, retry, host }: { revision: number; retry: () =>
     </div><p className="caption">具体操作还需满足主机权限和资源状态。</p></> : <Status error={error}/>}
   </>
 }
-const pages = [['设备接入',Laptop],['外观',Sun],['执行引擎',Cpu],['连接检查',Activity]] as const
+const pages = [['设备接入',Laptop],['外观',Sun],['执行引擎',Cpu],['用量统计',ChartColumn],['连接检查',Activity]] as const
 export function Settings({ host, theme, change, labels, changeLabels, accountRequest, archive }: {
   host: Host; theme: Theme; change: (t: Theme) => void; labels: boolean; changeLabels: (value: boolean) => void
   accountRequest: number; archive: () => void
@@ -87,7 +88,7 @@ export function Settings({ host, theme, change, labels, changeLabels, accountReq
     {term && !['我的账号','归档会话',...pages.map(([name]) => name)].some(name => name.includes(term)) &&
       <p className="no-rows">没有匹配的设置</p>}
   </>
-  return <Panel name="设置" refresh={page >= 2 ? retry : undefined} navigation={<>
+  return <Panel name="设置" refresh={page === 2 || page === 4 ? retry : undefined} navigation={<>
     <Field label="搜索设置" value={q} onChange={search}/>
     <div className="scroller">{categories(q.trim())}</div>
   </>}>
@@ -109,7 +110,8 @@ export function Settings({ host, theme, change, labels, changeLabels, accountReq
       <section><label className="navigation-labels">显示导航文字<input type="checkbox" role="switch" checked={labels}
         onChange={e => changeLabels(e.target.checked)}/></label></section></div></>}
       {page === 2 && <Engines {...{ host, revision, retry }}/>}
-      {page === 3 && <Diagnostics {...{ host, revision, retry }}/>}
+      {page === 3 && <TokenUsage/>}
+      {page === 4 && <Diagnostics {...{ host, revision, retry }}/>}
     </div>
   </Panel>
 }

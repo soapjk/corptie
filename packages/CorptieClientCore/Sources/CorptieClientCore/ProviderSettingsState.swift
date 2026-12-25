@@ -5,15 +5,17 @@ public struct ProviderSettingsHost: Identifiable, Sendable {
     public let id: String
     public let name: String
     public let isLocal: Bool
+    public let accessID: UUID?
     let expectedServer: String?
     let connect: @MainActor @Sendable () async throws -> BackendTransport
 
-    public init(id: String, name: String, isLocal: Bool = false, expectedServer: String? = nil,
+    public init(id: String, name: String, isLocal: Bool = false, expectedServer: String? = nil, accessID: UUID? = nil,
                 connect: @escaping @MainActor @Sendable () async throws -> BackendTransport) {
         self.id = id.lowercased()
         self.name = name
         self.isLocal = isLocal
         self.expectedServer = expectedServer
+        self.accessID = accessID
         self.connect = connect
     }
 }

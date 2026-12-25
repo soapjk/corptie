@@ -63,6 +63,7 @@ export class Connection {
   constructor(readonly origin: string, private readonly tls: ReturnType<typeof decodeInvite>['tls'],
     private readonly relay?: { gateway: Connection; grant: Grant }) {}
   get serverID() { return this.auth?.serverId }
+  get targetServerID() { return this.relay?.grant.hostId ?? this.serverID }
   async discover() {
     const id = this.serverID
     if (!id || this.relay) throw new Error('AUTH_REQUIRED')

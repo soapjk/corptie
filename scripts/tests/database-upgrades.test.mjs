@@ -260,5 +260,8 @@ test("both package builders verify the staged backend before signing or archivin
   const mac = await readFile(join(scripts, "package-macos-installer.sh"), "utf8");
   const linux = await readFile(join(scripts, "package-backend-release.mjs"), "utf8");
   assert.match(mac, /Helpers\/node" .*check-database-upgrades\.mjs" --package "\$\{BACKEND_DEST\}"[\s\S]+codesign "\$\{SIGN_FLAGS/);
-  assert.match(linux, /await stamp\(dest[\s\S]+run\(join\(stage, "node"\), .*check-database-upgrades\.mjs.*"--package", dest[\s\S]+run\("tar", \["--hard-dereference"/);
+  const builder = linux.slice(linux.indexOf("async function buildLinuxArchive("));
+  assert.match(builder, /await stamp\(dest[\s\S]+run\(join\(stage, "node"\), .*check-database-upgrades\.mjs.*"--package", dest[\s\S]+await packageLinuxComponents\(stage, output\)/);
+  const components = linux.slice(linux.indexOf("async function packageLinuxComponents("), linux.indexOf("async function buildLinuxArchive("));
+  assert.match(components, /execFileSync\("tar", \["--hard-dereference"/);
 });

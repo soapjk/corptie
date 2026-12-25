@@ -529,7 +529,8 @@ test('ACP send preserves context, delivery identity, incremental text and final 
     emit({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' });
     emit({ sessionUpdate: 'agent_message_chunk', messageId: 'last', content: { type: 'text', text: 'Do' } });
     emit({ sessionUpdate: 'agent_message_chunk', messageId: 'last', content: { type: 'text', text: 'ne' } });
-    return { stopReason: 'end_turn' };
+    return { stopReason: 'end_turn', usage: { totalTokens: 250, inputTokens: 180, outputTokens: 70 },
+      _meta: { quota: { model_usage: { other: { input_tokens: 1000 } } } } };
   } });
   const manager = new ClaudeAgentManager({ connect: peer.connect, onTurnSettled: event => settled.push(event) });
   manager.start({ id: 'one' });
@@ -545,6 +546,7 @@ test('ACP send preserves context, delivery identity, incremental text and final 
   assert.equal(JSON.parse(items.at(-1).rawMetadataJSON).forkPoint.messageId, 'last');
   assert.equal(settled.length, 1);
   assert.equal(settled[0].status, 'completed');
+  assert.deepEqual(settled[0].turnUsage, { total: 250, input: 180, output: 70, read: null, write: null, thought: null });
   await manager.close();
 });
 

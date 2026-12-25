@@ -913,12 +913,18 @@ private struct PadSettingsView: View {
     }
 
     private func installProviderDevices() {
+        providerPage.install(providerDevices())
+    }
+
+    private func providerDevices() -> [ProviderSettingsHost] {
         let local = ProviderSettingsHost(id: connection.serverID, name: connection.connectedCloudMacName ?? connection.address,
-                                         expectedServer: connection.serverID) {
+                                         expectedServer: connection.serverID,
+                                         accessID: connection.deviceID.flatMap(UUID.init(uuidString:))) {
             try await connection.transport()
         }
         let alternatives = PadProjectHost.alternatives(to: connection).map { host in
-            ProviderSettingsHost(id: host.id, name: host.name, expectedServer: host.id) {
+            let access = connection.sharedHosts.first { $0.id.uuidString.lowercased() == host.id.lowercased() }
+            return ProviderSettingsHost(id: host.id, name: host.name, expectedServer: host.id, accessID: access?.principalId) {
                 let target = host.resolve()
                 await target.connectIfNeeded()
                 try Task.checkCancellation()
@@ -926,7 +932,7 @@ private struct PadSettingsView: View {
                 return try await target.transport()
             }
         }
-        providerPage.install([local] + alternatives)
+        return [local] + alternatives
     }
 
     private var phoneCategories: some View {
@@ -1092,6 +1098,11 @@ private struct PadSettingsView: View {
             .onChange(of: connection.sharedHosts) { _, _ in installProviderDevices() }
             .onChange(of: connection.serverID) { _, _ in installProviderDevices() }
             .onChange(of: PadPairedHosts.shared.addresses) { _, _ in installProviderDevices() }
+        case .tokenUsage:
+            TokenUsagePanel(hosts: providerDevices(),
+                            active: visibleSettings == .tokenUsage && connection.connected && connection.networkAvailable && !connection.streamInterrupted,
+                            connectionID: connection.deliveryTransportGeneration)
+                .padding(.horizontal, 14).padding(.top, 8)
         case .appearance:
             PadAppearanceSettings()
         case .notifications:

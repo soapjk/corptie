@@ -3404,3 +3404,6 @@
 "当前模型服务不支持更改权限" = "This provider does not support permission changes.";
 "主机要求本轮结束后再更改权限" = "This host requires the turn to finish before changing permissions.";
 "下轮生效，当前审批仍需单独确认" = "Applies next turn. Answer pending requests separately.";
+
+"用量统计" = "Token usage";
+"未能读取远端设备列表" = "Couldn’t load the remote device list.";

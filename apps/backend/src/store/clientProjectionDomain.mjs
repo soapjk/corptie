@@ -1,4 +1,5 @@
 import { readReplyHeads } from "./sessionReplyPreview.mjs";
+import { readTurnTokenReport } from "./turnTokenReport.mjs";
 import { readSessionSync, turnOperation } from "./sessionSyncRead.mjs";
 import {ClientResourceDatabase} from "./clientResourceDatabase.mjs";
 import {isMainThread} from 'node:worker_threads';
@@ -142,6 +143,7 @@ export function createClientProjectionDomain(store) {
       AND execution_status IN ('completed','failed','cancelled') ORDER BY updated_at DESC LIMIT 1`, [sessionId, turnId]);
     return turn ? turnOperation(turn) : null;
   },
+  readTurnTokenReport: days => readTurnTokenReport(store, days),
   readSessionSync: (sessionId, after, resolveAlias) => {
     if (!resolveAlias) return readSessionSync(store, sessionId, after);
     const canonicalId = store.selectOne("SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=? AND deleted_at IS NULL", [sessionId])?.legacy_session_id ?? sessionId;

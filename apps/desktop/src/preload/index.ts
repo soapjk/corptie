@@ -28,6 +28,7 @@ const api: Desktop = {
   editResource: (scope, input) => invoke('editResource', scope, input),
   addResource: (scope, draft) => invoke('addResource', scope, draft),
   engines: () => invoke('engines'),
+  tokenUsage: (days, scope) => invoke('tokenUsage', days, scope),
   health: () => invoke('health'),
   cancelPair: () => invoke('cancelPair'),
   catalog: (id, provider, scope) => invoke('catalog', id, provider, scope),

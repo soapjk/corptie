@@ -256,7 +256,10 @@ test("a terminal outbox failure rolls back every terminal projection", { timeout
   const { store, paths } = await fixture(t);
   await store.ingestProviderEvent(event("turn.started"));
   await fixtureAction(paths, "rejectTerminal");
-  await assert.rejects(store.ingestProviderEvent(event("turn.completed", "terminal:one")), /terminal outbox fault/);
+  const terminal = { ...event("turn.completed", "terminal:one"),
+    occurredAt: new Date().toISOString(), turnUsage: { total: 300 } };
+  await assert.rejects(store.ingestProviderEvent(terminal), /terminal outbox fault/);
+  assert.equal((await store.readTurnTokenReport(7)).buckets.flatMap(bucket => bucket.engines).length, 0);
   const snapshot = await fixtureAction(paths, "snapshot");
   assert.equal(snapshot.inbox, null);
   assert.equal(snapshot.turn.execution_status, "running");
@@ -595,3 +598,94 @@ test("duplicate Provider events and stale observations need no writer, changed c
     assert.equal(count(), before);
   } finally { db.close(); }
 });
+
+test("turn usage shares terminal ingestion, can fill one missing report and is private to device statistics", async t => {
+  const { store, paths, binding, open } = await fixture(t);
+  const service = new AsyncProviderEventIngestionService({ store, activeReference: () => binding });
+  const now = new Date().toISOString();
+  const entry = (type, id, extra = {}) => ({ ...event(type, id), receivedAt: now, occurredAt: now, ...extra });
+  const rows = async reader => (await reader.readTurnTokenReport(7)).buckets.flatMap(b => b.engines);
+  await service.ingest(entry("turn.started", "start"));
+  await service.ingest(entry("usage.updated", "context", { payload: { tokenUsage: { totalTokens: 100000 } } }));
+  assert.deepEqual(await rows(store), []);
+  const missing = entry("turn.cancelled", "end", { turnUsage: {} });
+  assert.equal((await service.ingest(missing)).status, "applied");
+  const [gap] = await rows(store);
+  assert.equal(gap.turns, 1);
+  assert.equal(gap.total, null);
+  assert.equal(gap.measured, 0);
+  const late = entry("turn.completed", "confirmed", { occurredAt: new Date(Date.now() + 86400000).toISOString(),
+    turnUsage: { total: 600, input: 500, output: 100, read: 300, write: 80, thought: 40 } });
+  const applied = await service.ingest(late);
+  assert.equal(applied.status, "applied");
+  assert.doesNotMatch(JSON.stringify([applied.event, applied.sessionEvent, applied.outbox]), /turnUsage/);
+  assert.equal((await service.ingest(late)).status, "duplicate");
+  await service.ingest(entry("turn.completed", "other-notification", { turnUsage: { total: 900 } }));
+  const expected = [{ providerId: binding.providerId, turns: 1, measured: 1, total: 600, input: 500,
+    output: 100, cacheRead: 300, cacheWrite: 80, thought: 40 }];
+  assert.deepEqual(await rows(store), expected);
+  const db = new DatabaseSync(paths.dbPath, { readOnly: true });
+  try {
+    const stored = db.prepare("SELECT ended_ms FROM turn_token_usage").all();
+    assert.deepEqual(stored.map(r => r.ended_ms), [Date.parse(now)]);
+  } finally { db.close(); }
+  await store.close();
+  assert.deepEqual(await rows(await open()), expected);
+});
+
+test("single reader and writer terminal latency with and without a concurrent device report",
+  { skip: !process.env.CORPTIE_USAGE_BENCH, timeout: 120000 }, async t => {
+    let writer, readQueue;
+    const { store, binding } = await fixture(t, {
+      readConcurrency: 1, writeConcurrency: 1, slowOperationMs: 1,
+      onSlowOperation(signal) {
+        if (signal.method === "ingestProviderEvent" && signal.outcome === "slow_execution") writer = signal;
+        if (signal.method === "readSessionSync" && signal.outcome === "slow_queue_wait") readQueue = signal.queueWaitMs;
+      }
+    });
+    const measurements = { baseline: [], recording: [], threeClients: [] };
+    const names = Object.keys(measurements);
+    // Interleave modes so that a cold connection and increasing history do
+    // not systematically penalize the same side. All use the real writer.
+    const warmup = 10;
+    for (let i = 0; i < warmup + 200; i++) {
+      for (let j = 0; j < names.length; j++) {
+        const name = names[(i + j) % names.length];
+        const turnId = "run:" + String(i * names.length + j).padStart(4, "0");
+        const make = type => {
+          const timestamp = new Date().toISOString();
+          return { ...event(type, type + turnId), turnId, occurredAt: timestamp, receivedAt: timestamp };
+        };
+        assert.equal((await store.ingestProviderEvent(make("turn.started"))).status, "applied");
+        const terminal = make("turn.completed");
+        if (name !== "baseline") terminal.turnUsage = {
+          total: 600, input: 500, output: 100, read: 300, write: 80, thought: 40
+        };
+        writer = null;
+        readQueue = 0; // Queue waits are reported at integer millisecond resolution.
+        const clients = name === "threeClients"
+          ? [1, 7, 30].map(days => store.readTurnTokenReport(days)) : [];
+        const start = performance.now();
+        const finishing = store.ingestProviderEvent(terminal).then(result => ({ result, elapsed: performance.now() - start }));
+        const opened = performance.now();
+        const opening = store.readSessionSync(binding.sessionId, null).then(() => performance.now() - opened);
+        const [{ result, elapsed }, open] = await Promise.all([finishing, opening, ...clients]);
+        assert.equal(result.status, "applied");
+        const { projectionStartedAtMs, projectionEndedAtMs } = result.measurement;
+        if (i >= warmup) measurements[name].push({
+          elapsed, open, readQueue, projection: projectionEndedAtMs - projectionStartedAtMs,
+          commit: writer?.commitMs, writeQueue: writer?.queueWaitMs
+        });
+      }
+    }
+    for (const [mode, samples] of Object.entries(measurements)) {
+      const p95 = key => {
+        const values = samples.map(row => row[key]).filter(Number.isFinite).sort((a,b) => a-b);
+        return values[Math.ceil(values.length * .95) - 1]?.toFixed(2);
+      };
+      t.diagnostic(JSON.stringify({ mode, samples: samples.length, terminalP95Ms: p95("elapsed"),
+        projectionP95Ms: p95("projection"), measuredCommits: samples.filter(row => row.commit != null).length,
+        commitP95Ms: p95("commit"), writeQueueP95Ms: p95("writeQueue"),
+        openP95Ms: p95("open"), readQueueP95Ms: p95("readQueue") }));
+    }
+  });

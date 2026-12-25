@@ -24,7 +24,7 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   if (method === "session/set_model") emit(params.modelId === "pro" ? {id,result:{}} : {id,error:{code:-32602,message:"Invalid model"}});
   if (method === "session/prompt") {
     emit({method:"session/update",params:{sessionId:params.sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"OK"}}}});
-    emit({id,result:{stopReason:"end_turn"}});
+    emit({id,result:{stopReason:"end_turn",usage:{totalTokens:50}}});
   }
 });
 `, { mode: 0o700 });
@@ -68,6 +68,7 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   assert.equal(events[0].payload.item.presentationRole, "final_answer");
   assert.equal(events[0].turnId, receipt.turnId);
   assert.equal(events[1].type, "turn.completed");
+  assert.deepEqual(events[1].turnUsage, { total: 50 });
   assert.deepEqual(await provider.worktreeProcesses(reference, { path: dir, release: true }), pids);
   assert.deepEqual(await provider.worktreeProcesses(reference, { path: dir }), []);
   const resumed = await provider.resumeSession({ ...reference, metadata: { session } });

@@ -1,4 +1,5 @@
 import { acpContentText } from "../../adapters/acpTimeline.mjs";
+import { acpTurnUsage } from "../../adapters/turnTokenUsage.mjs";
 import { randomUUID } from "node:crypto";
 import { logError } from "../../utils/errorDiagnostics.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -90,15 +91,17 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
       const finish = async () => {
         let terminal = "turn.completed";
         let error;
+        let turnUsage = {};
         try {
           const result = await state.session.prompt([{ type: "text", text: prompt }]);
+          turnUsage = acpTurnUsage(result.usage);
           if (result.stopReason === "cancelled") terminal = "turn.cancelled";
           else if (result.stopReason !== "end_turn") {
             terminal = "turn.failed";
             error = "ACP: " + result.stopReason;
           }
         } catch (cause) { terminal = "turn.failed"; error = cause.message; }
-        const event = { turnId: turn.id, type: terminal, payload: { error } };
+        const event = { turnId: turn.id, type: terminal, turnUsage, payload: { error } };
         state.turn = null;
         const item = { id: turn.id + ":answer", turnId: turn.id, type: "agentMessage", text: turn.text,
           status: "completed", ...(terminal === "turn.completed" && { presentationRole: "final_answer" }) };

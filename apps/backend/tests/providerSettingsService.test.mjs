@@ -94,12 +94,14 @@ test("only changed fields apply, with partial outcomes if account activation fai
 test("workspace proxy exposes the same authenticated device operations with exact paths", () => {
   const base = "/client/v1/provider-settings/";
   for (const [method, route] of [["GET", "engines"], ["PUT", "engines"], ["POST", "engines/programs"],
+    ["GET", "token-usage/1"], ["GET", "token-usage/7"], ["GET", "token-usage/30"],
     ["GET", "quotas"], ["POST", "quotas/refresh"]]) {
     assert.equal(workspacePath(method, base + route), true);
     assert.equal(workspacePath(method, base + route + "?target=other"), false);
   }
   for (const [method, path] of [["DELETE", base + "engines"], ["POST", base + "quotas"], ["PUT", base + "task-creation"],
-    ["GET", base + "../providers"], ["GET", "/first-run"], ["POST", "/providers/codex/accounts"]]) {
+    ["POST", base + "token-usage/7"], ["GET", base + "token-usage/0"], ["GET", base + "token-usage/31"],
+    ["GET", base + "token-usage/7/"], ["GET", base + "../providers"], ["GET", "/first-run"], ["POST", "/providers/codex/accounts"]]) {
     assert.equal(workspacePath(method, path), false);
   }
 });

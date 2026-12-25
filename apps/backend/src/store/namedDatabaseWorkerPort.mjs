@@ -148,7 +148,9 @@ export class NamedDatabaseQueue {
         if (index >= 0) {
           this.queue.splice(index, 1);
           request.finish(notSubmitted("STORE_CANCELLED", "The queued operation was cancelled."));
-        } else if (request.slot) this.expire(request.slot, "STORE_CANCELLED");
+        } else if (request.slot && !(this.kind === "read" && options.cancelQueuedOnly)) {
+          this.expire(request.slot, "STORE_CANCELLED");
+        }
       };
       options.signal?.addEventListener("abort", request.onAbort, { once: true });
       const queueTimeoutMs = bounded(options.queueTimeoutMs ?? this.options.queueTimeoutMs, 10000, 1, 120000);

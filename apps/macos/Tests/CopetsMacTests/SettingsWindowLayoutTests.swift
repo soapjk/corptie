@@ -7,7 +7,10 @@ import Testing
 struct SettingsWindowLayoutTests {
     @Test
     func categoriesUseTheSharedResizableColumn() throws {
-        #expect(SettingsTab.allCases.count == 11)
+        #expect(SettingsTab.allCases.count == 12)
+        #expect(SettingsTab.allCases.prefix(4).last == .tokenUsage)
+        #expect(SettingsTab.tokenUsage.isEmbeddedManagementPage)
+        #expect(!SettingsTab.tokenUsage.hasSharedSettings)
         #expect(SettingsTab.allCases.first == .account)
         #expect(SettingsTab.account.isEmbeddedManagementPage)
         #expect(!SettingsTab.account.hasSharedSettings)
@@ -86,6 +89,7 @@ struct SettingsWindowLayoutTests {
             .account,
             .general,
             .provider,
+            .tokenUsage,
             .appearance,
             .notifications,
             .proxy,
@@ -103,7 +107,7 @@ struct SettingsWindowLayoutTests {
             .appendingPathComponent("Sources/CopetsMac/Settings/SettingsView.swift")
         let contents = try String(contentsOf: source, encoding: .utf8)
 
-        for route in ["account", "general", "provider", "appearance", "notifications", "proxy", "gateway", "devices", "roles", "memory", "archivedSessions"] {
+        for route in ["account", "general", "provider", "tokenUsage", "appearance", "notifications", "proxy", "gateway", "devices", "roles", "memory", "archivedSessions"] {
             #expect(contents.contains("case .\(route):"))
         }
         #expect(contents.contains("AccountIdentityLabel(signedIn: cloud.signedIn, style: .settings"))

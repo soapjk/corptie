@@ -145,7 +145,7 @@ type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWi
 type Operation = Exclude<keyof Desktop, 'onEvent'>
 const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command',
   'changeSession','inspect','files','usage','abilities','prepareVoice','media','receipt','float'])
-const targeted = new Set<Operation>(['projects','sessions','search','catalog','create'])
+const targeted = new Set<Operation>(['projects','sessions','search','catalog','create','tokenUsage'])
 const management = new Set<Operation>(['control','schedule','automation','automationAction','inventory','syncTree',
   'resources','resource','readVersion','exportVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
@@ -291,6 +291,8 @@ register('readVersion', z.tuple([pin, revision, request]), ({ hub }, p, offset, 
 register('editResource', z.tuple([id, change]), (_, scope, input) => manager(scope).editResource(scope, input))
 register('addResource', z.tuple([id, z.strictObject({ projectId: id, title, summary, content, requestId: request })]),
   (_, scope, draft) => manager(scope).addResource(scope, draft))
+register('tokenUsage', z.tuple([z.literal([1, 7, 30]), z.uuid()]),
+  ({ hub }, days, scope) => hub.source.management.tokenUsage(days, scope))
 register('engines', z.tuple([]), ({ hub }) => hub.source.management.engines())
 register('health', z.tuple([]), ({ hub }) => hub.source.management.health())
 register('cancelPair', z.tuple([]), () => {

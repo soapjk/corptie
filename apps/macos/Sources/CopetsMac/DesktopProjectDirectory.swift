@@ -29,7 +29,10 @@ final class DesktopProjectDirectory: ObservableObject {
     }
 
     @Published private(set) var revision: UInt64 = 0
-    private(set) var hosts: [ProjectDevice] = []
+    let hostListChanged = PassthroughSubject<Void, Never>()
+    private(set) var hosts: [ProjectDevice] = [] {
+        didSet { if hosts != oldValue { hostListChanged.send() } }
+    }
     private(set) var pages: [String: Page] = [:]
     private(set) var projects: [String: Project] = [:]
     private(set) var tasks: [String: CorptieWorkerSession] = [:]

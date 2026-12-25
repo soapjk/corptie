@@ -83,7 +83,12 @@ for (const version of [46, 47, 48]) test(`v${version} upgrades pending delivery 
   assertDeliveryTargets(db, "child_session_delivery_operations");
   assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE sql GLOB '*child_task_delivery_operations*'"), null);
   assert.equal(readSchemaVersion(db), EXPECTED_SCHEMA_VERSION);
-  assert.deepEqual(db.all("SELECT * FROM data_migrations ORDER BY migration_id"), receipts);
+  const migrated = db.all("SELECT * FROM data_migrations ORDER BY migration_id");
+  const recording = migrated.filter(row => row.migration_id === "turn-token-usage");
+  assert.equal(recording.length, 1);
+  assert.ok(Number.isFinite(Date.parse(recording[0].applied_at)));
+  assert.deepEqual(migrated.filter(row => row.migration_id !== "turn-token-usage"), receipts);
+  assert.equal(db.get("SELECT count(*) n FROM turn_token_usage").n, 0);
   const op = db.get("SELECT rowid,* FROM child_session_delivery_operations WHERE operation_id='delivery'");
   assert.deepEqual([op.rowid,op.child_worker_session_id,op.parent_worker_session_id,op.revision,op.state],
     [73,"logical:c","logical:p",7,"waiting"]);

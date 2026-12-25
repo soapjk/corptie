@@ -174,12 +174,12 @@ enum PadSettingsGroup: String, CaseIterable, Identifiable {
         switch self {
         case .preferences: [.general, .appearance, .notifications]
         case .connections: tabs
-        case .management: [.roles, .provider, .memory, .archivedSessions]
+        case .management: [.roles, .provider, .tokenUsage, .memory, .archivedSessions]
         }
     }
     var tabs: [PadSettingsTab] {
         switch self {
-        case .preferences: [.general, .provider, .appearance, .notifications]
+        case .preferences: [.general, .provider, .tokenUsage, .appearance, .notifications]
         case .connections: [.devices, .proxy, .gateway]
         case .management: [.roles, .memory, .archivedSessions]
         }
@@ -187,13 +187,14 @@ enum PadSettingsGroup: String, CaseIterable, Identifiable {
 }
 
 enum PadSettingsTab: String, CaseIterable, Hashable, Identifiable {
-    case general, provider, appearance, notifications, devices, proxy, gateway, roles, memory, archivedSessions
+    case general, provider, tokenUsage, appearance, notifications, devices, proxy, gateway, roles, memory, archivedSessions
     var id: String { rawValue }
     var title: String { PadL10n(titleKey) }
     var titleKey: String {
         switch self {
         case .general: "通用"
         case .provider: "执行引擎"
+        case .tokenUsage: "用量统计"
         case .appearance: "外观"
         case .notifications: "通知"
         case .devices: "设备管理"
@@ -208,6 +209,7 @@ enum PadSettingsTab: String, CaseIterable, Hashable, Identifiable {
         switch self {
         case .general: "gearshape"
         case .provider: "cpu"
+        case .tokenUsage: "chart.bar"
         case .appearance: "paintpalette"
         case .notifications: "bell"
         case .devices: "ipad.and.iphone"

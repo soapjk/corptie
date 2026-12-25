@@ -74,9 +74,13 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   assert.deepEqual(await response, { outcome: { outcome: "selected", optionId: "once" } });
   await f.runtime.interruptTurn("session", turn.id);
   assert.equal(f.calls.at(-1)[0], "session/cancel");
-  prompt.resolve({ stopReason: "end_turn" });
+  prompt.resolve({ stopReason: "end_turn", usage: { totalTokens: 600, inputTokens: 120,
+    outputTokens: 100, cachedReadTokens: 300, cachedWriteTokens: 80, thoughtTokens: 40 } });
   await done;
   assert.equal(f.events.at(-1).params.turn.status, "completed");
+  assert.deepEqual(f.events.at(-1).params.turnUsage, {
+    total: 600, input: 500, output: 100, read: 300, write: 80, thought: 40
+  });
   assert.equal(f.runtime.liveItemForThread("session", "m").text, "hello");
   const probe = await f.runtime.probeTurnExecution("session", turn.id, []);
   assert.equal(probe.terminalStatus, "completed");

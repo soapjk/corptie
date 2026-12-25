@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { RemoteManagement, readHealth } from '../src/main/management'
-import { syncRestriction, isText, type AutomationRequest, type SyncRequest } from '../src/bridge/management'
+import { usageSummary, syncRestriction, isText, type AutomationRequest, type SyncRequest } from '../src/bridge/management'
 import type { Host } from '../src/bridge/api'
 
 const host: Host = { name: 'paired', scope: 'device', demo: false, online: true, chat: true, tasks: true,
@@ -134,4 +134,35 @@ test('resource pages are version-bound, paged and never expose private fields', 
   await client.editResource(host.scope, { ...pin, action: 'keep', expectedRevision: 4 })
   assert.equal(isText('image/png'), false)
   assert.equal(isText('text/markdown'), true)
+})
+
+test('token usage validates device, time period and missing counts without requesting conversation data', async () => {
+  const seen: string[] = []
+  const item = { providerId: 'codex-app-server', turns: 1, measured: 1, total: 600, input: 500, output: 100,
+    cacheRead: 300, cacheWrite: 80, thought: 40 }
+  const gap = { providerId: 'openclacky', turns: 1, measured: 0, total: null, input: null, output: null,
+    cacheRead: null, cacheWrite: null, thought: null }
+  const result = { schemaVersion: 1, serverId: 'server', days: 7, asOfMs: 123, sinceMs: 1,
+    timeZone: 'Asia/Shanghai', status: 'ready', buckets: [{ startMs: 0, label: '12/23', engines: [item, gap] }] }
+  const client = new RemoteManagement({ targetServerID: 'server', async call(path, body) {
+    assert.equal(body, undefined)
+    seen.push(path)
+    return result
+  } }, host)
+  await assert.rejects(client.tokenUsage(7, 'wrong-scope'), /TARGET_CHANGED/)
+  const report = await client.tokenUsage(7, host.scope)
+  assert.deepEqual(seen, ['provider-settings/token-usage/7'])
+  const summary = usageSummary(report.buckets[0].engines)
+  assert.equal(summary.total, 600)
+  assert.equal(summary.sum('cacheRead'), 300)
+  assert.equal(summary.partial, true)
+  assert.equal(usageSummary([gap]).total, null)
+  assert.equal(usageSummary([{ ...gap, measured: 1, total: 0 }]).total, 0)
+  assert.equal(usageSummary([item, { ...gap, measured: 1, total: 300 }]).sum('input'), null)
+  await assert.rejects(client.tokenUsage(30, host.scope), /TARGET_CHANGED/)
+  result.serverId = 'other-server'
+  await assert.rejects(client.tokenUsage(7, host.scope), /TARGET_CHANGED/)
+  result.serverId = 'server'
+  item.measured = 2
+  await assert.rejects(client.tokenUsage(7, host.scope))
 })

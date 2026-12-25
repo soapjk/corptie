@@ -4,6 +4,13 @@
 :is(.manage aside,.panel-picker) .segmented button {padding-inline:5px}
 .manage>.boundary {grid-column:2;grid-row:1}
 .manage main {grid-column:3;grid-row:1;overflow:auto;container-type:inline-size;min-width:0}
+.usage-toolbar,.usage-fields {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:8px 0;font-variant-numeric:tabular-nums}
+.usage-toolbar>button {overflow-wrap:anywhere}
+.usage-fields {justify-content:flex-start;gap:18px}
+.usage-plot {display:flex;height:168px;border-block-end:1px solid var(--line);margin-top:18px}
+.usage-slot {flex:1;align-items:flex-end;padding:0 1px;border-radius:3px}
+.usage-slot span {width:80%;min-height:1px;background-color:var(--soft);border-radius:2px 2px 0 0}
+.usage-slot:is([aria-pressed=true],:focus-visible,:hover) span {background-color:var(--ink)}
 .settings-body {max-width:800px;padding:0 30px 42px;margin:0 auto}
 .settings-body h1 {min-height:42px;font-size:16px;padding:10px 0;margin:0 0 8px;overflow-wrap:anywhere;-webkit-app-region:drag}
 .settings-body .caption,.settings-body>.warning {margin:12px 5px}

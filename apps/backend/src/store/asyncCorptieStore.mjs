@@ -68,7 +68,8 @@ export class AsyncCorptieStore {
     this.#queueGeneration++;
     const options = this.#options;
     const maintenance = new Set([
-      "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage",
+      // A queued report can yield even to a large session snapshot on a single reader.
+      "readTurnTokenReport", "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage",
       "synchronizeMailboxQueuePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
     ]);
     const bulkReads = new Set(["artifactListForSession", "readClientControlPlaneSnapshot", "readSessionSync"]);
