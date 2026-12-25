@@ -5,6 +5,7 @@ export type Channel = {
   start(): Promise<Feed>
   snapshot(): Feed
   composer: Desktop['composer']
+  recordInteraction: Desktop['recordInteraction']
   command: Desktop['command']
   media: Desktop['media']
   close(): void

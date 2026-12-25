@@ -89,6 +89,8 @@ struct AppKitChatTimelineRow: Identifiable {
     }
     var approval: Approval?
     var hasInputCard: Bool { userInput != nil || approval != nil }
+    var interaction: MessageInteraction? = nil
+    var interactionSourceID: String? = nil
     var userInput: ConversationUserInput? = nil
     var userInputItemID: String? = nil
     var userInputStatus: String? = nil
@@ -410,7 +412,7 @@ enum ChatBubbleWidthPolicy {
     static func prepareWidth(for row: AppKitChatTimelineRow, typography: ConversationTypography,
                              reusing previous: NaturalWidthMetrics?) -> NaturalWidthMetrics? {
         guard !row.isWorkspaceCard, row.scheduledTrigger == nil, row.automationDisclosure == nil, row.nativeStyle != .process,
-              row.collaborationRoute == nil, !row.hasInputCard, row.executionPlan == nil, !row.isCoordinationCard else { return nil }
+              row.collaborationRoute == nil, row.interaction == nil, !row.hasInputCard, row.executionPlan == nil, !row.isCoordinationCard else { return nil }
         let title = row.showsHeader ? row.title : ""
         let metadata = row.showsHeader ? row.metadata : ""
         if let previous, previous.title == title, previous.metadata == metadata { return previous }
@@ -440,6 +442,7 @@ enum ChatBubbleWidthPolicy {
     static func cardWidth(for row: AppKitChatTimelineRow, availableWidth: CGFloat, typography: ConversationTypography = .classic,
                           prepared: NaturalWidthMetrics? = nil, imageGeometries: [MessageImageGeometry?]? = nil,
                           previousCardWidth: CGFloat? = nil) -> CGFloat {
+        if row.interaction != nil { return min(functionalCardMaximumWidth, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableWidth)) }
         if row.isCoordinationCard { return min(780, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableWidth)) }
         if row.isWorkspaceCard {
             return WorkspaceMessageCardLayout.cardWidth(in: availableWidth)
@@ -549,6 +552,7 @@ enum SDKRowContainerResetPolicy {
               previous.images.isEmpty, next.images.isEmpty,
               previous.actions.isEmpty, next.actions.isEmpty,
               previous.executionPlan == nil, next.executionPlan == nil,
+              previous.interaction == nil, next.interaction == nil,
               !previous.hasInputCard, !next.hasInputCard,
               !previous.isCoordinationCard, !next.isCoordinationCard,
               previous.coordinationProgress == nil, next.coordinationProgress == nil,

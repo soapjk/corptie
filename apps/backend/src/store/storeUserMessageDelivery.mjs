@@ -1,3 +1,4 @@
+import { commitInteractionSubmission } from "./messageInteractionState.mjs";
 import { createSessionAbilityDomain } from "./sessionAbilityDomain.mjs";
 import { isUserConversation, hasAbilityMention, assertAbilityMentionSource } from "../application/conversationMessage.mjs";
 import { fileDisplayText } from "../application/conversationFile.mjs";
@@ -49,6 +50,7 @@ export function pinnedMessageGuard(store, sessionId, messageId, binding, images)
 
 // One transaction commits the user message projection, event, outbox and work.
 export function createUserMessageDelivery(store, {
+  interactionSubmission,
   deliveryId,
   messageId,
   sessionId,
@@ -86,6 +88,7 @@ export function createUserMessageDelivery(store, {
       return {inserted:false,delivery:previous,...(includeMessage && { message: store.getSessionItem(sessionId, messageId) }),task,outbox:null};
     }
     if (guard.denied) throw attachmentDenied();
+    if (interactionSubmission) commitInteractionSubmission(store, sessionId, interactionSubmission, messageId, text);
     // Only a fresh authenticated admission may change grants. Commit the
     // activation with the delivery so a duplicate or rollback cannot enable it.
     let abilityReceipt;

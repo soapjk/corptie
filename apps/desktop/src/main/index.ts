@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { id } from '../client/session'
+import { recordRequest } from '../bridge/interaction'
+import { protectedRecord } from './interactionDrafts'
 import type { Boot, Desktop, Event } from '../bridge/api'
 import { Connection, decodeInvite } from './connection'
 import { chooseInvitation } from './invitation'
@@ -155,7 +157,7 @@ const create = z.strictObject({ projectId: id.nullable(), title: key.trim().min(
   requestId: request })
 type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
 type Operation = Exclude<keyof Desktop, 'onEvent'>
-const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command',
+const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command','recordInteraction',
   'changeSession','changeAbility','inspect','files','usage','abilities','prepareVoice','media','receipt','float','floatingState'])
 const targeted = new Set<Operation>(['projects','sessions','search','catalog','create','engines','tokenUsage'])
 const management = new Set<Operation>(['preferences','control','schedule','automation','automationAction','inventory','syncTree',
@@ -167,7 +169,7 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     const target = windows.get(reader)
     const frame = event.senderFrame
     if (!target || !frame || frame !== event.sender.mainFrame || frame.url !== home) throw new Error('DENIED')
-    if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'command', 'media', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
+    if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'command', 'recordInteraction', 'media', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
       throw new Error('DENIED')
     if (target.key && threads.has(op) && raw[0] !== target.key) throw new Error('DENIED')
     const original = directory
@@ -365,6 +367,13 @@ const modelChange = z.strictObject({
 })
 register('composer', z.tuple([id, modelChange.nullable()]), (ctx, k, change) =>
   ctx.hub.channel(ctx.reader, k).composer(k, change))
+register('recordInteraction', z.tuple([id,recordRequest]), (ctx,k,request) => {
+  const channel = ctx.hub.channel(ctx.reader,k)
+  if (ctx.hub.source.host.demo) throw new Error('CAPABILITY_UNSUPPORTED')
+  if (request.event.kind === 'stage' || request.event.kind === 'local')
+    return protectedRecord(ctx.hub.source.host.scope,k,request)
+  return channel.recordInteraction(k,request)
+})
 register('command', z.tuple([id, command]), (ctx, k, cmd) => ctx.hub.channel(ctx.reader, k).command(k, cmd))
 register('changeSession', z.tuple([id, z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rename'), title: z.string().trim().min(1).max(512) }),

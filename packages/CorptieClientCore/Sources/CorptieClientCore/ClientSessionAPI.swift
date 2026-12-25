@@ -93,6 +93,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public var subagentActivity: ConversationSubagentActivity? = nil
     public let toolExecution: ConversationToolExecution?
     public let changeSet: ConversationChangeSet?
+    public let interaction: MessageInteraction?
     public let userInput: ConversationUserInput?
     public let options: [ClientApprovalOption]?
 
@@ -113,7 +114,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case messageOrigin, automationRunId, automationRunStatus, automationRunError
         case automationTriggerType, automationScheduleType, automationIntervalSeconds, automationConditionCheckIntervalSeconds, automationProcessPollIntervalSeconds
         case automationExpiresAt, systemEventKind, systemEventReason, systemEventSource
-        case executionTurn, subagentActivity, rawMetadataJSON, replyAssociation, messageHandlers, coordinationEvent, coordinationProgress, processStartedAt, processEndedAt, images, executionPlan, toolExecution, changeSet, userInput, options
+        case executionTurn, subagentActivity, rawMetadataJSON, replyAssociation, messageHandlers, coordinationEvent, coordinationProgress, processStartedAt, processEndedAt, images, executionPlan, toolExecution, changeSet, userInput, interaction, options
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -214,6 +215,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         subagentActivity = try? container.decodeIfPresent(ConversationSubagentActivity.self, forKey: .subagentActivity)
         toolExecution = try? container.decodeIfPresent(ConversationToolExecution.self, forKey: .toolExecution)
         changeSet = try? container.decodeIfPresent(ConversationChangeSet.self, forKey: .changeSet)
+        interaction = try container.decodeIfPresent(MessageInteraction.self, forKey: .interaction)
         userInput = try? container.decodeIfPresent(ConversationUserInput.self, forKey: .userInput)
         options = try? container.decodeIfPresent([ClientApprovalOption].self, forKey: .options)
     }
@@ -249,7 +251,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationAuthorizationKind = nil; collaborationChannelId = nil
         automationName = nil; automationEventType = nil; automationEventOccurredAt = nil; automationRunAt = nil
         automationNextRunAt = nil; automationExpiresAt = nil; systemEventKind = nil; systemEventReason = nil; systemEventSource = nil
-        processStartedAt = nil; processEndedAt = nil; images = []; executionPlan = nil; toolExecution = nil; changeSet = nil; userInput = nil; options = nil
+        processStartedAt = nil; processEndedAt = nil; images = []; executionPlan = nil; toolExecution = nil; changeSet = nil; userInput = nil; interaction = nil; options = nil
     }
     public init(commandMessageID: String, result: ClientConversationCommandResult) {
         id = commandMessageID; text = result.text; type = "commandExecution"
@@ -268,7 +270,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationAuthorizationKind = nil; collaborationChannelId = nil
         automationName = nil; automationEventType = nil; automationEventOccurredAt = nil; automationRunAt = nil
         automationNextRunAt = nil; automationExpiresAt = nil; systemEventKind = nil; systemEventReason = nil; systemEventSource = nil
-        processStartedAt = nil; processEndedAt = nil; images = []; executionPlan = nil; toolExecution = nil; changeSet = nil; userInput = nil; options = nil
+        processStartedAt = nil; processEndedAt = nil; images = []; executionPlan = nil; toolExecution = nil; changeSet = nil; userInput = nil; interaction = nil; options = nil
     }
 }
 public struct ClientApprovalOption: Codable, Sendable, Equatable, Identifiable {

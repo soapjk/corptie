@@ -179,6 +179,7 @@ export class Preview implements Source {
     const end = () => { clearInterval(this.timers.get(key)); this.timers.delete(key); active = null }
     return {
       start: async () => snapshot(), snapshot, close: end,
+      recordInteraction: async () => ({code:'ACCESS_DENIED',message:'预览中无法记录'}),
       media: async (id: string, item: string, kind: MediaKind, index: number) => {
         const media = this.mediaStore.get(JSON.stringify([id, item, kind === 'audio', index]))
         if (id !== key || !media) throw new Error('IMAGE_NOT_AVAILABLE')

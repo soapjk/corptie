@@ -335,7 +335,7 @@ test("one device switch grants only live SSH workspaces and disconnects active s
     ws.send(JSON.stringify(frame));
     return JSON.parse((await next)[0].toString());
   }
-  assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
+  assert.equal((await exchange({ type: "hello","version":1,"interactionVersion":1 })).type, "ready");
   const receipt = await exchange({ type: "command", commandId: "test-message", sessionId: "session-on-A", operation: "send",
     params: { clientMessageId: "test-client-message", text: "hello A" } });
   assert.equal(receipt.messageId, "accepted-on-A");

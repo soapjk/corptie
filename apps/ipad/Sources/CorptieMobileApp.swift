@@ -2490,7 +2490,8 @@ struct MobileMessageBubble: View {
     private var fromUser: Bool { message.presentationKind == .userMessage }
     private let messageSkin = ConversationSkin.defaultSessionSkin
     private var rawDisplayText: String {
-        ConversationMessageDisplayText.resolve(text: message.text,
+        if message.interaction != nil && message.text.isEmpty { return "" }
+        return ConversationMessageDisplayText.resolve(text: message.text,
             presentationText: message.presentationText, title: message.title, type: message.type,
             hasImages: !message.images.isEmpty)
     }
@@ -2531,7 +2532,7 @@ struct MobileMessageBubble: View {
 
     private func resolvedCardWidth(_ content: ConversationMessageRenderer.Content?,
                                    geometry: [MessageImageGeometry?]) -> CGFloat {
-        let bodyWidth = content?.fullWidth == false ? content?.naturalWidth ?? 0 : MessageBubbleWidthPolicy.fullWidthBody
+        let bodyWidth = message.interaction == nil && content?.fullWidth == false ? content?.naturalWidth ?? 0 : MessageBubbleWidthPolicy.fullWidthBody
         let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260
             : message.audio != nil ? ConversationVoicePlayback.minimumWidth : 0
         let availableLane = laneWidth > 0 ? laneWidth : MessageBubbleWidthPolicy.maximumWidth
@@ -2674,6 +2675,16 @@ struct MobileMessageBubble: View {
                         if selecting, rendering.motion?.heldTail == timelineEntryID {
                             rendering.motion?.setHeldTail(nil)
                         }
+                    }
+                    if let card = message.interaction {
+                        ConversationInteractionCard(messageID:message.id, definition:card) {
+                            let scope = connection.automationNotificationScope
+                            let client = await connection.sessionSyncClient()
+                            guard scope == connection.automationNotificationScope else { throw CancellationError() }
+                            return InteractionEndpoint(client:client,sessionID:sessionID,scope:scope)
+                        }
+                        .frame(width:max(20,cardWidth - MessageBubbleWidthPolicy.horizontalPadding))
+                        .id(sessionID + message.id + card.definitionKey)
                     }
                 } handlers: {
                     if let handlers = message.messageHandlers, !handlers.isEmpty {

@@ -51,6 +51,7 @@ export function directUserTaskCreationRejection(event) {
     && event.surface === true
     && isDirectUserMessageSource(sourceType)
     && !event.source?.workerSessionId
+    && !event.source?.interactionOrigin
     && !event.source?.automationId;
   if (direct) return null;
   if (event?.source?.workerSessionId || sourceType === "collaboration") {

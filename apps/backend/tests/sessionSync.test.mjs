@@ -137,7 +137,7 @@ test("upgrade binds the principal and subprotocol before sending any session fra
   const client = new WebSocket(url, "corptie.session.v1", {headers: {authorization: "Bearer test"}});
   await once(client, "open");
   assert.equal(client.protocol, "corptie.session.v1");
-  client.send(JSON.stringify({type: "hello", version: 1}));
+  client.send(JSON.stringify({type: "hello","version":1,"interactionVersion":1}));
   const [ready] = await once(client, "message");
   assert.equal(JSON.parse(ready).type, "ready");
   client.close();
@@ -158,7 +158,7 @@ test("a burst of subscriptions is served on a single connection", async () => {
   }}});
   hub.attach(ws, {deviceId: "paired"}, () => ({deviceId: "paired"}));
   try {
-    ws.emit("message", '{"type":"hello"}', false);
+    ws.emit("message", '{"type":"hello","version":1,"interactionVersion":1}', false);
     for (let i = 0; i < 160; i++) {
       ws.emit("message", JSON.stringify({type: "subscribe", scope: "summaries", projectId: "p", subscriptionId: String(i)}), false);
     }
@@ -180,7 +180,7 @@ test("timed out history reads retire only the subscription and permit resubscrip
   }}});
   hub.attach(ws, {deviceId: "paired"}, () => ({deviceId: "paired"}));
   try {
-    ws.emit("message", '{"type":"hello"}', false);
+    ws.emit("message", '{"type":"hello","version":1,"interactionVersion":1}', false);
     for (const subscriptionId of ["first", "second"]) {
       ws.emit("message", JSON.stringify({type:"subscribe", scope:"session", sessionId, subscriptionId}), false);
       await new Promise(resolve => setImmediate(resolve));
@@ -207,7 +207,7 @@ test("a committed wake racing the first read follows the snapshot and caughtUp e
   }});
   hub.attach(ws, {deviceId: "paired"}, () => ({deviceId: "paired"}));
   try {
-    ws.emit("message", '{"type":"hello"}', false);
+    ws.emit("message", '{"type":"hello","version":1,"interactionVersion":1}', false);
     ws.emit("message", JSON.stringify({type: "subscribe", scope: "session", subscriptionId: "s", sessionId}), false);
     hub.wake([sessionId]);
     await new Promise(resolve => setTimeout(resolve, 60));
@@ -231,7 +231,7 @@ test("a live resume at the durable head replays only the active tools of its can
   }});
   hub.attach(ws, {deviceId:"paired"}, () => ({deviceId:"paired"}));
   try {
-    ws.emit("message", '{"type":"hello"}', false);
+    ws.emit("message", '{"type":"hello","version":1,"interactionVersion":1}', false);
     for (const live of [false,true]) {
       ws.emit("message", JSON.stringify({type:"subscribe", sessionId:"alias", subscriptionId:String(live),
         scope:"session", live, afterRevision:"7"}), false);
@@ -267,7 +267,7 @@ test("live observations use an authenticated active route while the store read i
   }});
   hub.attach(ws, {deviceId: "paired"}, () => ({deviceId: "paired"}));
   try {
-    ws.emit("message", '{"type":"hello"}', false);
+    ws.emit("message", '{"type":"hello","version":1,"interactionVersion":1}', false);
     ws.emit("message", JSON.stringify({type: "subscribe", live: true, scope: "session", subscriptionId: "s", sessionId}), false);
     await new Promise(resolve => setImmediate(resolve));
     hub.wake([sessionId]);
@@ -292,7 +292,7 @@ function commandConnection(sessionAPI) {
   ws.send = value => ws.emit("frame", JSON.parse(value));
   const identity = {deviceId: "paired"};
   new SessionSyncSocketServer({sessionAPI, resourceWritesAllowed: true}).attach(ws, identity, () => identity);
-  ws.emit("message", '{"type":"hello"}', false);
+  ws.emit("message", '{"type":"hello","version":1,"interactionVersion":1}', false);
   return {
     async request(commandId, operation, params) {
       const response = once(ws, "frame");
@@ -461,7 +461,7 @@ for (const scenario of scenarios) {
     }};
     new SessionSyncSocketServer({sessionAPI: api}).attach(socket, {deviceId: "device"}, () => ({deviceId: "device"}));
     try {
-      socket.emit("message", '{"type":"hello"}', false);
+      socket.emit("message", '{"type":"hello","version":1,"interactionVersion":1}', false);
       socket.emit("message", JSON.stringify({type: "subscribe", scope: "session", sessionId: id,
         subscriptionId: expected.subscriptionId, afterRevision: initial.revision}), false);
       await new Promise(resolve => setImmediate(resolve));
@@ -509,7 +509,7 @@ test('loopback WebSocket opens real stored history and resumes from a disconnect
       if (frame.type === 'error') caughtUp.reject(new Error(frame.error.code));
     });
     try {
-      ws.send(JSON.stringify({type:'hello',version:1}));
+      ws.send(JSON.stringify({type:'hello',"version":1,"interactionVersion":1}));
       ws.send(JSON.stringify({type:'subscribe',scope:'session',subscriptionId:'s',sessionId,afterRevision}));
       await caughtUp.promise;
     } finally { ws.close(); await once(ws,'close'); }

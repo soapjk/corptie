@@ -8,6 +8,7 @@ import { renderProviderSwitchHistory } from "./sessionRecovery.mjs";
 import { DEVELOPMENT_WORKFLOW_INSTRUCTIONS, VERIFICATION_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
 import { SessionApplicationService } from "../agent-provider/sessionApplicationService.mjs";
 import { mergeWorkerSessionContexts } from "./projectSessionContext.mjs";
+import { INTERACTION_PRESENTATION_INSTRUCTIONS } from "./interactionDynamicTools.mjs";
 import { CHART_PRESENTATION_INSTRUCTIONS } from "./chartPresentationInstructions.mjs";
 import { sessionResponsibilityInstructions } from "./sessionResponsibilityInstructions.mjs";
 import { conversationMessageText, normalizeConversationMessage } from "./conversationMessage.mjs";
@@ -267,7 +268,7 @@ export function createSessionApplicationComposition({
         // Refresh presentation capabilities at Turn boundaries, including already
         // running/resumed Sessions whose Provider thread predates this contract.
         const presentationContext = { contextKey: "presentation", contextReusable: true,
-          prompt: `<corptie_message_presentation>\n${CHART_PRESENTATION_INSTRUCTIONS}\n</corptie_message_presentation>\n\nRole is reusable user configuration; Provider is the execution engine; Session is the only executor and authorization/collaboration actor. Historical Agent resource labels mean Role. Selecting a Role never grants permissions.` };
+          prompt: `<corptie_message_presentation>\n${CHART_PRESENTATION_INSTRUCTIONS}\n${INTERACTION_PRESENTATION_INSTRUCTIONS}\n</corptie_message_presentation>\n\nRole is reusable user configuration; Provider is the execution engine; Session is the only executor and authorization/collaboration actor. Historical Agent resource labels mean Role. Selecting a Role never grants permissions.` };
         const workflowContext = { prompt: canVerify
           ? DEVELOPMENT_WORKFLOW_INSTRUCTIONS + "\n" + VERIFICATION_WORKFLOW_INSTRUCTIONS
           : DEVELOPMENT_WORKFLOW_INSTRUCTIONS };

@@ -66,6 +66,13 @@ async function fixture(options = {}) {
     seed.upsertSession({ id: "session", title: "Messages", agentId: "agent", agent: "Agent", provider: "provider:test", status: "complete" });
     const route = seed.createLogicalSessionRoute({ logicalSessionId: "logical", legacySessionId: "session", bindingId: "binding",
       providerThreadId: "native", providerId: "provider:test", providerSessionId: "native", boundCwd: directory });
+    if (options.interactive) {
+      seed.upsertTimelineItemProjection("session",{id:"plan",bindingId:"binding",turnId:"turn",type:"agentMessage",
+        presentationRole:"final_answer",status:"completed",turnStatus:"completed",
+        text:'今日训练\n```corptie-ui\n{"type":"progress","version":1,"title":"训练","unit":"组","target":3,"items":[{"name":"引体向上"},{"name":"俯卧撑"}]}\n```'});
+      seed.upsertSessionTurn({sessionId:"session",bindingId:"binding",routingVersion:1,turnId:"turn",
+        executionStatus:"completed",finalItemId:"plan"});
+    }
     if (options.bindRole) new CollaborationCore(seed).bindSession({ agentId: "agent", sessionId: "session" });
     if (options.claimedMessage) {
       const id = options.claimedMessage;
@@ -788,7 +795,7 @@ async function stopScenario(t, {empty = false, race = false, timeout = false, co
       socket.emit("message", JSON.stringify(frame),false);
       return (await result)[0];
     };
-    assert.equal((await request({type:"hello"})).type,"ready");
+    assert.equal((await request({type:"hello","version":1,"interactionVersion":1})).type,"ready");
     return {close:()=>socket.emit("close"),
       page:()=>api.messageQueue(identity,"logical"),
       cancel:(id,operationId)=>api.cancelQueuedMessage(identity,id,{operationId}),
@@ -1222,7 +1229,7 @@ for (const rollback of [false, true]) test(`Provider and subscribers receive liv
       ws.send(JSON.stringify(frame));
       return JSON.parse((await response)[0]);
     }
-    assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
+    assert.equal((await exchange({ type: "hello","version":1,"interactionVersion":1 })).type, "ready");
     const frames = [];
     for (const label of ["desktop","mobile"]) {
       const sub = new WebSocket(ws.url, "corptie.session.v1",
@@ -1237,7 +1244,7 @@ for (const rollback of [false, true]) test(`Provider and subscribers receive liv
         if (frame.type === "live") { frames.push([label,frame.operation.item.type]); clientsMs = performance.now() - sendAt; }
       });
       await once(sub,"open");
-      sub.send(JSON.stringify({type:"hello",version:1}));
+      sub.send(JSON.stringify({type:"hello","version":1,"interactionVersion":1}));
       await caught.promise;
       ws.once("close", () => sub.terminate());
     }
@@ -1717,7 +1724,7 @@ test("live turn completion sends the queued successor once while the shared writ
     sockets.push(ws);
     await once(ws,"open");
     const ready = once(ws,"message");
-    frame(ws,{type:"hello",version:1});
+    frame(ws,{type:"hello","version":1,"interactionVersion":1});
     assert.equal(JSON.parse((await ready)[0]).type,"ready");
     return ws;
   }
@@ -1973,7 +1980,7 @@ for (const onlyTerminal of [false, true]) test(`reopen restores a question, rece
     conversationPersistence:buffer, readSessionSync:async()=>({canonicalId:sessionId,revision:"5"})}}});
   hub.attach(socket,{deviceId:"device"},()=>({deviceId:"device"}));
   try {
-    socket.emit("message",'{"type":"hello"}',false);
+    socket.emit("message",'{"type":"hello","version":1,"interactionVersion":1}',false);
     socket.emit("message",JSON.stringify({type:"subscribe",scope:"session",sessionId:"logical",subscriptionId:"open",live:true,afterRevision:"5"}),false);
     await new Promise(resolve=>setImmediate(resolve));
     assert.deepEqual(frames.filter(e=>e.type==="live").map(e=>e.operation.item?.text ?? e.operation.op),["offline","reply","turn.finish"]);
@@ -2148,4 +2155,104 @@ for (const restart of [false,true]) test(`a full writer outage allows a second l
   const {page}=await store.readSessionSync("logical",null,true);
   assert.deepEqual(page.items.filter(i=>["userMessage","agentMessage"].includes(i.type)).map(i=>i.text),["A","reply A","B","reply B"]);
   assert.deepEqual(calls,["A","B"]);
+});
+
+test("interactive final card saves without timeline writes and admits one durable summary", {timeout:30000}, async t => {
+  const f = await fixture({interactive:true,bindRole:true});
+  t.after(f.close);
+  const {store} = f;
+  const initial = await store.readSessionSync("logical",null,true);
+  const item = initial.page.items.find(row=>row.id==="plan");
+  assert.equal(item.text,"今日训练");
+  const card = {messageId:item.id,definitionKey:item.interaction.definitionKey};
+  const {session,logical} = await store.getSessionReferenceData("logical");
+  const reference = {...f.reference,metadata:{session,logicalRoute:logical}};
+  const queued = [];
+  const operation = createSessionMessageOperation({store,requireSessionReference:()=>reference,
+    sessionBindingReadinessProbe:{activeReference:()=>reference,dispatchGuard:()=>()=>{},verify:()=>({ready:true})},
+    sessionApplicationService:{}, agentProviderRegistry:{supports:()=>true},
+    collaborationCore:{getAgentForSession:()=>({agentId:session.agentId})},
+    admitActiveUserMessage:()=>assert.fail("no memory admission for records"),
+    readDeviceMessageGrant:()=>1,emitEvent(){},registerRuntimeQueuedWork(){},publishProviderEventOutbox(){},
+    scheduleAgentWorkDrain:(_session,_trace,id)=>queued.push(id),now:()=>new Date().toISOString()});
+  const api = new ClientSessionAPI({store,messageStore:store,admitReliableMessage:operation.admitReliableMessage,
+    readSession:id=>store.getSessionReferenceData(id),captureActiveMessageBinding:operation.captureActiveMessageBinding});
+  const server = new SessionSyncSocketServer({sessionAPI:api,resourceWritesAllowed:true});
+  const identity = {deviceId:"paired",pairedDevice:true,serverId:"test"};
+  const socket = Object.assign(new EventEmitter(),{readyState:WebSocket.OPEN,bufferedAmount:0});
+  socket.send = body=>socket.emit("frame",JSON.parse(body));
+  server.attach(socket,identity,()=>identity);
+  t.after(()=>socket.emit("close"));
+  const address = {sessionId:"logical",subscriptionId:"card-sub"};
+  async function exchange(frame, type) {
+    const response = new Promise(resolve=>{
+      const handle = value=>{
+        if (value.type === type || value.type === "error") { socket.off("frame",handle); resolve(value); }
+      };
+      socket.on("frame",handle);
+    });
+    socket.emit("message",JSON.stringify(frame),false);
+    return response;
+  }
+  assert.equal((await exchange({type:"hello",version:1,interactionVersion:1},"ready")).interactionVersion,1);
+  assert.equal((await exchange({type:"subscribe",...address,scope:"session",messageQueue:true},"caughtUp")).type,"caughtUp");
+  const read = () => exchange({type:"interaction.read",...address,requestId:"read",cards:[card]},"interaction.state");
+  const save = (value,expectedRevision="0") => exchange({type:"interaction.save",...address,requestId:"save",
+    card:{...card,expectedRevision,values:{items:{i0:value}}}},"interaction.state");
+  const opened = await read();
+  assert.equal(opened.states?.[0].revision,"0",JSON.stringify(opened));
+  const saved = await save(1);
+  assert.equal(saved.states?.[0].revision,"1",JSON.stringify(saved));
+  assert.equal((await save(1)).states[0].revision,"1");
+  assert.equal((await save(2)).error.code,"REVISION_CONFLICT");
+  assert.equal((await store.readSessionSync("session",null)).revision,initial.revision);
+  assert.deepEqual(queued,[]);
+  const intent = {type:"command",operation:"send",sessionId:"logical",commandId:"record-command-one",
+    params:{clientMessageId:"record-client-one",createdAt:new Date().toISOString(),
+      interaction:{...card,expectedRevision:"1",values:{items:{i0:2,i1:0}}}}};
+  assert.equal((await exchange({...intent,params:{...intent.params,text:"确认"}},"receipt")).status,"rejected");
+  const accepted = await exchange(intent,"receipt");
+  assert.equal(accepted.status,"accepted",JSON.stringify(accepted));
+  const stored = (await read()).states[0];
+  assert.equal(stored.revision,"2");
+  assert.equal(stored.submittedMessageId,accepted.messageId);
+  assert.deepEqual(stored.values.items,{i0:2,i1:0});
+  const task = await store.getAgentTask(accepted.messageId);
+  assert.match(task.text,/已完成 2\/6 组/);
+  assert.equal(task.source.interactionOrigin,"plan");
+  assert.equal((await exchange(intent,"receipt")).messageId,accepted.messageId);
+  assert.equal((await exchange({...intent,commandId:"other-command"},"receipt")).status,"rejected");
+  assert.equal((await save(2,"2")).error.code,"ALREADY_SUBMITTED");
+  assert.deepEqual(queued,[accepted.messageId]);
+  const hidden = new Promise(resolve=>{
+    const observe = frame=>{
+      if (frame.type === "interaction.updated" && frame.state.revision === "3") {
+        socket.off("frame",observe);
+        resolve(frame.state);
+      }
+    };
+    socket.on("frame",observe);
+  });
+  await store.withdrawUnreceivedUserMessage("session",accepted.messageId);
+  server.wake(["session"]);
+  assert.deepEqual((await hidden).values.items,{});
+  assert.equal((await read()).states[0].submittedMessageId,accepted.messageId);
+  assert.equal((await save(2,"3")).error.code,"ALREADY_SUBMITTED");
+  await assert.rejects(api.interactionTarget({deviceId:"unpaired"},"logical",()=>({deviceId:"unpaired"})),{code:"ACCESS_DENIED"});
+});
+
+test("interactive record lock is rolled back when message creation fails",async t=>{
+  const f = await fixture({interactive:true});
+  t.after(f.close);
+  const {store} = f;
+  const item = (await store.readSessionSync("session",null)).page.items.find(i=>i.id==="plan");
+  const address = {messageId:item.id,definitionKey:item.interaction.definitionKey};
+  const record = await store.prepareInteractionSubmission("session",{...address,expectedRevision:"0",values:{items:{i0:2}}});
+  const existing = f.input("conflict");
+  await store.admitUserMessage(existing);
+  const other = {...f.input("other"),text:record.text,content:{text:record.text,images:[]},interactionSubmission:record.card,
+    source:{type:"remote-client",interactionOrigin:"plan",clientReceipt:{deviceId:"bad",requestId:"bad",payloadHash:"test",acceptedAt:null,expiresAt:null}}};
+  await assert.rejects(store.admitUserMessage(other));
+  assert.equal((await store.readMessageInteractions("session",[address]))[0].revision,"0");
+  assert.equal(await store.getMessageDelivery(other.deliveryId),null);
 });

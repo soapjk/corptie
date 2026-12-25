@@ -19,7 +19,7 @@ test('loopback session.v1 handshake, stop identity, reconnect from cursor and ou
       const f = JSON.parse(bytes.toString())
       if (f.type === 'hello') {
         assert.equal(f.version, 1)
-        send({ type: 'ready', heartbeatMs: 5000, maxFrameBytes: 262144 })
+        send({ type: 'ready', version:1, interactionVersion:1, heartbeatMs: 5000, maxFrameBytes: 262144 })
       } else if (f.type === 'subscribe') {
         sessions.push(f)
         const route = { sessionId: f.sessionId, subscriptionId: f.subscriptionId }
@@ -70,4 +70,54 @@ test('loopback session.v1 handshake, stop identity, reconnect from cursor and ou
   send({ ...terminal, subscriptionId: sessions[1].subscriptionId, revision: '84', baseRevision: '83' })
   await until(() => sessions.length === 3 && stream.snapshot().live)
   assert.equal(sessions[2].afterRevision, undefined)
+})
+
+test('record saves and pushes bypass projection, interrupted submission is never replayed', {timeout:10000}, async t => {
+  const host = new WebSocketServer({host:'127.0.0.1',port:0})
+  await once(host,'listening')
+  const address = host.address()
+  if (!address || typeof address === 'string') throw new Error('loopback')
+  const events: Update[] = []
+  const stream = new Stream({call:async path=>path.endsWith('capabilities') ? {send:{available:true},stop:{available:false}} : {items:[]},
+    socket:async()=>new WebSocket('ws://127.0.0.1:'+address.port)},'card-session',value=>events.push(value))
+  t.after(()=>{stream.close();for (const client of host.clients) client.terminate();host.close()})
+  const card = {messageId:'source',definitionKey:'f'.repeat(64)}
+  let live = 0, sends = 0
+  host.on('connection', ws=>ws.on('message',raw=>{
+    const f = JSON.parse(raw.toString())
+    const send = (value:object)=>ws.send(JSON.stringify(value))
+    const route = {subscriptionId:f.subscriptionId,sessionId:f.sessionId}
+    if (f.type === 'hello') {
+      assert.equal(f.interactionVersion,1)
+      send({type:'ready',version:1,interactionVersion:1,heartbeatMs:5000})
+    } else if (f.type === 'subscribe') {
+      live++
+      send({type:'caughtUp',...route,revision:'0'})
+    } else if (f.type === 'interaction.save') {
+      const state = {...card,values:f.card.values,revision:'1',submittedMessageId:null}
+      send({type:'interaction.state',...route,requestId:f.requestId,states:[state],canEdit:true})
+      send({type:'interaction.updated',...route,state:{...state,revision:'2'}})
+    } else if (f.type === 'command') {
+      sends++
+      assert.equal(f.params.text,undefined)
+      assert.equal(f.params.interaction.values.items.i0,0)
+      ws.terminate()
+    }
+  }))
+  const until = async (ready:()=>boolean) => {
+    for(let i=0;i<400;i++){ if(ready()) return;await new Promise(resolve=>setTimeout(resolve,10)) }
+    throw new Error('no stream update')
+  }
+  await stream.start()
+  await until(()=>stream.snapshot().live)
+  const values = {items:{i0:0},extras:{}}
+  const saved = await stream.recordInteraction('card-session',{...card,event:{kind:'save',expectedRevision:'0',values}})
+  assert.equal(saved.revision,'1')
+  await until(()=>events.some(e=>e.interactionState?.revision==='2'))
+  assert.equal(stream.snapshot().items.length,0)
+  assert.equal(sends,0)
+  const lost = await stream.recordInteraction('card-session',{...card,event:{kind:'submit',commandId:crypto.randomUUID(),expectedRevision:'2',values}})
+  assert.equal(lost.code,'OFFLINE')
+  await until(()=>live===2 && stream.snapshot().live)
+  assert.equal(sends,1)
 })

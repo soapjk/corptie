@@ -227,7 +227,7 @@ private final class SendReadinessSocket: SessionSyncSocket {
         let reply: [String: ClientInspectorValue]
         switch frame["type"].text {
         case "hello":
-            reply = ["type": .string("ready"), "connectionId": .string("readiness-test"),
+            reply = ["type": .string("ready"), "version":.number(1), "interactionVersion":.number(1), "connectionId": .string("readiness-test"),
                      "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)]
         case "command":
             #expect(frame["sessionId"].text == "logical:session")

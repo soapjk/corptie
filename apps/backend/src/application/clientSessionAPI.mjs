@@ -1045,6 +1045,17 @@ export class ClientSessionAPI {
     );
   }
 
+  async interactionTarget(identity, id, authenticate) {
+    const fresh = authenticate();
+    if (!canEditPermissions(identity) || !canEditPermissions(fresh)
+        || fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId)
+      throw deviceError("ACCESS_DENIED",403);
+    const target = await this.session(id);
+    if (["coordinationShadow","temporaryProcessing"].includes(target.session.sessionPurpose))
+      throw deviceError("ACCESS_DENIED",403);
+    return target.sessionId;
+  }
+
   async reliableMessage(identity, sessionId, input, authenticate, syncIntent) {
     await this.schemaReady;
     return acceptReliableMessage(this, identity, sessionId, input, authenticate, syncIntent);

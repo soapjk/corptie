@@ -46,6 +46,7 @@ const api: Desktop = {
   unsubscribe: id => invoke('unsubscribe', id),
   history: (id, anchor, around) => invoke('history', id, anchor, around),
   composer: (id, change) => invoke('composer', id, change),
+  recordInteraction: (id, request) => invoke('recordInteraction', id, request),
   command: (id, command) => invoke('command', id, command),
   changeSession: (id, change) => invoke('changeSession', id, change),
   inspect: id => invoke('inspect', id),

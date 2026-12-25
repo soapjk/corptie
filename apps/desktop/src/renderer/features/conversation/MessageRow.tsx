@@ -1,4 +1,4 @@
-import { isValidElement, memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { isValidElement, lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, Copy, ListChecks, PencilLine, Quote, Terminal } from 'lucide-react'
@@ -67,6 +67,8 @@ function Execution({ row }: { row: Message }) {
   </div>
 }
 
+const InteractionCard = lazy(() => import('./InteractionCard'))
+
 export type Insert = (value: string, quoted: boolean) => void
 export const MessageRow = memo(function MessageRow({ row, id, focused, live, collaboration, cancelQueued, insert }: {
   row: Message; id: string; focused: boolean; live: boolean; collaboration: boolean; cancelQueued: boolean; insert: Insert
@@ -86,6 +88,10 @@ export const MessageRow = memo(function MessageRow({ row, id, focused, live, col
         label="语音消息" seconds={Math.ceil(clip.sampleCount / 24000)}/>)}
       {user || running || row.text.length > 16000 ? <div className="plain">{row.text}</div> :
         <Markdown skipHtml remarkPlugins={plugins} components={markdown} disallowedElements={['img','a','input']} unwrapDisallowed>{row.text}</Markdown>}
+      {row.type === 'agentMessage' && !running && row.interaction &&
+        <Suspense fallback={<small className="muted">正在加载记录…</small>}>
+          <InteractionCard id={id} messageId={row.id} card={row.interaction} live={live}/>
+        </Suspense>}
       {row.status === 'stopped' && <small>已停止</small>}
       {['queued','paused'].includes(row.userMessageStatus ?? '') && <CancelQueued row={row} id={id} enabled={live && cancelQueued}/>}
       {row.text && !running && <div className="message-actions">

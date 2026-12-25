@@ -346,7 +346,7 @@ final class NativeTimelineLayoutCache {
             return min(164, max(120, width - 8))
         } else if let plan = row.executionPlan, plan.isExecutionChecklist {
             return min(780, max(120, width - 14))
-        } else if row.hasInputCard || row.executionPlan != nil {
+        } else if row.interaction != nil || row.hasInputCard || row.executionPlan != nil {
             return min(ChatBubbleWidthPolicy.functionalCardMaximumWidth, max(120, width - 8))
         } else {
             let natural = ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography,
@@ -369,7 +369,7 @@ final class NativeTimelineLayoutCache {
         }
         return row.nativeStyle == .agent && row.contentSurfaceRole == .assistant && skin.surface(for: .assistant) != .legacy
             && row.images.isEmpty && row.actions.isEmpty && row.memoryMarkers.isEmpty
-            && row.scheduledTrigger == nil && row.executionPlan == nil && !row.hasInputCard
+            && row.scheduledTrigger == nil && row.executionPlan == nil && !row.hasInputCard && row.interaction == nil
             && row.coordinationProgress == nil && row.messageHandlers?.isEmpty != false
     }
 

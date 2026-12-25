@@ -68,7 +68,7 @@ struct PadSuggestedReplyTests {
 }
 
 private actor SuggestedReplySocket: SessionSyncSocket {
-    private var frames = [Data(#"{"type":"ready","connectionId":"fixture","heartbeatMs":15000,"maxFrameBytes":262144}"#.utf8)]
+    private var frames = [Data(#"{"type":"ready","version":1,"interactionVersion":1,"connectionId":"fixture","heartbeatMs":15000,"maxFrameBytes":262144}"#.utf8)]
     private var waiting: CheckedContinuation<Data, Error>?
     private(set) var lastCommand: Data?
     private(set) var submissions = 0

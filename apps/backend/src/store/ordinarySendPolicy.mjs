@@ -44,6 +44,9 @@ register("commitProviderSessionRoute", ([value]) => [resource("session", value?.
 register("persistSessionModelConfiguration persistSessionPermissions", ([value]) => identity(value?.reference));
 register("updateProviderHistoryDelivery", id("binding"));
 
+// Drafts are independent of normal sends. Card submissions recheck the revision at message admission.
+register("saveMessageInteraction", false);
+
 // These receipts and live projections already have in-memory authorities.
 register(`
 upsertProviderModelUsage recordSkillRuntimeEvent recordScheduledSessionEvent advanceFeishuDeliveryCursor

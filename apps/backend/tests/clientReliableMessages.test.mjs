@@ -254,7 +254,7 @@ for (const kind of ["image", "voice", "mixed", "file", "image+file"]) test(`desk
       ws.send(JSON.stringify(frame));
       return JSON.parse((await response)[0]);
     }
-    assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
+    assert.equal((await exchange({ type: "hello","version":1,"interactionVersion":1 })).type, "ready");
     const frame = { type: "command", operation: "send", commandId: "desktop-image-send", sessionId: "session:reliable",
       params: { clientMessageId: "local-image", createdAt: new Date().toISOString(), text: "", imageUploadIds: [uploadId] } };
     if (withFile) {

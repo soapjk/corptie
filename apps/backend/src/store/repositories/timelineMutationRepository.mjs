@@ -178,8 +178,12 @@ export class TimelineMutationRepository {
   }
 
   clearItems(sessionId) {
-    this.db.run("DELETE FROM session_items WHERE session_id = ?", [sessionId]);
-    if (this.db.getRowsModified() > 0) {
+    const removed = this.runInTransaction(() => {
+      this.db.run("DELETE FROM message_interaction_states WHERE session_id = ?", [sessionId]);
+      this.db.run("DELETE FROM session_items WHERE session_id = ?", [sessionId]);
+      return this.db.getRowsModified();
+    });
+    if (removed > 0) {
       this.scheduleSave();
       notifyArtifactRetention(this.db);
       this.notifyTimelineDirty(sessionId, { quickMessagesChanged: true });

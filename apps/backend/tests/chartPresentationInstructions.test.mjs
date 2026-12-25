@@ -21,9 +21,11 @@ test("chart syntax is included once for Worker, Project Chat, and Chat sessions"
   for (const sessionKind of ["worker", "projectChat", "assistantChat"]) {
     const instructions = collaborationRuntimeInstructions("agent:test", { sessionKind });
     assert.equal(instructions.split("```corptie-chart").length - 1, 1);
-    assert.match(instructions, /Your stable Corptie identity is agent:test/);
+    assert.match(instructions, /Your Corptie Role configuration resource is agent:test/);
     assert.match(instructions, /do not.*invent data/i);
-    assert.match(instructions, /Use \$corptie-collaboration/);
+    assert.match(instructions, /load the built-in Skill corptie-collaboration through corptie_skill_search/);
+    assert.match(instructions, /Session is the only executor/);
+    assert.equal(instructions.split("corptie_interaction_describe").length - 1, 1);
     assert.match(instructions, /Generated documents in every format/);
     assert.match(instructions, /Git-ignored \.corptie\/artifacts\//);
     if (sessionKind === "worker") {

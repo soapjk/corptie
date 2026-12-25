@@ -205,7 +205,7 @@ private actor StopCapabilityProbe: SessionSyncSocket {
         let response: [String: ClientInspectorValue]
         switch frame["type"].text {
         case "hello":
-            response = ["type": .string("ready"), "connectionId": .string("stop-test"),
+            response = ["type": .string("ready"), "version":.number(1), "interactionVersion":.number(1), "connectionId": .string("stop-test"),
                         "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)]
         case "command":
             commands.append(frame)
