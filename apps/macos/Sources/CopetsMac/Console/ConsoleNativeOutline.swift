@@ -148,6 +148,8 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     var expandedWorkerSessionIDs: Set<String> = []
     var showingArchive = false
     var sidebarActive = true
+    var assistantCollapsed = false
+    var createdBotID: String?
     var collapsedChatGroups: Set<String> = []
     var fullChatGroups: Set<String> = []
     var flatLayout = false
@@ -204,6 +206,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         var parent: ConsoleNativeOutlineBridge
         var roots: [Node] = []
         var applyingExpansion = false
+        private var revealedBotID: String?
         private var lastPresentation: ConsoleOutlinePresentationStamp?
         private var lastShape: [GroupShape] = []
         private var lastDarkAppearance: Bool?
@@ -222,7 +225,9 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 structure: $0.structureRevision, data: $0.dataRevision, collapsible: $0.allowsCollapse) }
             if !initial, let stamp = parent.presentation, stamp == lastPresentation,
                shape == lastShape, lastDarkAppearance == parent.darkAppearance { return }
-            let animated = !initial && !parent.reduceMotion && !ConsoleNativeSplitView.isResizing(outline)
+            let collapsingGroups = (parent.presentation?.collapsedChatGroups.count ?? 0)
+                - (lastPresentation?.collapsedChatGroups.count ?? 0)
+            let animated = !initial && collapsingGroups < 2 && !parent.reduceMotion && !ConsoleNativeSplitView.isResizing(outline)
             let filtering = animated && parent.presentation?.deviceSelection != lastPresentation?.deviceSelection
             let formerPositions = filtering ? visiblePositions(in: outline) : [:]
             let historyChanges = (parent.presentation?.fullyExpandedProjectIDs ?? [])
@@ -318,6 +323,14 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 }
             }
             for node in roots { reconcile(node) }
+            if let id = parent.presentation?.createdBotID, id != revealedBotID,
+               let node = roots.first(where: { $0.id == id }) {
+                let row = outline.row(forItem: node)
+                if row >= 0 {
+                    revealedBotID = id
+                    outline.scrollRowToVisible(row)
+                }
+            }
             // Refresh only mounted cells. Updating status never reloads the tree
             // or constructs views for offscreen rows.
             let visible = outline.rows(in: outline.visibleRect)

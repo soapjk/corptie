@@ -1070,3 +1070,7 @@
 "已取消请求" = "Request cancelled";
 "已处理" = "Handled";
 "此请求已失效，请查看最新请求。" = "This request has expired. Check the latest request.";
+"搜索项目和会话" = "Search projects and conversations";
+"搜索项目和会话 (⌘F)" = "Search projects and conversations (⌘F)";
+"全部收起" = "Collapse all";
+"新建 BOT" = "New BOT";

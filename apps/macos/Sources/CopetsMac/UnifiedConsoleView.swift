@@ -41,6 +41,9 @@ struct UnifiedConsoleView: View {
     @StateObject var outlineProjectionStore: ConsoleOutlineProjectionStore
 
     init(outlineProjectionStore: ConsoleOutlineProjectionStore? = nil) {
+        let preferences = ConsoleOutlineExpansionPreferences()
+        _outlineExpansionPreferences = State(initialValue: preferences)
+        _collapsedGroupKeys = State(initialValue: preferences.loadCollapsedBots())
         _outlineProjectionStore = StateObject(wrappedValue: outlineProjectionStore ?? ConsoleOutlineProjectionStore(defaults: .standard))
     }
 
@@ -90,6 +93,12 @@ struct UnifiedConsoleView: View {
     /// Chat「+」只创建 Assistant Chat；Project Chat 与 Task Session 由系统伴生创建。
     @State var showNewSessionCreation = false
     @State var isCreatingProject = false
+    @State var isCreatingBot = false
+    @State var choosingBotHost = false
+    @State var createdBotID: String?
+    @State var creationFocus: ConsoleCreationFocus?
+    @State private var creationIssue: String?
+    @State private var lastOpenedChatID: String?
     @State private var creationDraft = UnifiedCreationDraft()
 
     struct TaskCreationTarget: Identifiable {
@@ -105,8 +114,8 @@ struct UnifiedConsoleView: View {
     @State var taskStartupRecoveryTarget: StartupRecoveryTarget?
     @State var narrowProjectHeaders = false
     @State var expandedParentWorkerSessionIDs: Set<String> = []
-    /// 已收起的子分类分组 key 集合（仅内存态，跟随当前页面生命周期）。
-    @State var collapsedGroupKeys: Set<String> = []
+    /// Only explicitly folded BOT groups are saved across window lifetimes.
+    @State var collapsedGroupKeys: Set<String>
     @State var entityGroupingRevision: UInt64 = 0
     /// 搜索交互状态。
     @State var searchText = ""
@@ -135,7 +144,7 @@ struct UnifiedConsoleView: View {
             CorptieAppEnvironment.userDefaults.set(newValue, forKey: "console.workOutline.sort")
         }
     }
-    @State var outlineExpansionPreferences = ConsoleOutlineExpansionPreferences()
+    @State var outlineExpansionPreferences: ConsoleOutlineExpansionPreferences
     @State var outlineFullyExpandedProjectIDs = Set<String>()
     @State var fullChatGroups: Set<String> = []
     @State var cardAttentionCount = 0
@@ -224,7 +233,11 @@ struct UnifiedConsoleView: View {
             restoreSelection(for: .worker)
         }
         .onChange(of: deviceProjects.archiveRevision) { _, _ in updateArchiveIndex(archivedSessionState.sessions) }
-        .onChange(of: deviceProjects.selection.ids) { _, _ in updateArchiveIndex(archivedSessionState.sessions) }
+        .onChange(of: deviceProjects.selection.ids) { _, _ in
+            creationFocus = nil
+            createdBotID = nil
+            updateArchiveIndex(archivedSessionState.sessions)
+        }
         .onChange(of: router.pendingSessionId) { _, _ in
             attemptPendingSelection(backendClient.sessions)
         }
@@ -280,6 +293,34 @@ struct UnifiedConsoleView: View {
         }
         .sheet(isPresented: $isCreatingProject) {
             ProjectCreateView()
+        }
+        .alert(L10n("无法新建会话"), isPresented: Binding(
+            get: { creationIssue != nil }, set: { if !$0 { creationIssue = nil } }
+        )) {
+            Button(L10n("OK"), role: .cancel) {}
+        } message: {
+            Text(creationIssue ?? "")
+        }
+        .sheet(isPresented: $isCreatingBot) {
+            RoleCreateView { role in
+                let key = BotChatKey(roleID: role.roleId)
+                outlineExpansionPreferences.setAssistantExpanded(true)
+                setChatGroup(key.outlineID, expanded: true)
+                creationFocus = .bot(key)
+                createdBotID = key.outlineID
+            }
+        }
+        .confirmationDialog(L10n("选择创建位置"), isPresented: $choosingBotHost, titleVisibility: .visible) {
+            if deviceProjects.includesLocal {
+                Button(backendClient.isOnline ? L10n("本机") : L10n("本机") + " · " + L10n("设备暂不可用")) {
+                    if canCreateBotChat { isCreatingBot = true }
+                }.disabled(!canCreateBotChat)
+            }
+            // The workspace relay does not grant host management rights.
+            ForEach(deviceProjects.visibleHosts) { host in
+                Button(host.label + " · " + L10n("无 BOT 管理权限")) {}.disabled(true)
+            }
+            Button(L10n("取消"), role: .cancel) {}
         }
         .onChange(of: taskCreationTarget?.id) { _, _ in
             guard let target = taskCreationTarget else { return }
@@ -449,7 +490,7 @@ struct UnifiedConsoleView: View {
 
     var sidebarConfiguration: MainSidebarConfiguration {
         MainSidebarConfiguration(
-            placeholder: L10n("Search"), identifier: "project-outline-search", text: $sidebarQuery,
+            placeholder: L10n("搜索项目和会话"), identifier: "project-outline-search", text: $sidebarQuery,
             submit: { searchSubmitRevision &+= 1 },
             primary: AnyView(outlineCreationMenu),
             tools: AnyView(outlineOptionsMenu),
@@ -484,12 +525,10 @@ struct UnifiedConsoleView: View {
             }
             .accessibilityIdentifier("project-outline-archive")
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 13, weight: .regular))
-                .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
-                .frame(width: 28, height: 28).contentShape(Rectangle())
+            Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .platformProjectOutlineToolbarControl()
-        .platformProjectOutlineToolbarDensity(.titlebar)
+        .corptieIconMenuStyle()
         .menuIndicator(.hidden)
         .accessibilityLabel(L10n("侧栏选项"))
         .accessibilityValue(navigationMode.accessibilityValue + " · " + L10n(outlineSort.title))
@@ -696,11 +735,13 @@ struct UnifiedConsoleView: View {
 
     func synchronizeConsoleSelection(with session: TaskSession) {
         commitNavigationSelection(session)
-        if session.isPersonalChat {
+        let previousChat = lastOpenedChatID
+        lastOpenedChatID = session.isPersonalChat ? session.id : nil
+        if session.isPersonalChat, previousChat != session.id {
             let key = session.botChatKey
             collapsedGroupKeys.remove(key.outlineID)
             if let group = outlineProjectionStore.sidebar?.chatGroups.first(where: { $0.id == key }),
-               let index = group.rows.firstIndex(of: session.id), index >= ConsoleChatPreviewPolicy.limit {
+               let index = group.rows.firstIndex(of: session.id), index >= BotChatPreview.limit {
                 fullChatGroups.insert(key.outlineID)
             }
         }
@@ -859,6 +900,8 @@ struct UnifiedConsoleView: View {
     }
 
     func selectSessionAfterHighlight(_ session: TaskSession, focusComposer: Bool = false) {
+        creationFocus = nil
+        createdBotID = nil
         SessionSwitchTrace.shared.ensureSelection(sessionID: session.id)
         let trace = SessionSwitchTrace.shared.start(.navigationSelection, sessionID: session.id)
         defer { SessionSwitchTrace.shared.finish(trace) }
@@ -987,17 +1030,39 @@ struct UnifiedConsoleView: View {
         backendClient.closeDetail()
     }
 
+    private func createFromOutline() {
+        switch creationFocus {
+        case .project(let id):
+            guard deviceProjects.allowsCreation(in: id), backendClient.appState.project(id) != nil else {
+                creationIssue = L10n("项目暂不可用")
+                return
+            }
+            beginCreation(.resolve(session: backendClient.selectedSession, projectID: id))
+        case .bot(let key):
+            guard key.workspace == nil, let roleID = key.roleID, canCreateBotChat,
+                  backendClient.appState.agent(roleID)?.status == "available" else {
+                creationIssue = key.workspace != nil ? L10n("当前设备不支持新建 BOT 聊天") :
+                    (backendClient.isOnline ? L10n("BOT 暂不可用") : L10n("设备暂不可用"))
+                return
+            }
+            beginBotChat(roleID)
+            return
+        case nil:
+            let selected = backendClient.selectedSession
+            if let selected, selected.isPersonalChat, selected.botChatKey.workspace != nil,
+               deviceProjects.includes(selected.id) {
+                creationIssue = L10n("当前设备不支持新建 BOT 聊天")
+                return
+            }
+            beginCreation(.resolve(session: selected, projectID: selectedProjectId,
+                                   chatSpace: selectedCategory == .assistant))
+        }
+        clearSelectionForCreation()
+    }
+
     var outlineCreationMenu: some View {
-        Button {
-            beginCreation(.resolve(session: backendClient.selectedSession, projectID: selectedProjectId, chatSpace: selectedCategory == .assistant))
-            clearSelectionForCreation()
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(Color(nsColor: .textBackgroundColor))
-                .frame(width: 32, height: 32)
-                .background(Color.primary, in: Circle())
-                .contentShape(Circle())
+        Button(action: createFromOutline) {
+            WorkbenchCreateLabel(L10n("新建"))
         }
         .buttonStyle(.corptieShaped)
         .help(L10n("新建会话"))
@@ -1102,6 +1167,8 @@ struct UnifiedConsoleView: View {
     func setWorkerArchiveVisible(_ isVisible: Bool) {
         guard isShowingWorkerArchive != isVisible else { return }
         isShowingWorkerArchive = isVisible
+        creationFocus = nil
+        createdBotID = nil
         searchText = ""
         sidebarQuery = ""
         if isVisible {
@@ -1266,7 +1333,6 @@ private struct ConflictDecisionInboxView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.corptieInline)
-            .padding(.bottom, MainWindowNavigationRail.clearance)
             .accessibilityLabel(Text(L10nFormat("合并冲突待处理（%lld）", inbox.pending.count)))
             .conversationCard(isPresented: $showing) {
                 ScrollView {

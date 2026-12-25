@@ -76,6 +76,55 @@ import CorptieConversation
         #expect(pending.workerSessions.isEmpty && pending.orderedProjects.count == 1)
     }
 
+    @Test func sessionGuidesUseVisibleSiblingsAndCollapsedRowsKeepCountsAndUnread() throws {
+        let workspace = PadWorkspace()
+        func worker(_ id: String, parent: String? = nil, project: String = "project") throws -> ClientSession {
+            var session = try padBoundSession(id, logicalID: "logical:" + id,
+                                              workerSessionID: "task:" + id, projectID: project)
+            session.parentLogicalSessionId = parent.map { "logical:" + $0 }
+            return session
+        }
+        workspace.sessions = try [worker("root"), worker("first", parent: "root"),
+                                  worker("grandchild", parent: "first"), worker("last", parent: "root"),
+                                  worker("foreign", parent: "root", project: "elsewhere")]
+        workspace.rebuildGroups()
+        func visible(_ parents: Set<String>, query: String = "", pending: Set<String> = []) -> PadDeviceRows {
+            PadDeviceRows(workspace: workspace, sort: .standard, searchText: query, showingArchived: false,
+                          archivedSessions: [], focusedProject: nil, expandedParentIDs: parents, creatingSessionIDs: pending)
+        }
+        let expanded = visible(["task:root", "task:first"])
+        #expect(expanded.workerSessions.map(\.id) == ["root", "first", "grandchild", "last", "foreign"])
+        #expect(expanded.branches["foreign"] == nil)
+        #expect(expanded.branches["first"]?.continues(at: 0) == true)
+        #expect(expanded.branches["last"]?.continues(at: 0) == false)
+        let branch = try #require(expanded.branches["grandchild"])
+        #expect(branch.depth == 2 && branch.parentTitle == "first")
+        #expect(branch.continues(at: 0) && !branch.continues(at: 1))
+        #expect(expanded.workersByProject["project"]?.count == 4)
+        #expect(!expanded.showsUnread("root", unread: ["grandchild"]))
+        let partial = visible(["task:root"], pending: ["last"])
+        #expect(partial.branches["first"]?.continues(at: 0) == false)
+        #expect(partial.showsUnread("first", unread: ["grandchild"]))
+        #expect(partial.workersByProject["project"]?.count == 3)
+        let folded = visible([])
+        #expect(folded.workerSessions.map(\.id) == ["root", "foreign"])
+        #expect(folded.branches.isEmpty && folded.workersByProject["project"]?.count == 4)
+        #expect(folded.showsUnread("root", unread: ["grandchild"]))
+        #expect(!folded.showsUnread("root", unread: ["foreign"]))
+        let filtered = visible([], query: "grandchild")
+        #expect(filtered.workerSessions.map(\.id) == ["grandchild"])
+        #expect(filtered.branches.isEmpty && filtered.workersByProject["project"]?.count == 1)
+    }
+
+    @Test func deepSessionsRetainTheirParentAfterVisualIndentationStops() {
+        var path: PadSessionBranch?
+        for depth in 1...12 {
+            path = .child(of: path, title: "parent \(depth)", hasNext: depth < 12)
+        }
+        #expect(path?.depth == 12 && path?.parentTitle == "parent 12")
+        #expect(path?.continuations == 0b0111)
+    }
+
     @Test func disclosureTrailsTheTaskAndProgressWithoutLeadingPlaceholder() throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/PadProjectOutline.swift")

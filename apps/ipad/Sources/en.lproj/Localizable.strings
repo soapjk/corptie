@@ -1076,3 +1076,5 @@
 "此主机暂不支持这项设置，请更新 Mac 后端。" = "Update the Mac backend to use this setting.";
 "主机状态已变化，请刷新后再操作。" = "The host state changed. Refresh and try again.";
 "创建目标已变化，请重新选择设备。" = "The destination changed. Choose a device again.";
+"清空搜索" = "Clear search";
+"%@，父会话 %@，第 %lld 层" = "%@, parent session %@, level %lld";

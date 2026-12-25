@@ -6,6 +6,23 @@ import Testing
 
 @MainActor
 struct OperationNotificationNavigationTests {
+    @Test func workbenchAndSystemNotificationsShareOneReadReceipt() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = URL(fileURLWithPath: "/workbench-inbox")
+        let manager = OperationNotificationManager(defaults: defaults, baseURL: url)
+        let event = OperationNotificationEvent(id: "result", category: .worktree, outcome: .failed,
+                                               name: "Sync", sessionID: "chat")
+        #expect(manager.inbox.record(event, preferences: manager.preferences) == .included)
+        #expect(manager.inbox.hasUnread)
+        manager.handleResponse(["operationEventId": event.id])
+        #expect(!manager.inbox.hasUnread)
+        let restored = OperationNotificationManager(defaults: defaults, baseURL: url)
+        #expect(restored.inbox.history.map(\.id) == ["result"])
+        #expect(!restored.inbox.hasUnread)
+    }
+
     @Test func openingAnOperationNotificationNeverCreatesAResultWindow() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

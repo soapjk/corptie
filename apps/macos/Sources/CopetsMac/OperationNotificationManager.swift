@@ -27,7 +27,8 @@ final class OperationNotificationManager {
     static let shared = OperationNotificationManager()
     let conflictDecisions = ConflictDecisionInbox()
     let preferences: OperationNotificationPreferences
-    private let ledger: OperationNotificationLedger
+    let inbox: OperationNotificationInbox
+    private var ledger: OperationNotificationLedger { inbox.ledger }
     private let baseURL: URL
     private(set) var noticesBySession: [String: [OperationNotificationEvent]] = [:]
     var visibleRepositoryID: String?
@@ -40,7 +41,7 @@ final class OperationNotificationManager {
          baseURL: URL = CorptieAppEnvironment.backendBaseURL) {
         self.baseURL = baseURL
         preferences = OperationNotificationPreferences(defaults: defaults)
-        ledger = OperationNotificationLedger(defaults: defaults, scope: baseURL.absoluteString)
+        inbox = OperationNotificationInbox(defaults: defaults, scope: baseURL.absoluteString)
         refreshSessionNotices()
     }
 
@@ -119,6 +120,7 @@ final class OperationNotificationManager {
     func receive(_ notice: ClientUserDecisionNotice) {
         conflictDecisions.receive(notice)
         if notice.resolved == true {
+            inbox.resolve(notice.id)
             let identifiers = ["operation:\(notice.id)"]
             let center = SystemNotificationCenter.currentIfAvailable()
             center?.removePendingNotificationRequests(withIdentifiers: identifiers)
@@ -127,10 +129,10 @@ final class OperationNotificationManager {
     }
 
     func complete(_ event: OperationNotificationEvent, messageId: String? = nil) {
-        guard ledger.consume(event) else { return }
+        let receipt = inbox.record(event, preferences: preferences)
+        guard receipt != .duplicate else { return }
         refreshSessionNotices()
-        guard preferences.allows(event),
-              event.outcome != .succeeded || Date().timeIntervalSince(event.occurredAt) < 86400,
+        guard receipt == .included,
               let center = SystemNotificationCenter.currentIfAvailable() else { return }
         Task {
             let settings = await center.notificationSettings()
@@ -170,6 +172,7 @@ final class OperationNotificationManager {
 
     func handleResponse(_ info: [AnyHashable: Any]) {
         let eventID = info["operationEventId"] as? String
+        if let eventID { inbox.markRead(eventID) }
         let event = eventID.flatMap { id in ledger.results.first { $0.id == id } }
         let repository = info["repositoryId"] as? String ?? event?.repositoryID
         let session = info["sessionId"] as? String ?? event?.sessionID

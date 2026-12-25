@@ -57,3 +57,11 @@ extension ClientChatCreationOptions {
         return roles.contains(where: { $0.id == requested }) ? requested : nil
     }
 }
+
+/// Limit the initial preview, never the underlying device inventory.
+public enum BotChatPreview {
+    public static let limit = 5
+    public static func visibleCount(total: Int, showsAll: Bool) -> Int {
+        showsAll ? max(0, total) : min(limit, max(0, total))
+    }
+}

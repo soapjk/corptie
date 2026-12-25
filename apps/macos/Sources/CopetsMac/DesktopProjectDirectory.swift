@@ -51,9 +51,13 @@ final class DesktopProjectDirectory: ObservableObject {
                 }
             }
             for (id, route) in routes where inventoryStreams[id] == nil {
+                if let scope = route.workspaceScope, remoteInboxes[scope] == nil, let defaults {
+                    remoteInboxes[scope] = OperationNotificationInbox(defaults: defaults, scope: scope.key)
+                }
                 inventoryStreams[id] = observeInventory(id, route: route)
             }
             let scopes = Set(routes.values.compactMap(\.workspaceScope))
+            remoteInboxes = remoteInboxes.filter { scopes.contains($0.key) }
             for scope in publishedHosts.keys where !scopes.contains(scope) {
                 publishedHosts.removeValue(forKey: scope)?.cancel()
             }
@@ -62,6 +66,18 @@ final class DesktopProjectDirectory: ObservableObject {
             }
         }
     }
+    private var remoteInboxes: [ClientWorkspaceScope: OperationNotificationInbox] = [:]
+
+    func inbox(for host: ProjectDevice) -> OperationNotificationInbox? {
+        guard pages[host.id]?.loaded == true, let scope = connection(to: host)?.workspaceScope else { return nil }
+        return remoteInboxes[scope]
+    }
+
+    func complete(_ event: OperationNotificationEvent, on host: ProjectDevice) {
+        guard let scope = connection(to: host)?.workspaceScope else { return }
+        remoteInboxes[scope]?.record(event, preferences: OperationNotificationManager.shared.preferences)
+    }
+
     private var publishedHosts: [ClientWorkspaceScope: Task<Void, Never>] = [:]
 
     private var inventoryStreams: [String: Task<Void, Never>] = [:]
@@ -95,7 +111,11 @@ final class DesktopProjectDirectory: ObservableObject {
                         sessionId: nil, stateRevision: checkpoint, backgroundTimelineLimit: 0)
                     for try await event in stream {
                         guard !Task.isCancelled, let self, self.routes[host] === route else { return }
-                        guard case .inventory(let delta) = event else { continue }
+                        // The authenticated stream already multiplexes operation events.
+                        guard case .inventory(let delta) = event else {
+                            self.observeNotification(event, scope: scope)
+                            continue
+                        }
                         // Only disclose the cached directory after the target accepts this principal.
                         try delta.validate(after: checkpoint)
                         if let restored, !delta.reset { try self.receive(restored, on: host, route: route) }
@@ -130,6 +150,20 @@ final class DesktopProjectDirectory: ObservableObject {
                 delay = min(60, delay * 2)
             }
         }
+    }
+
+    private func observeNotification(_ update: ClientRealtimeUpdate, scope: ClientWorkspaceScope) {
+        guard let inbox = remoteInboxes[scope] else { return }
+        let event: OperationNotificationEvent?
+        switch update {
+        case .operation(let job): event = inbox.ledger.observe(job)
+        case .operationNotice(let notice): event = notice.notification
+        case .userDecisionNotice(let notice):
+            if notice.resolved == true { inbox.resolve(notice.id); return }
+            event = notice.notification
+        default: return
+        }
+        if let event { inbox.record(event, preferences: OperationNotificationManager.shared.preferences) }
     }
 
     func receive(_ delta: ClientInventoryDelta, on host: String, route: BackendTransport) throws {
@@ -407,6 +441,11 @@ final class DesktopProjectDirectory: ObservableObject {
             return hostIDs[project] == host.id ? project : nil
         }
         guard let raw = hit.sessionId else { return nil }
+        return sessionTarget(raw, on: host)
+    }
+
+    func sessionTarget(_ raw: String, on host: ProjectDevice) -> String? {
+        guard includesDevice(host), let scope = connection(to: host)?.workspaceScope else { return nil }
         let id = scope.scopedID(raw)
         if sessions[id] != nil, hostID(for: id) == host.id { return id }
         guard let owner = runtimeOwners[id], hostID(for: owner) == host.id else { return nil }

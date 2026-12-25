@@ -38,6 +38,7 @@ final class PadOutlineDevice: Identifiable {
     let gatewayScope: String
     var expandedParents = Set<String>()
     var fullyExpanded = Set<String>()
+    var fullBotGroups = Set<BotChatKey>()
     var entityRoute: PadEntityRoute?
     var controlTab: PadTab?
     var retry = 0
@@ -438,7 +439,7 @@ struct PadRemoteDeviceNotice: View {
         let others = workbench.devices.compactMap { source in
             source.isPrimary || source.directoryOnly != nil ? nil : source.connection
         }
-        return ([primary] + others).filter { $0.connected && $0.recoveryBlockedMessage == nil }
+        return ((primary.showsCurrentDevice ? [primary] : []) + others).filter { $0.connected && $0.recoveryBlockedMessage == nil }
     }
 
     var hasUnread: Bool {
@@ -585,6 +586,11 @@ struct PadProjectOutline: View {
     @State private var sustainedOutage = false
     @State private var showingDeviceIssues = false
     @State private var showingNotifications = false
+    @State private var showingAccount = false
+    @State private var managingDevices = false
+    @State private var listPosition = ScrollPosition()
+    @State private var scrollBeforeSearch: CGFloat?
+    @State private var lastRestingOffset: CGFloat = 0
     @State private var selectedNotification: OperationNotificationEvent?
     @State private var creationDetails: PadConversationCreation?
     @State private var choosingBotHost = false
@@ -646,10 +652,16 @@ struct PadProjectOutline: View {
             }
             .onChange(of: [sortRaw, viewMode, searchText, String(showingArchived)]) { activeSwipeID = nil }
             .safeAreaInset(edge: .top, spacing: 0) { outlineToolbar }
-            .sheet(isPresented: $showingNotifications, onDismiss: openSelectedNotification) {
-                PadOutlineNotificationCenter(notices: notices) { event in
-                    selectedNotification = event
-                    showingNotifications = false
+            .sheet(isPresented: $managingDevices) {
+                NavigationStack {
+                    PadDeviceSettingsView(connection: connection, workspace: workspace) { managingDevices = false }
+                        .navigationTitle("设备管理")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { managingDevices = false }.buttonStyle(.corptieInline)
+                            }
+                        }
                 }
             }
             .task(id: connection.networkAvailable) {
@@ -689,10 +701,10 @@ struct PadProjectOutline: View {
                 PadRoleCreationSheet(target: target) { id, name in
                     guard let source = workbench.devices.first(where: { $0.connection === target.connection }),
                           target.matchesConnection else { return }
-                    searchText = ""
-                    isSearching = false
-                    searchFocused = false
+                    scrollBeforeSearch = nil
+                    endSearch()
                     isChatExpanded = true
+                    workbench.creationFocus.disclose(.bot(id), on: source.id, expanded: true)
                     createdBot = (source.id, id)
                     workbench.feedback = PadBriefFeedback(String(format: PadL10n("已创建「%@」"), name))
                 }
@@ -730,11 +742,9 @@ struct PadProjectOutline: View {
         guard devices.count > 1, sort != .standard else { return all }
         // A child follows its parent even when timestamps interleave across devices.
         var children: [String: [PadOutlineItem<ClientSession>]] = [:]
-        let visible = Set(all.map { $0.source.key($0.value.logicalSessionId ?? $0.value.id) })
         var roots: [PadOutlineItem<ClientSession>] = []
         for item in all {
-            if !showingArchived, let parent = item.value.parentLogicalSessionId,
-               visible.contains(item.source.key(parent)) {
+            if item.source.rows.branches[item.value.id] != nil, let parent = item.value.parentLogicalSessionId {
                 children[item.source.key(parent), default: []].append(item)
             } else { roots.append(item) }
         }
@@ -780,7 +790,7 @@ struct PadProjectOutline: View {
             case .end: workbench.move(difference.sources, before: nil, visible: visible)
             }
         }
-        .phoneSessionCard(true, radius: isPhone ? 19 : 13)
+        .phoneSessionCard(isPhone)
         .onChange(of: visible, initial: true) { _, ids in
             if canReorder { workbench.remember(ids) }
         }
@@ -845,7 +855,17 @@ struct PadProjectOutline: View {
         .transaction { transaction in
             transaction.scrollContentOffsetAdjustmentBehavior = .disabled
         }
-        .onScrollPhaseChange { _, phase in
+        .scrollPosition($listPosition)
+        .onChange(of: isSearching) { _, active in
+            guard !active, let offset = scrollBeforeSearch else { return }
+            // Restore after the query has left the device projections.
+            listPosition.scrollTo(y: offset)
+            scrollBeforeSearch = nil
+        }
+        .onScrollPhaseChange { _, phase, context in
+            if phase == .idle && !isSearching && scrollBeforeSearch == nil {
+                lastRestingOffset = max(0, context.geometry.contentOffset.y + context.geometry.contentInsets.top)
+            }
             if phase == .interacting { activeSwipeID = nil }
             if phase == .interacting || phase == .animating { activeDeviceBadge = nil }
         }
@@ -861,9 +881,9 @@ struct PadProjectOutline: View {
         .projectDeviceNameHints(selection: $activeDeviceBadge)
     }
 
-    // iPad and a standalone project have no phone device selector.
+    // Standalone hosts have no account-wide selector.
     private var hasDeviceIssue: Bool {
-        connection.phoneScope == nil && devices.contains { $0.remoteIssue != nil }
+        connection.deviceScope == nil && devices.contains { $0.remoteIssue != nil }
     }
 
     private var notices: PadOutlineNotices { .init(primary: connection, workbench: workbench) }
@@ -877,9 +897,24 @@ struct PadProjectOutline: View {
             userInfo: event.navigationInfo(scope: connection.operationScope))
     }
 
-    private var notificationButton: some View {
-        PadOutlineNotificationButton(isPhone: isPhone, hasUnread: { [notices] in notices.hasUnread }) {
+    private var notificationCenter: some View {
+        PadOutlineNotificationCenter(notices: notices) { event in
+            selectedNotification = event
+            showingNotifications = false
+        }
+    }
+
+    @ViewBuilder private var notificationButton: some View {
+        let bell = PadOutlineNotificationButton(isPhone: isPhone, hasUnread: { [notices] in notices.hasUnread }) {
             showingNotifications = true
+        }
+        if isPhone {
+            bell.sheet(isPresented: $showingNotifications, onDismiss: openSelectedNotification) { notificationCenter }
+        } else {
+            bell.conversationCard(isPresented: $showingNotifications, mobileAlignment: .topLeading,
+                                  onMobileDismiss: openSelectedNotification) {
+                notificationCenter.frame(maxWidth: 350, maxHeight: 430)
+            }
         }
     }
 
@@ -917,10 +952,7 @@ struct PadProjectOutline: View {
                 .buttonStyle(.corptieCircle)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
             HStack(spacing: 0) {
-                Button {
-                    isSearching = true
-                    searchFocused = true
-                } label: {
+                Button(action: beginSearch) {
                     Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
@@ -969,7 +1001,7 @@ struct PadProjectOutline: View {
             if isPhone {
                 PadAddIcon()
             } else {
-                PlatformProjectOutlineToolbarGlyph(symbol: "plus")
+                WorkbenchCreateLabel(PadL10n("新建"))
             }
         }
         .disabled(creationSource?.ready != true)
@@ -1024,74 +1056,123 @@ struct PadProjectOutline: View {
         .pickerStyle(.inline)
     }
 
-    private var outlineToolbar: some View {
-        VStack(spacing: 4) {
-            if isPhone { phoneToolbar } else { tabletToolbar }
-            if isSearching {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索项目和会话", text: $searchText)
-                        .textFieldStyle(.plain).focused($searchFocused)
-                        .submitLabel(.search)
-                    Button {
-                        searchText = ""
-                        isSearching = false
-                        searchFocused = false
-                    } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.corptieShaped)
-                    .accessibilityLabel("关闭搜索")
+    private func beginSearch() {
+        if !isSearching { scrollBeforeSearch = lastRestingOffset }
+        isSearching = true
+        searchFocused = true
+    }
+
+    private func endSearch() {
+        searchText = ""
+        searchFocused = false
+        isSearching = false
+    }
+
+    private var searchEditor: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索项目和会话", text: $searchText)
+                    .textFieldStyle(.plain).focused($searchFocused)
+                    .submitLabel(.search)
+                    .onAppear { searchFocused = true }
+                if !searchText.isEmpty {
+                    Button { searchText = ""; searchFocused = true } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            .frame(width: 36, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityLabel("清空搜索")
                 }
-                .padding(8)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-                .padding(.horizontal, PlatformProjectOutlineLayout.horizontalInset)
-                .padding(.bottom, PlatformProjectOutlineLayout.verticalInset)
+            }
+            .padding(.leading, 10)
+            .frame(height: 36)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 11))
+            Button(action: endSearch) {
+                Text("取消").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel("关闭搜索")
+            .keyboardShortcut(.cancelAction)
+        }
+        .frame(height: 44)
+        .font(.subheadline)
+    }
+
+    private var outlineToolbar: some View {
+        VStack(spacing: 0) {
+            if isPhone {
+                phoneToolbar
+                if isSearching { searchEditor.padding(.horizontal, 16) }
+            } else {
+                VStack(spacing: 2) {
+                    if focusedProject == nil && !connection.additionalHost {
+                        tabletIdentity
+                    }
+                    if isSearching { searchEditor } else { tabletToolbar }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                Divider().padding(.horizontal, 10)
             }
         }
         .buttonStyle(.corptieInline)
         .environment(\.layoutDirection, .leftToRight)
-        .background(isPhone ? phoneBackground : .clear)
+        .background(isPhone ? phoneBackground : PadNavigationColors.sidebar)
+    }
+
+    private var tabletIdentity: some View {
+        HStack(spacing: 6) {
+            Button { showingAccount = true } label: {
+                AccountIdentityLabel(signedIn: connection.cloudSignedIn, style: .workbench,
+                                     needsLogin: connection.cloudNeedsLogin)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieContainer)
+            .accessibilityIdentifier("workbench-account")
+            .accessibilityHint("打开我的账号")
+            .sheet(isPresented: $showingAccount) {
+                NavigationStack {
+                    PadPhoneAccountPage(connection: connection, workspace: workspace)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { showingAccount = false }.buttonStyle(.corptieInline)
+                            }
+                        }
+                }
+                .frame(idealWidth: 380, idealHeight: 520)
+            }
+            Spacer(minLength: 0)
+            PadWorkspaceDeviceButton(connection: connection, workspace: workspace, workbench: workbench,
+                                     inHeader: true) { managingDevices = true }
+                .frame(maxWidth: 144, alignment: .trailing).layoutPriority(1)
+        }
     }
 
     private var tabletToolbar: some View {
-        PlatformProjectOutlineToolbar(
-            density: showsPersistentSelection ? .compact : .regular,
-            controlSpacing: PadWorkspaceLayoutPolicy.outlineControlSpacing(persistent: showsPersistentSelection)
-        ) {
-            notificationButton.platformProjectOutlineToolbarControl()
-            Menu { sortOptions } label: { PlatformProjectOutlineToolbarGlyph(symbol: "arrow.up.arrow.down") }
-            .platformProjectOutlineToolbarControl()
-            .accessibilityLabel("排序方式")
-            .accessibilityValue(PadL10n(sort.title))
-            .accessibilityIdentifier("project-outline-sort")
-            Menu { viewOptions } label: {
-                PlatformProjectOutlineToolbarGlyph(
-                    symbol: viewMode == "tasks" ? "list.bullet" : "rectangle.3.group"
-                )
-            }
-            .platformProjectOutlineToolbarControl()
-            .accessibilityLabel("切换视图")
-            .accessibilityValue(viewTitle)
-            .accessibilityIdentifier("project-outline-view")
-            Button {
-                isSearching = true
-                searchFocused = true
-            } label: { PlatformProjectOutlineToolbarGlyph(symbol: "magnifyingglass") }
-            .platformProjectOutlineToolbarControl()
-            .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
+        WorkbenchActionRow(openSearch: beginSearch) {
+            notificationButton
+        } options: {
             Menu {
                 deviceIssueOption
+                viewOptions
+                Divider()
+                sortOptions
+                Divider()
                 Button(showingArchived ? PadL10n("返回活动会话") : PadL10n("查看归档会话"),
                        systemImage: "archivebox") { showingArchived.toggle() }
                     .accessibilityIdentifier("project-outline-archive")
             } label: {
-                PlatformProjectOutlineToolbarGlyph(symbol: showingArchived ? "archivebox.fill" : "ellipsis")
+                Image(systemName: showingArchived ? "archivebox.fill" : "ellipsis")
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .platformProjectOutlineToolbarControl()
+            .corptieIconMenuStyle()
             .modifier(PadMoreIndicator(deviceIssue: hasDeviceIssue))
             .accessibilityLabel("更多")
+            .accessibilityValue(viewTitle + " · " + PadL10n(sort.title))
             .accessibilityIdentifier("project-outline-more")
-        } trailing: {
-            creationButton.platformProjectOutlineToolbarControl()
+        } creation: {
+            creationButton.buttonStyle(.corptieShaped)
         }
     }
 
@@ -1099,7 +1180,7 @@ struct PadProjectOutline: View {
 
     private var chatGroup: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PadBotSectionHeader(isPhone: isPhone, expanded: isChatExpanded, searching: hasSearch,
+            PadBotSectionHeader(expanded: isChatExpanded, searching: hasSearch,
                 hasUnread: { devices.contains { $0.workspace.hasUnreadIndependentSessions } },
                 canCollapse: { devices.contains { $0.workspace.botExpansion.canCollapse($0.rows.chatGroups) } },
                 toggle: toggleChat, collapse: collapseBots, create: beginCreatingBot,
@@ -1123,7 +1204,7 @@ struct PadProjectOutline: View {
                             Text("轻点 BOT 右侧的人像加号，添加第一位助手。").font(.footnote).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16).phoneSessionCard(true, radius: isPhone ? 19 : 13)
+                        .padding(16).phoneSessionCard(isPhone)
                     }
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -1135,7 +1216,7 @@ struct PadProjectOutline: View {
                             }
                         }
                     }
-                    .phoneSessionCard(true, radius: isPhone ? 19 : 13)
+                    .phoneSessionCard(isPhone)
                 }
             }
         }
@@ -1187,7 +1268,10 @@ struct PadProjectOutline: View {
         transaction.scrollContentOffsetAdjustmentBehavior = .disabled
         withTransaction(transaction) {
             activeSwipeID = nil
-            for source in devices { source.workspace.botExpansion.collapseAll() }
+            for source in devices {
+                source.workspace.botExpansion.collapseAll()
+                source.fullBotGroups.removeAll()
+            }
             workbench.creationFocus.collapseBots()
         }
     }
@@ -1207,6 +1291,7 @@ struct PadProjectOutline: View {
             guard !hasSearch else { return }
             activeSwipeID = nil
             expansion.toggle(key)
+            if expanded { source.fullBotGroups.remove(key) }
             if let id = key.roleID, name != nil {
                 workbench.creationFocus.disclose(.bot(id), on: source.id, expanded: !expanded)
             }
@@ -1235,11 +1320,30 @@ struct PadProjectOutline: View {
                 }
             }
             if expanded && !group.rows.isEmpty {
+                let selected = source.workspace.selection
+                let full = hasSearch || source.fullBotGroups.contains(key)
+                let preview = group.rows.prefix(BotChatPreview.visibleCount(total: group.rows.count, showsAll: full))
+                let selectedChat = selected.flatMap { source.workspace.sessionsByID[$0] }
+                let extra = !full && selectedChat?.isPersonalChat == true && selectedChat?.roleId == key.roleID
+                    ? group.rows.dropFirst(preview.count).first { chats[$0].id == selected } : nil
+                let remaining = group.rows.count - preview.count - (extra == nil ? 0 : 1)
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(group.rows.lazy.map { chats[$0] }.enumerated(), id: \.element.id) { index, session in
-                        items(source, .chat(session, index + 1 < group.rows.count))
+                    ForEach(preview.lazy.map { chats[$0] }.enumerated(), id: \.element.id) { index, session in
+                        items(source, .chat(session, index + 1 < preview.count || extra != nil))
+                    }
+                    if let extra { items(source, .chat(chats[extra], false)) }
+                    if remaining > 0 {
+                        Button {
+                            source.fullBotGroups.insert(key)
+                        } label: {
+                            Label("展开其余 \(remaining) 个会话", systemImage: "chevron.down")
+                                .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.corptieInline)
+                        .accessibilityIdentifier("outline-more-" + source.key(key.outlineID) + "-history")
                     }
                 }
+                .padGroupGuide(phone: isPhone)
             }
         }
     }
@@ -1301,7 +1405,12 @@ struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
                         .font(phone ? PadPhoneTypography(typeSize).title : PadOutlineMetrics.projectTitle)
                         .multilineTextAlignment(.leading).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                         .padding(.leading, titleSpacing)
-                    if unread { UnreadSessionDot().padding(.leading, 5) }
+                    if unread { UnreadSessionDot(color: .blue).padding(.leading, 5) }
+                    if let expanded {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            .padding(.leading, 6).accessibilityHidden(true)
+                    }
                 }
                 .padding(.vertical, 4)
                 .frame(minHeight: height, alignment: .leading)
@@ -1558,7 +1667,7 @@ private struct PadOutlineRow: View {
                                 nextDepth: Int? = nil) -> PadSessionListRow {
         PadSessionListRow(grouped: grouped, selected: showsPersistentSelection && workspace.selection == session.id,
                           showsSeparator: showsSeparator, tablet: !isPhone,
-                          depth: session.workerSessionId.flatMap { hierarchyProjection.depthByWorkerSessionID[$0] } ?? 0,
+                          branch: source.rows.branches[session.id],
                           showsProjectAvatar: isPhone && viewMode == "tasks" && session.projectId.flatMap { projectsByID[$0] } != nil,
                           nextDepth: nextDepth)
     }
@@ -1566,39 +1675,66 @@ private struct PadOutlineRow: View {
     private func phoneSessionLabelForVoiceOver(_ session: ClientSession, scheduled: Bool = false,
                                                verificationPaused: Bool = false) -> Text {
         var label = Text(verbatim: session.title)
-        if workspace.unreadSessionIDs.contains(session.id) { label = Text("\(label)，未读会话") }
+        if let branch = source.rows.branches[session.id] {
+            label = Text("\(label)，父会话 \(branch.parentTitle)，第 \(branch.depth) 层")
+        }
+        if source.rows.showsUnread(session.id, unread: workspace.unreadSessionIDs) { label = Text("\(label)，未读会话") }
         if let preview = session.replyPreview { label = Text("\(label)，\(preview)") }
         if scheduled { label = Text("\(label)，存在等待执行的计划任务") }
         if verificationPaused { label = Text("\(label)，验证预算耗尽") }
         return label
     }
 
-    private func groupedSession<Indicators: View, Actions: View>(
+    @ViewBuilder private func groupedSession<Indicators: View, Actions: View>(
         _ session: ClientSession, layout: PadSessionListRow, activity: TaskSessionActivity?, lifecycleState: String,
         @ViewBuilder indicators: () -> Indicators, @ViewBuilder actions: () -> Actions
     ) -> some View {
-        layout.groupedContent(session.title, dynamicTypeSize: dynamicTypeSize) {
-            phoneTimestamp(ConversationTimestampText.date(from: workspace.phoneMessageTime(session)))
-        } status: {
-            HStack(spacing: 4) {
+        let unread = source.rows.showsUnread(session.id, unread: workspace.unreadSessionIDs)
+        if let branch = layout.branch, !dynamicTypeSize.isAccessibilitySize, session.verificationPause == nil {
+            HStack(spacing: 5) {
+                if branch.depth > PadSessionBranch.maximumIndent {
+                    Text("L\(branch.depth)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Text(verbatim: session.title)
+                    .font(isPhone ? phoneFonts.preview : .subheadline)
+                    .fontWeight(layout.selected ? .semibold : .regular)
+                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                if unread { UnreadSessionDot(color: .blue).allowsHitTesting(false) }
+                indicators().allowsHitTesting(false)
                 if let activity {
                     TaskActivityIndicator.sessionList(activity: activity, lifecycleState: lifecycleState, isActive: isActive)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
-                if workspace.unreadSessionIDs.contains(session.id) { UnreadSessionDot() }
-                indicators()
-                if let preview = session.replyPreview {
-                    Text(verbatim: preview).lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading).layoutPriority(-1)
-                } else {
-                    Spacer(minLength: 0)
-                }
-                if let roleID = session.roleId {
-                    PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 16)
-                }
+                actions().font(.caption)
             }
-            .foregroundStyle(.secondary)
-        } actions: {
-            actions()
+            .padding(.leading, layout.titleLeadingInset(card: false))
+            .padding(.trailing, isPhone ? PadSessionListRow.phoneGroupInset : 12)
+            .frame(minHeight: 44)
+        } else {
+            layout.groupedContent(session.title, dynamicTypeSize: dynamicTypeSize) {
+                phoneTimestamp(ConversationTimestampText.date(from: workspace.phoneMessageTime(session)))
+            } status: {
+                HStack(spacing: 4) {
+                    if let activity {
+                        TaskActivityIndicator.sessionList(activity: activity, lifecycleState: lifecycleState, isActive: isActive)
+                    }
+                    if unread { UnreadSessionDot(color: .blue) }
+                    indicators()
+                    if let preview = session.replyPreview {
+                        Text(verbatim: preview).lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading).layoutPriority(-1)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    if let roleID = session.roleId {
+                        PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 16)
+                    }
+                }
+                .foregroundStyle(.secondary)
+            } actions: {
+                actions()
+            }
         }
     }
 
@@ -1652,7 +1788,7 @@ private struct PadOutlineRow: View {
                         TaskActivityIndicator(activity: activity, lifecycleState: lifecycleState, isActive: isActive)
                             .accessibilityHidden(true)
                     }
-                    if unread { UnreadSessionDot() }
+                    if unread { UnreadSessionDot(color: .blue) }
                     if let activity {
                         Text(LocalizedStringKey(phoneStatusTitle(activity)))
                             .foregroundStyle(phoneStatusColor(activity)).layoutPriority(1)
@@ -1808,11 +1944,12 @@ private struct PadOutlineRow: View {
                         let next = rows.items.startIndex + index + 1
                         workerRow(session, grouped: true,
                                   showsSeparator: next < rows.items.endIndex || (isPhone && rows.hiddenCount > 0),
-                                  nextDepth: isPhone && next < rows.items.endIndex
-                                      ? rows.items[next].workerSessionId.flatMap { hierarchyProjection.depthByWorkerSessionID[$0] } ?? 0 : 0)
+                                  nextDepth: next < rows.items.endIndex
+                                      ? source.rows.branches[rows.items[next].id]?.depth ?? 0 : 0)
                     }
                     if rows.hiddenCount > 0 { showAllTasksButton(projectID: project.id, hiddenCount: rows.hiddenCount) }
                 }
+                .padGroupGuide(phone: isPhone)
             }
         }
         // Lazy project avatar fetch; the store dedups by (project, updatedAt) so re-appearance is free.
@@ -1974,8 +2111,9 @@ private struct PadOutlineRow: View {
                         }
                     } label: {
                         HStack(spacing: layout.phoneGroup ? 6 : 3) {
-                            if layout.phoneGroup {
-                                PadPhoneChildProgress(hierarchy: task.hierarchy, count: count, isActive: isActive)
+                            if layout.grouped {
+                                PadPhoneChildProgress(hierarchy: task.hierarchy, count: count, isActive: isActive,
+                                                      compact: layout.depth > 0 || layout.tablet && compactCounts)
                             } else {
                                 Text(task.hierarchy?.disclosureSummary() ?? "0/\(count)")
                                     .font(.caption2.monospacedDigit())
@@ -1988,7 +2126,7 @@ private struct PadOutlineRow: View {
                     .buttonStyle(.corptieInline)
                     .disabled(hasSearch)
                     .accessibilityLabel(String(format: expanded ? PadL10n("收起%@的子会话") : PadL10n("展开%@的子会话"), task.title))
-                    .accessibilityValue(layout.phoneGroup
+                    .accessibilityValue(layout.grouped
                         ? "\(expansion)，\(task.hierarchy?.disclosureSummary() ?? "0/\(count)")" : expansion)
                     .accessibilityIdentifier("task-children-disclosure-\(task.id)")
                 }

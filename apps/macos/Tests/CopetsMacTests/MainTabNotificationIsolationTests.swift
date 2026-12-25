@@ -51,7 +51,7 @@ struct MainTabNotificationIsolationTests {
     }
 
     @Test
-    func navigationUsesOneSplitAndOneIconFooter() throws {
+    func navigationUsesOneSplitAndOneRailPerLayout() throws {
         let source = try mainTabSource()
         #expect(source.contains("MainSidebarSlot(controller: sidebar)"))
         #expect(source.contains("sharedSidebar: MainSidebar.shared"))
@@ -64,7 +64,10 @@ struct MainTabNotificationIsolationTests {
         let rail = try String(contentsOf: railURL, encoding: .utf8)
         let chrome = try String(contentsOf: railURL.deletingLastPathComponent()
             .appendingPathComponent("MainSidebarController.swift"), encoding: .utf8)
-        #expect(chrome.components(separatedBy: "MainWindowNavigationRail(selection:").count == 2)
+        #expect(chrome.components(separatedBy: "MainWindowNavigationRail(selection:").count == 3)
+        #expect(chrome.contains("MainWindowNavigationRail(selection: selection, vertical: true)"))
+        #expect(chrome.contains("if tab != .console {"))
+        #expect(chrome.contains("inHeader: true"))
         #expect(rail.contains("main-window.tab-menu"))
         #expect(rail.components(separatedBy: "main-window.sidebar").count == 2)
         #expect(chrome.components(separatedBy: "deviceFilter: ConsoleDeviceFilter(").count == 2)

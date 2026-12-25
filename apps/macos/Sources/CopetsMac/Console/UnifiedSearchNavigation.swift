@@ -98,6 +98,7 @@ extension UnifiedConsoleView {
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BackendError.message(L10n("This Project no longer exists.")) }
             try Task.checkCancellation()
             AppStateStore.shared.hydrate(projects: [try JSONDecoder().decode(Project.self, from: data)])
+            creationFocus = .project(hit.resourceId)
             selectedCategory = .worker; selectedProjectId = hit.resourceId; selectedWorkerSessionId = nil
             backendClient.closeDetail()
         }

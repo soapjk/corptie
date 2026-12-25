@@ -5,6 +5,29 @@ import CorptieClientCore
 
 @Suite("iPad notification parity")
 struct PadNotificationTests {
+    @Test @MainActor func workbenchReadReceiptsStayWithTheirDeviceAndPrincipal() throws {
+        let name = "workbench.inbox.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = OperationNotificationPreferences(defaults: defaults)
+        let local = OperationNotificationInbox(defaults: defaults, scope: "local")
+        let remote = OperationNotificationInbox(defaults: defaults, scope: "remote:grant-a")
+        let event = OperationNotificationEvent(id: "same", category: .worktree, outcome: .attention, name: "Resolve")
+        #expect(local.record(event, preferences: settings) == .included)
+        #expect(remote.record(event, preferences: settings) == .included)
+        local.markRead(event.id)
+        #expect(remote.hasUnread && !local.hasUnread)
+        #expect(local.record(event, preferences: settings) == .duplicate)
+        #expect(!local.hasUnread && local.history == [event])
+        #expect(OperationNotificationInbox(defaults: defaults, scope: "remote:grant-b").history.isEmpty)
+        let restored = OperationNotificationInbox(defaults: defaults, scope: "remote:grant-a")
+        #expect(restored.hasUnread)
+        restored.resolve(event.id)
+        #expect(!restored.hasUnread && restored.history.isEmpty)
+        #expect(restored.record(event, preferences: settings) == .duplicate)
+        #expect(OperationNotificationInbox(defaults: defaults, scope: "remote:grant-a").history.isEmpty)
+    }
+
     @Test @MainActor func operationInboxRespectsPreferencesScopeAndReceiptIdentity() throws {
         let name = "OperationInbox.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))

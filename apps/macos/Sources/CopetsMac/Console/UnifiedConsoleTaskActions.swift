@@ -26,10 +26,15 @@ extension UnifiedConsoleView {
             if !ClientWorkspaceScope.isScoped(projectId), notice.deleted + notice.attention > 0 {
                 await AppStateSyncController.shared.refreshSnapshot()
             }
-            OperationNotificationManager.shared.complete(.init(id: notice.id, category: .worktree,
+            let result = OperationNotificationEvent(id: notice.id, category: .worktree,
                 outcome: notice.attention > 0 ? .attention : (notice.retained > 0 ? .partial : .succeeded),
                 name: L10n("清理任务会话"),
-                summary: "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个，需核对 \(notice.attention) 个"))
+                summary: "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个，需核对 \(notice.attention) 个")
+            if ClientWorkspaceScope.isScoped(projectId) {
+                if let target = deviceProjects.target(projectId) { deviceProjects.complete(result, on: target.host) }
+            } else {
+                OperationNotificationManager.shared.complete(result)
+            }
         })
     }
 

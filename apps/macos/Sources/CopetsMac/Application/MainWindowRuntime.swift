@@ -75,9 +75,9 @@ enum MainWindowInitialLayout {
 /// view; on its own it lets the window shrink further and clip the transcript.
 /// Keep one derived window floor and refresh it whenever a column collapses.
 enum MainWindowMinimumSizePolicy {
-    /// Keep room for the titlebar controls and the five tabs beside the device button.
+    /// Include the 56 pt workbench rail in the split item.
     static let projectColumnMinimumWidth: CGFloat = 312
-    static let projectColumnDefaultWidth: CGFloat = 352
+    static let projectColumnDefaultWidth: CGFloat = 352 + 56
     /// Conversation transcript plus composer. The optional 324pt detail rail
     /// is an overlay that hides itself in narrow viewports, so it is not part
     /// of the floor.

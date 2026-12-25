@@ -231,20 +231,20 @@ struct PadStateTests {
         let suite = "phone-scope-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let scope = PadPhoneDeviceScope(defaults: defaults)
+        let scope = PadWorkspaceDeviceScope(defaults: defaults)
         let available: Set<String> = ["primary", "paired", "relay"]
         scope.select(["relay", "paired"], available: available, gateway: "gateway")
         PadTabPreferences(defaults: defaults).setEnabled(.worktrees, false)
-        let restored = PadPhoneDeviceScope(defaults: defaults)
+        let restored = PadWorkspaceDeviceScope(defaults: defaults)
         #expect(restored.selection.ids == ["paired", "relay"])
-        let root = PadConnection(phoneScope: restored)
+        let root = PadConnection(deviceScope: restored)
         root.serverID = "primary"
         #expect(!root.showsCurrentDevice)
         #expect(root.includesDevice("paired"))
         #expect(root.includesDevice("relay"))
         #expect(!root.workspaceDevices.isEmpty)
         #expect(!root.visibleWorkspaceDevices.contains { $0.route == .current })
-        #expect(root.phoneScope?.selection.ids == ["paired", "relay"])
+        #expect(root.deviceScope?.selection.ids == ["paired", "relay"])
         restored.reconcile(available: ["primary"], gateway: "different")
         #expect(restored.selection.ids == ["paired", "relay"])
         restored.reconcile(available: ["primary", "paired"], gateway: "gateway")
@@ -253,15 +253,15 @@ struct PadStateTests {
         #expect(!root.showsCurrentDevice)
         restored.remove("paired", available: ["primary"], gateway: "gateway")
         #expect(root.showsCurrentDevice)
-        #expect(PadPhoneDeviceScope(defaults: defaults).selection.ids == nil)
+        #expect(PadWorkspaceDeviceScope(defaults: defaults).selection.ids == nil)
     }
 
     @Test func scopeNeverRebindsAnOpenSessionOrChangesAnotherDevice() throws {
         let suite = "phone-isolation-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let scope = PadPhoneDeviceScope(defaults: defaults)
-        let phone = PadConnection(phoneScope: scope)
+        let scope = PadWorkspaceDeviceScope(defaults: defaults)
+        let phone = PadConnection(deviceScope: scope)
         phone.serverID = "primary"
         let workspace = PadWorkspace(defaults: defaults)
         try workspace.installCommandSession("session", logicalID: "logical")
@@ -277,9 +277,9 @@ struct PadStateTests {
         #expect(phone.deliveryTransportGeneration == generation)
         let tablet = PadConnection()
         tablet.serverID = "primary"
-        let secondary = PadConnection(additionalHost: true, phoneScope: scope)
+        let secondary = PadConnection(additionalHost: true, deviceScope: scope)
         #expect(tablet.showsCurrentDevice)
-        #expect(secondary.phoneScope == nil)
+        #expect(secondary.deviceScope == nil)
         #expect(secondary.showsCurrentDevice)
         #expect(secondary.pairedControls() === secondary.pairedControls())
         #expect(secondary.pairedControls() !== PadConnection(additionalHost: true).pairedControls())
@@ -347,7 +347,8 @@ struct PadStateTests {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CorptieMobileApp.swift"), encoding: .utf8)
-        #expect(source.contains(".modifier(CompactPageSwipe(onBack: onBack, onOpenDetail: onOpenDetail,"))
+        #expect(source.contains(".modifier(CompactPageSwipe(onBack: onBack, onOpenDetail: onBack == nil ? nil : onOpenDetail,"))
+        #expect(source.contains("if inspectorButton { showingInspector = true }"))
         #expect(source.contains("PadNativeTimeline(ids:"))
     }
 
@@ -663,33 +664,32 @@ struct PadStateTests {
         #expect(viewport.showsJumpToLatest)
     }
 
-    @Test func persistentOutlineSelectionOnlyAppearsInTheThreeColumnLayout() {
-        #expect(!PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
-            isRegularWidth: false,
-            width: 1_200
-        ))
-        #expect(!PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
-            isRegularWidth: true,
-            width: 929
-        ))
-        #expect(PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
-            isRegularWidth: true,
-            width: 930
-        ))
+    @Test func workbenchChoosesStackTwoOrThreeColumnsUsingFullWindowWidth() {
+        typealias Layout = PadWorkspaceLayoutPolicy
+        #expect(Layout.columns(isRegularWidth: false, width: 1_200) == nil)
+        #expect(Layout.columns(isRegularWidth: true, width: 734) == nil)
+        #expect(Layout.columns(isRegularWidth: true, width: 735) == Layout.Columns(listWidth: 294, showsDetails: false))
+        #expect(Layout.columns(isRegularWidth: true, width: 985) == Layout.Columns(listWidth: 368, showsDetails: false))
+        #expect(Layout.columns(isRegularWidth: true, width: 986) == Layout.Columns(listWidth: 294, showsDetails: true))
+        #expect(Layout.columns(isRegularWidth: true, width: 1_060) == Layout.Columns(listWidth: 368, showsDetails: true))
     }
 
-    @Test func iPadWorkspaceLeavesRoomForSixButtonsAndConversation() {
-        for persistent in [true, false] {
-            let density: PlatformProjectOutlineToolbarDensity = persistent ? .compact : .regular
-            let spacing = PadWorkspaceLayoutPolicy.outlineControlSpacing(persistent: persistent)
-            let toolbarWidth = 6 * density.controlSize + 5 * spacing + 2 * density.horizontalInset
-            #expect(spacing >= 0)
-            #expect(toolbarWidth <= (persistent ? PadWorkspaceLayoutPolicy.outlineWidth : 320))
+    @Test func workbenchReturnsTheFormerRailWidthToTheListInBothOrientations() throws {
+        for (window, previousList, details) in [(744, 247, false), (768, 271, false), (820, 312, false),
+                                                (1_024, 276, true), (1_194, 312, true), (1_366, 312, true)] {
+            let columns = try #require(PadWorkspaceLayoutPolicy.columns(isRegularWidth: true, width: CGFloat(window)))
+            #expect(columns.listWidth == CGFloat(previousList + 56))
+            #expect(columns.showsDetails == details)
         }
-        #expect(PadWorkspaceLayoutPolicy.outlineWidth == 238)
-        #expect(PadWorkspaceLayoutPolicy.detailsWidth == 250)
-        let width = CGFloat(1_194 - 56 - 2) - PadWorkspaceLayoutPolicy.outlineWidth - PadWorkspaceLayoutPolicy.detailsWidth
-        #expect(width >= 640)
+    }
+
+    @Test func workbenchKeepsConversationReadableWithoutChangingDeviceScope() throws {
+        for width in [CGFloat(735), 744, 768, 809, 820, 985, 986, 1_024, 1_060, 1_194] {
+            let columns = try #require(PadWorkspaceLayoutPolicy.columns(isRegularWidth: true, width: width))
+            let other = columns.showsDetails ? PadWorkspaceLayoutPolicy.detailsWidth + 2 : 1
+            #expect(width - columns.listWidth - other >= PadWorkspaceLayoutPolicy.minimumConversationWidth)
+            #expect((294...368).contains(columns.listWidth))
+        }
     }
 
     @Test func compactSettingsNavigateIntoDetailsInsteadOfSelectingAnInvisibleSplitColumn() {
