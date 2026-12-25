@@ -61,7 +61,14 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(contents.contains("Button(L10n(\"编辑\"), systemImage: \"square.and.pencil\")"))
         #expect(contents.contains("Label(L10n(\"删除 CorptieTask\"), systemImage: \"trash\")"))
         #expect(contents.contains("onRequestDeletion(item)"))
-        #expect(contents.contains(".disabled(pendingDeletionIds.contains(item.id))"))
+        #expect(contents.contains(".disabled(pendingDeletionIds.contains(item.id) || !DesktopTaskSessionDeletion.available"))
+        #expect(contents.contains("DesktopTaskSessionDeletion.cleanup.isPending(item.id)"))
+        #expect(contents.contains(".taskSessionCleanupRow(DesktopTaskSessionDeletion.cleanup"))
+        let detail = try warRoomSource("WorkTasks/CorptieTaskDetailView.swift")
+        #expect(detail.contains(".taskSessionCleanupRow(DesktopTaskSessionDeletion.cleanup"))
+        for entry in [try warRoomSource(), detail, try unifiedConsoleSource()] {
+            #expect(entry.contains("DesktopTaskSessionDeletion.request(task, session: session"))
+        }
         #expect(contents.contains(".contentShape(Rectangle())"))
     }
 
@@ -328,8 +335,8 @@ struct CorptieTaskDeletionInteractionTests {
                 try png.write(to: URL(fileURLWithPath: path))
             }
 
-            if disposition != .delete {
-                try await press("worktree.keep")
+            if disposition != .delete { try await press("worktree.keep") }
+            if disposition != .retain {
                 try await press("artifact.\(disposition.rawValue)")
             }
             #expect(submissions.isEmpty)

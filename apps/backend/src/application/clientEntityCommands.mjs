@@ -325,7 +325,7 @@ async function validateWorkerSessionCommand(api, task, command, input) {
       knownFields(input, ["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "selection", "cancelIntegration", "idempotencyKey"], code);
       if (!validDeletionSelection(input.selection) || input.selection.workerSessionId !== task.id || input.selection.projectId !== task.project_id) throw deviceError(code,400);
       const fields = { selection: input.selection, mode: input.mode ?? "safe", deleteWorktree: input.deleteWorktree ?? true,
-        artifactDisposition: input.artifactDisposition ?? "delete" };
+        artifactDisposition: input.artifactDisposition ?? "retain" };
       if (!["safe", "force"].includes(fields.mode) || typeof fields.deleteWorktree !== "boolean"
           || !["delete", "project", "retain"].includes(fields.artifactDisposition)) throw deviceError(code, 400);
       for (const key of ["stopRunning", "cancelStartup", "cancelIntegration"]) {

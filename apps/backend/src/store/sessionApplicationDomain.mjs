@@ -1,4 +1,5 @@
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
+import { cleanupPrimarySessionId } from "../domain/taskDeletionUser.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
 import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings, removeSessionReceipts } from "./sessionErasure.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
@@ -186,7 +187,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (op?.state !== "running" || op.stage !== "session_cleanup" || !op.input.quickCleanup
           || op.workerSessionId !== session?.workerSessionId || op.input.expected.projectId !== session.projectId
           || op.input.expected.logicalSessionId !== logical?.logicalSessionId
-          || op.input.target.sessionIds.length !== 1 || op.input.target.sessionIds[0] !== reference.sessionId)
+          || cleanupPrimarySessionId(op.input) !== reference.sessionId)
         fail("CLEANUP_SCOPE_CHANGED");
     }
     const threads = new Map();
@@ -214,6 +215,14 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     const job = {sessionId:reference.sessionId,logicalSessionId:logical?.logicalSessionId ?? null,
       workerSessionId:session?.workerSessionId ?? null,projectId:session?.projectId ?? null,threads:[...threads.values()]};
     if (cleanupOperationId) job.cleanupOperationId = cleanupOperationId;
+    // Only user deletion can leave private files in the user's resource
+    // catalog. An unattached historical file is never proof of this choice.
+    if (job.workerSessionId && store.selectOne(`SELECT 1 FROM session_deletion_operations d
+      WHERE d.worker_session_id=? AND d.state='running' AND d.stage='session_cleanup'
+        AND json_extract(d.input_json,'$.actor.type')='user'
+        AND json_extract(d.input_json,'$.target.projectId')=?
+        AND ? IN (SELECT value FROM json_each(d.input_json,'$.target.sessionIds'))`,
+      [job.workerSessionId,job.projectId,job.sessionId])) job.retainPrivateArtifacts = true;
     if (store.selectOne("SELECT 1 FROM sqlite_master WHERE name='observation_turn_executions'")) {
       store.db.run(`INSERT OR IGNORE INTO session_erasure_observations SELECT ?,turn_execution_id FROM observation_turn_executions
         WHERE logical_session_id IN (?,?) AND raw_manifest_json IS NOT NULL`,[job.sessionId,job.logicalSessionId,job.sessionId]);

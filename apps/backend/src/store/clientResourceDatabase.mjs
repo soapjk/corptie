@@ -45,7 +45,8 @@ export class ClientResourceDatabase {
       previewHash: row.previewHash ?? null, previewState: row.previewState ?? null,
       previewMime: row.previewMime ?? null, previewByteLength: row.previewByteLength ?? null,
       previewKept: row.previewKept ?? null,
-      capabilities: ["read", ...(this.writesAllowed ? ["metadata", "reference", "revoke", "keep", ...(row.visibility !== "repository_tracked" ? ["publish", "export"] : [])] : [])] };
+      capabilities: ["read", ...(this.writesAllowed ? ["metadata", "reference", "revoke", "keep", ...(row.visibility === "repository_tracked" ? []
+        : row.retainedAfterDeletion ? ["export"] : ["publish", "export"])] : [])] };
   }
   // Project-wide counts independent of the selected status. Several pins
   // for the same document still contribute only one entry to a category.

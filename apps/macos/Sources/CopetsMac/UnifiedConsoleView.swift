@@ -263,7 +263,7 @@ struct UnifiedConsoleView: View {
             }
         }
         .sheet(item: $cleanupScope) { scope in
-            TaskSessionCleanupSheet(scope: scope, cleanup: taskSessionCleanup, open: { try await openCleanupClient(for: scope.projectId) },
+            TaskSessionCleanupSheet(scope: scope, cleanup: taskSessionCleanup, open: { try DesktopTaskSessionDeletion.client(for: scope.projectId) },
                                     protected: ComposerDraftRepository.shared.protectedWorkerSessionIDs) { selected in
                 beginCleanup(projectId: scope.projectId, items: selected)
             }

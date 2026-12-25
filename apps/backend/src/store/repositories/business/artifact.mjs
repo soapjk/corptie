@@ -10,7 +10,7 @@ export const attachmentWorkerCurrent = `(l.session_kind=s.session_kind AND l.pro
 // A catalog filter is not a Session grant. Only a Session reader can
 // enumerate an unowned historical attachment through its independent pin.
 export const catalogArtifact = `((a.scope='project' AND a.visibility IN ('project_private','repository_tracked'))
-  OR (a.scope='session' AND a.visibility='session_private' AND a.bound_session_id IS NOT NULL))`;
+  OR (a.scope='session' AND a.visibility='session_private' AND (a.bound_session_id IS NOT NULL OR a.retained_after_deletion=1)))`;
 
 export const workerProjection = `SELECT l.legacy_session_id FROM logical_sessions l
   JOIN sessions s ON s.id=l.legacy_session_id ${attachmentWorkerJoin}

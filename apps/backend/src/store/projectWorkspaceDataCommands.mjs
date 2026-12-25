@@ -5,7 +5,7 @@ import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { sessionCleanupHandlers } from "./sessionCleanupDomain.mjs";
 import { sessionArchiveBusyReason } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
-import { canInspectInterruptedDeletion, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
+import { canInspectInterruptedDeletion, cleanupPrimarySessionId, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
@@ -382,11 +382,11 @@ export const projectWorkspaceDataHandlers={
     WHERE topic='task-deletion-effects' AND status='pending' AND json_extract(payload_json,'$.owner')=? LIMIT 2`, [operationId]);
   const old = pending[0];
   if (old && pending.length === 1 && operation.state === "running" && operation.input.quickCleanup
-      && task?.deletion_status === "deleting" && operation.input.target.sessionIds.length === 1
+      && task?.deletion_status === "deleting" && cleanupPrimarySessionId(operation.input)
       && (!operation.input.deleteWorktree || task.deletion_worktree_removed_at)) {
     // Resume only this operation's exact job or its committed handoff. Neither
     // an absent session nor a temporary erasure fence proves completion.
-    const [sessionId] = operation.input.target.sessionIds;
+    const sessionId = cleanupPrimarySessionId(operation.input);
     const claim = JSON.parse(old.payload_json);
     if (claim.owner === operationId && claim.effectId === old.outbox_id && claim.claimId && claim.outcome === "executing"
         && !store.listSessionsByWorkerSession(operation.workerSessionId).length) {
@@ -432,7 +432,14 @@ export const projectWorkspaceDataHandlers={
   if(!['succeeded','failed'].includes(patch.state))fail('TASK_DELETE_STATE_CONFLICT');
   const result=store.updateWorkerSessionDeletionOperation(claim.owner,patch);
   if (result.state === "failed") {
-    if (result.input.quickCleanup && result.stage === "retained") store.markWorkerSessionDeletion(result.workerSessionId,null);
+    if (result.input.quickCleanup && result.stage === "retained") {
+      store.markWorkerSessionDeletion(result.workerSessionId,null);
+      if (result.input.target.sessionIds.length > 1) store.db.run(`UPDATE logical_sessions SET deletion_status=NULL
+        WHERE deletion_status='deleting' AND deleted_at IS NULL AND legacy_session_id IN (SELECT value FROM json_each(?))
+          AND logical_session_id IN (SELECT shadow_session_id FROM coordination_shadow_sessions WHERE main_session_id=?
+            UNION SELECT shadow_session_id FROM coordination_requests WHERE main_session_id=?)`,
+        [JSON.stringify(result.input.target.sessionIds),result.workerSessionId,result.workerSessionId]);
+    }
     else store.markWorkerSessionDeletion(result.workerSessionId,"delete_failed",result.errorMessage);
   }
   store.db.run("UPDATE host_effect_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=?",[new Date().toISOString(),JSON.stringify({...JSON.parse(row.payload_json),outcome:patch.state}),claim.effectId]);return result;

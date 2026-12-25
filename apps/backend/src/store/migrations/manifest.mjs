@@ -18,4 +18,6 @@ export const migrations = Object.freeze([
     sha256: "ccb4d12447d1aab002bacc4acccf6ca27c134ff6bcbd926ed004e572ad0ef1d2", load: () => require("./versions/0052-startup-permissions.mjs") }),
   Object.freeze({ version: 53, id: "startup-recovery", file: "./versions/0053-startup-recovery.mjs",
     sha256: "489545dc54d1cd78ae9a0e56a7c6db0e34f59ee4adfb8383425e8b2cf8b76735", load: () => require("./versions/0053-startup-recovery.mjs") }),
+  Object.freeze({ version: 54, id: "single-session-deletion", file: "./versions/0054-single-session-deletion.mjs",
+    sha256: "5bb20903de4dcea5e216f5444252fd6344854a90043bed7f93a453f12235721c", load: () => require("./versions/0054-single-session-deletion.mjs") }),
 ]);

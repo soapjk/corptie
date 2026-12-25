@@ -88,7 +88,7 @@ struct CorptieTaskDeletionConfirmationView: View {
 
     @State private var options = ClientWorkerSessionDeletionOptions()
     @State private var deleteWorktree = true
-    @State private var artifactDisposition: CorptieWorkerSessionArtifactDisposition = .delete
+    @State private var artifactDisposition: CorptieWorkerSessionArtifactDisposition = .retain
     @Environment(\.colorScheme) private var scheme
 
     private var artifacts: [CorptieWorkerSessionDeletionArtifact] { plan.artifacts ?? [] }

@@ -133,7 +133,7 @@ export class ArtifactRepository {
         .map((term) => `%${term.replaceAll("%", "\\%").replaceAll("_", "\\_")}%`) : [];
     return this.selectAll(
       `SELECT * FROM artifacts WHERE project_id = ? ${includeRevoked ? "" : "AND status <> 'revoked'"}
-       ${forBackup ? "" : "AND (scope <> 'session' OR bound_session_id IS NOT NULL)"}
+       ${forBackup ? "" : "AND (scope <> 'session' OR bound_session_id IS NOT NULL OR retained_after_deletion=1)"}
        ${patterns.length ? `AND (${patterns.map(() => "title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
        ORDER BY updated_at DESC, artifact_id ${pagination}`,
       [projectId, ...patterns.flatMap((pattern) => [pattern, pattern]), ...(limit == null ? [] : [limit, offset])]
@@ -143,7 +143,7 @@ export class ArtifactRepository {
   countArtifactsByProject(projectId, { includeRevoked = false } = {}) {
     return Number(this.selectOne(
       `SELECT COUNT(*) AS count FROM artifacts
-       WHERE project_id = ? AND (scope <> 'session' OR bound_session_id IS NOT NULL)
+       WHERE project_id = ? AND (scope <> 'session' OR bound_session_id IS NOT NULL OR retained_after_deletion=1)
        ${includeRevoked ? "" : "AND status <> 'revoked'"}`,
       [projectId]
     )?.count ?? 0);
@@ -218,7 +218,7 @@ export class ArtifactRepository {
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
     this.db.run(
       `UPDATE artifacts SET title=?, summary=?, visibility=?, scope=?, kind=?, category_path=?,
-       tags_json=?, aliases_json=?, keywords_json=?, bound_session_id=?,
+       tags_json=?, aliases_json=?, keywords_json=?, bound_session_id=?, retained_after_deletion=?,
        repository_locator=?, current_version=?, approved_version=?, status=?, updated_at=?,
        resource_version=resource_version+1 WHERE artifact_id=?`,
       [
@@ -232,6 +232,8 @@ export class ArtifactRepository {
         JSON.stringify(has("aliases") ? patch.aliases : current.aliases),
         JSON.stringify(has("keywords") ? patch.keywords : current.keywords),
         has("boundSessionId") ? patch.boundSessionId : current.boundSessionId,
+        Number(current.retainedAfterDeletion === true && !patch.boundSessionId && (patch.scope ?? current.scope) === "session"
+          && (patch.visibility ?? current.visibility) === "session_private"),
         has("repositoryLocator") ? patch.repositoryLocator : current.repositoryLocator,
         has("currentVersion") ? patch.currentVersion : current.currentVersion,
         has("approvedVersion") ? patch.approvedVersion : current.approvedVersion,
@@ -797,6 +799,7 @@ function artifactFromRow(row) {
     aliases: parseJson(row.aliases_json, []),
     keywords: parseJson(row.keywords_json, []),
     boundSessionId: row.bound_session_id ?? null,
+    ...(row.retained_after_deletion && {retainedAfterDeletion:true}),
     repositoryLocator: row.repository_locator ?? null,
     currentVersion: Number(row.current_version ?? 0),
     approvedVersion: row.approved_version == null ? null : Number(row.approved_version),

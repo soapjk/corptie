@@ -29,7 +29,8 @@ struct CorptieTaskDetailView: View {
     @State private var isLoadingWorktree = false
     @State private var isReclaimingWorktree = false
     @State private var showReclaimConfirmation = false
-    @State private var showDeletion = false
+    @State private var deletionPresentation: CorptieWorkerSession?
+    @State private var deletionReason: String?
     @State private var isDeletingCorptieTask = false
     @State private var deletionFeedback: String?
     @State private var showAcceptanceReview = false
@@ -122,14 +123,15 @@ struct CorptieTaskDetailView: View {
                 onReject: { rejectAutomaticAcceptance() }
             )
         }
-        .sheet(isPresented: $showDeletion) {
-            TaskDeletionInspectionView(task: task, client: client, onCancel: { showDeletion = false }) { task, deletionPlan in
+        .sheet(item: $deletionPresentation) { task in
+            TaskDeletionInspectionView(task: task, client: client, onCancel: { deletionPresentation = nil }) { task, deletionPlan in
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: deletionPlan,
-                    onCancel: { showDeletion = false },
+                    cleanupReason: deletionReason,
+                    onCancel: { deletionPresentation = nil },
                     onMergeFirst: {
-                        showDeletion = false
+                        deletionPresentation = nil
                         deletionFeedback = L10n(deletionPlan.parentWorkerSessionId == nil
                             ? "Merge the Task Worktree into the target branch before deleting it."
                             : "可先将子分支合并到父分支，或重新选择强制删除。")
@@ -240,10 +242,17 @@ struct CorptieTaskDetailView: View {
                     if let onRequestDeletion {
                         onRequestDeletion()
                     } else {
-                        showDeletion = true
+                        let session = task.currentSessionId.flatMap { backendClient.appState.session($0) }
+                        DesktopTaskSessionDeletion.request(task, session: session, deleted: { onRequestReload() }) { target, reason in
+                            guard deletionPresentation == nil, !isDeletingCorptieTask else { return false }
+                            deletionReason = reason
+                            deletionPresentation = target
+                            return true
+                        }
                     }
                 }
-                .disabled(isDeletionPending || isDeletingCorptieTask)
+                .disabled(isDeletionPending || isDeletingCorptieTask || !DesktopTaskSessionDeletion.available
+                          || DesktopTaskSessionDeletion.cleanup.isPending(task.id))
             } label: {
                 if isDeletionPending || isDeletingCorptieTask {
                     ProgressView().controlSize(.small).frame(width: 24, height: 24)
@@ -260,6 +269,8 @@ struct CorptieTaskDetailView: View {
         .padding(.leading, 14)
         .padding(.trailing, 10)
         .padding(.vertical, 9)
+        .taskSessionCleanupRow(DesktopTaskSessionDeletion.cleanup, workerSessionID: task.id,
+                               sessionID: task.currentSessionId, title: task.title)
     }
 
     private var overviewSection: some View {
@@ -465,7 +476,7 @@ struct CorptieTaskDetailView: View {
         options: ClientWorkerSessionDeletionOptions
     ) {
         guard !isDeletingCorptieTask else { return }
-        showDeletion = false
+        deletionPresentation = nil
         BackgroundTaskCenter.shared.start(
             id: "task.deletion.\(task.id)",
             title: L10nFormat("删除 CorptieTask：%@", task.title)

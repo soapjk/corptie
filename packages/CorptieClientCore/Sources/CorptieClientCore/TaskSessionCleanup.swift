@@ -55,6 +55,7 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
 }
 
 struct CleanupRequest: Encodable, Sendable {
+    enum Intent: String, Encodable, Sendable { case single, batch }
     struct Target: Encodable, Sendable {
         let workerSessionId: String
         let logicalSessionId: String
@@ -62,6 +63,7 @@ struct CleanupRequest: Encodable, Sendable {
     }
     let projectId: String
     let targets: [Target]?
+    var intent: Intent = .batch
     var requestId: String? = nil
     var verify: Bool? = nil
     var cursor: String? = nil
@@ -91,7 +93,7 @@ public struct TaskSessionCleanupClient: Sendable {
                     targets: try value.targets?.map { target in
                         .init(workerSessionId: try scope.resourceID(target.workerSessionId),
                               logicalSessionId: try scope.resourceID(target.logicalSessionId), stamp: target.stamp)
-                    }, requestId: value.requestId, verify: value.verify, cursor: value.cursor)
+                    }, intent: value.intent, requestId: value.requestId, verify: value.verify, cursor: value.cursor)
             }
             let response = try await api.cleanup(input, id: id, paired: true)
             return CleanupResponse(requestId: response.requestId,
@@ -221,8 +223,13 @@ public final class TaskSessionCleanup {
     }
 
     public func preview(_ projectId: String, items: [Item], client: TaskSessionCleanupClient, verify: Bool) async throws -> [Item] {
+        try await preview(projectId, items: items, client: client, verify: verify, intent: .batch)
+    }
+
+    private func preview(_ projectId: String, items: [Item], client: TaskSessionCleanupClient, verify: Bool,
+                         intent: CleanupRequest.Intent) async throws -> [Item] {
         let targets = items.map { CleanupRequest.Target(workerSessionId: $0.id, logicalSessionId: $0.logicalSessionId, stamp: nil) }
-        let result = try await client.request(.init(projectId: projectId, targets: targets, verify: verify), nil)
+        let result = try await client.request(.init(projectId: projectId, targets: targets, intent: intent, verify: verify), nil)
         guard items.count == result.items.count else { throw ClientConnectionError.invalidResponse }
         return zip(items, result.items).map { old, preview in
             var new = preview
@@ -259,6 +266,7 @@ public final class TaskSessionCleanup {
         // Only an explicit single-row action can open a destructive confirmation.
         // A batch that shrinks to one item must still retain every risky target.
         let review = selected.count == 1 ? review : nil
+        let intent: CleanupRequest.Intent = review == nil ? .batch : .single
         let publish: Completion = { [weak self] notice in
             if let review, let item = notice.items.first, item.state == .retained, let reason = item.reason,
                !["CLEANUP_SCOPE_CHANGED", "PREVIEW_FAILED", "DEVICE_AUTH_CHANGED", "INSPECTION_FAILED"].contains(reason),
@@ -274,8 +282,8 @@ public final class TaskSessionCleanup {
                 let client = try await open()
                 try Task.checkCancellation()
                 // Single-row deletion can use the undo interval for the Git inspection.
-                let checked = items.allSatisfy { $0.stamp != nil } ? items
-                    : try await preview(projectId, items: items, client: client, verify: review != nil)
+                let checked = intent == .batch && items.allSatisfy { $0.stamp != nil } ? items
+                    : try await preview(projectId, items: items, client: client, verify: intent == .single, intent: intent)
                 try Task.checkCancellation()
                 if checked.contains(where: { $0.state == .eligible }) {
                     try await Task.sleep(until: deadline, clock: .continuous)
@@ -307,7 +315,7 @@ public final class TaskSessionCleanup {
                 restore(ready.filter { $0.state == .retained }, ownedBy: id)
                 hide(hiddenWorkerSessionIDs.union(sending.map(\.id)))
                 submitting(sending)
-                let body = CleanupRequest(projectId: projectId, targets: targets, requestId: id)
+                let body = CleanupRequest(projectId: projectId, targets: targets, intent: intent, requestId: id)
                 await follow(id, body: body, items: ready, client: client, completed: publish)
             } catch {
                 guard !Task.isCancelled else { return }

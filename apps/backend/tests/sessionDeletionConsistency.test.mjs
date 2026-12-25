@@ -1,3 +1,6 @@
+import { ArtifactService } from "../src/application/artifactService.mjs";
+import { hasArtifactAccess } from "../src/application/artifactAuthorization.mjs";
+import { ClientResourceDatabase } from "../src/store/clientResourceDatabase.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { ManagedSandboxStartupCoordinator } from "../src/application/managedSandboxStartupCoordinator.mjs";
 import { pruneSessionCleanupReceipts, RECEIPT_RETENTION_MS } from "../src/store/storeWriteReceipts.mjs";
@@ -164,6 +167,140 @@ function cleanupService(f) {
     removeWorktree:()=>assert.fail("no checkout"),handleArtifacts:()=>assert.fail("no document disposal")});
 }
 
+function singleCleanup(api,actor,projectId,workerSessionId) {
+  const target = {workerSessionId,logicalSessionId:workerSessionId};
+  const scope = {projectId,intent:"single"};
+  return {
+    async preview() {
+      const {items} = await api.handle("preview",{...scope,verify:true,targets:[target]},actor);
+      return items[0];
+    },
+    async submit({stamp},requestId = "delete-single") {
+      await api.handle("submit",{...scope,requestId,targets:[{...target,stamp}]},actor);
+      for(let n=0;n<500 && api.pending.size;n++) await waitForCleanup(10);
+      const result = await api.handle("status",requestId,actor);
+      assert.equal(result.finished,true,JSON.stringify(result));
+      return result.items[0];
+    }
+  };
+}
+
+test("single deletion retains private versions in Resources without granting project access", async t=>{
+  const {f,api,add,actor,projectId}=await cleanupFixture(t);
+  const id=add("owner"), peer=add("peer");
+  const artifacts = new ArtifactService({store:f.seed,contentRoot:join(f.directory,"artifacts")});
+  await artifacts.initialize();
+  const user={kind:"local_user",actorId:actor.id,projectId};
+  const file = await artifacts.create(user,{title:"Preserved",content:"original",scope:"session",
+    visibility:"session_private",boundSessionId:id});
+  const {artifactId,versions:[version]}=file;
+  const single=singleCleanup(api,actor,projectId,id);
+  const batch=await api.handle("preview",{intent:"batch",projectId},actor);
+  assert.equal(batch.items.find(item=>item.workerSessionId===id).reason,"ARTIFACT_ATTACHED");
+  const preview=await single.preview();
+  assert.equal(preview.state,"eligible",JSON.stringify(preview));
+  const result=await single.submit(preview);
+  assert.equal(result.state,"deleted",JSON.stringify(result));
+  assert.equal(f.seed.getSession(id),null);
+  const catalog=new ClientResourceDatabase(f.seed,true);
+  const list=catalog.list(new URLSearchParams({projectId}));
+  assert.equal(list.counts.all,1);
+  assert.equal(list.items[0].id,artifactId);
+  assert.ok(!list.items[0].capabilities.includes("publish"));
+  assert.ok(catalog.detail(artifactId,1));
+  const record=f.seed.getArtifact(artifactId);
+  assert.equal(record.visibility,"session_private");
+  assert.equal(record.boundSessionId,null);
+  assert.equal(hasArtifactAccess({kind:"worker",projectId,sessionId:peer},record,f.seed),false);
+  assert.equal(hasArtifactAccess({...user,projectId:"other"},record,f.seed),false);
+  assert.equal(f.seed.getArtifactVersion(artifactId,1).storageKey,version.storageKey);
+  const read=await artifacts.get(user,artifactId,{version:1,contentHash:version.contentHash,
+    turnExecutionId:"resources:test:preserved",userRead:true});
+  assert.equal(read.content,"original");
+  assert.deepEqual(f.seed.selectAll("PRAGMA foreign_key_check"),[]);
+});
+
+test("a stopped session with a checklist and an informational notification can use single deletion",async t=>{
+  const {f,api,add,actor,projectId}=await cleanupFixture(t);
+  const id=add("stopped"), other=add("visible");
+  const db=f.seed.db;
+  const single=singleCleanup(api,actor,projectId,id);
+  for (const status of ["failed","cancelled"]) {
+    db.run("UPDATE session_turns SET execution_status=? WHERE session_id=?",[status,id]);
+    assert.equal((await single.preview()).state,"eligible");
+    const batch=await api.handle("preview",{intent:"batch",projectId},actor);
+    assert.equal(batch.items.find(item=>item.workerSessionId===id).reason,"TASK_NOT_FINISHED");
+  }
+  db.run(`INSERT INTO execution_checklist_plans(plan_id,worker_session_id,owner_session_id,instruction_id,body_json,updated_at)
+    VALUES('open',?,?,?,'{"steps":[{"status":"pending"}]}','now')`,[id,id,id]);
+  db.run(`INSERT INTO session_mailbox_messages(message_id,recipient_session_id,source_type,source_id,intent,created_at,updated_at)
+    VALUES('note',?,'system','notice','notification','now','now')`,[id]);
+  assert.equal((await single.preview()).state,"eligible");
+  db.run("UPDATE session_mailbox_messages SET manual_requested=1 WHERE message_id='note'");
+  assert.equal((await single.preview()).reason,"WAITING_INPUT");
+  db.run("UPDATE session_mailbox_messages SET manual_requested=0,intent='response_required' WHERE message_id='note'");
+  assert.equal((await single.preview()).reason,"WAITING_INPUT");
+  db.run("UPDATE session_mailbox_messages SET intent='notification' WHERE message_id='note'");
+  db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[id,other]);
+  assert.equal((await single.preview()).reason,"RELATED_SESSIONS");
+  db.run("UPDATE logical_sessions SET parent_logical_session_id=NULL WHERE logical_session_id=?",[other]);
+  db.run(`INSERT INTO execution_checklist_runtime(plan_id,enabled,state,responsible_session_id,body_json,updated_at)
+    VALUES('open',1,'waiting_dependency',?,'{}','now')`,[id]);
+  assert.equal((await single.preview()).reason,"CHECKLIST_ACTIVE");
+  db.run("UPDATE execution_checklist_runtime SET state='paused_user' WHERE plan_id='open'");
+  const before=await single.preview();
+  assert.equal(before.state,"eligible");
+  db.run(`INSERT INTO session_automations(automation_id,logical_session_id,message_json,schedule_type,timezone,environment,created_at,updated_at)
+    VALUES('alarm',?,'{}','once','UTC','test','now','now')`,[id]);
+  assert.equal((await single.preview()).reason,"AUTOMATION_PENDING");
+  assert.equal((await single.submit(before)).reason,"AUTOMATION_PENDING");
+  assert.ok(f.seed.getSession(id));
+  assert.deepEqual(f.calls,[]);
+});
+
+test("single deletion keeps the shared checkout and the other owner intact",async t=>{
+  const {f,api,add,actor,projectId}=await cleanupFixture(t);
+  const id=add("sharing"), other=add("staying");
+  f.seed.db.run(`INSERT INTO workspaces(workspace_id,kind,ownership,created_at,updated_at)
+    VALUES('space:shared','linkedLocal','userManaged','now','now');
+    INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at)
+    VALUES('repo:shared','space:shared','/shared/.git','now','now');
+    INSERT INTO git_worktrees(worktree_id,repository_id,path,availability,inventory_version,observed_at)
+    VALUES('tree:shared','repo:shared','/shared','available','1','now')`);
+  f.seed.db.run("UPDATE logical_sessions SET active_workspace_id='tree:shared' WHERE logical_session_id IN (?,?)",[id,other]);
+  const single=singleCleanup(api,actor,projectId,id);
+  const preview=await single.preview();
+  assert.equal(preview.state,"eligible",JSON.stringify(preview));
+  const result=await single.submit(preview);
+  assert.equal(result.state,"deleted",JSON.stringify(result));
+  assert.ok(f.seed.getSession(other));
+  assert.equal(f.seed.getLogicalSession(other).activeWorkspaceId,"tree:shared");
+  assert.equal(f.seed.getGitWorktree("tree:shared").availability,"available");
+  assert.deepEqual(f.calls,["native:sharing"]);
+});
+
+test("only the exact idle internal shadow is retired, before its owner",async t=>{
+  const {f,api,add,actor,projectId}=await cleanupFixture(t);
+  const id=add("primary"), shadow=add("shadow");
+  const single=singleCleanup(api,actor,projectId,id);
+  const initial=await single.preview();
+  f.seed.db.run(`INSERT INTO coordination_shadow_sessions
+    (main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
+    VALUES(?,?,?,'ready','{}','now','now')`,[id,id,shadow]);
+  assert.equal((await single.submit(initial,"changed-scope")).reason,"CLEANUP_SCOPE_CHANGED");
+  f.seed.db.run("UPDATE session_turns SET execution_status='running' WHERE session_id=?",[shadow]);
+  assert.equal((await single.preview()).reason,"SESSION_BUSY");
+  assert.deepEqual(f.calls,[]);
+  f.seed.db.run("UPDATE session_turns SET execution_status='completed' WHERE session_id=?",[shadow]);
+  const preview=await single.preview();
+  assert.equal(preview.state,"eligible",JSON.stringify(preview));
+  const result=await single.submit(preview);
+  assert.equal(result.state,"deleted",JSON.stringify(result));
+  assert.deepEqual(f.calls,["native:shadow","native:primary"]);
+  assert.equal(f.seed.getSession(id),null);
+  assert.equal(f.seed.getSession(shadow),null);
+});
+
 for (const finished of [false,true]) test("restart after " + (finished ? "erasure commit" : "session freeze")
   + " resumes only the owned cleanup stage", async t=>{
   const {f,add,actor,projectId}=await cleanupFixture(t);
@@ -223,7 +360,7 @@ test("quick cleanup ignores title and version changes, preserves new user input 
   const {f,api,add,actor,projectId}=await cleanupFixture(t);
   const clean=add("ready"), changed=add("changed"), busy=add("busy");
   f.seed.db.run("UPDATE session_turns SET execution_status='running' WHERE session_id='session:busy'");
-  const {items}=await api.handle("preview",{projectId},actor);
+  const {items}=await api.handle("preview",{intent:"batch",projectId},actor);
   assert.deepEqual(items.filter(i=>i.state==="eligible").map(i=>i.workerSessionId).sort(),[clean,changed].sort(),JSON.stringify(items));
   assert.equal(items.find(i=>i.workerSessionId===busy).state,"retained");
   const requestId="test-cleanup-001";
@@ -231,9 +368,9 @@ test("quick cleanup ignores title and version changes, preserves new user input 
   f.seed.renameSession(clean,"A harmless title change");
   f.seed.db.run("UPDATE logical_sessions SET ownership_revision=ownership_revision+1,updated_at=? WHERE logical_session_id=?",[new Date().toISOString(),clean]);
   f.seed.upsertTimelineItemProjection(changed,{id:"new-input",type:"userMessage",text:"keep this new request"});
-  assert.equal((await api.handle("submit",{projectId,targets,requestId},actor)).finished,false);
-  await api.handle("submit",{projectId,targets,requestId},actor);
-  await assert.rejects(api.handle("submit",{projectId,targets:targets.slice(1),requestId},actor),{code:"CLEANUP_REQUEST_CONFLICT"});
+  assert.equal((await api.handle("submit",{intent:"batch",projectId,targets,requestId},actor)).finished,false);
+  await api.handle("submit",{intent:"batch",projectId,targets,requestId},actor);
+  await assert.rejects(api.handle("submit",{intent:"batch",projectId,targets:targets.slice(1),requestId},actor),{code:"CLEANUP_REQUEST_CONFLICT"});
   await assert.rejects(api.handle("status",requestId,{type:"user",id:"user:paired-device:other"}),{code:"CLEANUP_NOT_FOUND"});
   for(let n=0;n<500 && api.pending.size;n++) await waitForCleanup(10);
   const result=await api.handle("status",requestId,actor);
@@ -270,7 +407,7 @@ test("cleanup load: 100 sessions and 100000 items alongside independent writes",
   {skip:process.env.CORPTIE_CLEANUP_LOAD!=="1",timeout:180000},async t=>{
   const {f,api,add,actor,projectId}=await cleanupFixture(t);
   for (let i=0;i<100;i++) add("load"+i);
-  const {items}=await api.handle("preview",{projectId},actor);
+  const {items}=await api.handle("preview",{intent:"batch",projectId},actor);
   assert.equal(items.length,100);
   const large=items[0];
   f.seed.db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
@@ -289,10 +426,10 @@ test("cleanup load: 100 sessions and 100000 items alongside independent writes",
     return {p95:ms[189],p99:ms[197],max:ms[199]};
   };
   const baseline=await writes();
-  const current=await api.handle("preview",{projectId},actor);
+  const current=await api.handle("preview",{intent:"batch",projectId},actor);
   const targets=current.items.map(({workerSessionId,logicalSessionId,stamp})=>({workerSessionId,logicalSessionId,stamp}));
   const requestId="cleanup-load";
-  await api.handle("submit",{projectId,targets,requestId},actor);
+  await api.handle("submit",{intent:"batch",projectId,targets,requestId},actor);
   const cleaning=await writes();
   // Now let erasure make real progress, then resume foreground traffic
   // mid-history. This measures both initial admission and preemption.

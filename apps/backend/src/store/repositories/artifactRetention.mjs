@@ -77,7 +77,7 @@ export function hasSurvivingConsumer(store, artifactId, childId) {
     LEFT JOIN child_artifact_lifecycle l ON l.artifact_id=u.id
     LEFT JOIN logical_sessions owner ON owner.legacy_session_id=a.bound_session_id
     WHERE (
-      (u.id!=? AND (l.source_class='original' OR (COALESCE(owner.logical_session_id,'')!=(SELECT id FROM retiring)
+      a.retained_after_deletion=1 OR (u.id!=? AND (l.source_class='original' OR (COALESCE(owner.logical_session_id,'')!=(SELECT id FROM retiring)
         AND (l.retired_worker_session_id IS NULL OR EXISTS(SELECT 1 FROM logical_sessions w
           WHERE w.logical_session_id=l.retired_worker_session_id AND w.session_kind='worker'
             AND COALESCE(w.deletion_status,'')!='deleted')))))

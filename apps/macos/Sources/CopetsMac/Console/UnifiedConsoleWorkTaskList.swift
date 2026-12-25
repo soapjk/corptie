@@ -352,23 +352,19 @@ extension UnifiedConsoleView {
     func requestTaskSessionDeletion(_ task: CorptieWorkerSession, session: TaskSession?) {
         guard canStartSessionCleanup, !pendingTaskDeletionIds.contains(task.id),
               task.deletionStatus != "deleting", !taskSessionCleanup.isPending(task.id) else { return }
-        guard let session, session.id == sessionIndexStore.taskSessionLookup.currentSession(for: task)?.id,
-              session.workerSessionId == task.id, task.currentSessionId == session.id,
-              task.archived != true, task.deletionStatus == nil, session.executionTaskStatus == .complete,
-              let logicalID = task.logicalSessionId, task.deletionTarget(for: session).logicalSessionId == logicalID else {
+        if let session, session.archived != true,
+           session.id != sessionIndexStore.taskSessionLookup.currentSession(for: task)?.id {
             taskDeletionReason = nil
             taskDeletionPresentation = task.deletionTarget(for: session)
             return
         }
-        beginCleanup(projectId: task.projectId, items: [
-            .init(workerSessionId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
-        ]) { reason in
-            guard canStartSessionCleanup, taskDeletionPresentation == nil, cleanupScope == nil,
-                  let current = entityClient.task(task.id), current.projectId == task.projectId,
-                  current.logicalSessionId == logicalID, current.currentSessionId == session.id,
-                  !pendingTaskDeletionIds.contains(task.id), current.deletionStatus != "deleting" else { return false }
-            taskDeletionReason = taskSessionCleanupReason(reason)
-            taskDeletionPresentation = current.deletionTarget(for: session)
+        DesktopTaskSessionDeletion.request(task, session: session, submitting: {
+            moveSelectionAfterCleanup(projectId: task.projectId, sending: $0)
+        }) { target, reason in
+            guard taskDeletionPresentation == nil, cleanupScope == nil,
+                  !pendingTaskDeletionIds.contains(task.id) else { return false }
+            taskDeletionReason = reason
+            taskDeletionPresentation = target
             return true
         }
     }

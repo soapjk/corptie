@@ -97,6 +97,14 @@ public struct ClientWorkerSessionDeletionPlan: Decodable, Sendable {
 
 /// Mirrors the server's conservative risk classification on every client.
 public enum TaskDeletionConfirmationPolicy {
+    /// The host checks the exact session, outstanding work and data at preview and commit.
+    public static func canBeginCountdown(_ state: SessionExecutionState?) -> Bool {
+        switch state {
+        case .complete, .failed, .cancelled: true
+        case .running, .blocked, nil: false
+        }
+    }
+
     public static func isTaskLevelBlocker(_ code: String) -> Bool {
         switch code {
         case "MAIN_WORKTREE", "PROJECT_MAINTENANCE_WORKTREE", "SHARED_WITH_ACTIVE_TASK",
@@ -199,7 +207,7 @@ public struct ClientWorkerSessionDeletion: Codable, Sendable, Equatable {
     public var mode = "safe"
     public var deleteWorktree = true
     /// `delete`, `project` or `retain`.
-    public var artifactDisposition = "delete"
+    public var artifactDisposition = "retain"
     public var acknowledgeDataLoss: Bool?
     public var stopRunning = false
     public var cancelStartup = false

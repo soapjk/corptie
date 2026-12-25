@@ -51,7 +51,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
         : conflicts ? "UNRESOLVED_CONFLICTS" : !worktree.branchName ? "WORKTREE_BRANCH_AMBIGUOUS"
         : worktree.dirty ? "UNCOMMITTED_CHANGES"
         : !(worktree.deliveryComparison?.delivered ?? worktree.mergedIntoMain) ? "NOT_MERGED_INTO_MAIN" : null;
-      if (!blocker && snapshot?.cleanupPreview) await gitWorkspaces.checkCleanupFiles(worktree.path);
+      if (!blocker && snapshot?.cleanupPreview) await gitWorkspaces.checkCleanupFiles(worktree.path, snapshot.single);
       return { status: "available", repositoryId: delivery.repository_id, sessionId: session?.id ?? null,
         worktree, blocker, integrationJob: integrationBusy ? { id: job.id, status: job.status, phase: job.phase } : null, canReclaim: blocker === null };
     }
@@ -127,6 +127,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     else if (worktree.dirty) blocker = "UNCOMMITTED_CHANGES";
     else if (worktree.mergedIntoMain !== true) blocker = "NOT_MERGED_INTO_MAIN";
     else if (worktree.pendingIntegration) blocker = "INTEGRATION_PENDING";
+    if (!blocker && snapshot?.cleanupPreview) await gitWorkspaces.checkCleanupFiles(worktree.path, snapshot.single);
     return {
       status: "available",
       sessionId: session.id,

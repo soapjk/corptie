@@ -7,6 +7,7 @@ private actor CleanupHost {
     var submittedTargets: [[String]] = []
     var reads: [String] = []
     var previews = 0
+    var intents: [String] = []
     let loseReply: Bool
 
     init(loseReply: Bool = false) { self.loseReply = loseReply }
@@ -16,7 +17,9 @@ private actor CleanupHost {
     }
 
     func handle(_ body: CleanupRequest?, _ requestID: String?) async throws -> CleanupResponse {
+        if let body { intents.append(body.intent.rawValue) }
         if let body, body.requestId == nil {
+            if body.intent == .single { #expect(body.verify == true) }
             previews += 1
             let items = try (body.targets ?? []).map { target in
                 try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
@@ -51,6 +54,8 @@ struct TaskSessionCleanupTests {
             let data = try #require(request.httpBody)
             let input = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(input["projectId"] as? String == "work:one")
+            #expect(input["intent"] as? String == "single")
+            #expect(input["verify"] as? Bool == true)
             let targets = try #require(input["targets"] as? [[String: String]])
             #expect(targets == [["logicalSessionId": "logical:target", "workerSessionId": "logical:target"]])
             let result = #"{"schemaVersion":1,"items":[{"logicalSessionId":"logical:target","workerSessionId":"logical:target","sessionId":"runtime:1","state":"eligible","stamp":"exact"}]}"#
@@ -61,7 +66,7 @@ struct TaskSessionCleanupTests {
         let api = try TaskSessionCleanupClient(workspace: route)
         let id = scope.scopedID("logical:target")
         let preview = try await api.request(.init(projectId: scope.scopedID("work:one"),
-            targets: [.init(workerSessionId: id, logicalSessionId: id, stamp: nil)]), nil)
+            targets: [.init(workerSessionId: id, logicalSessionId: id, stamp: nil)], intent: .single, verify: true), nil)
         #expect(preview.items.first?.id == id)
         #expect(preview.items.first?.sessionId == id)
         #expect(preview.items.first?.stamp == "exact")
@@ -73,6 +78,32 @@ struct TaskSessionCleanupTests {
 
     private func item(_ id: String) -> TaskSessionCleanupItem {
         .init(workerSessionId: id, logicalSessionId: "logical:" + id, sessionId: "session:" + id, title: id)
+    }
+
+    @Test func stoppedSessionsCanStartCountdownAndConfirmationDefaultsToRetention() {
+        for state in [SessionExecutionState.complete, .failed, .cancelled] {
+            #expect(TaskDeletionConfirmationPolicy.canBeginCountdown(state))
+        }
+        for state: SessionExecutionState? in [.running, .blocked, nil] {
+            #expect(!TaskDeletionConfirmationPolicy.canBeginCountdown(state))
+        }
+        #expect(ClientWorkerSessionDeletion(requestId: "delete").artifactDisposition == "retain")
+    }
+
+    @Test func directDeletionRechecksDraftsAndUsesTheSameIntentAtPreviewAndExpiry() async throws {
+        for hasDraft in [false, true] {
+            let cleanup = TaskSessionCleanup(grace: .milliseconds(20))
+            let host = CleanupHost()
+            var review: String?
+            cleanup.begin(projectId: "p", selected: [item("one")], open: { host.client },
+                          protected: { _ in hasDraft ? ["one"] : [] },
+                          review: { review = $0; return true }, completed: { _ in })
+            #expect(cleanup.undoWindow(workerSessionID: "one", sessionID: "session:one") != nil)
+            for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(await host.intents == (hasDraft ? ["single"] : ["single", "single"]))
+            #expect(review == (hasDraft ? "LOCAL_DRAFT" : nil))
+            #expect(await host.submits.count == (hasDraft ? 0 : 1))
+        }
     }
 
     @Test func independentUndoAndBackgroundCancellationNeverSubmit() async throws {
@@ -142,6 +173,7 @@ struct TaskSessionCleanupTests {
         for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
         #expect(submitted == ["one"])
         #expect(await host.submittedTargets == [["one"]])
+        #expect(await host.intents.last == "batch")
         #expect(cleanup.notices.first?.deleted == 1)
         #expect(cleanup.hiddenWorkerSessionIDs.isEmpty)
     }

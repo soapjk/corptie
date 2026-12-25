@@ -1488,8 +1488,8 @@ private struct PadOutlineRow: View {
             onEntityRoute(.deleteTask(current))
             return
         }
-        guard connection.supportsHostManagement, !task.archived, task.deletionStatus == nil, task.currentSessionId == session.id,
-              SessionExecutionState(executionStatus: session.executionStatus) == .complete else {
+        guard connection.supportsHostManagement, task.deletionStatus == nil, task.currentSessionId == session.id,
+              TaskDeletionConfirmationPolicy.canBeginCountdown(SessionExecutionState(executionStatus: session.executionStatus)) else {
             onEntityRoute(.deleteTask(task))
             return
         }

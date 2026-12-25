@@ -1,39 +1,81 @@
 import AppKit
 import SwiftUI
 import CorptieClientCore
+import CorptieConversation
 
-extension UnifiedConsoleView {
-    var taskSessionCleanup: TaskSessionCleanup { BackgroundTaskCenter.shared.taskSessionCleanup }
-    var canStartSessionCleanup: Bool { backendClient.isOnline && backendClient.storeReady }
+@MainActor
+enum DesktopTaskSessionDeletion {
+    static var cleanup: TaskSessionCleanup { BackgroundTaskCenter.shared.taskSessionCleanup }
+    static var available: Bool { BackendClient.shared.isOnline && BackendClient.shared.storeReady }
 
-    func openCleanupClient(for projectID: String) async throws -> TaskSessionCleanupClient {
-        guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
+    static func client(for projectID: String) throws -> TaskSessionCleanupClient {
+        guard available else { throw URLError(.notConnectedToInternet) }
         if ClientWorkspaceScope.isScoped(projectID) {
-            return try TaskSessionCleanupClient(workspace: deviceProjects.route(for: projectID))
+            return try TaskSessionCleanupClient(workspace: AppStateStore.shared.deviceProjects.route(for: projectID))
         }
         return TaskSessionCleanupClient(transport: CorptieAppEnvironment.backendTransport, paired: false)
     }
 
-    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], review: TaskSessionCleanup.Review? = nil) {
-        guard canStartSessionCleanup else { return }
-        taskSessionCleanup.begin(projectId: projectId, selected: items, open: { try await openCleanupClient(for: projectId) }, protected: { items in
+    // The board can show sessions outside the live sidebar page. Use its
+    // exact current binding, and never substitute another projection for a row.
+    static func request(_ task: CorptieWorkerSession, session: TaskSession?,
+                        submitting: @escaping @MainActor ([TaskSessionCleanupItem]) -> Void = { _ in },
+                        deleted: @escaping @MainActor () -> Void = {},
+                        review: @escaping @MainActor (CorptieWorkerSession, String?) -> Bool) {
+        guard available, task.deletionStatus != "deleting", !cleanup.isPending(task.id) else { return }
+        let target = task.deletionTarget(for: session)
+        let state = session?.executionTaskStatus.sharedExecutionState ?? SessionExecutionState(executionStatus: task.executionStatus)
+        guard task.deletionStatus == nil, task.processingSource == nil, session?.awaitingStartupBinding != true,
+              let logicalID = target.logicalSessionId, logicalID == task.logicalSessionId,
+              let sessionID = task.currentSessionId, session == nil || session?.id == sessionID,
+              TaskDeletionConfirmationPolicy.canBeginCountdown(state) else {
+            _ = review(target, nil)
+            return
+        }
+        let wasIndexed = EntityAPIClient.shared.task(task.id) != nil
+        let item = TaskSessionCleanupItem(workerSessionId: task.id, logicalSessionId: logicalID,
+                                          sessionId: sessionID, title: session?.title ?? task.title)
+        begin(projectId: task.projectId, items: [item], review: { reason in
+            guard available else { return false }
+            guard let current = EntityAPIClient.shared.task(task.id) ?? (wasIndexed ? nil : task),
+                  current.projectId == task.projectId, current.logicalSessionId == logicalID,
+                  current.currentSessionId == sessionID, current.deletionStatus != "deleting" else { return false }
+            return review(current, taskSessionCleanupReason(reason))
+        }, submitting: submitting, deleted: deleted)
+    }
+
+    static func begin(projectId: String, items: [TaskSessionCleanupItem], review: TaskSessionCleanup.Review? = nil,
+                      submitting: @escaping @MainActor ([TaskSessionCleanupItem]) -> Void,
+                      deleted: @escaping @MainActor () -> Void = {}) {
+        guard available else { return }
+        cleanup.begin(projectId: projectId, selected: items, open: { try client(for: projectId) }, protected: { items in
             let protected = try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
-            guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
+            guard available else { throw URLError(.notConnectedToInternet) }
             return protected
-        }, review: review, submitting: { sending in
-            moveSelectionAfterCleanup(projectId: projectId, sending: sending)
-        }, completed: { notice in
+        }, review: review, submitting: submitting, completed: { notice in
             if !ClientWorkspaceScope.isScoped(projectId), notice.deleted + notice.attention > 0 {
                 await AppStateSyncController.shared.refreshSnapshot()
             }
+            if notice.deleted > 0 { deleted() }
             OperationNotificationManager.shared.complete(.init(id: notice.id, category: .worktree,
                 outcome: notice.attention > 0 ? .attention : (notice.retained > 0 ? .partial : .succeeded),
                 name: L10n("清理任务会话"),
                 summary: "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个，需核对 \(notice.attention) 个"))
         })
     }
+}
 
-    private func moveSelectionAfterCleanup(projectId: String, sending: [TaskSessionCleanupItem]) {
+extension UnifiedConsoleView {
+    var taskSessionCleanup: TaskSessionCleanup { DesktopTaskSessionDeletion.cleanup }
+    var canStartSessionCleanup: Bool { DesktopTaskSessionDeletion.available }
+
+    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem]) {
+        DesktopTaskSessionDeletion.begin(projectId: projectId, items: items, submitting: {
+            moveSelectionAfterCleanup(projectId: projectId, sending: $0)
+        })
+    }
+
+    func moveSelectionAfterCleanup(projectId: String, sending: [TaskSessionCleanupItem]) {
         guard let active = backendClient.selectedSession,
               sending.contains(where: { $0.sessionId == active.id && $0.id == active.workerSessionId }) else { return }
         let sessions = backendClient.sessions.filter { $0.projectId == projectId && $0.resolvedSessionKind == .worker
