@@ -329,6 +329,7 @@ export class SessionMutationRepository {
         [timestamp, id]
       );
       retireArtifactReferenceTarget(this.db, "session", id);
+      this.db.run("DELETE FROM message_interaction_states WHERE session_id = ?", [id]);
       if (!deferItems) this.db.run("DELETE FROM session_items WHERE session_id = ?", [id]);
       this.db.run(
         `UPDATE sessions

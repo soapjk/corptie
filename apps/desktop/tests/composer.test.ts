@@ -73,7 +73,7 @@ test('paired composer loads on demand, serializes writes and never replays an un
   assert.ok(address && typeof address !== 'string')
   host.on('connection', ws => ws.on('message', data => {
     const msg = JSON.parse(String(data))
-    if (msg.type === 'hello') ws.send(JSON.stringify({type:'ready',heartbeatMs:4000}))
+    if (msg.type === 'hello') ws.send(JSON.stringify({type:'ready', version:1, interactionVersion:1,heartbeatMs:4000}))
     if (msg.type === 'subscribe') ws.send(JSON.stringify({type:'caughtUp',sessionId:'s',subscriptionId:msg.subscriptionId}))
   }))
   const events: Update[] = [], writes: unknown[] = []

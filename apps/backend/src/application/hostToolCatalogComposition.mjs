@@ -1,3 +1,4 @@
+import { interactionDynamicTools, callInteractionTool } from "./interactionDynamicTools.mjs";
 import { executionChecklistDynamicTools, callExecutionChecklistTool } from "./executionChecklistDynamicTools.mjs";
 import { verificationBudgetDynamicTools, callVerificationBudgetTool } from "./verificationBudgetDynamicTools.mjs";
 import { sessionMailboxDynamicTools, callSessionMailboxTool } from "./sessionMailboxDynamicTools.mjs";
@@ -18,6 +19,8 @@ import { sceneDynamicTools, callSceneDynamicTool } from "../scenes/sceneDynamicT
 import { contextReadDynamicTools, callContextReadDynamicTool } from "./contextReadDynamicTools.mjs";
 import { integrationRegistryDynamicTools, callIntegrationRegistryDynamicTool } from "./integrationRegistryDynamicTools.mjs";
 
+// The description returns only public field definitions, never stored responses.
+const hasBoundSession = ({ metadata }) => Boolean(metadata?.sessionId);
 const hasBoundWorkerSession = ({ metadata }) => Boolean(metadata?.sessionId && metadata.workerSessionId);
 
 export function createHostToolCatalog({
@@ -30,6 +33,8 @@ export function createHostToolCatalog({
   getProjectChatOperationService, getSessionMailboxService, contextReadService, mcpRegistryService, onIntegrationChanged
 }) {
   return new HostToolCatalog([
+    { id: "interaction", tools: interactionDynamicTools, authorizeDiscover: hasBoundSession,
+      authorize: hasBoundSession, execute: callInteractionTool },
     ...(verificationBudgetService ? [{ id: "verification", domainRevision: "3", tools: verificationBudgetDynamicTools,
       authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
       execute: input => callVerificationBudgetTool(verificationBudgetService, input) }] : []),

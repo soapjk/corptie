@@ -1,4 +1,5 @@
 const DOMAIN_PROFILES = Object.freeze({
+  interaction: profile(["corptie-ui","progress","interactive message","交互式消息","记录卡"], "corptie_interaction_describe"),
   "integration-registry": profile(
     ["mcp", "MCP registration", "register MCP", "install MCP", "skill registration", "install skill", "注册 MCP", "安装 MCP", "注册 Skill", "安装技能", "集成管理"],
     "corptie_integration_list"

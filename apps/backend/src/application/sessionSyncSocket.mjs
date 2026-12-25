@@ -1,3 +1,4 @@
+import { onlyKeys } from "../domain/messageInteraction.mjs";
 import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { sessionSyncRequestId, supportsBatchParts } from "../contracts/sessionSyncWire.mjs";
@@ -24,6 +25,9 @@ function publicError(error) {
     return { code, message: timedOut ? "本地数据库查询发送回执超时，送达状态待确认。" : "本地数据库无法读取发送回执，送达状态待确认。", retryable: false };
   }
   const messages = {
+    REVISION_CONFLICT:"另一台设备已更新这份记录。", SOURCE_CHANGED:"原计划已变化，请查看最新卡片。",
+    SOURCE_REMOVED:"原计划不再可用。", ALREADY_SUBMITTED:"这份记录已经提交。",
+    INVALID_VALUES:"记录数据不符合计划，请检查范围和必填项。", ACCESS_DENIED:"当前连接无权访问私人记录。",
     QUEUE_PAUSE_UNCONFIRMED: "未能确认消息队列已暂停，尚未发送停止请求。",
     SESSION_INTERRUPT_TIMEOUT: "停止回执超时，当前执行是否停止尚未确认。",
     PROVIDER_TURN_STATE_UNKNOWN: "暂时无法确认这一轮是否仍在执行，请稍后再试。",
@@ -49,6 +53,17 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
   const api = gateway.sessionAPI;
   // The domain receipt identifiers have a narrower grammar than protocol IDs.
   const requestId = sessionSyncRequestId(commandId);
+  if (operation === "send" && Object.hasOwn(params,"interaction")) {
+    const {clientMessageId, createdAt, interaction} = params;
+    if (!isId(clientMessageId) || typeof createdAt !== "string" ||
+        !onlyKeys(params,["clientMessageId","createdAt","interaction"])) fail("INVALID_COMMAND");
+    const target = await api.interactionTarget(identity,sessionId,authenticate);
+    const {text,card} = await api.messageStore.prepareInteractionSubmission(target,interaction);
+    authenticate();
+    const result = await api.reliableMessage(identity,sessionId,{schemaVersion:1,requestId,createdAt,text},
+      authenticate,{clientMessageId,createdAt,commandId,interaction:card});
+    return {messageId:result.messageId,clientMessageId};
+  }
   if (operation === "send") {
     const {clientMessageId, createdAt, text, mentions, imageUploadIds, imagePins, audioUpload, fileUploads} = params;
     if ((params.retryRejectedAt !== undefined && (typeof params.retryRejectedAt !== "string" || !Number.isFinite(Date.parse(params.retryRejectedAt)))) || !isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds","imagePins","audioUpload","fileUploads","retryRejectedAt"].includes(key))) fail("INVALID_COMMAND");
@@ -140,6 +155,7 @@ export class SessionSyncSocketServer {
     this.listeners = new Set();
     this.liveListeners = new Set();
     this.itemListeners = new Set();
+    this.interactionListeners = new Set();
     this.stopping = new Map();
     this.connections = new Set();
     this.deviceRoutes = new Map();
@@ -169,8 +185,9 @@ export class SessionSyncSocketServer {
         gateway.sockets.set(socket, identity.deviceId);
         socket.once("close", () => gateway.sockets.delete(socket));
         this.attach(ws, identity, () => {
-          if (authenticate().deviceId !== identity.deviceId) fail("INVALID_CREDENTIAL");
-          return identity;
+          const fresh = authenticate();
+          if (fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId) fail("INVALID_CREDENTIAL");
+          return fresh;
         });
       });
     } catch (error) {
@@ -245,6 +262,26 @@ export class SessionSyncSocketServer {
       sub.canonicalId ??= canonicalId ?? sub.sessionId;
       return result;
     };
+    // Only remember source addresses, never private values. Withdrawal and deletion
+    // already arrive through the durable cursor, even if another client initiated them.
+    const trackSubmission = (sub,state) => {
+      if (state.submittedMessageId && Object.keys(state.values.items).length) {
+        (sub.submittedCards ??= new Map()).set(state.submittedMessageId,
+          {messageId:state.messageId,definitionKey:state.definitionKey});
+      }
+    };
+    const refreshRemovedSummary = async (sub, id) => {
+      const card = sub.submittedCards.get(id);
+      if (!card) return;
+      const api = gateway.sessionAPI;
+      const target = await api.interactionTarget(identity,sub.sessionId,authenticate);
+      if (!current(sub) || target !== sub.canonicalId) return;
+      const [state] = await api.messageStore.readMessageInteractions(target,[card]);
+      if (state?.submittedMessageId !== id || !current(sub)) return;
+      authenticate();
+      sub.submittedCards.delete(id);
+      send({type:"interaction.updated",sessionId:sub.sessionId,subscriptionId:sub.subscriptionId,state});
+    };
     const pump = async sub => {
       sub.dirty = true;
       if (sub.running) return;
@@ -283,6 +320,13 @@ export class SessionSyncSocketServer {
               size = 0;
             };
             for (const change of result.changes) {
+              if (sub.submittedCards?.size) for (const op of change.ops) {
+                const hidden = op.op === "timeline.delete" ? op.itemId : op.item?.withdrawn ? op.messageId : null;
+                if (hidden && sub.submittedCards.has(hidden)) {
+                  await refreshRemovedSummary(sub,hidden);
+                  if (!current(sub)) return;
+                }
+              }
               const bytes = Buffer.byteLength(JSON.stringify(change));
               if (changes.length && size + bytes > 16 * 1024) {
                 flush();
@@ -348,6 +392,21 @@ export class SessionSyncSocketServer {
         }
       }
     };
+    const pushInteraction = (sessionId, state) => {
+      for (const sub of subscriptions.values()) {
+        if (!sub.caughtUp || sub.scope !== "session" || sub.canonicalId !== sessionId || !sub.interactionAccess) continue;
+        try {
+          const fresh = authenticate();
+          if (!fresh.desktopOwner && !fresh.pairedDevice && !fresh.sshWorkspace) continue;
+          trackSubmission(sub,state);
+          send({type:"interaction.updated",sessionId:sub.sessionId,subscriptionId:sub.subscriptionId,state});
+        } catch (error) { authExpired(error); }
+      }
+    };
+    const publishInteraction = (target,state) => {
+      for (const listener of this.interactionListeners) if (state.submittedMessageId || listener !== pushInteraction) listener(target,state);
+    };
+    this.interactionListeners.add(pushInteraction);
     this.itemListeners.add(pushItem);
     this.liveListeners.add(live);
     this.listeners.add(wake);
@@ -366,6 +425,7 @@ export class SessionSyncSocketServer {
     });
     ws.on("close", () => {
       clearInterval(timer);
+      this.interactionListeners.delete(pushInteraction);
       this.itemListeners.delete(pushItem);
       this.liveListeners.delete(live);
       this.listeners.delete(wake);
@@ -381,20 +441,51 @@ export class SessionSyncSocketServer {
         frame = JSON.parse(data.toString());
         if (initializing) await initializing;
         if (!ready) {
-          if (frame.type !== "hello" || (frame.version != null && frame.version !== 1)) fail("PROTOCOL_UNSUPPORTED");
+          if (frame.type !== "hello" || frame.version !== 1 || frame.interactionVersion !== 1) fail("PROTOCOL_UNSUPPORTED");
           if (gateway.sessionAPI.prepareMessageIntents && gateway.resourceWritesAllowed) {
             initializing = gateway.sessionAPI.prepareMessageIntents(identity.deviceId);
             try { await initializing; } finally { initializing = null; }
           }
           ready = true;
-          return send({ type: "ready", connectionId, heartbeatMs, maxFrameBytes: frameLimit, version: 1 });
+          return send({ type: "ready", connectionId, heartbeatMs, maxFrameBytes: frameLimit, version: 1, interactionVersion:1 });
         }
         if (frame.type === "command") {
           const result = await runCommand(gateway, identity, frame, authenticate, this.stopping);
-          return send({ type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "accepted", ...result });
+          send({ type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "accepted", ...result });
+          if (frame.operation === "send" && frame.params.interaction) {
+            // Publish only committed data. A notification failure must not reject a durable command.
+            const {messageId,definitionKey} = frame.params.interaction;
+            try {
+              const api = gateway.sessionAPI;
+              const target = await api.interactionTarget(identity,frame.sessionId,authenticate);
+              const [state] = await api.messageStore.readMessageInteractions(target,[{messageId,definitionKey}]);
+              if (state?.submittedMessageId) publishInteraction(target,state);
+            } catch (error) { logError("session-sync.interaction-notify",error,{operationId:connectionId}); }
+          }
+          return;
         }
         const id = frame.subscriptionId;
         if (!isId(id)) fail("INVALID_SUBSCRIPTION");
+        if (frame.type === "interaction.read" || frame.type === "interaction.save") {
+          const sub = subscriptions.get(id), save = frame.type === "interaction.save";
+          if (!sub?.caughtUp || sub.scope !== "session" || !sub.canonicalId || sub.sessionId !== frame.sessionId
+            || !isId(frame.requestId) || !onlyKeys(frame,["type","subscriptionId","sessionId","requestId",save ? "card" : "cards"]))
+            fail("INVALID_SUBSCRIPTION");
+          if (save && !gateway.resourceWritesAllowed) fail("ACCESS_DENIED");
+          const api = gateway.sessionAPI;
+          const target = await api.interactionTarget(identity,frame.sessionId,authenticate);
+          if (!current(sub) || target !== sub.canonicalId) fail("SESSION_NOT_AVAILABLE");
+          authenticate();
+          sub.interactionAccess = true;
+          const states = save ? [await api.messageStore.saveMessageInteraction(target,frame.card)]
+            : await api.messageStore.readMessageInteractions(target,frame.cards);
+          if (save) publishInteraction(target,states[0]);
+          if (!current(sub)) return;
+          authenticate();
+          for (const state of states) trackSubmission(sub,state);
+          return send({type:"interaction.state",sessionId:frame.sessionId,subscriptionId:id,
+            requestId:frame.requestId,states,canEdit:Boolean(gateway.resourceWritesAllowed)});
+        }
         if (frame.type === "catchUp") {
           const sub = subscriptions.get(id);
           if (!sub) fail("INVALID_SUBSCRIPTION");
@@ -427,7 +518,7 @@ export class SessionSyncSocketServer {
         send(frame?.type === "command" && isId(frame.commandId)
           ? {type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "rejected", error: publicError(error),
               ...(frame.operation === "interrupt" && error.messageQueue && {messageQueue: error.messageQueue})}
-          : {type: "error", ...(isId(frame?.subscriptionId) && {subscriptionId: frame.subscriptionId}), error: publicError(error)});
+          : {type: "error", ...(isId(frame?.requestId) && {requestId:frame.requestId}), ...(isId(frame?.subscriptionId) && {subscriptionId: frame.subscriptionId}), error: publicError(error)});
         if (!ready) ws.close(1002, "PROTOCOL_UNSUPPORTED");
       }
     });

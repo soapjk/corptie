@@ -1,3 +1,4 @@
+import { projectInteraction } from "../domain/messageInteraction.mjs";
 import { messageVoiceReferences, voiceLabel } from "./voiceClip.mjs";
 import { attachmentPin } from "./attachmentPin.mjs";
 import { coordinationMessageMetadata, coordinationEventForMessage } from "../utils/coordinationMessageMetadata.mjs";
@@ -153,6 +154,13 @@ export function publicClientMessage(item) {
           role: typeof option.role === "string" ? option.role.slice(0, 40) : null,
           selected: option.selected === true })) : null,
   };
+  if (item.interactionFinal && !coordinationEvent && !replyAssociation) {
+    try { Object.assign(message, projectInteraction(item)); }
+    catch (error) {
+      if (error.code !== "INVALID_DEFINITION") throw error;
+      message.presentationText = "记录卡格式有误，已保留原文。\n\n" + (message.presentationText || message.text);
+    }
+  }
   // Optional fields decode identically when absent. Keep all populated data.
   return Object.fromEntries(Object.entries(message).filter(([, value]) => value != null));
 }

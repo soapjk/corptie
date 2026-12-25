@@ -1,11 +1,13 @@
 // This fragment joins the central Store catalog and uses its single writer.
 // Entries are domain operations, never SQL, transactions or callbacks.
 const reads = [
+  "readMessageInteractions", "prepareInteractionSubmission",
   "readClientCommandReceipt", "readReliableMessageIntent", "userMessageWithdrawalEligibility", "userMessageDeletionEligibility",
   "getSession", "getLogicalSession", "getLogicalSessionByLegacySessionId", "getWorkerSession", "getAgentTask",
   "getMessageDelivery", "getSessionItem", "getRunningAgentTaskForSession", "listUnsettledSessionTurns", "hasUnsettledSessionTurn"
 ];
 const writes = [
+  "saveMessageInteraction",
   "transitionClientInteraction", "claimClientCommandReceipt", "settleClientCommandReceipt", "initializeReliableMessageSchema", "pruneExpiredReliableMessageReceipts", "admitUserMessage",
   "stageActiveMessageAudits", "beginMessageDispatch", "recordMessageDispatchReceipt", "recordMessageDispatchFailure",
   "completeParentStopMessage", "cancelQueuedUserMessage",

@@ -574,6 +574,46 @@ struct SessionSyncTests {
         await client.shutdown()
     }
 
+    @Test func interactionStateUsesTheExistingSubscriptionAndOnlySubmitSends() async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _,_ in throw CancellationError() })
+        let window = await client.openSession("s1")
+        let sub = try await socket.handshake()
+        let definition = String(repeating:"1",count:64)
+        let item: SyncValue = .object(["id":.string("answer"),"type":.string("agentMessage"),"text":.string(""),
+            "interaction": .object(["definitionKey":.string(definition),"spec":.object(["type":.string("progress")])])])
+        socket.push(["type":.string("snapshot"),"subscriptionId":.string(sub),"revision":.string("1"),
+                     "snapshot":.object(["items":.array([item])])])
+        socket.push(["type":.string("caughtUp"),"subscriptionId":.string(sub),"revision":.string("1")])
+        for await update in window.updates where update.status == .live {
+            #expect(update.messages.first?.interaction?.definitionKey == definition)
+            break
+        }
+        let endpoint = InteractionEndpoint(client:client,sessionID:"s1",scope:"test")
+        let read = Task { try await endpoint.request(messageID:"answer", definitionKey:definition, input:.object(["kind":.string("read")])) }
+        var frames = socket.outgoing.stream.makeAsyncIterator()
+        let first = await frames.next()
+        #expect(first?["type"].text == "interaction.read")
+        let key = try #require(first?["requestId"].text)
+        let state: SyncValue = .object(["messageId":.string("answer"),"definitionKey":.string(definition),"revision":.string("4")])
+        socket.push(["type":.string("interaction.state"),"sessionId":.string("s1"),"subscriptionId":.string(sub),
+                     "requestId":.string(key),"states":.array([state]),"canEdit":.bool(true)])
+        let reply = try await read.value
+        #expect(reply["revision"].text == "4")
+        let submit = Task { try await endpoint.request(messageID:"answer",definitionKey:definition,
+            input:.object(["kind":.string("submit"),"commandId":.string("card-send"),"expectedRevision":.string("4"),
+                "values":.object(["items":.object(["i0":.number(0)])])])) }
+        let command = await frames.next()
+        #expect(command?["operation"].text == "send")
+        #expect(command?["params"]["text"] == .null)
+        #expect(command?["params"]["interaction"]["values"]["items"]["i0"].number == 0)
+        socket.push(["type":.string("receipt"),"sessionId":.string("s1"),"commandId":.string("card-send"),
+                     "messageId":.string("result"),"status":.string("accepted")])
+        let result = try await submit.value
+        #expect(result["messageId"].text == "result")
+        await window.close()
+    }
+
     @Test func liveItemDisplaysWithoutAdvancingRecoveryCursor() async throws {
         let socket = TestSessionSocket()
         let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
@@ -823,7 +863,8 @@ private final class TestSessionSocket: SessionSyncSocket {
         var iterator = outgoing.stream.makeAsyncIterator()
         let hello = await iterator.next()
         #expect(hello?["type"].text == "hello")
-        push(["type": .string("ready"), "connectionId": .string("c"), "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
+        #expect(hello?["interactionVersion"].number == 1)
+        push(["type": .string("ready"), "version":.number(1), "interactionVersion":.number(1), "connectionId": .string("c"), "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
         let sub = await iterator.next()
         #expect(sub?["type"].text == "subscribe")
         #expect(sub?["scope"].text == "session")

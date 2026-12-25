@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { actions, imageQuery, initial, overlay, page, project } from '../client/session'
 import { checkChange, settingsFor } from './composer'
 import type { Actions, Command, Feed, MediaKind, ModelChange, Update } from '../bridge/api'
+import { recordState, type RecordReply, type RecordRequest } from '../bridge/interaction'
 import { validAnswers } from '../bridge/answers'
 import { stageVoice } from './voice'
 import type { Connection } from './connection'
@@ -46,6 +47,75 @@ export class Stream implements Channel {
   private timer?: NodeJS.Timeout
   private watchdog?: NodeJS.Timeout
   private delay = 800
+  private subscriptionId?: string
+  private records = new Map<string, (value: RecordReply) => void>()
+  private disconnectRecords() {
+    this.subscriptionId = undefined
+    for (const finish of this.records.values()) finish({code:'OFFLINE'})
+  }
+  async recordInteraction(id: string, {messageId,definitionKey,event}: RecordRequest): Promise<RecordReply> {
+    const socket = this.socket
+    if (id !== this.id || this.stopped || !this.live || !socket || socket.readyState !== WebSocket.OPEN ||
+      !this.subscriptionId) return {code:'OFFLINE',rejected:true}
+    if (event.kind === 'receipt') {
+      const receipt = z.object({sessionId:z.string(),status:z.string(),messageId:z.string().optional(),errorCode:z.string().nullish()})
+        .parse(await this.connection.call('commands/'+encodeURIComponent(event.commandId)+'?protocol=session-sync-v1'))
+      if (receipt.sessionId !== id) throw new Error('TARGET_CHANGED')
+      return receipt.status === 'accepted' ? {messageId:receipt.messageId} :
+        {rejected:receipt.status === 'rejected',message:receipt.errorCode ?? undefined}
+    }
+    if (event.kind !== 'read' && event.kind !== 'save' && event.kind !== 'submit') throw new Error('INVALID_INPUT')
+    const address = {messageId,definitionKey}
+    const edit = event.kind === 'read' ? null : {...address,expectedRevision:event.expectedRevision,values:event.values}
+    const requestId = event.kind === 'submit' ? event.commandId : randomUUID()
+    if (this.records.has(requestId)) throw new Error('DUPLICATE_COMMAND')
+    const frame = event.kind === 'submit' ? {
+      type:'command',sessionId:id,commandId:requestId,operation:'send',
+      params:{clientMessageId:requestId,createdAt:new Date().toISOString(),interaction:edit}
+    } : {type:'interaction.'+event.kind,sessionId:id,subscriptionId:this.subscriptionId,requestId,
+      ...(event.kind === 'read' ? {cards:[address]} : {card:edit})}
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.records.get(requestId)?.({code:'OFFLINE'})
+        socket.terminate()
+      }, 15000)
+      this.records.set(requestId, reply => {
+        clearTimeout(timer)
+        this.records.delete(requestId)
+        if (reply.definitionKey && (reply.definitionKey !== definitionKey || reply.messageId !== messageId))
+          resolve({code:'SOURCE_CHANGED'})
+        else {
+          resolve(reply)
+          if (event.kind === 'save' && reply.definitionKey) {
+            const interactionState = recordState.parse(reply)
+            this.emit({...this.meta(),items:[],removed:[],interactionState})
+          }
+        }
+      })
+      socket.send(JSON.stringify(frame), err => { if (err) socket.terminate() })
+    })
+  }
+  private recordFrame(f: Envelope) {
+    if (f.type === 'interaction.updated') {
+      const interactionState = recordState.parse(f.state)
+      this.emit({...this.meta(),items:[],removed:[],interactionState})
+      return true
+    }
+    const key = f.type === 'receipt' ? f.commandId : f.requestId
+    const finish = typeof key === 'string' && this.records.get(key)
+    if (!finish) return false
+    if (f.type === 'interaction.state') {
+      const state = z.array(z.union([recordState,z.object({error:z.string()})])).length(1).parse(f.states)[0]
+      const reply = 'error' in state ? {code:state.error} : {...state,canEdit:f.canEdit === true}
+      finish(reply)
+    } else if (f.type === 'receipt' && f.status === 'accepted' && typeof f.messageId === 'string') {
+      finish({messageId:f.messageId})
+    } else {
+      const failure = z.object({code:z.string(),message:z.string()}).parse(f.error)
+      finish({...failure,rejected:!['COMMAND_OUTCOME_UNCERTAIN','STORE_UNAVAILABLE','RECEIPT_PENDING'].includes(failure.code)})
+    }
+    return true
+  }
   private pending?: { id: string; done: (err?: string) => void }
   private base: string
   private readers = 0
@@ -100,6 +170,7 @@ export class Stream implements Channel {
     this.emit({ ...this.meta(), reset: true, items: [], removed: [], before: null, error: '连接授权失效或会话不可用' })
   }
   private retry() {
+    this.disconnectRecords()
     if (this.stopped) return
     this.live = false
     this.pending?.done('COMMAND_OUTCOME_UNCERTAIN')
@@ -125,7 +196,7 @@ export class Stream implements Channel {
     }
     const subscribe = (full: boolean) => send({ type: 'subscribe', scope: 'session', subscriptionId,
       sessionId: this.id, messageQueue: true, live: true, afterRevision: full ? undefined : this.state.revision })
-    ws.on('open', () => { resetWatch(); send({ type: 'hello', version: 1 }) })
+    ws.on('open', () => { resetWatch(); send({ type: 'hello', version: 1, interactionVersion: 1 }) })
     ws.on('close', () => { clearTimeout(this.watchdog); this.retry() })
     ws.on('unexpected-response', (_, response) => {
       response.resume()
@@ -137,7 +208,15 @@ export class Stream implements Channel {
       try {
         let f: Envelope = envelope.parse(JSON.parse(bytes.toString()))
         resetWatch()
+        if ((!f.sessionId || f.sessionId === this.id) && (!f.subscriptionId || f.subscriptionId === subscriptionId) &&
+            this.recordFrame(f)) return
         if (f.type === 'ready') {
+          if (f.version !== 1 || f.interactionVersion !== 1) {
+            this.live = false
+            this.notify('会话协议不匹配，请升级客户端和后端。')
+            return this.close()
+          }
+          this.subscriptionId = subscriptionId
           heartbeat = z.int().positive().parse(f.heartbeatMs)
           return subscribe(false)
         }
@@ -380,6 +459,7 @@ export class Stream implements Channel {
     void this.capabilities()
   }
   close() {
+    this.disconnectRecords()
     this.stopped = true
     clearTimeout(this.timer)
     clearTimeout(this.watchdog)

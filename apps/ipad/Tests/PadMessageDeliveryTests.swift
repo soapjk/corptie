@@ -628,7 +628,7 @@ private final class DeliverySocket: SessionSyncSocket {
         let response: [String: ClientInspectorValue]
         switch frame["type"].text {
         case "hello":
-            response = ["type": .string("ready"), "connectionId": .string("delivery-test"),
+            response = ["type": .string("ready"), "version":.number(1), "interactionVersion":.number(1), "connectionId": .string("delivery-test"),
                         "maxFrameBytes": .number(262144), "heartbeatMs": .number(15000)]
         case "command":
             let id = try #require(frame["commandId"].text)

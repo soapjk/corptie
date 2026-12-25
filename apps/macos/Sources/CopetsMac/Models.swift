@@ -1565,6 +1565,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var subagentActivity: ConversationSubagentActivity? = nil
     var toolExecution: ConversationToolExecution? = nil
     var changeSet: ConversationChangeSet? = nil
+    var interaction: MessageInteraction? = nil
     var userInput: ConversationUserInput? = nil
     /// Presentation-only lifecycle bounds derived from the complete turn.
     /// Process cards contain only execution items, so their own timestamps are

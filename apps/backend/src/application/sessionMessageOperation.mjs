@@ -474,16 +474,16 @@ async function resolveConfirmation(reference, message, source) {
 }
 
 // Durable admission can queue ordinary messages before Provider startup.
-async function admitReliableMessage(sessionId, input, source, latencyTrace = null, onScheduled, freshIntent = false) {
+async function admitReliableMessage(sessionId, input, source, latencyTrace = null, onScheduled, freshIntent = false, interactionSubmission = null) {
   source = captureDeviceGrant(source);
   const reference = sessionBindingReadinessProbe.activeReference?.(sessionId) ?? await requireSessionReference(sessionId, { includeLogicalRoute: true });
   const message = normalizeConversationMessage(input);
-  const confirmation = !source.clientReceipt?.retryRejectedAt && await resolveConfirmation(reference, message, source);
+  const confirmation = !interactionSubmission && !source.clientReceipt?.retryRejectedAt && await resolveConfirmation(reference, message, source);
   if (confirmation) return confirmation;
-  return admitResolvedMessage(reference, message, source, latencyTrace, onScheduled, freshIntent);
+  return admitResolvedMessage(reference, message, source, latencyTrace, onScheduled, freshIntent, interactionSubmission);
 }
 
-async function admitResolvedMessage(reference, message, source, latencyTrace, onScheduled, freshIntent = false) {
+async function admitResolvedMessage(reference, message, source, latencyTrace, onScheduled, freshIntent = false, interactionSubmission = null) {
   if (message.images.some(image => image.referenceId)) {
     // Pinned requests require durable transactional authorization before live dispatch.
     freshIntent = false;
@@ -513,7 +513,7 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
   if (!isUserConversation({ kind: "user", source }) && workspaceTransitionBlocksWork(logical)) throw Object.assign(new Error("Session is transitioning"), {
     code: "SESSION_BUSY", statusCode: 503
   });
-  if (await parentStopCommand(reference.metadata.session, message, { kind: "user", source })) {
+  if (!interactionSubmission && await parentStopCommand(reference.metadata.session, message, { kind: "user", source })) {
     return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference, logical, onScheduled);
   }
   for (const capability of [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
@@ -524,7 +524,7 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
     }
   }
   return enqueueUserAgentWork(reference.metadata.session, message, source, latencyTrace, reference, logical, onScheduled,
-    freshIntent, waiting || Boolean(logical.transitionState));
+    freshIntent, waiting || Boolean(logical.transitionState), interactionSubmission);
 }
 
 async function assertSessionRecoveryMessageBoundary(reference) {
@@ -582,7 +582,7 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
   return { ...message, images };
 }
 
-async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null, onScheduled, freshIntent = false, waiting = false) {
+async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null, onScheduled, freshIntent = false, waiting = false, interactionSubmission = null) {
   const normalized = normalizeConversationMessage(input);
   const pinned = normalized.images.some(image => image.referenceId);
   const mentioned = hasAbilityMention(normalized);
@@ -593,7 +593,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     : normalized;
   const activeRun = sessionHasActiveRun(session);
   // Explicit grants must commit before any live dispatch can use them.
-  const active = !mentioned && !pinned && !normalized.audio && !normalized.files && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
+  const active = !interactionSubmission && !mentioned && !pinned && !normalized.audio && !normalized.files && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
     && admitActiveUserMessage && (source.clientReceipt || ["desktop", "feishu"].includes(source.type)) && (!activeRun || freshIntent && reference?.ordinaryDispatch) && !parseParentChildStop(message)
     && reference && reference === sessionBindingReadinessProbe.activeReference?.(session.id);
   const agent = active && session.agentId ? { agentId: session.agentId }
@@ -623,6 +623,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   };
   logSessionMessageLatency(latencyTrace, "admission_write_requested");
   const admission = {
+    ...(interactionSubmission && {interactionSubmission}),
     deliveryId,
     messageId,
     sessionId: session.id,
@@ -653,7 +654,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   const prepared = active && !waiting && freshIntent && mode !== true && reference.ordinaryDispatch;
   const current = () => prepared && store.ordinaryMessageEpoch(reference) === prepared.epoch;
   const ordinary = prepared && current() ? (activeRun ? { ...prepared, busy: true } : prepared) : null;
-  if ((publishSessionItem || store.dataRoot) && !pinned) {
+  if (!interactionSubmission && (publishSessionItem || store.dataRoot) && !pinned) {
     const receipt = source.clientReceipt;
     const previous = !ordinary && receipt && await store.readReliableMessageIntent(receipt.deviceId, receipt.requestId);
     const replay = previous?.record || (!receipt && source.messageId && await store.getMessageDelivery(deliveryId));
@@ -668,7 +669,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       const guard = sessionBindingReadinessProbe.dispatchGuard(reference);
       created = await admitActiveUserMessage(admission, reference, guard, mode, onScheduled, ordinary, onDispatch);
     } else {
-      if (pinned || mentioned) assertDeviceGrantCurrent(source);
+      if (pinned || mentioned || interactionSubmission) assertDeviceGrantCurrent(source);
       const write = store.admitUserMessage(admission);
       onScheduled?.();
       created = await write;
@@ -691,7 +692,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   if (created.inserted === false && source.clientReceipt) {
     return { accepted: true, sessionId: session.id, task };
   }
-  const stop = await parentStopCommand(session, message, task);
+  const stop = !interactionSubmission && await parentStopCommand(session, message, task);
   if (stop && reference) {
     if (created.outbox) publishProviderEventOutbox([created.outbox]);
     return finishParentStop(reference, task, stop);

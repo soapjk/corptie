@@ -37,7 +37,9 @@ export type Question = {
 export type Answers = Record<string, string[]>
 export type Interaction = { questions: Question[]; canCancel?: boolean; selectedOptions?: Answers }
 export type Mention = { targetType: 'project' | 'session' | 'skill' | 'mcp'; targetId: string; displayName: string }
+import type { Card, RecordReply, RecordRequest, RecordState } from './interaction'
 export type Message = {
+  interaction?: Card
   id: string; type: string; text: string; turnId?: string; status?: string; createdAt?: string;
   presentationRole?: string; userMessageStatus?: string; options?: Option[];
   steps?: { text: string; status: string; reason?: string; condition?: string }[]
@@ -68,7 +70,7 @@ export type Actions = Selection & {
   mentions?: boolean; schedule?: boolean; audio?: boolean; cancelQueued?: boolean; collaboration?: boolean
 }
 export type Feed = Page & { sessionId: string; actions: Actions; active: string | null; error?: string; live: boolean }
-export type Update = { sessionId: string; reset?: boolean; items: Message[]; removed: string[]; before?: string | null; actions: Actions; active: string | null; error?: string; live: boolean }
+export type Update = { interactionState?: RecordState; sessionId: string; reset?: boolean; items: Message[]; removed: string[]; before?: string | null; actions: Actions; active: string | null; error?: string; live: boolean }
 export type Ability = { id: string; name: string; kind: 'skill' | 'mcp'; disabled: boolean; available: boolean }
 export type Usage = { context?: { usedTokens?: number; contextWindow?: number; usedPercent?: number }
   windows: { usedPercent: number; minutes?: number }[] }
@@ -129,6 +131,7 @@ export interface Desktop extends Management {
   unsubscribe(id: string): Promise<void>
   history(id: string, anchor: string, around: boolean): Promise<Page>
   composer(id: string, change: ModelChange | null): Promise<ModelSettings>
+  recordInteraction(id:string, request:RecordRequest): Promise<RecordReply>
   command(id: string, command: Command): Promise<void>
   changeSession(id: string, change: SessionChange): Promise<void>
   inspect(id: string): Promise<Details>

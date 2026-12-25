@@ -34,7 +34,10 @@ const interaction = z.object({ schemaVersion: z.literal(1), questions: z.array(q
     questions, canCancel, selectedOptions: Object.fromEntries(questions.filter(q => !q.isSecret).map(q =>
       [q.id, q.options?.filter(o => selectedOptions?.[q.id]?.includes(o.label)).map(o => o.label) ?? []]))
   }))
+import { cardSchema } from '../bridge/interaction'
+
 const item = z.object({
+  interaction:cardSchema.optional(),
   id, type: z.string(), text: optional, presentationText: optional, turnId: optional,
   status: optional, createdAt: optional, presentationRole: optional, userMessageStatus: optional,
   options: z.array(z.object({ id, label: z.string(), selected: z.boolean().optional() })).nullish(),

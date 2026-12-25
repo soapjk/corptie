@@ -1,3 +1,4 @@
+import { readMessageInteractions, saveMessageInteraction, prepareInteractionSubmission } from "./messageInteractionState.mjs";
 import { awaitingDispatchReceipt } from "../utils/dispatchDecision.mjs";
 import { queueBlock, startQueueMessage } from "./messageQueue.mjs";
 import { pinnedMessageGuard } from "./storeUserMessageDelivery.mjs";
@@ -62,6 +63,7 @@ function reconcileLegacyTimeout(store, delivery, task, reference, turn) {
 // production; no Provider, filesystem, callback, event publication or scheduling
 // is allowed here. The central executor owns their transaction and notifications.
 export const messageDomainHandlers = Object.freeze({
+  readMessageInteractions, saveMessageInteraction, prepareInteractionSubmission,
   transitionClientInteraction(store, sessionId, expected, next, answers) {
     if (!expected?.id || next?.id !== expected.id) fail("INVALID_INTERACTION");
     const current = store.getSessionItem(sessionId, expected.id);
@@ -440,6 +442,7 @@ function withdrawCommand(store, sessionId, messageId) {
     if (eligibility.withdrawn) return { schemaVersion: 1, messageId, status: "withdrawn" };
     if (!eligibility.available) throw withdrawalFailure(eligibility.reason);
     const { item, delivery, tasks } = eligibility;
+    redactSubmittedRecord(store,sessionId,messageId);
     const metadata = parseJson(item.rawMetadataJSON, {}) ?? {};
     // Only the synthesized duration is omitted. Preserve the user's caption.
     const withdrawnMessage = { text: metadata.audio && item.text === voiceLabel(metadata.audio) ? "" : item.text,
@@ -486,6 +489,12 @@ function deletionEligibility(store, sessionId, messageId) {
   return { available: true, delivery, tasks };
 }
 
+function redactSubmittedRecord(store, sessionId, messageId) {
+  // Keep the submission lock when the associated formal message is removed.
+  store.db.run(`UPDATE message_interaction_states SET values_json='{"items":{},"extras":{}}',
+    revision=revision+1, updated_at=? WHERE session_id=? AND submitted_message_id=?`,[new Date().toISOString(),sessionId,messageId]);
+}
+
 function deleteCommand(store, sessionId, messageId) {
   if (typeof messageId !== "string" || !messageId || messageId.length > 512) throw deletionFailure("INVALID_MESSAGE_ID", 400);
   return store.runInTransaction(() => {
@@ -494,6 +503,7 @@ function deleteCommand(store, sessionId, messageId) {
     if (eligibility.deleted) return { schemaVersion: 1, messageId, status: "deleted" };
     const { delivery, tasks } = eligibility;
     const now = new Date().toISOString();
+    redactSubmittedRecord(store,sessionId,messageId);
     store.db.run("INSERT INTO deleted_user_messages VALUES (?, ?, ?, ?)", [sessionId, messageId, tasks[0].operation_id, now]);
     // Retain terminal operation/delivery identity for at-most-once admission,
     // but remove all message content and attachment references from these rows.

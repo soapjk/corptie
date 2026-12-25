@@ -149,6 +149,15 @@ public actor SessionSyncClient {
     private let history: HistoryLoader
     private static let cacheQueue = DispatchQueue(label: "com.corptie.session-sync.checkpoint", qos: .utility)
     private let cache: SessionSyncCache?
+    private let interactionReceipt: (@Sendable (String) async throws -> ClientCommandReceipt)?
+    private struct InteractionRead {
+        var session: String
+        var subscription: String
+        var continuation: CheckedContinuation<SyncValue, Error>
+        var timeout: Task<Void,Never>
+    }
+    private var interactionReads: [String:InteractionRead] = [:]
+    private var interactionObservers: [UUID:(String,String,AsyncStream<SyncValue>.Continuation)] = [:]
     private var dirty = Set<SessionSubscriptionKey>()
     private var checkpointTask: Task<Void, Never>?
     private var slots: [SessionSubscriptionKey: Subscription] = [:]
@@ -185,7 +194,9 @@ public actor SessionSyncClient {
     public nonisolated let stopGate: SessionStopGate
 
     public init(connect: @escaping SocketFactory, history: @escaping HistoryLoader, cache: SessionSyncCache? = nil,
+                interactionReceipt: (@Sendable (String) async throws -> ClientCommandReceipt)? = nil,
                 stopGate: SessionStopGate = SessionStopGate()) {
+        self.interactionReceipt = interactionReceipt
         self.stopGate = stopGate
         self.connect = connect
         self.history = history
@@ -196,7 +207,9 @@ public actor SessionSyncClient {
                 stopGate: SessionStopGate = SessionStopGate()) {
         self.init(connect: { try await transport().openSessionSyncSocket() }, history: { id, cursor in
             try await ClientSessionAPI(transport: transport()).messages(sessionId: id, before: cursor)
-        }, cache: cache, stopGate: stopGate)
+        }, cache: cache, interactionReceipt: { id in
+            try await ClientSessionAPI(transport: transport()).synchronizedReceipt(commandID: id)
+        }, stopGate: stopGate)
     }
 
     public func openSession(_ id: String) -> SessionHandle { observe(.init(scope: "session", id: id)) }
@@ -464,6 +477,71 @@ public actor SessionSyncClient {
         } onCancel: { Task { await self.fail(id, CancellationError()) } }
     }
 
+
+    public func observeInteractions(sessionID: String, messageID: String) -> AsyncStream<ClientInspectorValue> {
+        let id = UUID()
+        let (stream, sink) = AsyncStream<ClientInspectorValue>.makeStream(bufferingPolicy: .bufferingNewest(4))
+        interactionObservers[id] = (sessionID,messageID,sink)
+        sink.onTermination = { [weak self] _ in Task { await self?.removeInteractionObserver(id) } }
+        return stream
+    }
+
+    private func removeInteractionObserver(_ id: UUID) { interactionObservers.removeValue(forKey:id) }
+    private func expireInteraction(_ id: String) {
+        guard let read = interactionReads.removeValue(forKey:id) else { return }
+        read.timeout.cancel()
+        read.continuation.resume(throwing: URLError(.networkConnectionLost))
+    }
+
+    func interaction(_ session: String, _ message: String, _ definition: String, _ operation: String, _ event: SyncValue) async throws -> SyncValue {
+        guard ready, let slot = slots[.init(scope:"session",id:session)], slot.subscribed,
+              slot.projection.view.status == .live, !slot.recovering else { throw URLError(.notConnectedToInternet) }
+        if operation == "receipt" {
+            let commandID = try event.required("commandId")
+            guard let receipt = try? await interactionReceipt?(commandID), receipt.sessionId == session else { return .object([:]) }
+            if receipt.status == "accepted", let id = receipt.messageId { return .object(["messageId":.string(id)]) }
+            return .object(["rejected":.bool(receipt.status == "rejected"),"message":.string(receipt.errorCode ?? "未受理")])
+        }
+        var card: [String:SyncValue] = ["messageId":.string(message),"definitionKey":.string(definition)]
+        if operation == "submit" || operation == "save" {
+            card["expectedRevision"] = event["expectedRevision"]
+            card["values"] = event["values"]
+        }
+        if operation == "submit" {
+            let id = try event.required("commandId")
+            guard !stopGate.holds(session) else { throw SessionSyncFailure(code:"SESSION_BUSY",message:"会话正在停止，请稍后提交。",retryable:false) }
+            let response = try await command("send",session,id,["clientMessageId":.string(id),
+                "createdAt":.string(Date().ISO8601Format()), "interaction":.object(card)],tracksSubmission:true)
+            if let error = response.error { throw error }
+            guard let messageID = response.messageID else { throw ClientConnectionError.invalidResponse }
+            return .object(["messageId":.string(messageID)])
+        }
+        guard operation == "read" || operation == "save" else { throw ClientConnectionError.invalidResponse }
+        let id = UUID().uuidString
+        var frame: [String:SyncValue] = ["type":.string("interaction."+operation),"sessionId":.string(session),
+            "subscriptionId":.string(slot.id),"requestId":.string(id)]
+        if operation == "read" { frame["cards"] = .array([.object(card)]) }
+        else { frame["card"] = .object(card) }
+        let response: SyncValue = try await withCheckedThrowingContinuation { continuation in
+            let timeout = Task {
+                do { try await Task.sleep(for:.seconds(15)) } catch { return }
+                expireInteraction(id)
+            }
+            interactionReads[id] = .init(session:session,subscription:slot.id,continuation:continuation,timeout:timeout)
+            enqueue(.object(frame))
+        }
+        guard let result = response["states"].items.first, result["messageId"].text == message,
+              result["definitionKey"].text == definition else { throw ClientConnectionError.invalidResponse }
+        if operation == "save", result["error"] == .null {
+            for (owner, source, stream) in interactionObservers.values where owner == session && source == message {
+                stream.yield(result)
+            }
+        }
+        var fields = result.fields
+        fields["canEdit"] = response["canEdit"]
+        return .object(fields)
+    }
+
     private func sendPending(_ id: String) {
         guard ready, let p = pending[id], p.sentOn != generation else { return }
         if p.frame["operation"].text == "send", p.submitted {
@@ -517,7 +595,14 @@ public actor SessionSyncClient {
     private var demanded: Bool { !pending.isEmpty || slots.values.contains { !$0.observers.isEmpty && !$0.frozen } }
     private func stopIfIdle() { if !demanded { disconnect() } }
 
-    private func disconnect() {
+    private func disconnect(revoked: Bool = false) {
+        for id in Array(interactionReads.keys) { expireInteraction(id) }
+        for (_,_,stream) in interactionObservers.values {
+            stream.yield(.string(revoked ? "revoked" : "offline"))
+        }
+        for id in Array(commandOrder) where pending[id]?.frame["params"]["interaction"] != .null {
+            fail(id, URLError(.networkConnectionLost))
+        }
         generation = UUID()
         receiver?.cancel()
         writer?.cancel()
@@ -554,7 +639,7 @@ public actor SessionSyncClient {
                 let channel = try await connect()
                 guard generation == token else { channel.close(); return }
                 socket = channel
-                enqueue(.object(["type": .string("hello"), "version": .number(1)]))
+                enqueue(.object(["type": .string("hello"), "version": .number(1), "interactionVersion": .number(1)]))
                 while !Task.isCancelled {
                     let bytes = try await channel.receive()
                     guard generation == token else { return }
@@ -700,6 +785,10 @@ public actor SessionSyncClient {
     private func consume(_ frame: SyncValue) throws {
         let type = try frame.required("type")
         if type == "ready" {
+            guard frame["version"].number == 1, frame["interactionVersion"].number == 1 else {
+                terminate(.protocolUnsupported)
+                return
+            }
             guard !ready, let maxBytes = frame["maxFrameBytes"].number, maxBytes >= 1,
                   let ms = frame["heartbeatMs"].number, ms >= 1 else { throw SyncMergeError.invalid }
             connectionID = try frame.required("connectionId")
@@ -708,6 +797,18 @@ public actor SessionSyncClient {
             watch(seconds: min(3600, max(3, ms / 1000 * 3)))
             for (key, slot) in slots { subscribe(key, slot) }
             for id in commandOrder { sendPending(id) }
+            return
+        }
+        if (type == "interaction.state" || type == "error"), let request = frame["requestId"].text {
+            if let read = interactionReads[request], frame["subscriptionId"].text == read.subscription,
+               type == "error" || frame["sessionId"].text == read.session {
+                interactionReads.removeValue(forKey: request)
+                read.timeout.cancel()
+                if type == "error" {
+                    read.continuation.resume(throwing: SessionSyncFailure(code:frame["error"]["code"].text ?? "INVALID_RESPONSE",
+                        message:frame["error"]["message"].text ?? "记录保存失败",retryable:false))
+                } else { read.continuation.resume(returning: frame) }
+            }
             return
         }
         if type == "error" {
@@ -738,6 +839,11 @@ public actor SessionSyncClient {
         guard key.scope != "session" || frame["sessionId"].text.map({ $0 == key.id }) != false else { return }
         do {
             switch type {
+            case "interaction.updated":
+                let state = frame["state"]
+                for (session, message, stream) in interactionObservers.values
+                    where session == key.id && message == state["messageId"].text { stream.yield(state) }
+                return
             case "live":
                 if key.scope == "session", slot.projection.view.status == .live {
                     slot.receiveLive(frame["operation"])
@@ -761,6 +867,7 @@ public actor SessionSyncClient {
                 slot.recovering = false
                 slot.projection.view.status = .live
                 slot.publish()
+                for (session, _, stream) in interactionObservers.values where session == key.id { stream.yield(.string("refresh")) }
             case "resyncRequired":
                 if frame["reason"].text == "CURSOR_AHEAD" { slot.projection = .init(id: key.id) }
                 recover(key, slot, snapshot: true)
@@ -805,7 +912,7 @@ public actor SessionSyncClient {
                 } }
         }
         for id in Array(pending.keys) { fail(id, status == .authenticationRequired ? ClientConnectionError.invalidCredential : ClientConnectionError.invalidResponse) }
-        disconnect()
+        disconnect(revoked: status == .authenticationRequired)
     }
 
     private func part(_ frame: SyncValue, subscription: String) throws {
@@ -865,7 +972,7 @@ public actor SessionSyncClient {
         pending[id] = nil
         commandOrder.removeAll { $0 == id }
         p.timeout?.cancel()
-        if let error {
+        if let error, p.frame["params"]["interaction"] == .null {
             clearStopping(p)
             let slot = slots[.init(scope: "session", id: p.sessionID)]
             slot?.projection.view.rejectedCommands[id] = error

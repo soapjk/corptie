@@ -106,7 +106,7 @@ test('paired decisions, schedule, mentions, media and voice stay scoped to the a
     { id: 'collab', type: 'collaborationConfirmation', status: 'pending' }]
   host.on('connection', socket => socket.on('message', bytes => {
     const f = JSON.parse(bytes.toString())
-    if (f.type === 'hello') socket.send(JSON.stringify({ type: 'ready', heartbeatMs: 10000 }))
+    if (f.type === 'hello') socket.send(JSON.stringify({ type: 'ready', version:1, interactionVersion:1, heartbeatMs: 10000 }))
     if (f.type === 'subscribe') socket.send(JSON.stringify({ type: 'caughtUp', subscriptionId: f.subscriptionId, sessionId: 's' }))
   }))
   const writes: [string, unknown][] = []

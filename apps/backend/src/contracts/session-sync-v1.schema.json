@@ -2,6 +2,25 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Corptie Session Sync v1 core frames",
   "$defs": {
+    "cardAddress": {
+      "type":"object","required":["messageId","definitionKey"],
+      "properties":{"messageId":{"type":"string","minLength":1,"maxLength":512},"definitionKey":{"type":"string","pattern":"^[0-9a-f]{64}$"}}
+    },
+    "cardEdit": {
+      "type":"object","allOf":[{"$ref":"#/$defs/cardAddress"}],
+      "required":["expectedRevision","values"],
+      "properties":{"expectedRevision":{"type":"string","pattern":"^(0|[1-9][0-9]{0,17})$"},
+        "values":{"type":"object","required":["items"],"additionalProperties":false,"properties":{
+          "items":{"type":"object","additionalProperties":{"type":"integer","minimum":0}},
+          "extras":{"type":"object","additionalProperties":{"type":"number"}},
+          "note":{"type":"string","maxLength":300}}}}
+    },
+    "cardState": {
+      "type":"object","allOf":[{"$ref":"#/$defs/cardAddress"}],
+      "anyOf":[{"required":["revision","values","submittedMessageId"]},{"required":["error"]}],
+      "properties":{"revision":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},"values":{"type":"object"},
+        "submittedMessageId":{"type":["string","null"]},"error":{"type":"string"}}
+    },
     "error": {
       "type": "object",
       "required": [
@@ -304,11 +323,30 @@
   },
   "oneOf": [
     {
+      "type":"object","required":["type","subscriptionId","sessionId","requestId","cards"],
+      "properties":{"type":{"const":"interaction.read"},"subscriptionId":{"type":"string"},"sessionId":{"type":"string"},
+        "requestId":{"type":"string"},"cards":{"type":"array","minItems":1,"maxItems":8,"items":{"$ref":"#/$defs/cardAddress"}}}
+    },
+    {
+      "type":"object","required":["type","subscriptionId","sessionId","requestId","card"],
+      "properties":{"type":{"const":"interaction.save"},"subscriptionId":{"type":"string"},"sessionId":{"type":"string"},
+        "requestId":{"type":"string"},"card":{"$ref":"#/$defs/cardEdit"}}
+    },
+    {
+      "type":"object","required":["type","subscriptionId","sessionId","requestId","states"],
+      "properties":{"type":{"const":"interaction.state"},"subscriptionId":{"type":"string"},"sessionId":{"type":"string"},
+        "requestId":{"type":"string"},"states":{"type":"array","minItems":1,"maxItems":8,"items":{"$ref":"#/$defs/cardState"}}}
+    },
+    {
+      "type":"object","required":["type","subscriptionId","sessionId","state"],
+      "properties":{"type":{"const":"interaction.updated"},"subscriptionId":{"type":"string"},"sessionId":{"type":"string"},
+        "requestId":{"type":"string"},"state":{"$ref":"#/$defs/cardState"}}
+    },
+    {
       "type": "object",
-      "required": [
-        "type"
-      ],
+      "required": ["type","version","interactionVersion"],
       "properties": {
+        "version":{"const":1}, "interactionVersion":{"const":1},
         "type": {
           "const": "hello"
         }
@@ -318,11 +356,12 @@
       "type": "object",
       "required": [
         "type",
-        "connectionId",
+        "connectionId","version","interactionVersion",
         "heartbeatMs",
         "maxFrameBytes"
       ],
       "properties": {
+        "version":{"const":1}, "interactionVersion":{"const":1},
         "type": {
           "const": "ready"
         },
@@ -525,7 +564,10 @@
           ]
         },
         "params": {
-          "type": "object"
+          "type":"object",
+          "if":{"required":["interaction"]},
+          "then":{"additionalProperties":false,"required":["clientMessageId","createdAt","interaction"],
+            "properties":{"clientMessageId":{"type":"string"},"createdAt":{"type":"string"},"interaction":{"$ref":"#/$defs/cardEdit"}}}
         }
       }
     },

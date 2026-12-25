@@ -226,7 +226,7 @@ private final class PageSocket: SessionSyncSocket {
         let frame = try JSONDecoder().decode(ClientInspectorValue.self, from: Data(text.utf8))
         switch frame["type"].text {
         case "hello":
-            try push(["type": .string("ready"), "connectionId": .string("page-test"),
+            try push(["type": .string("ready"), "version":.number(1), "interactionVersion":.number(1), "connectionId": .string("page-test"),
                       "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
         case "subscribe":
             #expect(frame["messageQueue"].flag)

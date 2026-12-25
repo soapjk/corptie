@@ -42,3 +42,21 @@ test("session-sync v1 requires a visible error for failures and rejected command
   delete operation.error;
   assert.equal(validate(failed), false);
 });
+
+test("interaction frames bind one session and cannot mix text with submitted values",()=>{
+  const card = {messageId:"answer",definitionKey:"a".repeat(64)};
+  const address = {sessionId:"owner",subscriptionId:"s",requestId:"request"};
+  const values = {items:{i0:0}};
+  const edit = {...card,expectedRevision:"0",values};
+  assert.equal(validate({type:"hello",version:1}),false);
+  assert.ok(validate({type:"hello",version:1,interactionVersion:1}));
+  assert.ok(validate({type:"interaction.read",...address,cards:[card]}));
+  assert.ok(validate({type:"interaction.save",...address,card:edit}));
+  const updated = {...card,values,revision:"1",submittedMessageId:null};
+  assert.ok(validate({type:"interaction.state",...address,states:[updated]}));
+  assert.ok(validate({type:"interaction.updated",...address,state:updated}));
+  const params = {interaction:edit,clientMessageId:"u1",createdAt:new Date().toISOString()};
+  const command = {type:"command",operation:"send",sessionId:"owner",commandId:"c",params};
+  assert.ok(validate(command));
+  assert.equal(validate({...command,params:{...params,text:"no"}}),false);
+});

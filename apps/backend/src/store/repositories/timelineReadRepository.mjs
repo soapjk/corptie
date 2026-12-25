@@ -68,13 +68,14 @@ export class TimelineReadRepository {
     }
     // Reconcile a completed reply's terminal status from the authoritative turn
     // so a late SSE drop does not leave a final answer rendered as in-flight.
+    const card = item.type === "agentMessage" && (item.presentationText || item.text)?.includes("```corptie-ui");
     if (item.presentationRole === "final_answer" && item.bindingId && item.turnId
-        && !["completed", "cancelled", "failed"].includes(item.turnStatus)) {
+        && (card || !["completed", "cancelled", "failed"].includes(item.turnStatus))) {
       const turn = turns ? turns.get(JSON.stringify([item.bindingId, item.turnId])) : this.selectOne(`SELECT execution_status, final_item_id FROM session_turns
         WHERE session_id=? AND binding_id=? AND turn_id=? AND final_item_id=?
         LIMIT 1`, [sessionId, item.bindingId, item.turnId, item.id]);
       if (turn?.final_item_id === item.id && ["completed", "failed", "cancelled"].includes(turn.execution_status)) {
-        item = { ...item, turnStatus: turn.execution_status };
+        item = { ...item, turnStatus: turn.execution_status, ...(card && turn.execution_status === "completed" && {interactionFinal:sessionId}) };
       }
     }
     const normalized = normalizeStoredItem(item,provider,operationId=>{
@@ -84,6 +85,7 @@ export class TimelineReadRepository {
         FROM agent_operations op WHERE op.operation_id=? AND op.session_id=?`,[operationId,sessionId]);
       return row?{status:row.status,lastError:[...new Set([row.last_error,row.delivery_error].filter(Boolean))].join('; ')||null,source:parseJson(row.source_json,{})}:null;
     });
+    if (normalized?.interactionFinal && !item.interactionFinal) delete normalized.interactionFinal;
     return associateChecklistFailure(normalized, sessionId, this.selectOne);
   }
 

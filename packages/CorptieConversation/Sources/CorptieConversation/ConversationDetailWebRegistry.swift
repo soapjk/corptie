@@ -4,7 +4,7 @@ import CorptieClientCore
 
 enum ConversationDetailWebRegistry {
     private final class BundleAnchor {}
-    private static let resourceBundle: Bundle? = {
+    static let resourceBundle: Bundle? = {
         let name = "CorptieConversation_CorptieConversation.bundle"
         let bases = [Bundle.main.resourceURL, Bundle.main.bundleURL,
                      Bundle.main.executableURL?.deletingLastPathComponent(),

@@ -75,6 +75,15 @@ enum DesktopSessionSync {
         return try await messageTransport()
     }
 
+    static func interactionEndpoint(for id: String) async throws -> InteractionEndpoint {
+        if ClientWorkspaceScope.isScoped(id) {
+            let route = try workspace(id)
+            return InteractionEndpoint(client:route.transport.sessionSync, sessionID:route.owner, scope:id)
+        }
+        guard let root = BackendClient.shared.settings?.dataRoot else { throw ClientConnectionError.invalidCredential }
+        return InteractionEndpoint(client:await client(), sessionID:id, scope:CorptieAppEnvironment.backendBaseURL.absoluteString+"|"+root)
+    }
+
     static func client(for id: String) async throws -> SessionSyncClient {
         if ClientWorkspaceScope.isScoped(id) { return try workspace(id).transport.sessionSync }
         return await client()
@@ -307,6 +316,7 @@ extension CodexThreadItem {
         subagentActivity = m.subagentActivity
         toolExecution = m.toolExecution
         changeSet = m.changeSet
+        interaction = m.interaction
         userInput = m.userInput
         executionTurn = m.executionTurn
         processStartedAt = m.processStartedAt

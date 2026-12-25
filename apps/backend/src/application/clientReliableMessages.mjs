@@ -27,6 +27,7 @@ function receiptFromIntent(intent) {
 /** Accept chat messages and Session Channel confirmation replies. */
 export async function acceptReliableMessage(api, identity, targetId, input, authenticate = () => identity, syncIntent = null) {
   const receivedAt = Date.now();
+  const card = syncIntent?.interaction;
   if (!api.admitReliableMessage) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   if (!input || Array.isArray(input) || input.schemaVersion !== 1
       || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "imagePins", "audioUpload", "fileUploads", "mentions"].includes(key))
@@ -75,6 +76,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
     : !sounds.length ? imageIntent : sounds.length === 1 && !imageIntent.length ? sounds[0]
     : ["attachments", imageIntent, sounds];
   const fingerprint = createHash("sha256").update(JSON.stringify([targetId, intentTime, input.text, media,
+    ...(card ? [[card.messageId,card.definitionKey,card.expectedRevision,card.values]] : []),
     mentions.map(mention => [mention.targetType, mention.targetId, mention.displayName])])).digest("hex");
   const expiresAt = new Date(createdAt + reliableMessageLifetimeMs).toISOString();
   const trace = syncIntent && { traceId: syncIntent.clientMessageId, sessionId: targetId,
@@ -111,7 +113,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
     if (!api.intentKeys?.has(identity.deviceId))
       await api.prepareMessageIntents?.(identity.deviceId);
     const known = api.intentKeys?.get(identity.deviceId);
-    if (syncIntent?.retryRejectedAt || (!confirmationRetry && (!known || known.has(input.requestId))) || Date.parse(expiresAt) <= Date.now()) {
+    if (card || syncIntent?.retryRejectedAt || (!confirmationRetry && (!known || known.has(input.requestId))) || Date.parse(expiresAt) <= Date.now()) {
       const intent = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId, Boolean(syncIntent));
       const { record: existing, commandConflict } = intent;
       if (existing) {
@@ -187,15 +189,16 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       const receipt = { deviceId: identity.deviceId, requestId: input.requestId, payloadHash: fingerprint,
         expiresAt, acceptedAt: new Date().toISOString(), ...(syncIntent?.retryRejectedAt && {retryRejectedAt:syncIntent.retryRejectedAt}) };
       binding?.assertCurrent();
-      const live = !syncIntent?.retryRejectedAt && !!known && !known.has(input.requestId);
+      const live = !card && !syncIntent?.retryRejectedAt && !!known && !known.has(input.requestId);
       known?.add(input.requestId);
       // A live receipt acknowledges ownership by the backend's in-memory queue.
       const admitted = await api.admitReliableMessage(sessionId, { text: input.text,
         ...(documents.length && { files: documents }),
         ...(clips.length && { audio: clips }), ...(attachments.length ? { images: attachments } : {}), ...(mentions.length ? { mentions } : {}) },
       { type: "remote-client", deviceId: identity.deviceId,
+        ...(card && {interactionOrigin:card.messageId}),
         messageId: `client:${createHash("sha256").update(key).digest("hex")}`, clientReceipt: receipt,
-        ...(syncIntent && {syncCommandId: syncIntent.commandId, syncClientMessageId: syncIntent.clientMessageId, syncSessionId: targetId}) }, trace || null, releaseAdmission, live);
+        ...(syncIntent && {syncCommandId: syncIntent.commandId, syncClientMessageId: syncIntent.clientMessageId, syncSessionId: targetId}) }, trace || null, releaseAdmission, live, card);
       logSessionMessageLatency(trace, "reliable_admission_completed");
       releaseAdmission();
       if (admitted?.mode === "session-channel-authorization") {

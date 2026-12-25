@@ -378,6 +378,8 @@ struct ConversationNativeRowBuilder {
             row.coordinationEvent = event
         }
         if case .message(let item) = entry.kind {
+            row.interaction = item.interaction
+            row.interactionSourceID = item.interaction == nil ? nil : item.id
             row.failedSubmissionID = item.sourceType == "local_delivery_failed" ? item.id : item.localRetryMessageID
         }
         row.forkItemID = forkItemID(for: entry)
@@ -639,6 +641,10 @@ struct ConversationNativeRowBuilder {
         let collaborationSignature = collaborationParts.joined(separator: ":") + ":" + imageSignature
         var signatureParts: [String] = []
         signatureParts.append(item.id)
+        if let card = item.interaction {
+            signatureParts.append(card.definitionKey)
+            signatureParts.append(card.spec["presentation"].text ?? "")
+        }
         signatureParts.append(item.type)
         signatureParts.append(item.status ?? "")
         signatureParts.append(item.userMessageStatus ?? "")

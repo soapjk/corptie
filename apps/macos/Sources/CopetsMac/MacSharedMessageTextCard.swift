@@ -267,7 +267,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.automationDisclosure != nil || row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.hasInputCard || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.interaction != nil || row.automationDisclosure != nil || row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.hasInputCard || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -402,6 +402,16 @@ struct MacSharedMessageTextCard: View {
             .padding(.trailing, row.nativeStyle == .user ? ReplyLeadingLayout.contentLeading : 2)
             .padding(.top, row.replyIdentity != nil ? 0 : row.topRowInset)
             .padding(.bottom, row.showsReplyActions ? MessageCardMetrics.rowInset : row.bottomRowInset)
+            if let interaction = row.interaction, let messageID = row.interactionSourceID, let session = row.sessionID {
+                ConversationInteractionCard(messageID:messageID, definition:interaction, resized:onImageGeometryChanged) {
+                    try await DesktopSessionSync.interactionEndpoint(for:session)
+                }
+                .frame(width:layout.cardWidth)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.leading,ReplyLeadingLayout.cardLeading(for:row,skin:skin))
+                .padding(.bottom,6)
+                .id(session + messageID + interaction.definitionKey)
+            }
             if row.showsReplyActions {
                 ReplyActions(row: row, copy: copy, performAction: performAction)
                     .frame(width: min(ReplyActionBar.width(for: row), layout.cardWidth - 4), height: 22)
@@ -1074,7 +1084,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         guard row.nativeStyle != .process, row.processStep == nil,
               row.phaseButtonTitle == nil, row.scheduledTrigger == nil,
               row.coordinationProgress == nil, !row.isCoordinationCard, row.executionPlan == nil,
-              !row.hasInputCard, row.withdrawnMessageID == nil, !row.nativeText.isEmpty else { return nil }
+              row.interaction == nil, !row.hasInputCard, row.withdrawnMessageID == nil, !row.nativeText.isEmpty else { return nil }
         return .init(sessionID: row.sessionID ?? "", messageID: row.id, text: row.nativeText,
                      style: row.nativeStyle == .user ? .user : .agent,
                      typography: row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant)))
@@ -1369,7 +1379,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     }
 
     private static func isTextOnly(_ row: AppKitChatTimelineRow) -> Bool {
-        (row.nativeStyle == .agent || row.nativeStyle == .user)
+        row.interaction == nil && (row.nativeStyle == .agent || row.nativeStyle == .user)
             && row.images.isEmpty && row.actions.isEmpty && row.voice == nil
             && row.messageHandlers?.isEmpty != false && row.scheduledMessageSource == nil
             && row.phaseButtonTitle == nil && row.processStep == nil && row.automationDisclosure == nil

@@ -22,7 +22,7 @@ export function useFeed(id: string, scope: string, anchor?: { id: string; nonce:
       if (alive && batch.length) set(current => current && batch.reduce(update, current))
     }
     const off = api.onEvent(e => {
-      if (e.kind !== 'feed' || e.scope !== scope || e.value.sessionId !== id) return
+      if (e.kind !== 'feed' || e.value.interactionState || e.scope !== scope || e.value.sessionId !== id) return
       if (e.value.reset) { ++version.current; pending.current = false }
       events.push(e.value)
       if (ready && !frame) frame = requestAnimationFrame(flush)
