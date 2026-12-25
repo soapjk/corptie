@@ -9,7 +9,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     private let addPath: ((ProviderEngine) -> Void)?
     private let manage: ((ProviderEngine) -> Void)?
     private let localAccountPicker: ((ProviderEngine) -> AnyView)?
-    private let common: () -> Common
+    private let common: (ProviderCommonSettings) -> Common
     @State private var deviceMenu = false
     @State private var filterMenu = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -18,7 +18,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                 addPath: ((ProviderEngine) -> Void)? = nil, manage: ((ProviderEngine) -> Void)? = nil,
                 localAccountPicker: ((ProviderEngine) -> AnyView)? = nil,
                 @ViewBuilder brand: @escaping (String, String) -> Brand,
-                @ViewBuilder common: @escaping () -> Common) {
+                @ViewBuilder common: @escaping (ProviderCommonSettings) -> Common) {
         self.model = model
         self.active = active
         self.addPath = addPath
@@ -67,8 +67,10 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                         LazyVStack(alignment: .leading, spacing: 4) {
                             if model.section == .engines {
                                 engines
-                                if let host = model.host, host.id == model.hosts.first?.id {
-                                    common().padding(.top, 14)
+                                if let settings = model.common {
+                                    common(settings).id(ObjectIdentifier(settings))
+                                        .disabled(model.loading || model.offline || model.saving)
+                                        .padding(.top, 14)
                                 }
                             } else if active {
                                 TimelineView(.periodic(from: .now, by: 60)) { context in
@@ -180,9 +182,14 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     private var pendingSwitch: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(strings.format("%@ 有未保存的更改", target)).font(.callout.weight(.medium))
-            Text(differences).font(.caption).foregroundStyle(.secondary)
-            Button(strings.format("保存到 %@ 并切换", target)) { Task { await model.save() } }
-                .buttonStyle(.corptiePrimary).disabled(cannotSave)
+            if !model.drafts.isEmpty { Text(differences).font(.caption).foregroundStyle(.secondary) }
+            if model.common?.dirty == true {
+                Text("共用配置有未保存的更改，请继续编辑并分别保存，或放弃更改。", bundle: .module)
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Button(strings.format("保存到 %@ 并切换", target)) { Task { await model.save() } }
+                    .buttonStyle(.corptiePrimary).disabled(cannotSave)
+            }
             HStack {
                 Button(strings("放弃更改并切换")) { model.discard() }.buttonStyle(.corptieAction)
                 Button(strings("继续编辑")) { model.cancelSwitch() }.buttonStyle(.corptieInline)

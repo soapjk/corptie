@@ -71,7 +71,7 @@ export class Remote implements Source {
       online: true, ...caps })
   }
   preferences(scope: string, action: PreferenceAction) {
-    return preferences(this.connection, this.host, scope, !!this.grant, action)
+    return preferences(this.connection, this.host, scope, !!this.grant, action, this.grant?.principalId ? this.grant.hostId : undefined)
   }
   changeAbility(key: string, input: AbilityChange) {
     if (this.host.readOnly || !this.host.online) throw Error('CAPABILITY_UNSUPPORTED')

@@ -9,6 +9,7 @@ export class FoundationModelSettings {
   constructor(dataRoot) {
     this.directory = join(dataRoot, "config");
     this.path = join(this.directory, "foundation-model.json");
+    this.revision = crypto.randomUUID();
     this.value = { ...defaults };
     try { this.value = validateFoundationSettings(JSON.parse(readFileSync(this.path, "utf8")), defaults); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
@@ -20,6 +21,7 @@ export class FoundationModelSettings {
     const temporary = `${this.path}.${crypto.randomUUID()}.tmp`;
     writeFileSync(temporary, JSON.stringify(value), { mode: 0o600, flag: "wx" });
     renameSync(temporary, this.path);
+    this.revision = crypto.randomUUID();
     this.value = value;
     return this.publicValue();
   }

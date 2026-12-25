@@ -1321,11 +1321,9 @@ public struct ClientSessionAPI: Sendable {
         return try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sourceSessionId, "worker-sessions"], query: query))
     }
     public func taskCreationSettings(providerId: String? = nil) async throws -> TaskCreationSettings {
-        try await ClientTaskDefaultsAPI(transport: transport, paired: true).readTaskDefaults(providerId: providerId)
+        try await ClientTaskDefaultsAPI(transport: transport).readTaskDefaults(providerId: providerId)
     }
-    public func saveTaskCreationSettings(_ body: TaskCreationDefaults) async throws -> TaskCreationSettings {
-        try await ClientTaskDefaultsAPI(transport: transport, paired: true).saveTaskDefaults(body)
-    }
+
     // MARK: Project / Task management (macOS outline context menus)
     public func workerSessionManagement(logicalSessionID: String?) async throws -> ClientWorkerSessionManagement {
         let result: ClientWorkerSessionManagement = try await read(transport.endpoint.request(

@@ -1858,6 +1858,7 @@ struct NewSessionDefaults: Codable, Equatable {
     var codexReasoningLevel: String?
     var claudeModel: String?
     var taskCreation: TaskCreationDefaults? = nil
+    var permissionOverrides: [String: ComposerPermissionChoice]? = nil
 }
 
 struct CodexBackendSettings: Codable, Equatable {

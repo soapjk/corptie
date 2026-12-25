@@ -354,11 +354,11 @@ test("real TLS route boundary and authenticated local approval", async () => {
       }
     },
     providerSettings: {
-      read: async providerId => ({ schemaVersion: 1, selectedProviderId: providerId ?? "provider:default" }),
+      read: async providerId => ({ schemaVersion: 2, selectedProviderId: providerId }),
       save: async (input, revalidate) => {
         assert.ok(revalidate().deviceId);
         providerWrites.push(input);
-        return { schemaVersion: 1, value: input };
+        return { schemaVersion: 2, value: input.value };
       }
     },
     messageQueue(identity, sessionId, after) {
@@ -575,9 +575,33 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(providerRead.body.selectedProviderId, "provider:b");
     assert.equal((await call(`${providerRoute}?unsafe=1`, { token: creds.accessToken })).status, 400);
     assert.equal((await call(`${providerRoute}?providerId=a&providerId=b`, { token: creds.accessToken })).status, 400);
-    assert.equal((await call(providerRoute, { token: creds.accessToken, method: "PUT",
-      value: { providerId: "provider:b", model: "model:new", reasoningLevel: "high" } })).status, 200);
-    assert.deepEqual(providerWrites, [{ providerId: "provider:b", model: "model:new", reasoningLevel: "high" }]);
+    const values = { revision: "v1", permissions: { sandbox: "read-only", approvalPolicy: "on-request" },
+      permissionOverrides: {}, value: { providerId: "provider:b", model: "model:new", reasoningLevel: "high" } };
+    const save = value => call(providerRoute, { ...paired, method: "PUT", value });
+    assert.equal((await save(values)).status, 409);
+    assert.equal((await save({ ...values, serverId: "other" })).status, 409);
+    gateway.sessionAPI.settingsReady = () => false;
+    assert.equal((await save({ ...values, ...target })).status, 503);
+    gateway.sessionAPI.settingsReady = () => true;
+    gateway.resourceWritesAllowed = false;
+    assert.equal((await save({ ...values, ...target })).status, 403);
+    assert.equal((await call(providerRoute, paired)).body.readOnly, true);
+    gateway.resourceWritesAllowed = true;
+    assert.equal((await save({ ...values, ...target })).status, 200);
+    assert.deepEqual(providerWrites, [values]);
+    const budget = "/client/v1/settings/verification-budget";
+    const before = { enabled: false, limit: 3 };
+    gateway.verificationBudgetService = { defaults: () => before,
+      setDefault: (limit, options) => { assert.deepEqual(options.before, before); return { limit, enabled: options.enabled }; } };
+    assert.deepEqual((await call(budget, paired)).body, { ...target, ...before, readOnly: false });
+    assert.equal((await call(budget, { ...paired, method: "POST", value: { ...target, limit: 7 } })).status, 400);
+    const updated = await call(budget, { ...paired, method: "POST", value: { ...target, before, limit: 7, enabled: false } });
+    assert.deepEqual(updated.body, { ...target, limit: 7, enabled: false, readOnly: false });
+    gateway.verificationBudgetService = null;
+    gateway.sessionAPI.foundationSettings = { read: canEditAPI => ({ canEditAPI, revision: "v1" }) };
+    const model = "/client/v1/provider-settings/foundation-model";
+    assert.equal((await call(model, paired)).body.canEditAPI, true);
+    assert.equal((await call(model, { ...paired, method: "PUT", value: { serverId: "other" } })).status, 409);
     const deleteOptions = { local: true, token, method: "POST", value: { deviceId: creds.deviceId } };
     assert.equal((await call("/internal/client-devices/delete", { ...deleteOptions, token: undefined })).status, 403);
     assert.equal((await call("/internal/client-devices/delete", { ...deleteOptions, headers: { origin: "https://evil.test" } })).status, 403);

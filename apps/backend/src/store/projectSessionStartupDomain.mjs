@@ -1089,6 +1089,11 @@ export function authorizeStartupDatabase(store,input) {
     }
     return { ...command, projectId:task.project_id, repositoryId, workspaceId:workspaceContext.workspace.workspaceId,
       workspaceRootPath, workspaceUpdatedAt:workspaceContext.workspace.updatedAt, executionStrategy, taskTitle:task.title,
+      // Only use the server-captured intent. Delegated callers cannot supply
+      // permission fields in their startup command.
+      ...(!isDirectTaskCreator(command.sourceSessionId) && task.creation_intent_json && {
+        delegatedPermissions: JSON.parse(task.creation_intent_json).runtime?.permissions
+      }),
       ...(forkRequestId && { forkRequestId }), creationScene: taskCreationScene(task) };
 }
 // The direct user is supplied by a trusted transport. A source Session

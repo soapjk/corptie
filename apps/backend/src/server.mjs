@@ -284,7 +284,7 @@ import {
 import { ReplayEventLog } from "./utils/replayEventLog.mjs";
 import { handleStateSyncHttpRequest } from "./application/stateSyncHttpApi.mjs";
 import { handleSettingsReadHttpRequest, handleSettingsUpdateHttpRequest } from "./application/settingsHttpApi.mjs";
-import { handleFoundationModelUpdateHttpRequest, handleChoiceParserTestHttpRequest } from "./application/modelSettingsHttpApi.mjs";
+import { FoundationSettingsService, handleChoiceParserTestHttpRequest } from "./application/modelSettingsHttpApi.mjs";
 import { BackendRuntimeActivity } from "./application/backendRuntimeActivity.mjs";
 import { ObservationWorkerPort } from "./observability/observationWorkerPort.mjs";
 import { handleCodeTaskObservabilityHttpRequest } from "./observability/codeTaskObservabilityHttpApi.mjs";
@@ -463,7 +463,7 @@ startupStage("dataPathReady");
 const storeSettings = new StoreSettings({
   getConfiguration: () => dataLocation.config,
   getDataRoot: () => dataLocation.dataRoot,
-  writeConfig: () => dataLocation.writeConfig(),
+  writeConfig: config => dataLocation.writeConfig(config),
   environmentName
 });
 const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true,
@@ -2771,12 +2771,8 @@ const backendHttpPorts = Object.freeze({
   get dataLocation() { return dataLocation; },
   get dshDatabase() { return domainStore; },
   get readWorkerSessionCollaborationEdges() { return () => domainStore.readWorkerSessionCollaborationEdges(); },
-  get foundationModelSettings() { return foundationModelSettings; },
   get rejectDevelopmentPreviewWrite() { return rejectDevelopmentPreviewWrite; },
-  get memoryExtractionScheduler() { return memoryExtractionScheduler; },
-  get handleFoundationModelUpdateHttpRequest() { return handleFoundationModelUpdateHttpRequest; },
   get agentProviderRegistry() { return agentProviderRegistry; },
-  get backgroundAgentService() { return backgroundAgentService; },
   get taskSummaryService() { return taskSummaryService; },
   get readJson() { return readJson; },
   get rejectUnavailableStoreRequest() { return rejectUnavailableStoreRequest; },
@@ -3234,6 +3230,9 @@ function startBackendRuntime() {
   worktreeAutoFollowService.start();
   startClientDeviceGateway({
     engineSettings, getSshWorkspaceServices,
+    settingsReady: () => backendStoreReady && !dataLocation.migrationInProgress,
+    foundationSettings: new FoundationSettingsService({ settings: foundationModelSettings, registry: agentProviderRegistry, sessions: sessionApplicationService,
+      backgroundAgentService, taskSummaryService, memoryExtractionScheduler }),
     feishuGateway, mcpRegistryService, proxyChanged: () => codexRuntime.close(),
     modelCatalogScope, reserveSessionTitle,
     verificationBudgetService,executionChecklistService,sessionForkService,

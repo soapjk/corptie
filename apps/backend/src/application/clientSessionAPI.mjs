@@ -73,7 +73,7 @@ import { clientAccountUsage } from "./clientQuotaProjection.mjs";
 export class ClientSessionAPI {
   constructor({
     holdLiveInterrupt = null, warmMessageSession = null, liveToolItems = null, fork = null, preparations = null,
-    engineSettings = null, providerSettings = null, managementSettings = null, chatManagement = null, chatCreation = null,
+    engineSettings = null, settingsReady = () => true, foundationSettings = null, providerSettings = null, managementSettings = null, chatManagement = null, chatCreation = null,
     searchPage = null, withdrawUserMessage = null, manageTurnChanges = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null,
     quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null,
     store, readWindow, send, stop, actions, resolveSession = id => id,
@@ -86,6 +86,8 @@ export class ClientSessionAPI {
     this.fork = fork;
     this.providerSettings = providerSettings;
     this.engineSettings = engineSettings;
+    this.settingsReady = settingsReady;
+    this.foundationSettings = foundationSettings;
     this.managementSettings = managementSettings;
     this.preparations = preparations;
     this.chatManagement = chatManagement;

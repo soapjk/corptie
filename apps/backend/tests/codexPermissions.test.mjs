@@ -130,10 +130,10 @@ test("turn permissions use the Codex app-server sandbox policy variants", () => 
   assert.deepEqual(codexTurnPermissionOptions({
     external: { sandbox: "workspace-write", approvalPolicy: "on-request" }
   }, {
-    forceFullAccess: true
+    sandbox: "danger-full-access", approvalPolicy: "never"
   }), {
-    approvalPolicy: "never",
-    sandboxPolicy: { type: "dangerFullAccess" }
+    approvalPolicy: "on-request",
+    sandboxPolicy: { type: "workspaceWrite" }
   });
 });
 
@@ -185,4 +185,12 @@ test("new Codex sessions resolve an explicit model and a supported reasoning lev
     model: "gpt-5.6-sol",
     reasoningLevel: "low"
   });
+});
+
+test("read-only Claude sessions use plan mode, including when never-ask is set", async () => {
+  const { claudePermissionMode } = await import("../src/adapters/claudeRuntimeOptions.mjs");
+  assert.equal(claudePermissionMode("read-only", "on-request"), "plan");
+  assert.equal(claudePermissionMode("read-only", "never"), "plan");
+  assert.equal(claudePermissionMode("workspace-write", "on-request"), "default");
+  assert.equal(claudePermissionMode("danger-full-access", "never"), "bypassPermissions");
 });

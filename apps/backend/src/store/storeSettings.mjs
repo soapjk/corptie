@@ -60,7 +60,16 @@ export class StoreSettings {
     return normalizeGatewaySettings(this.config.gateway ?? {});
   }
 
-  async updateSettings(input = {}) {
+  // Keep candidate settings invisible until the atomic file write succeeds.
+  // Recheck the revision inside the writer, after any in-flight edit.
+  updateSettings(input = {}, check) {
+    const write = () => this.commitSettings(input, check);
+    const result = (this.pendingWrite ?? Promise.resolve()).then(write);
+    this.pendingWrite = result.catch(() => {});
+    return result;
+  }
+
+  async commitSettings(input, check) {
     assertSettingsFields(input);
     // Older clients include this retired preference in every settings patch.
     delete this.config.collaboration;
@@ -90,11 +99,10 @@ export class StoreSettings {
       await this.writeConfig();
     }
     if (input.newSessionDefaults && typeof input.newSessionDefaults === "object") {
-      this.config.newSessionDefaults = normalizeNewSessionDefaults({
-        ...(this.config.newSessionDefaults ?? {}),
-        ...input.newSessionDefaults
-      });
-      await this.writeConfig();
+      check?.();
+      const next = normalizeNewSessionDefaults({ ...this.config.newSessionDefaults, ...input.newSessionDefaults });
+      await this.writeConfig({ ...this.config, newSessionDefaults: next });
+      this.config.newSessionDefaults = next;
     }
     if (input.gateway && typeof input.gateway === "object") {
       this.config.gateway = normalizeGatewaySettings(input.gateway);

@@ -150,10 +150,10 @@ export class CoordinationRequestDatabaseService {
     if(row.phase==='creating')throw fault('REQUEST_OUTCOME_UNCERTAIN');
     this.update(id,{phase:'creating'});
     const cwd = this.store.getLogicalSession(row.main_session_id)?.activeBinding?.boundCwd ?? session.external?.cwd ?? session.cwd;
-    const { providerId, model, reasoningLevel, serviceTier } = JSON.parse(row.config_json);
+    const { providerId, model, reasoningLevel, serviceTier, sandbox, approvalPolicy } = JSON.parse(row.config_json);
     return {providerId,input:{title:`请求影子_${id.split(':')[1]}`,sessionKind:'worker',cwd,
       runtimeWorkspaceRoots:delegatedWorktreePaths(this.store,this.store.getWorkerSession(row.parent_worker_session_id),cwd),
-      model, reasoningLevel, ...(serviceTier && { serviceTier })},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,workerSessionId:session.workerSessionId}};
+      model, reasoningLevel, ...(sandbox && { sandbox, approvalPolicy }), ...(serviceTier && { serviceTier })},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,workerSessionId:session.workerSessionId}};
   }
   beginExecution(id, { includeConcurrent = false } = {}) {
     const row=this.get(id);if(!row||terminal.has(row.status))return null;

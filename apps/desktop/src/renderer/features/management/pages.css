@@ -98,3 +98,9 @@
   .settings-body .group :is(section,.action-row) {gap:9px;padding:12px}
   .settings-body .segmented button {padding-inline:7px}
 }
+
+.engine-defaults fieldset {min-width:0;padding:0;margin:0}
+.engine-defaults section>strong {flex:1 0 106px}
+.engine-defaults select,.engine-defaults input:not([type=checkbox]) {border:1px solid var(--line);border-radius:6px;
+  color:var(--ink);background:var(--canvas);padding:5px 8px;max-width:190px;min-height:30px}
+.engine-defaults .device-actions {position:sticky;bottom:0;background:var(--canvas);padding-block:8px}

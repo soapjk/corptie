@@ -194,7 +194,6 @@ struct SettingsView: View {
     @State private var managedEngine: String?
     @State private var archivedSessionPendingDeletion: TaskSession?
     @State private var draft = SettingsDraftState()
-    @State private var foundationDraft = FoundationModelDraft()
     @State private var discardConfirmation = false
     @FocusState private var dataRootFocused: Bool
     @State private var feishuAddMode = "credentials"
@@ -254,9 +253,6 @@ struct SettingsView: View {
         .onChange(of: settingsState.settings) { _, settings in
             guard !draft.isSaving, let settings else { return }
             draft.receive(settings)
-        }
-        .onChange(of: draft.isReadOnly, initial: true) { _, readOnly in
-            foundationDraft.readOnly = readOnly
         }
         .onChange(of: dataRootFocused) { _, focused in
             if !focused { draft.showValidation = true }
@@ -527,8 +523,8 @@ struct SettingsView: View {
             } else {
                 Text(L10n("Changes on this page take effect immediately."))
             }
-            if foundationDraft.isDirty {
-                Button(L10n("Background model has changes to save separately")) { selectedTab = .provider }
+            if providerPage.hasChanges {
+                Button(L10n("执行引擎配置有未单独保存的修改")) { selectedTab = .provider }
                     .buttonStyle(.corptieLink)
             }
             if !newFeishuAppId.isEmpty || !newFeishuAppSecret.isEmpty {
@@ -563,7 +559,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var settingsFeedback: some View {
-        if draft.isReadOnly && selectedTab.hasSharedSettings {
+        if draft.isReadOnly && selectedTab.hasSharedSettings && (selectedTab != .provider || providerPage.host?.isLocal == true) {
             Label(L10n("Read-only preview. Shared settings cannot be saved."), systemImage: "lock")
         }
         if !draft.conflictTabs.isEmpty {
@@ -586,7 +582,7 @@ struct SettingsView: View {
 
     private func categoryLabel(_ tab: SettingsTab) -> String {
         let suffix = draft.conflictTabs.contains(tab) ? L10n("Conflict")
-            : draft.dirtyTabs.contains(tab) || (tab == .provider && foundationDraft.isDirty)
+            : draft.dirtyTabs.contains(tab) || (tab == .provider && providerPage.hasChanges)
                 ? L10n("Unsaved changes") : ""
         return L10n(tab.titleKey) + (suffix.isEmpty ? "" : " · " + suffix)
     }
@@ -609,7 +605,7 @@ struct SettingsView: View {
                             ManagementCategoryRow(title: L10n(tab.titleKey), systemImage: tab.systemImage, isSelected: selectedTab == tab)
                             if draft.conflictTabs.contains(tab) {
                                 Image(systemName: "exclamationmark.triangle").foregroundStyle(CorptiePalette.amber)
-                            } else if draft.dirtyTabs.contains(tab) || (tab == .provider && foundationDraft.isDirty) {
+                            } else if draft.dirtyTabs.contains(tab) || (tab == .provider && providerPage.hasChanges) {
                                 Image(systemName: "circle.fill").font(.system(size: 5))
                             }
                         }
@@ -784,27 +780,12 @@ struct SettingsView: View {
                                                   engine: engine, compact: true))
                 }, brand: { id, name in
                     ProviderBrandLabel(iconAsset: id, label: name, iconSize: 16, spacing: 6, font: .callout.weight(.semibold))
-                }) {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(L10n("共用配置")).font(WorkbenchTypography.font(for: .sectionTitle))
-                        .accessibilityAddTraits(.isHeader)
-                    TaskCreationDefaultsSettingsView(
-                        load: { try await ProviderSettingsAPI.readTaskDefaults(providerId: $0) },
-                        save: { try await ProviderSettingsAPI.saveTaskDefaults($0) },
-                        draft: Binding(get: { draft.taskCreation }, set: { draft.taskCreation = $0 })
-                    ) { scene, selection, settings in
-                        SettingsComposerModelButton(scene: scene, selection: selection, settings: settings,
-                                                    backend: backendClient)
-                    }
-                    Divider()
-                    VerificationBudgetSettingsView {
-                        ClientVerificationBudgetAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)))
-                    }
-                    Divider()
-                    FoundationModelSettingsView(modelCatalog: backendClient.modelCatalog, draft: foundationDraft)
+                }) { common in
+                ProviderCommonSettingsView(state: common) { scene, selection, settings in
+                    SettingsComposerModelButton(scene: scene, selection: selection, settings: settings,
+                                                common: common, backend: backendClient)
                 }
             }
-            .disabled(draft.isReadOnly || draft.isSaving)
             .padding(.trailing, 8)
             .task(id: appSelection.selectedTab == .settings) {
                 guard appSelection.selectedTab == .settings else { return }
@@ -832,7 +813,9 @@ struct SettingsView: View {
             let devices = try await ProjectDevice.available(enrolledOnly: true)
             guard !Task.isCancelled else { return }
             let remote = devices.map { device in
-                ProviderSettingsHost(id: device.id, name: device.label, expectedServer: device.id) {
+                let principal: UUID?
+                if case .shared(let host) = device { principal = host.principalId } else { principal = nil }
+                return ProviderSettingsHost(id: device.id, name: device.label, expectedServer: device.id, principalID: principal) {
                     try await device.connect()
                 }
             }
@@ -962,8 +945,7 @@ struct SettingsView: View {
                 codexBackend: submitted.codexBackend,
                 codeDiff: submitted.codeDiff,
                 agentProxy: submitted.agentProxy,
-                gateway: submitted.gateway,
-                sessionCreationDefaults: draft.sharedDirtyTabs.contains(.provider) ? submitted.taskCreation : nil
+                gateway: submitted.gateway
             )
             guard updated, let settings = settingsState.settings else {
                 throw BackendError.message(backendClient.lastError ?? L10n("Save failed"))

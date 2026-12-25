@@ -603,3 +603,12 @@ test("migration carries message ledgers into the session and retains uncertain r
   assert.deepEqual(new Set(budget.runs.map(run => run.executionId)), new Set(["run:1", "run:2"]));
   assert.equal((await service.reserve({ instructionId: budget.instructionId, workerSessionId: f.task.id, sessionId: budget.sessionId }, "run:1")).launch, false);
 });
+
+test("default budget preserves a disabled policy and rejects stale concurrent edits", async t => {
+  const f = await fixture(t);
+  const before = await f.service.defaults();
+  await f.service.setDefault(6, { enabled: false, before });
+  assert.deepEqual(await f.service.defaults(), { limit: 6, enabled: false });
+  await assert.rejects(f.service.setDefault(5, { enabled: true, before }), { code: "SETTINGS_CHANGED" });
+  assert.deepEqual(await f.service.defaults(), { limit: 6, enabled: false });
+});

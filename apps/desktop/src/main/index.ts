@@ -157,7 +157,7 @@ type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWi
 type Operation = Exclude<keyof Desktop, 'onEvent'>
 const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command',
   'changeSession','changeAbility','inspect','files','usage','abilities','prepareVoice','media','receipt','float','floatingState'])
-const targeted = new Set<Operation>(['projects','sessions','search','catalog','create'])
+const targeted = new Set<Operation>(['projects','sessions','search','catalog','create','engines'])
 const management = new Set<Operation>(['preferences','control','schedule','automation','automationAction','inventory','syncTree',
   'resources','resource','readVersion','exportVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
@@ -185,11 +185,12 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     if (!args.success) throw new Error('INVALID_INPUT')
     const bound = targeted.has(op) || management.has(op) || threads.has(op)
     if (targeted.has(op) || management.has(op)) {
-      const requested = targeted.has(op) ? raw.at(-1) : undefined
+      const requested = targeted.has(op) ? raw.at(-1) : op === 'preferences' ? first : undefined
       hub = original.resolve(requested ?? original.primary.source.host.scope)
     }
     const host = hub.source.host
-    if (bound && host.readOnly && !['projects','sessions','search','control','inventory','automation','resource','resources','readVersion'].includes(op))
+    const settingsRead = op === 'preferences' && ['creation','budget','foundation'].includes(raw[1].op)
+    if (bound && host.readOnly && !settingsRead && !['engines','projects','sessions','search','control','inventory','automation','resource','resources','readVersion'].includes(op))
       throw new Error('CAPABILITY_UNSUPPORTED')
     try {
       const result = await run({ reader, hub, ...target }, ...args.data)
@@ -332,7 +333,7 @@ register('changeAbility', z.tuple([id, abilityChange]), ({ hub, reader }, key, i
   if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
   return hub.source.changeAbility(key, input)
 })
-register('engines', z.tuple([]), ({ hub }) => hub.source.management.engines())
+register('engines', z.tuple([id]), ({ hub }, scope) => hub.source.management.engines(scope))
 register('health', z.tuple([]), ({ hub }) => hub.source.management.health())
 register('cancelPair', z.tuple([]), () => {
   pending?.connection.close()

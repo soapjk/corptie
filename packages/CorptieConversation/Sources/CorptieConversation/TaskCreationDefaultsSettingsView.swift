@@ -24,135 +24,114 @@ extension TaskCreationSettings {
     }
 }
 
-/// One catalog read for the grid. Each platform supplies its composer control.
-/// The desktop host owns the draft until Save Settings, paired clients save here.
-public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
+/// All three sections belong to the active device. Only an opened model selector loads its catalog.
+public struct ProviderCommonSettingsView<Selector: View>: View {
     @Environment(\.conversationStrings) private var strings
-    private let load: @MainActor (String?) async throws -> TaskCreationSettings
-    private let save: @MainActor (TaskCreationDefaults) async throws -> TaskCreationSettings
-    private let externalDraft: Binding<TaskCreationDefaults>?
+    @Bindable private var state: ProviderCommonSettings
     private let selector: (SessionCreationScene, Binding<SessionModelSelection>, TaskCreationSettings) -> Selector
-    @State private var catalog: TaskCreationSettings?
-    @State private var localDraft = TaskCreationDefaults()
-    @State private var busy = false
-    @State private var notice = ""
-    @ScaledMetric(relativeTo: .caption) private var cardWidth: CGFloat = 140
-    @ScaledMetric(relativeTo: .body) private var fieldWidth: CGFloat = 246
+    @ScaledMetric(relativeTo: .body) private var fieldWidth: CGFloat = 225
 
-    public init(load: @escaping @MainActor (String?) async throws -> TaskCreationSettings,
-                save: @escaping @MainActor (TaskCreationDefaults) async throws -> TaskCreationSettings,
-                draft: Binding<TaskCreationDefaults>? = nil,
+    public init(state: ProviderCommonSettings,
                 @ViewBuilder selector: @escaping (SessionCreationScene, Binding<SessionModelSelection>, TaskCreationSettings) -> Selector) {
-        self.load = load
-        self.save = save
-        self.externalDraft = draft
+        self.state = state
         self.selector = selector
     }
 
     public var body: some View {
-        Group {
-            if externalDraft != nil {
-                ProviderSettingsRow(strings("新会话默认模型")) { fields }
-            } else {
-                fields
+        VStack(alignment: .leading, spacing: 14) {
+            Text("共用配置", bundle: .module).font(WorkbenchTypography.font(for: .sectionTitle))
+                .accessibilityAddTraits(.isHeader)
+            section(.creation, strings("新会话默认模型与权限")) {
+                if let settings = state.catalog, let draft = Binding($state.creation) {
+                    creationFields(draft, settings)
+                }
+            }
+            Divider()
+            section(.budget, strings("指令验证预算")) {
+                if let budget = Binding($state.budget) {
+                    VerificationBudgetSettingsView(budget: budget)
+                }
+            }
+            Divider()
+            section(.foundation, strings("底层能力模型")) {
+                FoundationModelSettingsView(state: state)
             }
         }
-        .task { if catalog == nil { await refresh() } }
     }
 
-    private var fields: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if externalDraft == nil {
-                header
-            } else if busy {
-                ProgressView().controlSize(.small)
-            }
-            if let catalog {
-                if catalog.readOnly == true {
-                    Text("Development 预览只读，无法更改模型。", bundle: .module).font(.caption).foregroundStyle(.secondary)
+    private func section<Content: View>(_ section: ProviderCommonSettings.Section, _ title: String,
+                                       @ViewBuilder fields: () -> Content) -> some View {
+        ProviderSettingsRow(title) {
+            VStack(alignment: .leading, spacing: 8) {
+                if state.loaded(section) {
+                    fields().disabled(state.readOnly(section) || state.busy(section))
                 }
-                let inline = externalDraft != nil
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: inline ? fieldWidth : cardWidth),
-                                             spacing: inline ? 16 : 8, alignment: .leading)], spacing: 8) {
-                    ForEach(SessionCreationScene.allCases, id: \.self) { scene in
-                        let control = selector(scene, selection(scene), catalog)
-                            .accessibilityIdentifier("settings.taskDefaults.\(scene.rawValue)")
-                        if inline {
-                            LabeledContent { control } label: { Text(scene.title) }
-                                .frame(minHeight: 28)
+                if state.busy(section) {
+                    ProgressView().controlSize(.small)
+                } else if state.loaded(section) && state.readOnly(section) {
+                    Label(strings("当前设备配置只读"), systemImage: "lock").font(.caption)
+                } else if state.changed(section) {
+                    HStack {
+                        Button(strings.format("保存到 %@", state.name)) { Task { await state.save(section) } }
+                            .buttonStyle(.corptiePrimary)
+                            .disabled(section == .foundation && state.validationError != nil)
+                        Button(strings("放弃并重新读取")) { Task { await state.load(section, discarding: true) } }
+                            .buttonStyle(.corptieAction)
+                    }
+                }
+                if let text = state.notices[section], !state.changed(section) || !text.hasPrefix("已保存到 ") {
+                    Text(text).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: state.generation) { await state.load(section) }
+    }
+
+    private func creationFields(_ draft: Binding<CreationSettingsDraft>, _ settings: TaskCreationSettings) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LabeledContent(strings("设备默认权限")) {
+                ComposerPermissionMenu(selection: draft.wrappedValue.permissions, disabled: false) {
+                    draft.wrappedValue.permissions = $0
+                }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: fieldWidth), spacing: 12, alignment: .topLeading)], spacing: 12) {
+                ForEach(SessionCreationScene.allCases, id: \.self) { scene in
+                    let selection = Binding(get: { draft.wrappedValue.value[scene] }, set: { value in
+                        draft.wrappedValue.value[scene] = value
+                    })
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(scene.title).font(.callout.weight(.medium))
+                        selector(scene, selection, settings)
+                        if scene == .shadow {
+                            Text("权限跟随主会话", bundle: .module).font(.caption).foregroundStyle(.secondary)
                         } else {
-                            VStack(spacing: 2) {
-                                Text(scene.title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                                control
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .accessibilityElement(children: .contain)
+                            permission(scene, draft, settings)
                         }
                     }
                 }
-                .disabled(busy || catalog.readOnly == true)
-                if inline && catalog.readOnly != true {
-                    Text("更改后，点击页面底部的“保存设置”。", bundle: .module)
-                        .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func permission(_ scene: SessionCreationScene, _ draft: Binding<CreationSettingsDraft>,
+                            _ settings: TaskCreationSettings) -> some View {
+        let custom = draft.wrappedValue.permissionOverrides[scene.rawValue]
+        let id = draft.wrappedValue.value[scene].providerId ?? settings.defaultProviderId
+        let supported = settings.providers.first { $0.id == id }?.supportsPermissions == true
+        return HStack(spacing: 4) {
+            if supported {
+                ComposerPermissionMenu(selection: custom ?? draft.wrappedValue.permissions, disabled: false) {
+                    draft.wrappedValue.permissionOverrides[scene.rawValue] = $0
                 }
-            } else if !busy && !notice.isEmpty {
-                Button(strings("重新加载")) { Task { await refresh() } }.buttonStyle(.corptieActionRow)
+                if custom == nil { Text("设备默认", bundle: .module).font(.caption).foregroundStyle(.secondary) }
+            } else {
+                Text("引擎不支持权限设置", bundle: .module).font(.caption).foregroundStyle(.secondary)
             }
-            if !notice.isEmpty {
-                Text(notice).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var header: some View {
-        HStack {
-            Text("新会话默认模型", bundle: .module).font(WorkbenchTypography.font(for: .cardTitle))
-            Spacer(minLength: 4)
-            if busy { ProgressView().controlSize(.small) }
-            if let catalog, catalog.readOnly != true {
-                Button(strings("保存")) { Task { await persist() } }
-                    .buttonStyle(.corptiePrimary)
-                    .disabled(busy || localDraft == catalog.value)
+            if custom != nil {
+                Button(strings("恢复默认")) { draft.wrappedValue.permissionOverrides[scene.rawValue] = nil }
+                    .buttonStyle(.corptieInline).font(.caption)
             }
         }
-    }
-
-    private func selection(_ scene: SessionCreationScene) -> Binding<SessionModelSelection> {
-        let draft = externalDraft ?? $localDraft
-        return Binding(get: { draft.wrappedValue[scene] }, set: { value in
-            guard !busy, catalog?.readOnly != true else { return }
-            draft.wrappedValue[scene] = value
-            notice = ""
-        })
-    }
-
-    @MainActor private func refresh() async {
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            let result = try await load(nil)
-            guard !Task.isCancelled else { return }
-            catalog = result
-            if externalDraft == nil { localDraft = result.value }
-            notice = ""
-        } catch {
-            if !Task.isCancelled { notice = "读取模型设置失败，请检查连接后重试。" }
-        }
-    }
-
-    @MainActor private func persist() async {
-        guard !busy, externalDraft == nil, catalog?.readOnly != true else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            let result = try await save(localDraft)
-            catalog = result
-            localDraft = result.value
-            notice = "已保存"
-        } catch { notice = "保存失败，已保留修改。请检查连接及模型是否可用。" }
     }
 }
 

@@ -11,11 +11,8 @@ struct NewPtyAgentTaskSheet: View {
     @ObservedObject private var sessionCreationState = BackendClient.shared.sessionCreationController
     @ObservedObject private var settingsState = BackendClient.shared.settingsController
     @ObservedObject private var commandState = BackendClient.shared.sessionCommandController
-    @AppStorage("newTask.defaultSandboxMode", store: CorptieAppEnvironment.userDefaults) private var defaultSandboxMode = "workspace-write"
-    @AppStorage("newTask.defaultApprovalPolicy", store: CorptieAppEnvironment.userDefaults) private var defaultApprovalPolicy = "on-request"
-    @AppStorage("newTask.defaultCodexModel", store: CorptieAppEnvironment.userDefaults) private var defaultCodexModel = ""
-    @AppStorage("newTask.defaultCodexReasoningLevel", store: CorptieAppEnvironment.userDefaults) private var defaultCodexReasoningLevel = ""
-    @AppStorage("newTask.defaultClaudeModel", store: CorptieAppEnvironment.userDefaults) private var defaultClaudeModel = ""
+    @State private var defaults: TaskCreationSettings?
+    @State private var savingDefaults = false
     @State private var title = ""
     @State private var selectedProviderId = ""
     @State private var existingSessionId = ""
@@ -217,7 +214,8 @@ struct NewPtyAgentTaskSheet: View {
                         }
                         .buttonStyle(.corptieInline)
                         .foregroundStyle(CorptiePalette.softBlue)
-                        .help(L10n("Use the selected model, reasoning, permission, and approval settings for future new sessions"))
+                        .disabled(defaults?.readOnly != false || savingDefaults)
+                        .help(L10n("保存为本机普通任务会话的默认模型和权限"))
 
                         if let defaultSaveMessage {
                             Text(defaultSaveMessage)
@@ -290,9 +288,14 @@ struct NewPtyAgentTaskSheet: View {
             if cwd.isEmpty {
                 cwd = backendClient.defaultWorkspacePath
             }
-            sandboxMode = validatedSandboxMode(defaultSandboxMode)
-            approvalPolicy = validatedApprovalPolicy(defaultApprovalPolicy)
             Task {
+                if let settings = try? await ProviderSettingsAPI.readTaskDefaults() {
+                    defaults = settings
+                    let permission = settings.permissionOverrides["task"] ?? settings.permissions
+                    sandboxMode = validatedSandboxMode(permission.sandbox)
+                    approvalPolicy = validatedApprovalPolicy(permission.approval)
+                    if selectedProviderId.isEmpty { selectedProviderId = settings.value.providerId ?? "" }
+                }
                 if modelCatalog.agentProviders.isEmpty {
                     await backendClient.loadProviders()
                 }
@@ -448,17 +451,11 @@ struct NewPtyAgentTaskSheet: View {
     }
 
     private var savedModelForCurrentAgent: String? {
-        if selectedProviderId == "claude-sdk" {
-            return nonEmptyNewSessionValue(defaultClaudeModel)
-                ?? backendClient.settings?.newSessionDefaults?.claudeModel
-        }
-        return nonEmptyNewSessionValue(defaultCodexModel)
-            ?? backendClient.settings?.newSessionDefaults?.codexModel
+        defaults?.value.providerId == selectedProviderId ? defaults?.value.model : nil
     }
 
     private var savedCodexReasoning: String? {
-        nonEmptyNewSessionValue(defaultCodexReasoningLevel)
-            ?? backendClient.settings?.newSessionDefaults?.codexReasoningLevel
+        defaults?.value.providerId == selectedProviderId ? defaults?.value.reasoningLevel : nil
     }
 
     private func loadModelsForCurrentAgent() {
@@ -506,24 +503,25 @@ struct NewPtyAgentTaskSheet: View {
     }
 
     private func saveNewSessionDefaults() {
-        defaultSandboxMode = validatedSandboxMode(sandboxMode)
-        defaultApprovalPolicy = validatedApprovalPolicy(approvalPolicy)
-        if selectedProviderId == "codex-app-server" {
-            defaultCodexModel = selectedModelId
-            defaultCodexReasoningLevel = selectedReasoningLevel
-        } else if selectedProviderId == "claude-sdk" {
-            defaultClaudeModel = selectedModelId
-        }
-        Task {
-            await backendClient.syncNewSessionDefaultsFromPreferences(force: true)
-        }
-        withAnimation(.easeOut(duration: 0.12)) {
-            defaultSaveMessage = L10n("Saved")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            withAnimation(.easeOut(duration: 0.12)) {
-                defaultSaveMessage = nil
+        guard let defaults, !defaults.readOnly, !savingDefaults else { return }
+        var input = CreationSettingsDraft(defaults)
+        input.value[.task] = .init(providerId: selectedProviderId, model: selectedModelId.isEmpty ? nil : selectedModelId,
+            reasoningLevel: selectedReasoningLevel.isEmpty ? nil : selectedReasoningLevel)
+        if defaults.providers.first(where: { $0.id == selectedProviderId })?.supportsPermissions == true {
+            let choice = ComposerPermissionChoice(sandbox: sandboxMode, approval: approvalPolicy)
+            guard ComposerPermissionChoice.choices.contains(choice) else {
+                defaultSaveMessage = L10n("保存默认值时请选择标准权限组合")
+                return
             }
+            input.permissionOverrides["task"] = choice == input.permissions ? nil : choice
+        } else { input.permissionOverrides["task"] = nil }
+        savingDefaults = true
+        Task {
+            defer { savingDefaults = false }
+            do {
+                self.defaults = try await ProviderSettingsAPI.saveTaskDefaults(input)
+                defaultSaveMessage = L10n("Saved")
+            } catch { defaultSaveMessage = L10n("保存失败，请重新打开并核对设备配置") }
         }
     }
 
@@ -535,14 +533,6 @@ struct NewPtyAgentTaskSheet: View {
         case "xhigh": L10n("Extra High")
         default: value
         }
-    }
-
-    private func nonEmptyNewSessionValue(_ value: String?) -> String? {
-        guard let value else {
-            return nil
-        }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 
     private func validatedSandboxMode(_ value: String) -> String {

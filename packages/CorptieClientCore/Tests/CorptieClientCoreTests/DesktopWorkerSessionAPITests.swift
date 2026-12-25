@@ -41,7 +41,7 @@ struct DesktopWorkerSessionAPITests {
             let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
             #expect(body == ["id": "session:a", "idempotencyKey": "session:a", "sourceSessionId": "session:source",
                              "projectId": "project:one", "title": "Child", "mainAgentId": "agent:a",
-                             "providerId": "provider:a", "parentWorkerSessionId": "session:parent"])
+                             "providerId": "provider:a", "parentLogicalSessionId": "session:parent"])
         }.create(creation, sourceSessionID: "session:source")
         _ = try await api("POST", "/worker-sessions/session:a/start") { request in
             #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == "session:source")

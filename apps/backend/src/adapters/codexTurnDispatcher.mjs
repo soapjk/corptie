@@ -1,5 +1,5 @@
-import { isConflictResolutionWorkspace } from "../runtime/conflictResolutionWorkspacePermissions.mjs";
-import { codexRuntimeWorkspaceRoots, codexTurnPermissionOptions } from "../utils/codexPermissions.mjs";
+import { upgradeConflictResolutionWritableRoots } from "../runtime/conflictResolutionWorkspacePermissions.mjs";
+import { codexPermissionsForSession, codexRuntimeWorkspaceRoots, codexTurnPermissionOptions } from "../utils/codexPermissions.mjs";
 import { codexTurnRuntimeConfig } from "../utils/codexRuntimeConfig.mjs";
 import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { workspaceTransitionBlocksWork } from "../runtime/workspaceTransitionBarrier.mjs";
@@ -47,14 +47,17 @@ export function createCodexTurnDispatcher({
       durationMs: Date.now() - permissionsStartedAt
     });
     const activeCwd = activeRoute?.cwd ?? logicalRoute?.activeBinding?.boundCwd ?? managed.external?.cwd;
-    const runtimeWorkspaceRoots = context.sessionContext?.delegatedWorktrees ?? codexRuntimeWorkspaceRoots(logicalRoute, activeCwd);
-    const conflictResolutionSession = await isConflictResolutionWorkspace({
-      path: activeCwd,
-      worktreeId: logicalRoute?.worktreeId
-    });
+    const effectivePermissions = context.sessionContext?.delegatedPermissions ?? managed;
+    const permissions = codexPermissionsForSession(effectivePermissions);
+    const existingRoots = codexRuntimeWorkspaceRoots(logicalRoute, activeCwd);
+    // An integration checkout needs its own Git metadata, never a sandbox bypass.
+    const runtimeWorkspaceRoots = context.sessionContext?.delegatedWorktrees ??
+      (permissions.sandbox === "workspace-write" && existingRoots?.length === 1
+        ? await upgradeConflictResolutionWritableRoots({ path: activeCwd, worktreeId: logicalRoute?.worktreeId }, existingRoots)
+        : existingRoots);
     const toolContextStartedAt = Date.now();
     logSessionMessageLatency(latencyTrace, "tool_context_started");
-    const useFreshGateway = !conflictResolutionSession && threadId === reference.providerSessionId
+    const useFreshGateway = threadId === reference.providerSessionId
       && codexRuntime.hasFreshStartupGateway?.(threadId, activeCwd, runtimeWorkspaceRoots, sessionId, logicalRoute?.activeBinding?.bindingId);
     const threadOptions = useFreshGateway ? null : context.publishedToolOptions ?? await collaborationThreadOptionsForSession(sessionId);
     logSessionMessageLatency(latencyTrace, "tool_context_completed", {
@@ -67,11 +70,8 @@ export function createCodexTurnDispatcher({
       resumeResult = useFreshGateway ? { alreadyLoaded: true } : await codexRuntime.ensureThreadResumed(threadId, {
         cwd: activeCwd,
         runtimeWorkspaceRoots,
-        ...(conflictResolutionSession ? {
-          sandbox: "danger-full-access",
-          approvalPolicy: "never"
-        } : {}),
-        ...threadOptions
+        ...threadOptions,
+        ...permissions
       });
     } catch (error) {
       if (error.code === "PROVIDER_SESSION_UNAVAILABLE" && error.safeToRetry === true) {
@@ -96,10 +96,7 @@ export function createCodexTurnDispatcher({
           value: context.sessionContext.prompt
         }
       } : options.additionalContext,
-      ...codexTurnPermissionOptions(context.sessionContext?.delegatedPermissions ?? managed, {
-        runtimeWorkspaceRoots,
-        forceFullAccess: conflictResolutionSession
-      })
+      ...codexTurnPermissionOptions(effectivePermissions, { runtimeWorkspaceRoots })
     };
     let submitted = false;
     return async (value, assertCurrent) => {

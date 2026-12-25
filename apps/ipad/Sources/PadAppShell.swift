@@ -918,7 +918,7 @@ private struct PadSettingsView: View {
             try await connection.transport()
         }
         let alternatives = PadProjectHost.alternatives(to: connection).map { host in
-            ProviderSettingsHost(id: host.id, name: host.name, expectedServer: host.id) {
+            ProviderSettingsHost(id: host.id, name: host.name, expectedServer: host.id, principalID: host.principalID) {
                 let target = host.resolve()
                 await target.connectIfNeeded()
                 try Task.checkCancellation()
@@ -1064,26 +1064,9 @@ private struct PadSettingsView: View {
         case .provider:
             ProviderSettingsPanel(model: providerPage, active: visibleSettings == .provider, brand: { _, name in
                 Text(verbatim: name).font(.callout.weight(.semibold))
-            }) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("共用配置").font(.headline)
-                    VerificationBudgetSettingsView {
-                        ClientVerificationBudgetAPI(transport: try await connection.transport(), paired: true)
-                    }
-                    Divider()
-                    TaskCreationDefaultsSettingsView(load: { providerId in
-                        let api = ClientSessionAPI(transport: try await connection.transport())
-                        return try await api.taskCreationSettings(providerId: providerId)
-                    }, save: { value in
-                        let api = ClientSessionAPI(transport: try await connection.transport())
-                        return try await api.saveTaskCreationSettings(value)
-                    }) { scene, selection, settings in
-                        PairedDefaultsModelButton(scene: scene, selection: selection, settings: settings) { providerId in
-                            let api = ClientSessionAPI(transport: try await connection.transport())
-                            return try await api.taskCreationSettings(providerId: providerId)
-                        }
-                    }
-                    .id(connection.serverID)
+            }) { common in
+                ProviderCommonSettingsView(state: common) { scene, selection, settings in
+                    PairedDefaultsModelButton(scene: scene, selection: selection, settings: settings, load: common.models)
                 }
             }
             .padding(.horizontal, 14)

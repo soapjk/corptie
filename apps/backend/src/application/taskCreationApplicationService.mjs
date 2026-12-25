@@ -1,6 +1,6 @@
 import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
-import { decodeTaskAssigneeId } from "../contracts/projectSessionStartCommand.mjs";
+import { decodeTaskAssigneeId, isDirectTaskCreator } from "../contracts/projectSessionStartCommand.mjs";
 import { resolveTaskCreationDefaults, taskCreationScene } from "../utils/newSessionDefaults.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 
@@ -60,6 +60,7 @@ async function createAndStartWorkerSessionOnce({
   const source = required(sourceSessionId, "sourceSessionId");
   const runtime = runtimeConfiguration ?? resolveTaskCreationDefaults({ providerId, model, reasoningLevel, serviceTier },
     settings().newSessionDefaults ?? {}, defaultProviderId, taskCreationScene(taskInput));
+  if (isDirectTaskCreator(source)) permissions ??= runtime.permissions;
   const provider = required(runtime.providerId, "providerId");
   const operationKey = required(idempotencyKey, "idempotencyKey");
   const normalizedWorkerSessionInput = {

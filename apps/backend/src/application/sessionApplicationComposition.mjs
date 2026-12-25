@@ -52,6 +52,10 @@ export function createSessionApplicationComposition({
         : input.sessionKind === "assistantChat" || (!input.sessionKind && context.source === "http") ? "chat" : "task");
       const runtime = resolveTaskCreationDefaults({ ...input, providerId },
         readSettings().newSessionDefaults ?? {}, agentProviderRegistry.defaultProviderId, scene);
+      if (runtime.permissions && !input.sandbox && !input.approvalPolicy
+          && agentProviderRegistry.supports(runtime.providerId, AGENT_PROVIDER_CAPABILITIES.PERMISSIONS_UPDATE)) {
+        input = { ...input, ...runtime.permissions };
+      }
       return { providerId: runtime.providerId, input: { ...input, model: runtime.model, reasoningLevel: runtime.reasoningLevel,
         ...(runtime.serviceTier && { serviceTier: runtime.serviceTier }) } };
     },

@@ -40,16 +40,15 @@ final class ClientControlPerformanceTests: XCTestCase {
         }
     }
 
-    func testSceneGridUsesOneCatalogAndOpensTheComposerCardAtBothWidths() throws {
+    func testSceneGridUsesOneCatalogAndOpensTheComposerCardAtBothWidths() async throws {
         _ = NSApplication.shared
         let data = Data(#"""
-        {"schemaVersion":1,"defaultProviderId":"p","selectedProviderId":"p",
+        {"schemaVersion":2,"serverId":"device","revision":"revision","readOnly":false,"permissions":{"sandbox":"workspace-write","approvalPolicy":"on-request"},"permissionOverrides":{},"defaultProviderId":"p","selectedProviderId":"p",
          "value":{"providerId":"p","model":"long","reasoningLevel":"high","serviceTier":"priority"},
-         "providers":[{"id":"p","name":"P","available":true,"supportsModels":true,"supportsReasoning":true,"supportsServiceTier":true}],
+         "providers":[{"id":"p","name":"P","available":true,"supportsPermissions":true,"supportsBackground":true,"supportsModels":true,"supportsReasoning":true,"supportsServiceTier":true}],
          "models":[{"id":"long","name":"long-model-name-for-narrow-windows","reasoningLevels":["low","high"],
                     "serviceTiers":[{"id":"priority","name":"Fast"}]}]}
         """#.utf8)
-        let settings = try JSONDecoder().decode(TaskCreationSettings.self, from: data)
         let backend = BackendClient()
         for width in [CGFloat(920), 690, 320] {
             let state = SceneGridState()
@@ -60,30 +59,44 @@ final class ClientControlPerformanceTests: XCTestCase {
                                   styleMask: .titled, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.contentView = nil; window.close() }
-            let grid = TaskCreationDefaultsSettingsView(load: { _ in
-                state.loads += 1
-                return settings
-            }, save: { _ in XCTFail("Opening a model picker must not save"); return settings },
-                draft: .constant(settings.value)) { scene, selection, catalog in
-                SettingsComposerModelButton(scene: scene, selection: selection, settings: catalog, backend: backend)
-                    .background(SceneAnchor(state: state, scene: scene).allowsHitTesting(false))
+            let common = try await commonSettingsFixture { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.lastPathComponent {
+                case "task-creation":
+                    state.loads += 1
+                    return (200, String(decoding: data, as: UTF8.self))
+                case "verification-budget":
+                    return (200, #"{"serverId":"device","readOnly":false,"limit":3,"enabled":false}"#)
+                case "foundation-model":
+                    return (200, #"{"serverId":"device","revision":"first","readOnly":false,"canEditAPI":true,"value":{"mode":"default","providerId":"","model":"","baseURL":"","hasApiKey":false,"reasoning":""}}"#)
+                default: throw ClientConnectionError.invalidResponse
+                }
+            }
+            let grid = ScrollView {
+                ProviderCommonSettingsView(state: common) { scene, selection, catalog in
+                    SettingsComposerModelButton(scene: scene, selection: selection, settings: catalog, common: common, backend: backend)
+                        .background(SceneAnchor(state: state, scene: scene).allowsHitTesting(false))
+                }
             }
             .preferredColorScheme(width > 500 ? .light : .dark)
-            .frame(width: width, height: 500, alignment: .top)
+            .frame(width: width, alignment: .top)
+            .frame(height: 500, alignment: .top)
             let host = NSHostingView(rootView: grid)
             window.contentView = host
             window.makeKeyAndOrderFront(nil)
             XCTAssertNotNil(window.screen)
-            for _ in 0..<10 where state.buttons.count < SessionCreationScene.allCases.count {
-                settle()
+            for _ in 0..<30 where state.buttons.count < SessionCreationScene.allCases.count || common.busy(.creation) {
+                try await Task.sleep(for: .milliseconds(20))
                 host.layoutSubtreeIfNeeded()
             }
-            XCTAssertEqual(state.loads, 1)
+            try await Task.sleep(for: .milliseconds(80))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(state.loads, 1, "grid width \(width)")
             XCTAssertEqual(state.buttons.count, SessionCreationScene.allCases.count)
             let frames = state.buttons.values.map { $0.convert($0.bounds, to: nil) }
             XCTAssertTrue(frames.allSatisfy { $0.minX >= 0 && $0.maxX <= width && $0.height > 0 })
             let rows = Set(frames.map { Int($0.midY.rounded()) })
-            XCTAssertEqual(rows.count, width > 800 ? 2 : (width > 500 ? 3 : 6))
+            XCTAssertEqual(rows.count, width > 800 ? 2 : (width > 500 ? 3 : 6), "width \(width) frames \(frames)")
             let button = try XCTUnwrap(state.buttons[.chat])
             let point = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -92,7 +105,7 @@ final class ClientControlPerformanceTests: XCTestCase {
                     context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
                 window.sendEvent(event)
             }
-            for _ in 0..<15 where window.childWindows?.isEmpty != false { settle() }
+            for _ in 0..<30 where window.childWindows?.isEmpty != false { try await Task.sleep(for: .milliseconds(20)) }
             let panel = try XCTUnwrap(window.childWindows?.compactMap { $0 as? ConversationCardPanel }.first)
             XCTAssertEqual(panel.frame.width, 363, accuracy: 2)
             XCTAssertEqual(panel.frame.height, 285, accuracy: 2)

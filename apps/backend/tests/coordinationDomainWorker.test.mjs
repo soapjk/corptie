@@ -187,15 +187,17 @@ test('each admitted command carries current settings and default Provider into i
   const f=await fixture(t),metadata={sessionId:'session:one',providerBindingId:f.seed.getLogicalSession('session:one').activeBinding.bindingId};
   const scope=await f.port.query('sessionCollaborationCoordinationScope',[metadata]);
   const item=key=>({action:'create',text:'Implement child',idempotencyKey:key,creation:{title:`Child_${key}`,roleId:f.agent.agentId}});
-  f.setRuntimeConfiguration({config:{...f.seed.config,newSessionDefaults:{taskCreation:{providerId:'claude-sdk',model:'model:first',reasoningLevel:'high'}}},defaultProviderId:'codex-app-server'});
+  const permissions={sandbox:'read-only',approvalPolicy:'on-request'};
+  const standard={sandbox:'workspace-write',approvalPolicy:'on-request'};
+  f.setRuntimeConfiguration({config:{...f.seed.config,newSessionDefaults:{permissionOverrides:{childTask:permissions},taskCreation:{providerId:'claude-sdk',model:'model:first',reasoningLevel:'high'}}},defaultProviderId:'codex-app-server'});
   const first=await f.port.query('sessionCollaborationPrepareCoordinationDispatch',[scope,item('first')]);
-  assert.deepEqual(first.runtime,{providerId:'claude-sdk',model:'model:first',reasoningLevel:'high'});
+  assert.deepEqual(first.runtime,{permissions,providerId:'claude-sdk',model:'model:first',reasoningLevel:'high'});
   f.setRuntimeConfiguration({config:{...f.seed.config,newSessionDefaults:{taskCreation:{providerId:'openclacky',model:'model:second'}}},defaultProviderId:'codex-app-server'});
   const second=await f.port.query('sessionCollaborationPrepareCoordinationDispatch',[scope,item('second')]);
-  assert.deepEqual(second.runtime,{providerId:'openclacky',model:'model:second',reasoningLevel:null});
+  assert.deepEqual(second.runtime,{permissions:standard,providerId:'openclacky',model:'model:second',reasoningLevel:null});
   f.setRuntimeConfiguration({config:{...f.seed.config,newSessionDefaults:{}},defaultProviderId:'claude-sdk'});
   const fallback=await f.port.query('sessionCollaborationPrepareCoordinationDispatch',[scope,item('fallback')]);
-  assert.deepEqual(fallback.runtime,{providerId:'claude-sdk',model:null,reasoningLevel:null});
+  assert.deepEqual(fallback.runtime,{permissions:standard,providerId:'claude-sdk',model:null,reasoningLevel:null});
 });
 
 test('message handlers follow the owning request through shadow execution and settlement', async t => {

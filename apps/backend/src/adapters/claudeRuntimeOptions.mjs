@@ -1,4 +1,5 @@
 export function claudePermissionMode(sandbox = "workspace-write", approvalPolicy = "on-request") {
+  if (sandbox === "read-only") return "plan";
   if (approvalPolicy === "never" && sandbox === "danger-full-access") {
     return "bypassPermissions";
   }

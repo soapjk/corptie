@@ -10,37 +10,41 @@ public struct FoundationModelConfiguration: Codable, Equatable, Sendable {
     public var hasApiKey = false
 }
 
-public struct ClientFoundationModelAPI: Sendable {
-    private let endpoint: URL
-    private let session: URLSession
+struct FoundationSettings: Decodable, Sendable {
+    let serverId: String
+    let revision: String
+    let readOnly: Bool
+    let canEditAPI: Bool
+    let refreshFailed: Bool?
+    let value: FoundationModelConfiguration
+}
 
-    public init(baseURL: URL, session: URLSession = .shared) {
-        endpoint = baseURL.appending(path: "settings/foundation-model")
-        self.session = session
-    }
+struct ClientFoundationModelAPI: Sendable {
+    let transport: BackendTransport
+    func configuration() async throws -> FoundationSettings { try await perform(nil) }
 
-    public func configuration() async throws -> FoundationModelConfiguration {
-        try await perform(URLRequest(url: endpoint))
-    }
-
-    /// nil retains the saved credential, an empty string clears it.
-    public func save(_ configuration: FoundationModelConfiguration, apiKey: String?) async throws -> FoundationModelConfiguration {
-        let encoded = try JSONEncoder().encode(configuration)
-        guard var body = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
-            throw ClientConnectionError.invalidResponse
+    /// nil retains the credential on its current origin. An empty string clears it.
+    func save(_ configuration: FoundationModelConfiguration, before: FoundationSettings, apiKey: String?) async throws -> FoundationSettings {
+        struct Body: Encodable {
+            let serverId: String
+            let revision: String
+            let value: [String: String]
+            let apiKey: String?
         }
-        body["apiKey"] = apiKey
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "PUT"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        return try await perform(request)
+        let input = Body(serverId: before.serverId, revision: before.revision,
+            value: ["mode": configuration.mode, "providerId": configuration.providerId, "model": configuration.model,
+                    "reasoning": configuration.reasoning, "baseURL": configuration.baseURL], apiKey: apiKey)
+        return try await perform(JSONEncoder().encode(input))
     }
 
-    private func perform(_ request: URLRequest) async throws -> FoundationModelConfiguration {
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
-        guard http.statusCode == 200 else { throw ClientConnectionError.httpStatus(http.statusCode) }
-        return try JSONDecoder().decode(FoundationModelConfiguration.self, from: data)
+    private func perform(_ body: Data?) async throws -> FoundationSettings {
+        var request = try transport.endpoint.request(path: ["client", "v1", "provider-settings", "foundation-model"])
+        if let body {
+            request.httpMethod = "PUT"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        let (data, _) = try await transport.data(for: request)
+        return try JSONDecoder().decode(FoundationSettings.self, from: data)
     }
 }

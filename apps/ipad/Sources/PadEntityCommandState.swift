@@ -471,6 +471,7 @@ struct PadProjectNameDraft {
 struct PadProjectHost: Identifiable {
     let id: String
     let name: String
+    var principalID: UUID? = nil
     let resolve: () -> PadConnection
 
     static func alternatives(to current: PadConnection, forCreation: Bool = false) -> [Self] {
@@ -483,7 +484,7 @@ struct PadProjectHost: Identifiable {
                 return Self(id: id, name: device.name) { PadPairedHosts.shared.session(id: id, address: device.name) }
             case .relay(let host):
                 guard host.canOperate else { return nil }
-                return Self(id: device.id, name: host.name) { PadConnection(gateway: current, host: host) }
+                return Self(id: device.id, name: host.name, principalID: host.principalId) { PadConnection(gateway: current, host: host) }
             }
         }
     }

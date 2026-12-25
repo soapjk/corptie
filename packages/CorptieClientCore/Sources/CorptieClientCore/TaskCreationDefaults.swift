@@ -30,7 +30,6 @@ public struct TaskCreationDefaults: Codable, Equatable, Sendable {
         self.serviceTier = serviceTier
     }
 
-    // Keep the flat ordinary Task fields compatible with existing hosts.
     // Pin legacy shared selections before editing that Task for the first time.
     public subscript(scene: SessionCreationScene) -> SessionModelSelection {
         get {
@@ -62,6 +61,8 @@ public struct TaskCreationSettings: Decodable, Sendable {
         public let id: String
         public let name: String
         public let available: Bool
+        public let supportsPermissions: Bool
+        public let supportsBackground: Bool
         public let supportsModels: Bool
         public let supportsReasoning: Bool
         public let supportsServiceTier: Bool?
@@ -74,7 +75,11 @@ public struct TaskCreationSettings: Decodable, Sendable {
         public let serviceTiers: [ClientModelServiceTier]?
     }
     public let schemaVersion: Int
-    public let readOnly: Bool?
+    public let serverId: String
+    public let revision: String
+    public let readOnly: Bool
+    public let permissions: ComposerPermissionChoice
+    public let permissionOverrides: [String: ComposerPermissionChoice]
     public let value: TaskCreationDefaults
     public let defaultProviderId: String?
     public let selectedProviderId: String?

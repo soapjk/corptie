@@ -56,7 +56,7 @@ private struct OutlineFixture: View {
             }
             body = #"{"schemaVersion":1,"value":{"id":"created"}}"#
         case ("GET", "/client/v1/provider-settings/task-creation"):
-            body = #"{"schemaVersion":1,"selectedProviderId":"local","value":{},"providers":[],"models":[]}"#
+            body = #"{"schemaVersion":2,"serverId":"local","revision":"fixture","readOnly":false,"permissions":{"sandbox":"workspace-write","approvalPolicy":"on-request"},"permissionOverrides":{},"selectedProviderId":"local","value":{},"providers":[],"models":[]}"#
         case ("POST", "/client/v1/chats/create"):
             // Leave time to open another conversation. Never use the real outbox in this fixture.
             try await Task.sleep(for: .seconds(5))

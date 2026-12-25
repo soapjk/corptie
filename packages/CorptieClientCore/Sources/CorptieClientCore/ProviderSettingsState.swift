@@ -5,15 +5,17 @@ public struct ProviderSettingsHost: Identifiable, Sendable {
     public let id: String
     public let name: String
     public let isLocal: Bool
+    let principalID: UUID?
     let expectedServer: String?
     let connect: @MainActor @Sendable () async throws -> BackendTransport
 
-    public init(id: String, name: String, isLocal: Bool = false, expectedServer: String? = nil,
+    public init(id: String, name: String, isLocal: Bool = false, expectedServer: String? = nil, principalID: UUID? = nil,
                 connect: @escaping @MainActor @Sendable () async throws -> BackendTransport) {
         self.id = id.lowercased()
         self.name = name
         self.isLocal = isLocal
         self.expectedServer = expectedServer
+        self.principalID = principalID
         self.connect = connect
     }
 }
@@ -40,7 +42,10 @@ public final class ProviderSettingsState {
     public private(set) var groups: [ProviderQuotaGroup] = []
     public private(set) var drafts: [String: ProviderEngineSelection] = [:]
     public private(set) var loading = false
-    public private(set) var saving = false
+    public private(set) var common: ProviderCommonSettings?
+    public var hasChanges: Bool { !drafts.isEmpty || common?.dirty == true }
+    public var saving: Bool { savingEngine || common?.saving != nil }
+    private var savingEngine = false
     public private(set) var offline = false
     public private(set) var needsReview = false
     public private(set) var requestID = 0
@@ -89,7 +94,10 @@ public final class ProviderSettingsState {
         }
         if let current = host {
             if let updated = hosts.first(where: { $0.id == current.id }) {
-                host = updated
+                if updated.principalID != current.principalID || updated.expectedServer != current.expectedServer {
+                    activate(updated)
+                    message = "设备授权已更换，已清除原授权下的编辑内容"
+                } else { host = updated }
             } else {
                 // Revoking a route must never silently retarget a draft or a late reply.
                 activate(nil)
@@ -107,7 +115,7 @@ public final class ProviderSettingsState {
             message = "会话所属设备未连接"
             return
         }
-        if host?.id != target.id && !drafts.isEmpty {
+        if host?.id != target.id && hasChanges {
             pendingDestination = destination
             pendingHost = target
             return
@@ -119,7 +127,7 @@ public final class ProviderSettingsState {
 
     public func select(_ next: ProviderSettingsHost) {
         guard !saving, next.id != host?.id, let next = hosts.first(where: { $0.id == next.id }) else { return }
-        if drafts.isEmpty { activate(next) }
+        if !hasChanges { activate(next) }
         else { pendingHost = next }
     }
 
@@ -141,6 +149,8 @@ public final class ProviderSettingsState {
 
     private func activate(_ next: ProviderSettingsHost?) {
         cancelSwitch()
+        common?.revoke()
+        common = nil
         host = next
         filter = nil
         serverID = next?.expectedServer
@@ -217,6 +227,8 @@ public final class ProviderSettingsState {
             case .invalidCredential, .outsideEndpoint:
                 groups = []
                 catalog = nil
+                common?.revoke()
+                common = nil
                 drafts.removeAll()
                 cancelSwitch()
                 offline = true
@@ -229,6 +241,8 @@ public final class ProviderSettingsState {
             if failure.statusCode == 401 || failure.statusCode == 403 {
                 groups = []
                 catalog = nil
+                common?.revoke()
+                common = nil
                 drafts.removeAll()
                 cancelSwitch()
                 offline = true
@@ -278,6 +292,13 @@ public final class ProviderSettingsState {
                     message = "目标设备上的设置已更改，请重新载入后核对"
                     return
                 }
+                if let common {
+                    common.reconnect(transport, name: host.name)
+                } else {
+                    common = ProviderCommonSettings(transport: transport, serverID: result.serverId, name: host.name) { [weak self] error in
+                        self?.fail(error, saving: false)
+                    }
+                }
                 accept(result)
                 message = previous && !drafts.isEmpty ? "已载入设备现值，请核对未保存的修改" : nil
                 if uncertainSave && drafts.isEmpty { message = "当前设置与提交值一致" }
@@ -324,8 +345,8 @@ public final class ProviderSettingsState {
         }
         guard changes.count == drafts.count else { return }
         let ticket = requestID
-        saving = true
-        defer { saving = false }
+        savingEngine = true
+        defer { savingEngine = false }
         message = nil
         do {
             let api = ClientProviderSettingsAPI(transport: try await host.connect(), expectedHost: catalog.serverId)
@@ -336,9 +357,9 @@ public final class ProviderSettingsState {
             let waiting = result.outcomes?.contains { $0.state == "waiting" } == true
             message = result.message ?? (!drafts.isEmpty ? "部分设置尚未生效，请核对后重试" :
                 "已保存到 " + host.name + (waiting ? "，等待生效" : ""))
-            saving = false
+            savingEngine = false
             groups = []
-            if drafts.isEmpty && result.message == nil && pendingHost != nil { discard() }
+            if !hasChanges && result.message == nil && pendingHost != nil { discard() }
             else if section == .quotas { reload() }
         } catch {
             guard ticket == requestID else { return }

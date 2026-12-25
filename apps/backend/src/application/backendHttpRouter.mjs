@@ -11,8 +11,8 @@ import { handleDetailActionHttp } from "./detailActionHttpAdapter.mjs";
 export async function routeBackendHttpRequest(request, response, ports) {
   const {
     clientDeviceGateway, sendJson, developmentPreview, clientCapabilities, backendStoreReady,
-    executionChecklistService, verificationBudgetService, store, sessionMailbox, detailActionService, detailWritesAllowed = false, taskCollaborationEdges, foundationModelSettings, rejectDevelopmentPreviewWrite, handleFoundationModelUpdateHttpRequest,
-    agentProviderRegistry, backgroundAgentService, taskSummaryService, memoryExtractionScheduler, readJson, rejectUnavailableStoreRequest,
+    executionChecklistService, verificationBudgetService, store, sessionMailbox, detailActionService, detailWritesAllowed = false, taskCollaborationEdges, rejectDevelopmentPreviewWrite,
+    agentProviderRegistry, taskSummaryService, readJson, rejectUnavailableStoreRequest,
     dataRootMigrationCoordinator, handleSceneHttpRequest, sceneService, handleBackendRestartHttpRequest, shutdown,
     handlePlatformConfirmationHttpRequest, platformConfirmationService, errorStatus, handleSessionToolHttpRequest, collaborationCore,
     toolHostService, handleCollaborationRoutes, handleArtifactHttpRequest, artifactService,
@@ -73,16 +73,8 @@ export async function routeBackendHttpRequest(request, response, ports) {
     }
     return;
   }
-  if (request.method === "GET" && url.pathname === "/settings/foundation-model") {
-    sendJson(response, 200, foundationModelSettings.publicValue());
-    return;
-  }
   if (rejectDevelopmentPreviewWrite({ request, response, url, developmentPreview, sendJson })) return;
 
-  if (handleFoundationModelUpdateHttpRequest({
-    request, response, url, backendStoreReady, store: ports.dataLocation ?? store, foundationModelSettings,
-    agentProviderRegistry, backgroundAgentService, taskSummaryService, memoryExtractionScheduler, readJson, sendJson
-  })) return;
   if (rejectUnavailableStoreRequest({
     request, response, url, backendStoreReady, historyReadable: ports.historyReadable, stateReadable: ports.stateReadable,
     store: ports.dataLocation ?? store, dataRootMigrationCoordinator, sendJson
@@ -202,8 +194,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleSettingsReadHttpRequest({
-    request, response, url, store: ports.storeSettings ?? store, developmentPreview, dataRootMigrationCoordinator, sendJson,
-    agentProviderRegistry, sessionApplicationService, readJson
+    request, response, url, store: ports.storeSettings ?? store, developmentPreview, dataRootMigrationCoordinator, sendJson
   })) return;
 
   if (handleProviderModelsHttpRequest({
@@ -212,7 +203,6 @@ export async function routeBackendHttpRequest(request, response, ports) {
 
   if (handleSettingsUpdateHttpRequest({
     request, response, url, store: ports.storeSettings ?? store, dataRootMigrationCoordinator,
-    agentProviderRegistry, sessionApplicationService, developmentPreview,
     readJson, sendJson, errorStatus,
     onSettingsSaved: async (before, settings) => {
       // Preserve the existing adapter-specific configuration invalidation at composition.

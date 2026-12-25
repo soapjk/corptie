@@ -96,7 +96,8 @@ struct PadConversationCreationPage: View {
     }
     private var provider: ClientCatalogProvider? { providers.first { $0.id == selection.providerId } }
     private var hostPermission: ComposerPermissionChoice? {
-        taskState?.options?.permissionDefaults ?? chat?.permissionDefaults
+        if let options = taskState?.options { return parent == nil ? options.permissionDefaults : options.childPermissionDefaults }
+        return chat?.permissionDefaults
     }
     private var destinationIssue: String? {
         if let parent, parent.projectId != projectID || parent.logicalSessionId != parent.id {

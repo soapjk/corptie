@@ -9,7 +9,8 @@ function fixture() {
   let defaults = {};
   let available = true;
   let broken = false;
-  const store = { settings: () => ({ newSessionDefaults: defaults }), updateSettings: async input => {
+  const store = { settings: () => ({ newSessionDefaults: defaults }), updateSettings: async (input, check) => {
+    check();
     defaults = normalizeNewSessionDefaults({ ...defaults, ...input.newSessionDefaults });
   } };
   const registry = { defaultProviderId: "provider:a", descriptors: () => ["provider:a", "provider:b", "provider:fixed"]
@@ -24,7 +25,9 @@ function fixture() {
         serviceTiers: id === "provider:a" ? [{ id: "priority", name: "Fast", credentials: "hidden" }] : [],
         defaultReasoningLevel: "low", credentials: "hidden" }] };
   } };
-  return { store, reads, service: new TaskCreationSettingsService({ store, registry, sessions }),
+  const service = new TaskCreationSettingsService({ store, registry, sessions });
+  const save = (value, authorize) => service.save({ ...service.current(), value }, authorize);
+  return { store, reads, service, save,
     unavailable: () => { available = false; }, breakModels: () => { broken = true; } };
 }
 
@@ -36,15 +39,15 @@ test("scene defaults round trip independently, redact tiers and fetch each catal
     projectChat: { providerId: "provider:fixed" }, temporaryProcessing: { ...fast, serviceTier: "default" } } };
   const value = await f.service.validate(input);
   assert.deepEqual(f.reads.sort(), ["provider:a", "provider:b"]);
-  await f.service.save(value);
+  await f.save(value);
   const result = await f.service.read("provider:a");
   assert.deepEqual(result.models[0].serviceTiers, [{ id: "priority", name: "Fast" }]);
   assert.equal(result.providers[0].supportsServiceTier, true);
   const defaults = f.store.settings().newSessionDefaults;
   assert.deepEqual(result.value, defaults.taskCreation);
-  assert.deepEqual(resolveTaskCreationDefaults({}, defaults), other);
+  assert.deepEqual(resolveTaskCreationDefaults({}, defaults), { ...other, permissions: result.permissions });
   for (const scene of ["chat", "childTask"]) {
-    assert.deepEqual(resolveTaskCreationDefaults({}, defaults, "provider:b", scene), fast);
+    assert.deepEqual(resolveTaskCreationDefaults({}, defaults, "provider:b", scene), { ...fast, permissions: result.permissions });
     for (const override of [{ providerId: "provider:b" }, { model: "different" }]) {
       const selected = resolveTaskCreationDefaults(override, defaults, null, scene);
       assert.equal(selected.serviceTier, undefined);
@@ -59,7 +62,8 @@ test("scene defaults round trip independently, redact tiers and fetch each catal
   const owner = { currentModel: fast.model, currentReasoningLevel: fast.reasoningLevel, currentServiceTier: "priority" };
   assert.deepEqual(shadowCreationDefaults(defaults, fast.providerId, owner), other);
   assert.deepEqual(shadowCreationDefaults({}, fast.providerId, owner), fast);
-  await f.service.save({ providerId: "provider:fixed" });
+  await assert.rejects(f.save({ providerId: "provider:fixed" }), { code: "INCOMPLETE_SCENE_DEFAULTS" });
+  await f.save({ providerId: "provider:fixed", scenes: result.value.scenes });
   assert.deepEqual((await f.service.read()).value.scenes, result.value.scenes);
 });
 
@@ -69,12 +73,12 @@ test("rejects invalid scenes and unsupported tiers atomically, preserving unrela
   for (const scenes of [[], null, { unknown: model }, { shadow: null }, { chat: { ...model, apiKey: "hidden" } },
     { chat: { ...model, serviceTier: "fast" } }, { childTask: { ...model, serviceTier: "priority" } },
     { projectChat: { providerId: "provider:a", serviceTier: "priority" } }, { chat: { ...model, serviceTier: "turbo" } }]) {
-    await assert.rejects(f.service.save({ providerId: "provider:fixed", scenes }));
+    await assert.rejects(f.save({ providerId: "provider:fixed", scenes }));
     assert.equal(f.store.settings().newSessionDefaults.taskCreation, undefined);
   }
-  await f.service.save({ scenes: { chat: model } });
+  await f.save({ scenes: { chat: model } });
   f.breakModels();
-  await f.service.save({ scenes: { chat: model, shadow: { providerId: "provider:fixed" } } });
+  await f.save({ scenes: { chat: model, shadow: { providerId: "provider:fixed" } } });
   assert.equal((await f.service.read()).value.scenes.chat.model, model.model);
 });
 
@@ -91,12 +95,13 @@ test("defaults stay Provider neutral, normalize and do not leak across explicit 
 
 test("settings persist in shared backend and catalog is a closed redacted projection", async () => {
   const f = fixture();
-  const saved = await f.service.save({ providerId: "provider:b", model: "model:new", reasoningLevel: "high" });
+  const saved = await f.save({ providerId: "provider:b", model: "model:new", reasoningLevel: "high" });
   assert.deepEqual(saved.value, f.store.settings().newSessionDefaults.taskCreation);
-  assert.equal((await f.service.read()).selectedProviderId, "provider:b");
+  assert.equal((await f.service.read()).selectedProviderId, null);
+  assert.equal((await f.service.read("provider:b")).selectedProviderId, "provider:b");
   const json = JSON.stringify(saved);
   for (const secret of ["never-return-this", "/private", "apiKey", "credentials", "runtime"]) assert.equal(json.includes(secret), false);
-  await f.service.save({});
+  await f.save({});
   assert.deepEqual((await f.service.read()).value, { providerId: null, model: null, reasoningLevel: null });
 });
 
@@ -106,25 +111,25 @@ test("invalid settings do not write and unavailable catalogs preserve saved sele
     { providerId: "provider:a", model: "model:new", reasoningLevel: "max" },
     { providerId: "provider:fixed", model: "model:new" }, { model: "model:new" },
     { providerId: "provider:a", reasoningLevel: "high" }, { providerId: "provider:a", apiKey: "secret" }]) {
-    await assert.rejects(f.service.save(input));
+    await assert.rejects(f.save(input));
     assert.equal(f.store.settings().newSessionDefaults.taskCreation, undefined);
   }
-  await f.service.save({ providerId: "provider:a", model: "model:new", reasoningLevel: "high" });
+  await f.save({ providerId: "provider:a", model: "model:new", reasoningLevel: "high" });
   f.breakModels();
-  const read = await f.service.read();
+  const read = await f.service.read("provider:a");
   assert.equal(read.modelError, "MODEL_CATALOG_UNAVAILABLE");
   assert.equal(read.value.model, "model:new");
-  await assert.rejects(f.service.save(read.value), { code: "MODEL_CATALOG_UNAVAILABLE" });
+  await assert.rejects(f.save({ ...read.value, model: "model:other" }), { code: "MODEL_CATALOG_UNAVAILABLE" });
 });
 
 test("capability-limited Provider supports default model and authorization is rechecked before write", async () => {
   const f = fixture();
-  await f.service.save({ providerId: "provider:fixed" });
+  await f.save({ providerId: "provider:fixed" });
   const before = f.store.settings().newSessionDefaults;
-  await assert.rejects(f.service.save({ providerId: "provider:a" }, () => { throw new Error("revoked"); }), /revoked/);
+  await assert.rejects(f.save({ providerId: "provider:a" }, () => { throw new Error("revoked"); }), /revoked/);
   assert.equal(f.store.settings().newSessionDefaults, before);
   f.unavailable();
-  await assert.rejects(f.service.save({ providerId: "provider:a" }), { code: "PROVIDER_CAPABILITY_UNAVAILABLE" });
+  await assert.rejects(f.save({ providerId: "provider:a" }), { code: "PROVIDER_CAPABILITY_UNAVAILABLE" });
 });
 
 test("Development preview reads settings without starting Provider operations and denies writes", async () => {
@@ -175,4 +180,49 @@ test("common Task creation applies configured runtime for every Provider without
     await createAndStartWorkerSession(options);
     assert.equal(command, null);
   }
+});
+
+test("device, task and child permissions are independent and stale or malformed edits cannot overwrite them", async () => {
+  const f = fixture();
+  const old = f.service.current();
+  const read = { sandbox: "read-only", approvalPolicy: "on-request" };
+  const full = { sandbox: "danger-full-access", approvalPolicy: "never" };
+  const saved = await f.service.save({ ...old, permissions: read, permissionOverrides: { task: full, chat: old.permissions } });
+  assert.equal(saved.schemaVersion, 2);
+  assert.deepEqual(saved.permissions, read);
+  const defaults = f.store.settings().newSessionDefaults;
+  assert.deepEqual(resolveTaskCreationDefaults({}, defaults).permissions, full);
+  assert.deepEqual(resolveTaskCreationDefaults({}, defaults, null, "chat").permissions, old.permissions);
+  for (const kind of ["projectChat", "childTask", "temporaryProcessing"]) {
+    assert.deepEqual(resolveTaskCreationDefaults({}, defaults, null, kind).permissions, read);
+  }
+  assert.deepEqual(shadowCreationDefaults(defaults, "provider:a", { ...read }).sandbox, "read-only");
+  assert.deepEqual(f.reads, []);
+  await assert.rejects(f.service.save(old), { code: "SETTINGS_CHANGED" });
+  await assert.rejects(f.service.save(old.value), { code: "INVALID_TASK_DEFAULTS" });
+  for (const permissionOverrides of [{ shadow: full }, { other: full }, { chat: { ...read, approvalPolicy: "never" } }]) {
+    await assert.rejects(f.service.save({ ...f.service.current(), permissionOverrides }), { code: "INVALID_PERMISSIONS" });
+  }
+  assert.equal(f.service.current().revision, saved.revision);
+  await f.service.save({ ...f.service.current(), permissionOverrides: {} });
+  assert.deepEqual(resolveTaskCreationDefaults({}, f.store.settings().newSessionDefaults).permissions, read);
+});
+
+test("concurrent settings writes compare the base inside the same writer and do not publish a failed write", async () => {
+  const { StoreSettings } = await import("../src/store/storeSettings.mjs");
+  const config = {};
+  let fail = false, writes = 0;
+  const f = fixture();
+  const store = new StoreSettings({ getConfiguration: () => config, getDataRoot: () => "/unused",
+    writeConfig: async next => { writes++; assert.notEqual(config.newSessionDefaults, next.newSessionDefaults);
+      if (fail) throw new Error("write failed"); } });
+  f.service.store = store;
+  const old = f.service.current();
+  const update = { ...old, permissions: { sandbox: "read-only", approvalPolicy: "on-request" } };
+  const results = await Promise.allSettled([f.service.save(update), f.service.save(update)]);
+  assert.deepEqual(results.map(result => result.reason?.code ?? result.status), ["fulfilled", "SETTINGS_CHANGED"]);
+  assert.equal(writes, 1);
+  fail = true;
+  await assert.rejects(f.service.save({ ...f.service.current(), permissions: old.permissions }), /write failed/);
+  assert.deepEqual(f.service.current().permissions, update.permissions);
 });

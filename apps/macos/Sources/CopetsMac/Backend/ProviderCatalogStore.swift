@@ -12,6 +12,7 @@ final class ProviderCatalogStore: ObservableObject {
     private(set) var workspaceTaskDefaults: SessionModelSelection?
     private(set) var workspaceChildDefaults: SessionModelSelection?
     private(set) var workspacePermissionDefaults: ComposerPermissionChoice?
+    private(set) var workspaceChildPermissionDefaults: ComposerPermissionChoice?
     @Published private(set) var codexDefaultModel: String?
     @Published private(set) var codexDefaultReasoningLevel: String?
     @Published private(set) var loadedModelProvider: String?
@@ -68,6 +69,7 @@ final class ProviderCatalogStore: ObservableObject {
         workspaceChildDefaults = options.childTaskDefaults
         configuredCreationModel = options.currentModel
         workspacePermissionDefaults = options.permissionDefaults
+        workspaceChildPermissionDefaults = options.childPermissionDefaults
         agentProviders = options.providers.map { .init(task: $0) }
     }
 

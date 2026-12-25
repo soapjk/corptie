@@ -24,28 +24,24 @@ final class BackendSettingsController: ObservableObject {
     @Published private(set) var isTestingChoiceParser = false
     private var dataRootMigrationHandoffTasks: [String: Task<Void, Error>] = [:]
     private var completedDataRootMigrationHandoffs: Set<String> = []
-    private var hasSyncedNewSessionDefaults = false
 
     private let baseURL: URL
     private let settingsAPI: BackendSettingsAPI
-    private let backendIsOnline: () -> Bool
     private let currentError: () -> String?
     private let reportError: (String?) -> Void
     private let onBackendReconnected: () -> Void
     private let errorMessage: (Data) -> String?
 
-    private var isOnline: Bool { backendIsOnline() }
     private var lastError: String? {
         get { currentError() }
         set { reportError(newValue) }
     }
 
-    init(baseURL: URL, backendIsOnline: @escaping () -> Bool,
+    init(baseURL: URL,
          currentError: @escaping () -> String?, reportError: @escaping (String?) -> Void,
          onBackendReconnected: @escaping () -> Void, errorMessage: @escaping (Data) -> String?) {
         self.baseURL = baseURL
         self.settingsAPI = BackendSettingsAPI(baseURL: baseURL, urlSession: .shared)
-        self.backendIsOnline = backendIsOnline
         self.currentError = currentError
         self.reportError = reportError
         self.onBackendReconnected = onBackendReconnected
@@ -63,59 +59,12 @@ final class BackendSettingsController: ObservableObject {
         }
     }
 
-    func syncNewSessionDefaultsFromPreferences(force: Bool = false) async {
-        guard isOnline, force || !hasSyncedNewSessionDefaults else { return }
-
-        let defaults = CorptieAppEnvironment.userDefaults
-        let sandbox = defaults.string(forKey: "newTask.defaultSandboxMode") ?? "workspace-write"
-        let approvalPolicy = defaults.string(forKey: "newTask.defaultApprovalPolicy") ?? "on-request"
-        let codexModel = nonEmptyPreference(defaults.string(forKey: "newTask.defaultCodexModel"))
-        let codexReasoningLevel = nonEmptyPreference(defaults.string(forKey: "newTask.defaultCodexReasoningLevel"))
-        let claudeModel = nonEmptyPreference(defaults.string(forKey: "newTask.defaultClaudeModel"))
-        if !force,
-           settings?.newSessionDefaults?.sandbox == sandbox,
-           settings?.newSessionDefaults?.approvalPolicy == approvalPolicy,
-           codexModel == nil || settings?.newSessionDefaults?.codexModel == codexModel,
-           codexReasoningLevel == nil || settings?.newSessionDefaults?.codexReasoningLevel == codexReasoningLevel,
-           claudeModel == nil || settings?.newSessionDefaults?.claudeModel == claudeModel {
-            hasSyncedNewSessionDefaults = true
-            return
-        }
-
-        do {
-            var newSessionDefaults: [String: Any] = [
-                "sandbox": sandbox,
-                "approvalPolicy": approvalPolicy
-            ]
-            if let codexModel {
-                newSessionDefaults["codexModel"] = codexModel
-            }
-            if let codexReasoningLevel {
-                newSessionDefaults["codexReasoningLevel"] = codexReasoningLevel
-            }
-            if let claudeModel {
-                newSessionDefaults["claudeModel"] = claudeModel
-            }
-            let (data, httpResponse) = try await settingsAPI.patch([
-                "newSessionDefaults": newSessionDefaults
-            ])
-            guard (200..<300).contains(httpResponse.statusCode) else {
-                throw URLError(.badServerResponse)
-            }
-            settings = try JSONDecoder().decode(BackendSettings.self, from: data)
-            hasSyncedNewSessionDefaults = true
-        } catch {
-            hasSyncedNewSessionDefaults = false
-        }
-    }
-
-
     func updateDataRoot(_ dataRoot: String) async {
         await updateSettings(dataRoot: dataRoot, choiceParser: settings?.choiceParser, codexBackend: settings?.codexBackend, agentProxy: settings?.agentProxy, gateway: settings?.gateway)
     }
 
     @discardableResult
-    func updateSettings(dataRoot: String, choiceParser: ChoiceParserSettings?, codexBackend: CodexBackendSettings? = nil, codeDiff: CodeDiffSettings? = nil, agentProxy: AgentProxySettings? = nil, gateway: GatewaySettings? = nil, sessionCreationDefaults: TaskCreationDefaults? = nil) async -> Bool {
+    func updateSettings(dataRoot: String, choiceParser: ChoiceParserSettings?, codexBackend: CodexBackendSettings? = nil, codeDiff: CodeDiffSettings? = nil, agentProxy: AgentProxySettings? = nil, gateway: GatewaySettings? = nil) async -> Bool {
         let trimmed = dataRoot.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             lastError = L10n("Data root is required.")
@@ -168,7 +117,7 @@ final class BackendSettingsController: ObservableObject {
             let body = BackendSettingsAPI.updateBody(
                 dataRoot: trimmed, expectedSourceDataRoot: migrationRequested ? settings?.dataRoot : nil,
                 choiceParser: choiceParser, codexBackend: codexBackend, codeDiff: codeDiff,
-                agentProxy: agentProxy, gateway: gateway, sessionCreationDefaults: sessionCreationDefaults
+                agentProxy: agentProxy, gateway: gateway
             )
             // Migration liveness comes from its progress endpoint, not a short request timeout.
             let (data, httpResponse) = try await settingsAPI.patch(body, timeoutInterval: 60 * 60)
@@ -430,12 +379,6 @@ final class BackendSettingsController: ObservableObject {
             return .failure(error)
         }
     }
-}
-
-private func nonEmptyPreference(_ value: String?) -> String? {
-    guard let value else { return nil }
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : trimmed
 }
 
 @MainActor

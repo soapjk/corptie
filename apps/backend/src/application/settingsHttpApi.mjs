@@ -1,17 +1,6 @@
 import { resolve } from "node:path";
-import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
 
-export function handleSettingsReadHttpRequest({ request, response, url, store, developmentPreview, dataRootMigrationCoordinator, sendJson,
-  agentProviderRegistry, sessionApplicationService, readJson }) {
-  if (url.pathname === "/settings/task-creation" && ["GET", "PUT"].includes(request.method)) {
-    const service = new TaskCreationSettingsService({ store, registry: agentProviderRegistry,
-      sessions: sessionApplicationService, readOnly: developmentPreview });
-    const operation = request.method === "GET" ? service.read(url.searchParams.get("providerId"))
-      : readJson(request).then(input => service.save(input));
-    operation.then(value => sendJson(response, 200, value))
-      .catch(error => sendJson(response, error.statusCode ?? 500, { code: error.code ?? "TASK_DEFAULTS_UNAVAILABLE" }));
-    return true;
-  }
+export function handleSettingsReadHttpRequest({ request, response, url, store, developmentPreview, dataRootMigrationCoordinator, sendJson }) {
   if (request.method === "GET" && url.pathname === "/settings") {
     sendJson(response, 200, {
       ...store.settings(),
@@ -31,17 +20,15 @@ export function handleSettingsReadHttpRequest({ request, response, url, store, d
 
 export function handleSettingsUpdateHttpRequest({
   request, response, url, store, dataRootMigrationCoordinator,
-  onSettingsSaved, readJson, sendJson, errorStatus,
-  agentProviderRegistry, sessionApplicationService, developmentPreview = false
+  onSettingsSaved, readJson, sendJson, errorStatus
 }) {
   if (request.method === "PATCH" && url.pathname === "/settings") {
     readJson(request)
       .then(async (input) => {
         const before = store.settings();
-        if (Object.hasOwn(input.newSessionDefaults ?? {}, "taskCreation")) {
-          const service = new TaskCreationSettingsService({ store, registry: agentProviderRegistry,
-            sessions: sessionApplicationService, readOnly: developmentPreview });
-          input.newSessionDefaults.taskCreation = await service.validate(input.newSessionDefaults.taskCreation);
+        if (Object.hasOwn(input, "newSessionDefaults")) {
+          throw Object.assign(new Error("Use the device-bound session defaults endpoint."),
+            { code: "INVALID_SETTINGS_FIELD", statusCode: 400 });
         }
         if (Object.hasOwn(input, "dataRoot")
           && (typeof input.dataRoot !== "string" || !input.dataRoot.trim())) {

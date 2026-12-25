@@ -443,18 +443,61 @@ export class ClientDeviceGateway {
       }
       const verification = /^\/client\/v1\/worker-sessions\/([^/]+)\/verification-budgets(?:\/([^/]+)\/(extend|stop))?$/.exec(path);
       const verificationDefaults = path === "/client/v1/settings/verification-budget";
-      if ((verification || verificationDefaults) && this.verificationBudgetService) {
+      const creationDefaults = path === "/client/v1/provider-settings/task-creation";
+      const foundation = path === "/client/v1/provider-settings/foundation-model";
+      if (creationDefaults || foundation || verificationDefaults) {
+        const service = creationDefaults ? this.sessionAPI?.providerSettings :
+          foundation ? this.sessionAPI?.foundationSettings : this.verificationBudgetService;
+        if (!service) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
+        const serverId = this.authority.state.serverId;
+        const readOnly = !this.resourceWritesAllowed || service.readOnly === true;
+        const canEditAPI = !!(identity.desktopOwner || identity.pairedDevice || identity.workspaceOwner);
+        const revalidate = () => {
+          const current = this.authenticateRequest(request);
+          if (identity.deviceId === "cloud-relay-connector" || current.deviceId !== identity.deviceId ||
+              serverId !== this.authority.state.serverId || current.workspaceOwner !== identity.workspaceOwner) {
+            throw deviceError("DEVICE_AUTH_CHANGED", 403);
+          }
+          if (this.sessionAPI?.settingsReady?.() === false) throw deviceError("SETTINGS_UNAVAILABLE", 503);
+          return current;
+        };
+        revalidate();
+        let result;
+        if (request.method === "GET") {
+          if (creationDefaults) {
+            const providerId = url.searchParams.get("providerId");
+            if (url.searchParams.size > (providerId === null ? 0 : 1)) throw deviceError("INVALID_QUERY", 400);
+            if (providerId !== null && (!providerId.trim() || providerId.length > 512)) throw deviceError("INVALID_PROVIDER_ID", 400);
+            result = await service.read(providerId);
+          } else result = foundation ? service.read(canEditAPI) : await service.defaults();
+        } else if (request.method === (verificationDefaults ? "POST" : "PUT")) {
+          if (readOnly) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+          const input = await body(request, 64 * 1024);
+          if (input?.serverId !== serverId) throw deviceError("SETTINGS_TARGET_CHANGED", 409);
+          const { serverId: target, ...data } = input;
+          revalidate();
+          if (verificationDefaults) {
+            const { enabled, limit, before } = data;
+            if (typeof enabled !== "boolean" || !Number.isInteger(limit) || typeof before?.enabled !== "boolean"
+                || !Number.isInteger(before.limit) || Object.keys(before).length !== 2 || Object.keys(data).length !== 3) {
+              throw deviceError("VERIFICATION_POLICY_INVALID", 400);
+            }
+            result = await service.setDefault(limit, { enabled, before });
+          } else result = foundation ? await service.save(data, canEditAPI, revalidate) : await service.save(data, revalidate);
+        } else throw deviceError("REQUEST_NOT_ALLOWED", 405);
+        revalidate();
+        return reply(response, 200, { ...result, serverId, readOnly });
+      }
+      if (verification && this.verificationBudgetService) {
         const service = this.verificationBudgetService;
-        const workerSessionId = verification && decode(verification[1], "INVALID_TASK_ID");
-        if (workerSessionId && !await service.store.getWorkerSession(workerSessionId)) throw deviceError("TASK_NOT_FOUND", 404);
-        if(request.method==='GET' && verification && url.searchParams.has('instructionId'))return reply(response,200,await service.records(workerSessionId,url.searchParams.get('instructionId'),url.searchParams.get('before')));
-        if (request.method === "GET") return reply(response, 200, verificationDefaults
-          ? { limit: await service.defaultLimit(), enabled: await service.defaultEnabled(), enforcement: "entry_only", notices: await service.pendingNotices() } : { budgets: await service.list(workerSessionId) });
+        const workerSessionId = decode(verification[1], "INVALID_TASK_ID");
+        if (!await service.store.getWorkerSession(workerSessionId)) throw deviceError("TASK_NOT_FOUND", 404);
+        if(request.method==='GET' && url.searchParams.has('instructionId'))return reply(response,200,await service.records(workerSessionId,url.searchParams.get('instructionId'),url.searchParams.get('before')));
+        if (request.method === "GET") return reply(response, 200, { budgets: await service.list(workerSessionId) });
         if (request.method !== "POST") throw deviceError("REQUEST_NOT_ALLOWED", 405);
         if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
         const input = await body(request);
         if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
-        if (verificationDefaults) return reply(response, 200, await service.setDefault(input.limit,{enabled:input.enabled ?? true}));
         if (!verification[2] || !verification[3]) throw deviceError("VERIFICATION_ACTION_INVALID", 400);
         if (verification[3] === "extend" && (typeof input.requestId !== "string" || !input.requestId.trim() || input.requestId.length > 200)) throw deviceError("VERIFICATION_ID_INVALID", 400);
         const id = decode(verification[2], "INVALID_INSTRUCTION_ID");
@@ -597,21 +640,6 @@ export class ClientDeviceGateway {
           revalidate();
           return reply(response, 200, result);
         }
-      }
-      if (path === "/client/v1/provider-settings/task-creation" && this.sessionAPI?.providerSettings) {
-        if ([...url.searchParams.keys()].some(key => key !== "providerId")
-            || url.searchParams.getAll("providerId").length > 1) throw deviceError("INVALID_QUERY", 400);
-        const providerId = url.searchParams.get("providerId");
-        if (providerId !== null && (!providerId.trim() || providerId.length > 512)) throw deviceError("INVALID_PROVIDER_ID", 400);
-        let result;
-        if (request.method === "GET") result = await this.sessionAPI.providerSettings.read(providerId);
-        else if (request.method === "PUT") {
-          const input = await body(request, 64 * 1024);
-          this.authenticateRequest(request);
-          result = await this.sessionAPI.providerSettings.save(input, () => this.authenticateRequest(request));
-        } else throw deviceError("ROUTE_NOT_AVAILABLE", 404);
-        this.authenticateRequest(request);
-        return reply(response, 200, result);
       }
       const operation = sessionOwnerRoute(request.method, path);
       if (operation && this.sessionAPI) {

@@ -178,7 +178,7 @@ export class CorptieStore {
     this.storeSettings = options.storeSettings ?? new StoreSettings({
       getConfiguration: () => this.config,
       getDataRoot: () => this.dataRoot,
-      writeConfig: () => this.writeConfig(),
+      writeConfig: config => this.writeConfig(config),
       environmentName
     });
     this.transactions = new StoreTransactionCoordinator({
@@ -239,8 +239,8 @@ export class CorptieStore {
     return this.dataLocation.migrateLegacyPaths(config);
   }
 
-  async writeConfig() {
-    return this.dataLocation.writeConfig();
+  async writeConfig(config) {
+    return this.dataLocation.writeConfig(config);
   }
 
   async writeRootSelection() {

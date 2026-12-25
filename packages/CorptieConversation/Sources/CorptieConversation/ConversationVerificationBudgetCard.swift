@@ -80,66 +80,18 @@ public struct ConversationVerificationBudgetCard: View {
     }
 }
 
-public struct VerificationBudgetSettingsView: View {
+struct VerificationBudgetSettingsView: View {
     @Environment(\.conversationStrings) private var strings
-    private let api: @MainActor () async throws -> ClientVerificationBudgetAPI
-    @State private var limit = 3
-    @State private var saved: Int?
-    @State private var busy = false
-    @State private var error: String?
-    public init(api: @escaping @MainActor () async throws -> ClientVerificationBudgetAPI) { self.api = api }
-    private var stepper: some View {
-        LabeledContent {
-            HStack(spacing: 6) {
-                Text(strings.format("%lld 次", limit)).monospacedDigit()
-                Stepper(strings.format("默认 %lld 次", limit), value: $limit, in: 1...100)
-                    .labelsHidden().disabled(busy || saved == nil)
-            }
-        } label: { Text("默认次数", bundle: .module) }
-    }
+    @Binding var budget: BudgetSettingsDraft
 
-    private var saveButton: some View {
-        Button(strings("保存验证预算")) { Task { await save() } }
-            .buttonStyle(.corptieAction)
-            .disabled(busy || saved == nil || saved == limit)
-    }
-
-    public var body: some View {
-        Group {
-            #if os(macOS)
-            ProviderSettingsRow(strings("指令验证预算")) {
-                VStack(alignment: .leading, spacing: 8) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 24) { stepper.frame(width: 244); saveButton }
-                        VStack(alignment: .leading, spacing: 8) { stepper; saveButton }
-                    }
-                    Text("只影响新建预算，已有额度不变。仅约束统一验证入口，原生 Shell 等其他通道仍可绕过。", bundle: .module)
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                }
-            }
-            #else
-            VStack(alignment: .leading, spacing: 8) {
-                Text("指令验证预算", bundle: .module).font(.headline)
-                Stepper(strings.format("默认 %lld 次", limit), value: $limit, in: 1...100).disabled(busy || saved == nil)
-                Text("只影响新建预算，已有额度不变。仅约束统一验证入口，原生 Shell 等其他通道仍可绕过。", bundle: .module)
-                    .font(.caption).foregroundStyle(.secondary)
-                Button(strings("保存验证预算")) { Task { await save() } }
-                    .fontWeight(.semibold)
-                    .buttonStyle(.corptieActionRow)
-                    .disabled(busy || saved == nil || saved == limit)
-                if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            }
-            #endif
-        }.task {
-            do { let service = try await api(); let result = try await service.defaultLimit()
-                guard !Task.isCancelled else { return }; limit = result; saved = result
-            } catch { self.error = error.localizedDescription }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(strings("启用验证预算"), isOn: $budget.enabled)
+            Stepper(strings.format("默认 %lld 次", budget.limit), value: $budget.limit, in: 1...100)
+                .disabled(!budget.enabled)
+            Text("只影响新建预算，已有额度不变。仅约束统一验证入口，原生 Shell 等其他通道仍可绕过。", bundle: .module)
+                .font(.caption).foregroundStyle(.secondary)
         }
-    }
-    @MainActor private func save() async {
-        busy = true; defer { busy = false }
-        do { let service = try await api(); saved = try await service.defaultLimit(limit); error = nil }
-        catch { self.error = error.localizedDescription }
+        .frame(maxWidth: 420, alignment: .leading)
     }
 }
