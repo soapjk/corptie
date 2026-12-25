@@ -111,6 +111,7 @@ struct PadSendReadinessTests {
         #expect(workspace.capabilities?.send.available == true)
         #expect(workspace.composerConfiguration == nil)
         let presentation = Task { await workspace.loadPresentation(connection) }
+        let usage = Task { await workspace.loadPresentationUsage(connection) }
         let inventory = Task { await workspace.inventory(connection) }
         await probe.waitUntilHeld(3)
         #expect(!connection.busy)
@@ -156,6 +157,7 @@ struct PadSendReadinessTests {
         workspace.selection = "other"
         await probe.release(fail: fail)
         await presentation.value
+        await usage.value
         await inventory.value
         #expect(workspace.composerConfiguration == nil)
         #expect(workspace.selectedSessionUsage == nil)

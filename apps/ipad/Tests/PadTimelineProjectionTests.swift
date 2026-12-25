@@ -304,6 +304,24 @@ struct PadTimelineProjectionTests {
         #expect(workspace.processPresentations["process:turn"]?.currentStepTitle == nil)
     }
 
+    @Test func catchingUpDoesNotEvictHistoryUnderTheFingerOrResurrectDeletedRows() {
+        let workspace = PadWorkspace()
+        workspace.selection = "session:reading"
+        let messages = (0..<200).map { ClientMessage(id: "row-\($0)", text: "Row \($0)") }
+        workspace.messages = Array(messages.prefix(40))
+        let first = workspace.displayEntries.first?.id
+        workspace.holdsReadingWindow = true
+        workspace.messages = messages
+        #expect(workspace.displayEntries.first?.id == first)
+        #expect(workspace.displayEntries.last?.id == "message:row-199")
+        #expect(workspace.revealEarlierDisplayEntries())
+        #expect(workspace.displayEntries.first?.id == "message:row-0")
+        workspace.messages.removeFirst()
+        #expect(workspace.displayEntries.first?.id == "message:row-1")
+        workspace.returnToLatestMessages()
+        #expect(!workspace.holdsReadingWindow)
+    }
+
     @Test func residentSourceWindowUsesMacSemanticDisplayWeightAndExpandsLocally() {
         let name = "pad-resident-window-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

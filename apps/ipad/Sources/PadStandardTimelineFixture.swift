@@ -159,7 +159,7 @@ private struct StandardTimelineContent: View {
             .navigationDestination(isPresented: $opened) {
                 ConversationView(connection: model.connection, workspace: model.workspace,
                     sessionID: "standard-fixture", messageImages: model.messageImages,
-                    onBack: { opened = false }, onOpenDetail: {}, onOpenWorktrees: {}, standardTimeline: true)
+                    onBack: { opened = false }, onOpenDetail: {}, onOpenWorktrees: {})
                     .environment(\.padKeyboardViewport, keyboard)
             }
         }
@@ -435,9 +435,10 @@ private struct PickerTouchFixture: View {
                 guard let url = request.url, url.path.hasSuffix("/images") else { throw CancellationError() }
                 return (image, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                     headerFields: ["Content-Type": "image/png"])!)
-            }, bytes: { _ in throw CancellationError() })
-        connection = PadConnection(transportOverride: transport)
+            }, bytes: { _ in throw CancellationError() }, sessionSyncSocket: { throw CancellationError() })
+        connection = PadConnection(transportOverride: transport, defaults: defaults)
         connection.serverID = suite
+        connection.connected = true
         workspace = PadWorkspace(defaults: defaults)
         workspace.selection = "standard-fixture"
         workspace.lastTimelineRevision = 1

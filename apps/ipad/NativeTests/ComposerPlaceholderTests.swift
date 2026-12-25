@@ -25,6 +25,29 @@ import CorptieConversation
         XCTAssertEqual(wide.height, 44, accuracy: 1)
     }
 
+    func testCompactToolbarDoesNotChangeRowsWhenUsageAndCapabilitiesArrive() {
+        func height(_ width: CGFloat, loaded: Bool) -> CGFloat {
+            let toolbar = SessionComposerToolbar(compact: true) {
+                if loaded {
+                    Color.clear.frame(width: 32, height: 32)
+                    Color.clear.frame(width: 44, height: 44)
+                    Color.clear.frame(width: 74, height: 44)
+                }
+            } usage: {
+                Color.clear.frame(width: 36, height: 44)
+                ScrollView(.horizontal) {
+                    if loaded { Color.clear.frame(width: 160, height: 44) }
+                }.frame(height: 44)
+            } voice: { Color.clear.frame(width: 44, height: 44) }
+              action: { Color.clear.frame(width: 44, height: 44) }
+            return UIHostingController(rootView: toolbar).sizeThatFits(in: CGSize(width: width, height: 400)).height
+        }
+        for width: CGFloat in [268, 320, 323, 341, 378] {
+            XCTAssertEqual(height(width, loaded: true), height(width, loaded: false), accuracy: 1)
+        }
+        XCTAssertEqual(height(341, loaded: true), 44, accuracy: 1)
+    }
+
     func testMobileAppBundlesBothControlLanguages() {
         XCTAssertTrue(Bundle.main.localizations.contains("en"))
         XCTAssertTrue(Bundle.main.localizations.contains("zh-Hans"))

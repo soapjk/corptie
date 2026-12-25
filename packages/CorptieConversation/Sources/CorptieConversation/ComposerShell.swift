@@ -449,11 +449,14 @@ public struct ConversationComposerEditorRow<Attachments: View, Editor: View, Sen
 public struct ComposerEditorRowLayout: Layout {
     private var spacing: CGFloat { compact ? 4 : 8 }
     private let minimumEditorWidth: CGFloat
+    private let minimumControlsWidth: CGFloat
     private let preservesLeadingContentWidth: Bool
     private let compact: Bool
 
-    public init(minimumEditorWidth: CGFloat = 176, preservesLeadingContentWidth: Bool = false, compact: Bool = false) {
+    public init(minimumEditorWidth: CGFloat = 176, minimumControlsWidth: CGFloat = 0,
+                preservesLeadingContentWidth: Bool = false, compact: Bool = false) {
         self.minimumEditorWidth = minimumEditorWidth
+        self.minimumControlsWidth = minimumControlsWidth
         self.preservesLeadingContentWidth = preservesLeadingContentWidth
         self.compact = compact
     }
@@ -471,7 +474,7 @@ public struct ComposerEditorRowLayout: Layout {
             if fitted.width <= available { model = fitted }
         }
         let modelWidth = min(width, model.width)
-        let stacked = subviews.count > 1 && available < modelWidth
+        let stacked = subviews.count > 1 && available < max(modelWidth, minimumControlsWidth)
         let editorWidth = subviews.count < 2 || stacked ? width : max(0, width - modelWidth - spacing)
         let editor = subviews[0].sizeThatFits(.init(width: editorWidth, height: nil))
         let height = stacked ? editor.height + spacing + model.height : max(editor.height, model.height)

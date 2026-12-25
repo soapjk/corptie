@@ -82,12 +82,17 @@ public struct SessionComposerToolbar<Configuration: View, Usage: View, Voice: Vi
 
     @ViewBuilder private var controls: some View {
         #if os(iOS)
-        ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true, compact: compact) {
+        // Reserve the compact controls even while capabilities and usage
+        // arrive. Only a change in available width can add a second row.
+        // 32 (mode) + 44 (permission) + 74 (model) + 2 × 44 + four gaps.
+        let controlsWidth: CGFloat = 32 + 44 + 74 + 2 * 44 + 4 * spacing
+        ComposerEditorRowLayout(minimumEditorWidth: 72, minimumControlsWidth: compact ? controlsWidth : 0, compact: compact) {
             HStack(spacing: spacing) {
                 usage.foregroundStyle(ComposerPalette.secondaryText)
                 Spacer(minLength: 0)
             }
             HStack(spacing: spacing) { trailingControls }
+                .frame(height: 44)
         }
         #else
         HStack(spacing: spacing) {

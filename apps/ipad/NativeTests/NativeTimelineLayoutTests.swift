@@ -7,6 +7,96 @@ import CorptieConversation
 
 #if DEBUG
 @MainActor final class ProjectOutlineScrollTests: XCTestCase {
+    func testPhoneReturnToScrolledWorkbenchKeepsRowsOnScreen() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone navigation") }
+        let suite = "workbench-return-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connection = PadConnection(fixtureData: { _ in throw CancellationError() },
+            fixtureBytes: { _ in throw CancellationError() }, fixtureServerID: suite)
+        let workspace = PadWorkspace(defaults: defaults)
+        let workbench = PadWorkbench()
+        let project = try JSONDecoder().decode(ClientProject.self, from: Data("""
+            {"id":"project","name":"Project","status":"active","updatedAt":"now"}
+            """.utf8))
+        workspace.projects = [project]
+        workspace.sessions = try (0..<60).map { index in
+            try JSONDecoder().decode(ClientSession.self, from: Data("""
+                {"id":"s\(index)","sessionKind":"worker","workerSessionId":"logical:\(index)","projectId":"project",
+                 "title":"Workbench conversation \(index)","executionStatus":"idle","updatedAt":"now"}
+                """.utf8))
+        }
+        workspace.rebuildGroups()
+        let host = UIHostingController(rootView: WorkspaceView(connection: connection, workspace: workspace,
+            workbench: workbench, compactOpenSessionRequest: 0, onOpenWorktrees: {}, openAutomation: { _, _ in },
+            focusedProject: project).environment(PadControlStore()).defaultAppStorage(defaults))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func waitUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<200 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("Timed out waiting for the workbench navigation transition")
+            throw URLError(.timedOut)
+        }
+        func navigation(in root: UIViewController) -> UINavigationController? {
+            if let nav = root as? UINavigationController { return nav }
+            for child in root.children {
+                if let nav = navigation(in: child) { return nav }
+            }
+            return nil
+        }
+        func scrollView(in root: UIView, conversation: Bool) -> UIScrollView? {
+            if let list = root as? UIScrollView, list.window != nil, list.bounds.height > 100,
+               conversation ? list.accessibilityIdentifier == "conversation-timeline"
+                            : list.contentSize.height > list.bounds.height + 500 { return list }
+            for subview in root.subviews {
+                if let list = scrollView(in: subview, conversation: conversation) { return list }
+            }
+            return nil
+        }
+        try await waitUntil { !workbench.devices.isEmpty }
+        workbench.devices[0].fullyExpanded.insert(project.id)
+        try await waitUntil { scrollView(in: host.view, conversation: false) != nil }
+        let outline = try XCTUnwrap(scrollView(in: host.view, conversation: false))
+        let nav = try XCTUnwrap(navigation(in: host))
+        outline.setContentOffset(CGPoint(x: 0, y: 480), animated: false)
+        try await Task.sleep(for: .milliseconds(150))
+        let y = outline.contentOffset.y
+        XCTAssertGreaterThan(y, 200)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let sample = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 180), format: format)
+        for cycle in 1...100 {
+            workspace.selection = "s\(cycle % 2)"
+            try await waitUntil { nav.viewControllers.count == 2 && nav.transitionCoordinator == nil &&
+                scrollView(in: host.view, conversation: true) != nil }
+            workspace.selection = nil
+            try await waitUntil { nav.viewControllers.count == 1 && nav.transitionCoordinator == nil &&
+                scrollView(in: host.view, conversation: false) != nil }
+            let list = try XCTUnwrap(scrollView(in: host.view, conversation: false))
+            XCTAssertEqual(list.contentOffset.y, y, accuracy: 1, "Return \(cycle)")
+            // Read the middle of the visible list before any scrolling or forced layout.
+            let image = sample.image { _ in
+                window.drawHierarchy(in: window.bounds.offsetBy(dx: -36, dy: -window.bounds.midY + 90),
+                                     afterScreenUpdates: false)
+            }
+            var gray = [UInt8](repeating: 0, count: 120 * 90)
+            let pixels = try XCTUnwrap(image.cgImage)
+            try gray.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: 120, height: 90,
+                    bitsPerComponent: 8, bytesPerRow: 120, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+                context.draw(pixels, in: CGRect(x: 0, y: 0, width: 120, height: 90))
+            }
+            XCTAssertGreaterThan(Int(gray.max()!) - Int(gray.min()!), 20, "Blank workbench after return \(cycle)")
+        }
+        print("workbench scrolled return cycles=100 offset=\(y)")
+    }
+
     func testFormalMessagesReorderProjectsWithoutChangingTopOrMiddleOffset() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let connection = PadConnection(fixtureData: { _ in throw ClientConnectionError.invalidResponse },
@@ -64,17 +154,24 @@ import CorptieConversation
         scroll.setContentOffset(CGPoint(x: 0, y: top + 340), animated: false)
         try await settle()
         let resting = scroll.contentOffset.y
+        let initialHeight = scroll.contentSize.height
         XCTAssertGreaterThan(resting, top + 100)
         workspace.recordFormalMessageActivity(sessionID: "s", timestamp: "2027")
         try await settle()
         XCTAssertEqual(firstProject(), "p59")
         XCTAssertEqual(scroll.contentOffset.y, resting, accuracy: 1)
+        let reorderedHeight = scroll.contentSize.height
         scroll.setContentOffset(CGPoint(x: 0, y: top), animated: false)
         try await settle()
+        let beforeReorder = scroll.contentOffset.y
+        XCTAssertEqual(beforeReorder, top, accuracy: 1, "The list must reach the top before reordering")
         workspace.recordFormalMessageActivity(sessionID: "t", timestamp: "2028")
         try await settle()
         XCTAssertEqual(firstProject(), "p0")
+        XCTAssertEqual(-scroll.adjustedContentInset.top, top, accuracy: 1)
         XCTAssertEqual(scroll.contentOffset.y, top, accuracy: 1)
+        print("workbench reorder middle=\(resting) top=\(top) before=\(beforeReorder) after=\(scroll.contentOffset.y) " +
+              "heights=\(initialHeight),\(reorderedHeight),\(scroll.contentSize.height)")
     }
 }
 #endif
@@ -313,13 +410,13 @@ enum LongReplySample {
     private var scroll: UICollectionView!
 
     private func input(count: Int = 180, first: Int = 0, tailHeight: CGFloat = 120,
-                       saved: PadTimelineReadingPosition? = nil, composerHeight: CGFloat = 70,
+                       saved: PadTimelineReadingPosition? = nil, ready: Bool = true, composerHeight: CGFloat = 70,
                        heightAdjustment: CGFloat = 0, composer: AnyView? = nil) -> PadNativeTimeline<AnyView, AnyView> {
         let ids = (first..<count).map { "row:\($0)" }
         let versions = Dictionary(uniqueKeysWithValues: ids.map {
             ($0, PadNativeTimelineRowVersion(decoration: $0 == ids.last ? "\(tailHeight)" : "fixed:\(heightAdjustment)"))
         })
-        return .init(ids: ids, versions: versions, ready: true, savedPosition: saved,
+        return .init(ids: ids, versions: versions, ready: ready, savedPosition: saved,
             jumpRevision: 0, keyboard: .init(), handle: handle,
             imageStore: imageStore, dynamicTypeSize: .large,
             row: { id, width in
@@ -348,6 +445,123 @@ enum LongReplySample {
             try? await Task.sleep(for: .milliseconds(25))
         }
     }
+    func testInitialHistoryLookupCommitsOnlyTheResolvedWindow() async throws {
+        handle = PadNativeTimelineHandle()
+        controller = PadNativeTimelineController(input: input(first: 160, ready: false))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        await settle()
+        controller.update(input(ready: false))
+        await settle()
+        XCTAssertEqual(controller.snapshotCount, 0)
+        let saved = PadTimelineReadingPosition(followsLatest: false, entryID: "row:73", minY: -16)
+        controller.update(input(saved: saved))
+        await settle()
+        XCTAssertEqual(controller.snapshotCount, 1)
+        let restored = try XCTUnwrap(handle.currentPosition?())
+        XCTAssertEqual(restored.entryID, saved.entryID)
+        XCTAssertEqual(restored.minY, saved.minY, accuracy: 1)
+    }
+
+    func testConversationBurstKeepsEditorAndLatestMessageDocked() async throws {
+        let suite = "native-burst-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw CancellationError() }, bytes: { _ in throw CancellationError() },
+            sessionSyncSocket: { throw CancellationError() })
+        let connection = PadConnection(transportOverride: transport, defaults: defaults)
+        connection.serverID = suite
+        connection.connected = true
+        let workspace = PadWorkspace(defaults: defaults)
+        let decoder = JSONDecoder()
+        workspace.sessions = [try decoder.decode(ClientSession.self, from: Data("""
+            {"id":"burst","logicalSessionId":"burst","sessionKind":"worker","workerSessionId":"burst",
+             "projectId":"project","title":"Burst","providerId":"local","executionStatus":"idle","updatedAt":"now"}
+            """.utf8))]
+        workspace.rebuildGroups()
+        workspace.selection = "burst"
+        let model = Data("""
+            {"schemaVersion":1,"sessionId":"burst","modelCatalogScope":"test","readMessages":true,
+             "send":{"available":false},"stop":{"available":false},"composer":true,
+             "currentModel":"local","currentReasoningLevel":"high",
+             "models":[{"id":"local","name":"Local model","reasoningLevels":["low","medium","high"]}],
+             "switchModel":{"available":true},"switchReasoning":{"available":true}}
+            """.utf8)
+        let capabilities = try decoder.decode(ClientSessionCapabilities.self, from: model)
+        let configuration = try decoder.decode(ClientComposerConfiguration.self, from: model)
+        let usage = try decoder.decode(ClientSessionUsage.self, from: Data("""
+            {"schemaVersion":1,"sessionId":"burst","accountFresh":true,
+             "context":{"usedTokens":10000,"contextWindow":20000,"remainingTokens":10000,"usedPercent":50},
+             "account":{"available":true,"provider":"local","model":"local","rateLimits":{"primary":{"usedPercent":37}}}}
+            """.utf8))
+        let rows = try (0..<200).map { index in
+            let row = ["id": "row-\(index)", "type": "agentMessage", "turnId": "t-\(index)",
+                       "presentationRole": "final_answer",
+                       "text": "## Reply \(index)\n\n| A | B |\n| --- | --- |\n| **value** | \(index) |\n\n" +
+                           String(repeating: "Markdown **body** with multiple lines. ", count: index % 7 + 1)]
+            return try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        workspace.messages = Array(rows.prefix(20))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            ConversationView(connection: connection, workspace: workspace, sessionID: "burst",
+                messageImages: PadMessageImageStore(), onBack: {}, onOpenDetail: {}, onOpenWorktrees: {})
+        })
+        window.makeKeyAndVisible()
+        func editor(in view: UIView) -> UITextView? {
+            if let text = view as? PadComposerTextView.SubmitTextView { return text }
+            for child in view.subviews { if let text = editor(in: child) { return text } }
+            return nil
+        }
+        for _ in 0..<100 {
+            window.layoutIfNeeded()
+            if let list = findCollection(in: window), list.accessibilityIdentifier == "conversation-timeline",
+               !list.visibleCells.isEmpty, editor(in: window) != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        scroll = try XCTUnwrap(findCollection(in: window))
+        XCTAssertEqual(scroll.accessibilityIdentifier, "conversation-timeline")
+        let field = try XCTUnwrap(editor(in: window))
+        let start = field.convert(field.bounds, to: window)
+        XCTAssertGreaterThan(start.height, 0)
+        let startViewport = scroll.bounds.height
+        var drift: CGFloat = 0, heightChange: CGFloat = 0, viewportChange: CGFloat = 0
+        var blankFrames = 0
+        for frame in 0..<90 {
+            // Exercise the real mode, permission, model, voice, context and
+            // quota controls. Their responses can arrive in different frames.
+            if frame == 2 { workspace.capabilities = capabilities }
+            if frame == 4 { workspace.messages = rows }
+            if frame == 6 { workspace.composerConfiguration = configuration }
+            if (8...68).contains(frame), frame.isMultiple(of: 3) {
+                workspace.applyUsage(frame.isMultiple(of: 2) ? nil : usage, authoritative: true)
+            }
+            if (36...60).contains(frame) {
+                workspace.messages[rows.count - 1].text += " stream \(frame)"
+            }
+            try await Task.sleep(for: .milliseconds(16))
+            let rect = field.convert(field.bounds, to: window)
+            drift = max(drift, abs(rect.minY - start.minY))
+            heightChange = max(heightChange, abs(rect.height - start.height))
+            viewportChange = max(viewportChange, abs(scroll.bounds.height - startViewport))
+            if scroll.visibleCells.isEmpty { blankFrames += 1 }
+        }
+        XCTAssertTrue(editor(in: window) === field)
+        XCTAssertEqual(workspace.displayEntries.last?.id, "message:row-199")
+        XCTAssertLessThanOrEqual(drift, 1)
+        XCTAssertLessThanOrEqual(heightChange, 1)
+        XCTAssertLessThanOrEqual(viewportChange, 1)
+        XCTAssertEqual(blankFrames, 0)
+        XCTAssertEqual(scroll.contentOffset.y, maximum, accuracy: 1)
+        let tail = IndexPath(item: scroll.numberOfItems(inSection: 0) - 1, section: 0)
+        XCTAssertNotNil(scroll.cellForItem(at: tail))
+        print("conversation-burst samples=90 rows=200 editorYDelta=\(drift) heightDelta=\(heightChange) viewportDelta=\(viewportChange) emptySamples=\(blankFrames)")
+    }
+
     func testQueueSummaryKeepsPhoneAndTabletHistoryAnchorsDuringScroll() async throws {
         try await start()
         let queue = ClientMessageQueueState(sessionID: "fixture")
