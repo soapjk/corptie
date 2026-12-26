@@ -163,8 +163,8 @@ extension View {
             SidebarSource(tab: tab, configuration: configuration, content: AnyView(content()
                 .modifier(AppLanguageEnvironment())
                 .scrollContentBackground(.hidden)
-                .contentMargins(.bottom, tab == .console ? 0 : MainWindowNavigationRail.clearance, for: .scrollContent)
-                .environment(\.sidebarScrollInset, tab == .console ? 0 : MainWindowNavigationRail.clearance)
+                .contentMargins(.bottom, MainWindowNavigationRail.clearance, for: .scrollContent)
+                .environment(\.sidebarScrollInset, MainWindowNavigationRail.clearance)
                 .modifier(ConversationSkinHost())))
                 .frame(width: 0, height: 0)
         }
@@ -177,7 +177,7 @@ private struct SidebarContentSlot: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {}
 }
 
-private struct MainSidebarFrame: View {
+struct MainSidebarFrame: View {
     let tab: AppTab
     let configuration: MainSidebarConfiguration?
     let search: NSTextField
@@ -189,24 +189,14 @@ private struct MainSidebarFrame: View {
             if tab == .console {
                 Color.clear.frame(height: MainWindowLayoutMetrics.titlebarHeight)
             }
-            HStack(alignment: .top, spacing: 0) {
-                if tab == .console {
-                    MainWindowNavigationRail(selection: selection, vertical: true)
-                    Divider()
+            MainSidebarHeader(tab: tab, configuration: configuration, search: search)
+            SidebarContentSlot(slot: slot)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) {
+                    MainWindowNavigationRail(selection: selection, deviceFilter: ConsoleDeviceFilter(
+                        directory: AppStateStore.shared.deviceProjects,
+                        loadProjects: configuration?.loadsDeviceProjects ?? false))
                 }
-                VStack(spacing: 0) {
-                    MainSidebarHeader(tab: tab, configuration: configuration, search: search)
-                    SidebarContentSlot(slot: slot)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .overlay(alignment: .bottom) {
-                            if tab != .console {
-                                MainWindowNavigationRail(selection: selection, deviceFilter: ConsoleDeviceFilter(
-                                    directory: AppStateStore.shared.deviceProjects,
-                                    loadProjects: configuration?.loadsDeviceProjects ?? false))
-                            }
-                        }
-                }
-            }
         }
         .ignoresSafeArea(.container, edges: .top)
         .modifier(ConversationSkinHost())
@@ -251,13 +241,8 @@ struct MainSidebarHeader: View {
     var body: some View {
         if tab == .console {
             VStack(spacing: 2) {
-                HStack(spacing: 6) {
-                    DesktopAccountButton()
-                    Spacer(minLength: 0)
-                    ConsoleDeviceFilter(directory: AppStateStore.shared.deviceProjects,
-                                        loadProjects: configuration?.loadsDeviceProjects ?? false, inHeader: true)
-                        .frame(maxWidth: 144, alignment: .trailing).layoutPriority(1)
-                }
+                DesktopAccountButton()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if showsSearch {
                     HStack(spacing: 6) {
                         toolbar

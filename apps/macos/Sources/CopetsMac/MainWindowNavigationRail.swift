@@ -65,24 +65,10 @@ struct MainWindowNavigationRail: View {
     static let clearance = height + bottomInset + 6
     @Binding var selection: AppTab
     var deviceFilter: ConsoleDeviceFilter?
-    var vertical = false
     @Namespace private var tabHighlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if vertical {
-            tabs
-                .frame(width: 44)
-                .background { surface }
-                .frame(width: 56)
-                .padding(.top, 10)
-                .accessibilityIdentifier("navigation-rail")
-        } else {
-            horizontalRail
-        }
-    }
-
-    private var horizontalRail: some View {
         HStack(spacing: 10) {
             tabs
                 .frame(height: Self.height)
@@ -108,15 +94,14 @@ struct MainWindowNavigationRail: View {
     }
 
     private var tabs: some View {
-        let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 3))
-        return layout {
+        HStack(spacing: 3) {
             ForEach(AppTab.allCases) { tab in
                 Button {
                     selection = tab
                 } label: {
                     Image(systemName: tab == .console ? "house" : tab.systemImage)
-                        .font(.system(size: vertical ? 17 : 15, weight: vertical ? .regular : .light))
-                        .frame(maxWidth: .infinity, minHeight: vertical ? 38 : 32)
+                        .font(.system(size: 15, weight: .light))
+                        .frame(maxWidth: .infinity, minHeight: 32)
                         .foregroundStyle(selection == tab ? Color.primary : Color(nsColor: WorkbenchStyle.sidebarControlTint))
                         .background {
                             if selection == tab {
@@ -134,8 +119,7 @@ struct MainWindowNavigationRail: View {
             }
         }
         .animation(reduceMotion ? nil : SidebarMotion.glide, value: selection)
-        .padding(.horizontal, vertical ? 3 : 6)
-        .padding(.vertical, vertical ? 6 : 0)
+        .padding(.horizontal, 6)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
     }

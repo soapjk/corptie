@@ -122,34 +122,32 @@ struct GlobalDeviceSelectorTests {
         #expect(missing.remaining == 1)
     }
 
-    @Test func workbenchIdentityFitsBesideLongNamesAndDeviceCounts() throws {
+    @Test func workbenchAccountAndBottomDeviceControlFitIndependently() throws {
         #expect(AccountIdentityLabel.Style.workbench.avatarSize == 32)
         let scopes: [Set<String>?] = [nil, ["c"], ["a", "b"], ["pending"]]
-        for ids in scopes {
-            for scheme in [ColorScheme.light, .dark] {
-                let row = HStack(spacing: 6) {
-                    AccountIdentityLabel(signedIn: false, style: .workbench, needsLogin: false)
-                        .frame(minWidth: 44, minHeight: 44)
-                    Spacer(minLength: 0)
-                    GlobalDeviceSelector(devices: devices, selection: .constant(ids), diameter: 34,
-                                         showsName: true, manageDevices: {})
-                        .frame(maxWidth: 144, alignment: .trailing).layoutPriority(1)
-                }
+        for scheme in [ColorScheme.light, .dark] {
+            let account = AccountIdentityLabel(signedIn: false, style: .workbench, needsLogin: false)
+                .frame(width: 218, alignment: .leading)
+                .frame(minHeight: 44)
                 .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: row)
-                renderer.proposedSize = ProposedViewSize(width: 218, height: nil)
-                let image = try #require(renderer.cgImage)
-                #expect(image.width == 218 && image.height == 44)
+            let header = try #require(ImageRenderer(content: account).cgImage)
+            #expect(header.width == 218 && header.height == 44)
+            for ids in scopes {
+                let button = GlobalDeviceSelector(devices: devices, selection: .constant(ids),
+                                                  diameter: 48, manageDevices: {})
+                    .environment(\.colorScheme, scheme)
+                let image = try #require(ImageRenderer(content: button).cgImage)
+                #expect(image.width == 48 && image.height == 48)
             }
         }
     }
 
-    @Test func bothButtonSizesAreStableAcrossCountsAndAppearances() throws {
+    @Test func allButtonSizesAreStableAcrossCountsAndAppearances() throws {
         for options in [[], Array(devices.prefix(1)), devices, devices + [
             GlobalDeviceOption(id: "offline", name: "Remote", issue: "Offline")
         ]] {
             for scheme in [ColorScheme.light, .dark] {
-                for diameter: CGFloat in [46, 60] {
+                for diameter: CGFloat in [46, 48, 60] {
                     let ids: Set<String>? = options.count == 1 ? ["local"] : nil
                     let button = GlobalDeviceSelector(devices: options, selection: .constant(ids), diameter: diameter, manageDevices: {})
                         .environment(\.colorScheme, scheme)

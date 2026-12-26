@@ -217,9 +217,16 @@ private struct PadOfflineProjects: View {
 
     @State private var controls = PadControlStore()
 
+    private var tabletBar: PadBottomControls<PadWorkspaceDeviceButton>? {
+        guard UIDevice.current.userInterfaceIdiom == .pad, primary.deviceScope != nil else { return nil }
+        return PadBottomControls(tabs: nil) {
+            PadWorkspaceDeviceButton(connection: primary, workspace: workspace, workbench: workbench)
+        }
+    }
+
     private var projects: some View {
         WorkspaceView(connection: primary, workspace: workspace, workbench: workbench, compactOpenSessionRequest: 0,
-                      onOpenWorktrees: {}, openAutomation: { _, _ in }, offlineHostIDs: hostIDs)
+                      tabletBar: tabletBar, onOpenWorktrees: {}, openAutomation: { _, _ in }, offlineHostIDs: hostIDs)
             .environment(controls)
             .task(id: primary.inventoryScope) { await workspace.restoreInventory(primary) }
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -260,7 +267,7 @@ struct WorkspaceView: View {
     @Bindable var workspace: PadWorkspace
     let workbench: PadWorkbench
     let compactOpenSessionRequest: Int
-    var tabletBar: PadBottomTabBar? = nil
+    var tabletBar: PadBottomControls<PadWorkspaceDeviceButton>? = nil
     var phoneBar: ((CGFloat) -> PadPhoneBottomBar)? = nil
     let onOpenWorktrees: () -> Void
     let openAutomation: (String, ClientControlItem?) -> Void
@@ -303,6 +310,18 @@ struct WorkspaceView: View {
         let devices: [PadWorkspaceDevice]
     }
 
+    // Preserve the scroll inset when covered, without a second live device selector.
+    @ViewBuilder private var listBottomBar: some View {
+        if let tabletBar {
+            if navigationGesturesEnabled && creationTarget == nil {
+                tabletBar
+            } else {
+                Color.clear.frame(height: PadBottomTabBar.tabletHeight)
+                    .padding(.vertical, PadBottomTabBar.tabletVerticalPadding)
+            }
+        }
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let layout = PadWorkspaceLayoutPolicy.columns(
@@ -314,7 +333,7 @@ struct WorkspaceView: View {
                     if let layout { columns(layout) }
                     else {
                         compactWorkspace(bottomSafeArea: geometry.safeAreaInsets.bottom)
-                            .safeAreaInset(edge: .bottom, spacing: 0) { tabletBar }
+                            .safeAreaInset(edge: .bottom, spacing: 0) { listBottomBar }
                     }
                 }
                 .allowsHitTesting(creationTarget == nil)
@@ -331,7 +350,7 @@ struct WorkspaceView: View {
                         })
                         .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            if let tabletBar { tabletBar }
+                            if let tabletBar, navigationGesturesEnabled { tabletBar }
                             else { phoneBar?(geometry.safeAreaInsets.bottom) }
                         }
                         .background(Color(uiColor: .systemBackground).ignoresSafeArea())
@@ -399,7 +418,7 @@ struct WorkspaceView: View {
     private func columns(_ layout: PadWorkspaceLayoutPolicy.Columns) -> some View {
         HStack(spacing: 0) {
             projectColumn(wide: true)
-                .safeAreaInset(edge: .bottom, spacing: 0) { tabletBar }
+                .safeAreaInset(edge: .bottom, spacing: 0) { listBottomBar }
                 .frame(width: layout.listWidth)
                 .background(PadNavigationColors.sidebar)
             Divider()

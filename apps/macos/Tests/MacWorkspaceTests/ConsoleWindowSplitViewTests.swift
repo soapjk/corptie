@@ -100,6 +100,7 @@ struct ConsoleWindowSplitViewTests {
         }
         let list = try #require(findOutline(controller.slot))
         let scroll = try #require(list.enclosingScrollView)
+        #expect(abs(controller.slot.bounds.width - surface.bounds.width) < 1)
         #expect(list.numberOfRows == 1001)
         #expect(!scroll.drawsBackground)
         #expect(scroll.contentInsets.bottom == MainWindowNavigationRail.clearance)
@@ -386,6 +387,7 @@ struct ConsoleWindowSplitViewTests {
 
     @Test
     func projectOutlineDefaultsToCompactColumnWidth() throws {
+        #expect(MainWindowMinimumSizePolicy.projectColumnDefaultWidth == 352)
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()

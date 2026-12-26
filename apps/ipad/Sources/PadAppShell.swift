@@ -400,9 +400,12 @@ private struct PadResidentTabPage: View {
         navigation.secondaryTab == page || (navigation.secondaryTab == nil && navigation.selection == page)
     }
 
-    private var tabletBar: PadBottomTabBar? {
+    private var tabletBar: PadBottomControls<PadWorkspaceDeviceButton>? {
         guard isTablet else { return nil }
-        return PadBottomTabBar(selection: $navigation.selection, tabs: preferences.visibleTabs, isPhone: false)
+        let tabs = PadBottomTabBar(selection: $navigation.selection, tabs: preferences.visibleTabs, isPhone: false)
+        return PadBottomControls(tabs: tabs) {
+            PadWorkspaceDeviceButton(connection: connection, workspace: workspace, workbench: navigation.workbench)
+        }
     }
 
     var body: some View {
@@ -501,14 +504,15 @@ private extension PadWorkspaceDevice {
 
 struct PadWorkspaceDeviceButton: View {
     @ObservedObject private var profile = AccountProfileStore.shared
+    @State private var managingDevices = false
     let connection: PadConnection
     let workspace: PadWorkspace
     let workbench: PadWorkbench
-    var inHeader = false
-    let manageDevices: () -> Void
+    var manageDevices: (() -> Void)? = nil
 
     var body: some View {
         if let scope = connection.deviceScope {
+            let phone = UIDevice.current.userInterfaceIdiom == .phone
             let rows = connection.managedDevices(includeCloud: !profile.requiresProfileLogin)
             let sources = Dictionary(uniqueKeysWithValues: workbench.devices.map { ($0.device.id, $0) })
             let options = rows.compactMap { row -> GlobalDeviceOption? in
@@ -533,18 +537,29 @@ struct PadWorkspaceDeviceButton: View {
                     routes: device.routeIcons(using: connection, hasCloud: row.registration != nil),
                     state: status.state, issue: issue)
             }
-            let selector = GlobalDeviceSelector(devices: options, selection: Binding(
+            GlobalDeviceSelector(devices: options, selection: Binding(
                 get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
-            ), diameter: inHeader ? 34 : PadPhoneBottomBar.height, showsName: inHeader, retry: { id in
+            ), diameter: phone ? PadBottomTabBar.phoneHeight : PadBottomTabBar.tabletHeight, retry: { id in
                 guard let source = sources[id], workbench.contains(source),
                       source.gatewayScope == connection.automationNotificationScope else { return }
                 source.retryRemote()
-            }, manageDevices: manageDevices)
-            if inHeader {
-                selector.accessibilityIdentifier("project-outline-devices")
-            } else {
-                selector.padGlassSurface(in: Circle(), interactive: true)
-                    .accessibilityIdentifier("phone-device-selector")
+            }, manageDevices: {
+                if let manageDevices { manageDevices() }
+                else { managingDevices = true }
+            })
+            .padGlassSurface(in: Circle(), interactive: true)
+            .accessibilityIdentifier(phone ? "phone-device-selector" : "project-outline-devices")
+            .sheet(isPresented: $managingDevices) {
+                NavigationStack {
+                    PadDeviceSettingsView(connection: connection, workspace: workspace) { managingDevices = false }
+                        .navigationTitle("设备管理")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { managingDevices = false }.buttonStyle(.corptieInline)
+                            }
+                        }
+                }
             }
         }
     }
@@ -553,7 +568,6 @@ struct PadWorkspaceDeviceButton: View {
 /// The workbench owns its bottom controls so the native push moves them with
 /// the list. Other tabs keep their bar outside their own navigation stacks.
 struct PadPhoneBottomBar: View {
-    static let height = PadBottomTabBar.phoneHeight
     @Bindable fileprivate var navigation: PadMobileNavigation
     let preferences: PadTabPreferences
     let connection: PadConnection
@@ -563,16 +577,12 @@ struct PadPhoneBottomBar: View {
     var body: some View {
         let hidden = navigation.keyboardViewport.isVisible
         let tabs = preferences.visibleTabs
-        PlatformNavigationGlassContainer {
-            HStack(spacing: 10) {
-                PadBottomTabBar(selection: $navigation.selection, tabs: tabs, isPhone: true)
-                PadWorkspaceDeviceButton(connection: connection, workspace: workspace, workbench: navigation.workbench) {
-                    navigation.openDevices = true
-                    navigation.open(.settings, visibleTabs: tabs, isTablet: false)
-                }
+        PadBottomControls(tabs: PadBottomTabBar(selection: $navigation.selection, tabs: tabs, isPhone: true)) {
+            PadWorkspaceDeviceButton(connection: connection, workspace: workspace, workbench: navigation.workbench) {
+                navigation.openDevices = true
+                navigation.open(.settings, visibleTabs: tabs, isTablet: false)
             }
         }
-        .padding(.horizontal, 16)
         .padding(.top, 4)
         // Include the overlap in the inset so the list and resume button move with the bar.
         .padding(.bottom, bottomSafeArea == 0 ? 4 : -PadPhoneNavigationLayout.bottomOverlap(safeArea: bottomSafeArea))

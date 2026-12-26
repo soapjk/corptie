@@ -705,10 +705,12 @@ struct UnifiedConsoleControlSurfaceTests {
     func consoleHeaderKeepsIdentityAndReplacesOnlyTheActionRowDuringSearch() async throws {
         _ = NSApplication.shared
         let configuration = UnifiedConsoleView().sidebarConfiguration
-        let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
-            configuration: configuration, search: NSTextField())
+        let slot = NSView()
+        let host = NSHostingView(rootView: MainSidebarFrame(tab: .console,
+            configuration: configuration, search: NSTextField(), slot: slot)
             .environment(\.accessibilityEnabled, true))
-        let height = host.fittingSize.height
+        host.sizingOptions = []
+        let height: CGFloat = 520
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 540, height: height),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -718,11 +720,14 @@ struct UnifiedConsoleControlSurfaceTests {
 
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         var searchButton: NSObject?
+        let tabIDs = AppTab.allCases.map(\.navigationAccessibilityIdentifier)
         func collectSwiftUIFrames(_ node: NSObject, into frames: inout [String: NSRect]) {
             if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
                let id = node.value(forKey: "accessibilityIdentifier") as? String,
-               id.hasPrefix("project-outline-") || id == "outline-notifications", let frame = (node as AnyObject).accessibilityFrame?() {
+               id.hasPrefix("project-outline-") || id == "outline-notifications" || tabIDs.contains(id),
+               let frame = (node as AnyObject).accessibilityFrame?() {
                 if id == "project-outline-search-toggle" { searchButton = node }
+                if id == "project-outline-devices" { #expect(frames[id] == nil) }
                 frames[id] = frame
                 return
             }
@@ -732,13 +737,12 @@ struct UnifiedConsoleControlSurfaceTests {
             }
         }
 
-        #expect(host.fittingSize.height == height)
         let cases: [(CGFloat, NSAppearance.Name)] = [
-            (MainWindowMinimumSizePolicy.projectColumnMinimumWidth - 57, .aqua),
-            (MainWindowMinimumSizePolicy.projectColumnDefaultWidth - 57, .darkAqua),
+            (MainWindowMinimumSizePolicy.projectColumnMinimumWidth, .aqua),
+            (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
             (540, .aqua)
         ]
-        #expect(height > MainWindowLayoutMetrics.titlebarHeight + 50)
+        var deviceFrame = NSRect.zero
         for (width, appearance) in cases {
             window.appearance = NSAppearance(named: appearance)
             window.setContentSize(.init(width: width, height: height))
@@ -763,33 +767,45 @@ struct UnifiedConsoleControlSurfaceTests {
             let search = try #require(frames["project-outline-search-toggle"])
             let options = try #require(frames["project-outline-view"])
             let create = try #require(frames["project-outline-create"])
+            #expect(abs(slot.bounds.width - width) < 1)
+            #expect(height - slot.bounds.height > MainWindowLayoutMetrics.titlebarHeight + 50)
             #expect(abs(account.minX - row.minX - 14) < 1)
-            #expect(account.width >= 32 && account.maxX <= devices.minX)
-            #expect(abs(account.midY - devices.midY) < 1)
-            #expect(abs(devices.maxX - row.maxX + 14) < 1)
+            #expect(account.width >= 32 && account.maxX <= row.maxX - 13)
+            #expect(abs(devices.minY - row.minY - MainWindowNavigationRail.bottomInset) < 1)
+            #expect(abs(devices.width - 46) < 1 && abs(devices.height - 46) < 1)
+            #expect(devices.maxX <= row.maxX - 13)
+            var trailing = row.minX
+            for id in tabIDs {
+                let tab = try #require(frames[id])
+                #expect(tab.minX >= trailing && tab.width >= 32)
+                #expect(abs(tab.midY - devices.midY) < 1)
+                trailing = tab.maxX
+            }
+            #expect(devices.minX - trailing >= 10)
+            deviceFrame = devices
             #expect(abs(bell.minX - account.minX) < 1)
             #expect(bell.maxX <= search.minX && search.maxX <= options.minX)
             #expect(options.maxX <= create.minX && create.width >= 70 && create.height >= 44)
-            #expect(abs(create.maxX - devices.maxX) < 1)
+            #expect(abs(create.maxX - row.maxX + 14) < 1)
             for action in [bell, search, options, create] {
                 #expect(action.maxY <= account.minY)
                 #expect(abs(action.midY - search.midY) < 1)
             }
         }
 
+        let listHeight = slot.bounds.height
         let button = try #require(searchButton)
         let pressed = (button as AnyObject).accessibilityPerformPress?()
         #expect(pressed == true)
         try await Task.sleep(for: .milliseconds(220))
-        window.setContentSize(.init(width: 540, height: host.fittingSize.height))
         host.layoutSubtreeIfNeeded()
         let fields = descendants(host).compactMap { $0 as? NSTextField }
         let editor = try #require(fields.first { $0.isEditable })
-        #expect(host.fittingSize.height == height)
+        #expect(slot.bounds.height == listHeight)
         var expandedFrames: [String: NSRect] = [:]
         collectSwiftUIFrames(host, into: &expandedFrames)
         #expect(expandedFrames["project-outline-account"] != nil)
-        #expect(expandedFrames["project-outline-devices"] != nil)
+        #expect(expandedFrames["project-outline-devices"] == deviceFrame)
         #expect(expandedFrames["project-outline-search-close"] != nil)
         #expect(expandedFrames["project-outline-create"] == nil)
         #expect(expandedFrames["project-outline-search-toggle"] == nil)
@@ -799,7 +815,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(handled == true)
         try await Task.sleep(for: .milliseconds(220))
         #expect(!descendants(host).contains { $0 === editor })
-        #expect(host.fittingSize.height == height)
+        #expect(slot.bounds.height == listHeight)
     }
 
     @Test

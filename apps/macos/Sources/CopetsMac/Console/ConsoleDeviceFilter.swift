@@ -15,11 +15,10 @@ extension DesktopProjectDirectory {
     }
 }
 
-/// One selector owns discovery at a time, in the workbench header or the tab bar.
+/// The persistent bottom bar owns device discovery across tab switches.
 struct ConsoleDeviceFilter: View {
     @ObservedObject var directory: DesktopProjectDirectory
     var loadProjects = true
-    var inHeader = false
     @State private var online = BackendClient.shared.isOnline
 
     private var options: [GlobalDeviceOption] {
@@ -48,7 +47,7 @@ struct ConsoleDeviceFilter: View {
         GlobalDeviceSelector(devices: options, selection: Binding(
             get: { directory.selection.ids },
             set: { directory.selectDevices($0, loadProjects: loadProjects) }
-        ), diameter: inHeader ? 34 : MainWindowNavigationRail.height, showsName: inHeader, refresh: {
+        ), diameter: MainWindowNavigationRail.height, refresh: {
             Task { await directory.discover(loadProjects: loadProjects) }
         }, manageDevices: {
             AppTabRouter.shared.pendingSettingsTab = .devices
