@@ -31,12 +31,12 @@ struct PadWorktreeTests {
         try JSONDecoder().decode(ClientWorktreeJob.self, from: policyData(version: version))
     }
 
-    private func policyData(version: Int = 1) throws -> Data {
+    private func policyData(version: Int = 1, supportedActions: [String] = ["ignore", "track"]) throws -> Data {
         var value = try JSONSerialization.jsonObject(with: Data(Self.job.utf8)) as! [String: Any]
         value["status"] = "paused"
         value["availableActions"] = ["resolve_commit_policy", "cancel"]
         value["commitPolicyBlocker"] = ["id": "blocker", "version": version, "worktreeId": "source",
-            "files": [["path": "plan.md", "supportedActions": ["ignore", "track"], "appliedAction": NSNull()]]] as [String: Any]
+            "files": [["path": "plan.md", "supportedActions": supportedActions, "appliedAction": NSNull()]]] as [String: Any]
         return try JSONSerialization.data(withJSONObject: value)
     }
 
@@ -49,6 +49,32 @@ struct PadWorktreeTests {
             reviewedJob: reviewed, connection: connection)))
         #expect(WorktreeStateProtocol.calls.isEmpty)
         #expect(store.errorMessage?.contains("处理要求已变化") == true)
+    }
+
+    @Test func markdownOwnerConflictExplainsHowToRecoverEvenWithOnlyAnErrorCode() {
+        let code = "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS"
+        let reason = "无法确定 Artifact 所属项目，请核对来源工作树和目标项目的绑定后重新生成集成计划。"
+        for detail in [nil, reason] {
+            let message = PadWorktreeFailure.describe(ClientServiceFailure(statusCode: 409, code: code, message: detail),
+                stage: "处理 Markdown 文件", mutation: true)
+            #expect(message == "处理 Markdown 文件：\(reason)\n\(code) · HTTP 409")
+        }
+    }
+
+    @Test func trackedMarkdownDeletionConflictKeepsTheReviewAndExplainsTheRefusal() async throws {
+        let (store, connection) = try fixture()
+        let reviewed = try JSONDecoder().decode(ClientWorktreeJob.self, from: policyData(supportedActions: ["delete", "artifact"]))
+        store.job = reviewed
+        WorktreeStateProtocol.response = { _ in (409, #"{"code":"COMMIT_POLICY_FILE_TRACKED"}"#) }
+        #expect(!(await store.handleMarkdown(jobID: reviewed.id, decisions: [.init(path: "plan.md", action: "delete")],
+            reviewedJob: reviewed, connection: connection)))
+        #expect(WorktreeStateProtocol.calls == ["POST /client/v1/worktrees/jobs/job:test/actions/commit-policy-decisions"])
+        #expect(PadWorktreeStore.markdownReviewMatches(reviewed, current: store.job))
+        let message = try #require(store.errorMessage)
+        #expect(message.contains("文件已被 Git 跟踪"))
+        #expect(message.contains("来源分支和目标分支"))
+        #expect(message.contains("COMMIT_POLICY_FILE_TRACKED · HTTP 409"))
+        #expect(!message.contains("未确认"))
     }
 
     @Test func markdownDecisionsRequireReviewAndExactSupportedPathsAndActions() async throws {

@@ -13,6 +13,10 @@ import { ProjectApplicationService } from "../src/application/projectApplication
 import { TaskIntegrationAcceptanceService } from "../src/application/taskIntegrationAcceptanceService.mjs";
 import { deliveryMergeTarget, TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHierarchyService.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
+import { assertManagedArtifactGitOperation } from "../src/runtime/artifactManagedGitGate.mjs";
+import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
+import { ClientWorktreeManagementAPI } from "../src/application/clientWorktreeManagementAPI.mjs";
+import { createWorktreeIntegrationServices } from "../src/application/worktreeIntegrationComposition.mjs";
 import { WorktreeIntegrationJobService } from "../src/application/worktreeIntegrationJobService.mjs";
 import { WorktreeIntegrationGraph } from "../src/application/worktreeIntegrationGraph.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
@@ -739,6 +743,163 @@ async function projectIntegrationJobs(f) {
   jobs.inspectRepository = (id, options) => manager.integrationInspectionForRepository(f.mainPath, id, options);
   jobs.inspectMainIntegrationCompletion = input => manager.inspectMainIntegrationCompletion(input);
   return { jobs, manager, binding };
+}
+
+test("Markdown ownership follows the source Session or an explicitly reviewed project, never a sibling project", async t => {
+  const f = await fixture(t);
+  const { jobs: { store }, binding } = await projectIntegrationJobs(f);
+  const other = await addStandalone(f, "other");
+  const workspace = f.store.createWorkspace({ kind: "linkedLocal", ownership: "userManaged", rootPath: other.path });
+  const sibling = f.store.createProject({ name: "Other", workspaceId: workspace.workspaceId,
+    contributorAgentIds: f.store.getProject(binding.projectId).contributorAgentIds });
+  await store.registerProjectGitBinding({ projectId: sibling.id, repositoryId: f.repositoryId,
+    worktreeId: other.worktreeId, branchName: "other", workspaceId: workspace.workspaceId });
+  const external = await addStandalone(f, "external");
+  const job = f.store.createWorktreeIntegrationJob({ repositoryId: f.repositoryId, status: "paused",
+    phase: "awaiting_commit_policy_resolution", planFingerprint: "fixture:policy", details: {} });
+  const read = (worktreeId, { selected = true, target = binding, associations = [] } = {}) => {
+    const plan = { repositoryId: f.repositoryId, projectGitBinding: target, items: [{ worktreeId, associations }],
+      orchestration: { mainWorktreeId: binding.worktreeId, requestedWorktreeIds: selected ? [worktreeId] : [] } };
+    f.store.updateWorktreeIntegrationJob(job.id, { details: { plan, commitPolicyBlocker: { worktreeId } } });
+    return store.readCommitPolicyArtifactBinding(job.id, worktreeId);
+  };
+  const projectOwner = { projectId: binding.projectId, workerSessionId: null, sessionId: null };
+  assert.deepEqual(await read(external.worktreeId), projectOwner);
+  assert.deepEqual(await read(f.parentTree.worktreeId, { selected: false }), projectOwner);
+  const ambiguous = { code: "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS", statusCode: 409 };
+  await assert.rejects(read(external.worktreeId, { selected: false }), ambiguous);
+  await assert.rejects(read(external.worktreeId, { target: null }), ambiguous);
+  await assert.rejects(read(other.worktreeId), ambiguous);
+  await assert.rejects(read(external.worktreeId, { target: { ...binding, revision: binding.revision + 1 } }),
+    { code: "PROJECT_GIT_BINDING_CHANGED" });
+  f.store.upsertSession({ id: f.parent.id, title: "Parent", provider: "provider:test", status: "complete",
+    sessionKind: "worker", projectId: binding.projectId, workerSessionId: f.parent.id });
+  const associations = [{ workerSessionId: f.parent.id, sessionId: f.parent.id }];
+  assert.deepEqual(await read(f.parentTree.worktreeId, { associations }),
+    { projectId: binding.projectId, workerSessionId: f.parent.id, sessionId: f.parent.id });
+  await assert.rejects(read(other.worktreeId, { associations }), ambiguous);
+});
+
+for (const { stage, action, bound = true, operation = "integrate" } of [
+  { stage: "worktree_commit", action: "artifact" },
+  { stage: "merge_source", action: "artifact" },
+  { stage: "worktree_commit", action: "delete" },
+  { stage: "merge_source", action: "delete" },
+  { stage: "merge_source", action: "delete", bound: false },
+  { stage: "merge_source", action: "delete", bound: false, operation: "batch_merge" }
+]) {
+  test(`paired Markdown ${action} on an explicit source at ${stage} (${operation}, bound target: ${bound})`, async t => {
+    const f = await fixture(t);
+    const source = await addStandalone(f, "external");
+    const name = "TWO_APP_MIGRATION_PLAN.md";
+    const contents = "# Migration\n";
+    const decisions = [{ path: name, action }];
+    if (stage === "merge_source") await f.commit({ id: "external" }, name, contents);
+    else {
+      await writeFile(join(source.path, name), contents);
+      if (action === "artifact") {
+        await writeFile(join(source.path, "approved.md"), "exact version\n");
+        decisions.push({ path: "approved.md", action: "track" });
+      } else {
+        await git(source.path, ["add", "--", name]);
+        await writeFile(join(source.path, "pending.txt"), "keep this change\n");
+      }
+    }
+    const sourceHead = await git(source.path, ["rev-parse", "HEAD"]);
+    const store = projectWorkspaceTestStore(f.store);
+    const binding = bound ? await store.registerProjectGitBinding({ projectId: f.parent.project_id, repositoryId: f.repositoryId,
+      worktreeId: f.mainWorktreeId, branchName: "main", workspaceId: "workspace:integration" }) : null;
+    const artifactService = new AsyncArtifactService({ store, contentRoot: join(f.mainPath, "..", "artifacts") });
+    await artifactService.initialize({ performMaintenance: false });
+    const gitWorkspaces = new GitWorkspaceManager({ store, ensureCommitGate: (path, args) =>
+      assertManagedArtifactGitOperation(path, args, { verifyPromotion: fixed => artifactService.verifyRepositoryPromotion(fixed) }) });
+    const observed = new Map();
+    const { worktreeIntegrationJobService: jobs } = createWorktreeIntegrationServices({
+      store, gitWorkspaces, artifactService,
+      gitCommitProtection: { inspect: async () => ({ protectedPaths: [], localSymlinkPaths: [] }), resolve: async () => null },
+      emitEvent: (_, { job }) => { if (job) observed.set(job.id, job); }
+    });
+    jobs.observed = observed;
+    const api = new ClientWorktreeManagementAPI({ worktrees: jobs });
+    try {
+      const options = { operationType: operation, sourceWorktreeIds: [source.worktreeId], targetWorktreeId: f.mainWorktreeId };
+      const candidate = await jobs.createCandidate(f.repositoryId, options);
+      const job = await jobs.startCandidate(f.repositoryId, { candidateId: candidate.id, operationType: candidate.operationType,
+        sourceWorktreeIds: candidate.sourceWorktreeIds, targetWorktreeId: candidate.targetWorktreeId,
+        candidateFingerprint: candidate.planFingerprint, idempotencyKey: `policy:${candidate.id}` });
+      const paused = await waitForTerminal(jobs, job.id);
+      assert.equal(paused.phase, "awaiting_commit_policy_resolution", paused.error);
+      const blocker = paused.commitPolicyBlocker;
+      assert.equal(blocker.resumeStage, stage);
+      assert.equal(blocker.worktreeId, source.worktreeId);
+      const submit = () => api.jobAction(job.id, "commit-policy-decisions", {
+        blockerId: blocker.id, version: blocker.version, decisions
+      });
+      if (!bound) {
+        // A failed conversion must leave the same reviewed deletion available.
+        await assert.rejects(api.jobAction(job.id, "commit-policy-decisions", {
+          blockerId: blocker.id, version: blocker.version, decisions: [{ path: name, action: "artifact" }]
+        }), { code: "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS", statusCode: 409 });
+        assert.equal(await readFile(join(source.path, name), "utf8"), contents);
+      }
+      if (stage === "merge_source" && bound) {
+        const file = blocker.files.find(entry => entry.path === name);
+        await assert.rejects(gitWorkspaces.deleteIntegrationMarkdownFile({
+          repositoryId: f.repositoryId, jobId: job.id, blockerId: blocker.id,
+          decisionId: `${job.id}:${blocker.id}:${blocker.version + 1}:${name}:delete`,
+          path: source.path, relativePath: name, expectedContentHash: file.contentHash
+        }), { code: "COMMIT_POLICY_FILE_TRACKED", statusCode: 409 });
+        await git(source.path, ["branch", "-m", "different"]);
+        await assert.rejects(submit(), { code: "WORKTREE_HEAD_CHANGED" });
+        assert.equal(f.store.selectAll("SELECT * FROM artifacts").length, 0);
+        assert.equal(await readFile(join(source.path, name), "utf8"), contents);
+        await git(source.path, ["branch", "-m", "external"]);
+        const extra = join(source.path, "unrelated.txt");
+        await writeFile(extra, "unreviewed\n");
+        await assert.rejects(submit(), { code: "WORKTREE_CHANGES_CHANGED", statusCode: 409 });
+        assert.equal(f.store.selectAll("SELECT * FROM artifacts").length, 0);
+        assert.equal(await readFile(extra, "utf8"), "unreviewed\n");
+        assert.equal(await readFile(join(source.path, name), "utf8"), contents);
+        await rm(extra);
+      }
+      const response = await submit();
+      assert.equal(response.job.id, job.id);
+      const completed = await waitForTerminal(jobs, job.id);
+      assert.equal(completed.status, "completed", completed.error);
+      const resolved = completed.audit.filter(event => event.event === "commit_policy_file_resolved");
+      assert.equal(resolved.length, decisions.length);
+      const decision = resolved.find(event => event.path === name);
+      assert.equal(decision.action, action);
+      assert.equal(await store.getWorktreeProjectId(source.worktreeId), null);
+      await assert.rejects(readFile(join(source.path, name)), { code: "ENOENT" });
+      assert.equal(await git(source.path, ["status", "--porcelain"]), "");
+      assert.equal(await git(f.mainPath, ["ls-tree", "--name-only", "HEAD", name]), "");
+      assert.equal(await git(f.mainPath, ["show", "HEAD:external.txt"]), "external.txt");
+      if (action === "delete") {
+        assert.equal(decision.artifactId, null);
+        assert.equal(f.store.selectAll("SELECT * FROM artifacts").length, 0);
+        assert.equal(f.store.selectAll("SELECT * FROM artifact_repository_promotions").length, 0);
+        if (stage === "merge_source") {
+          assert.equal(await git(source.path, ["diff", "--name-status", sourceHead, "HEAD"]), `D\t${name}`);
+        } else assert.equal(await git(f.mainPath, ["show", "HEAD:pending.txt"]), "keep this change");
+        return;
+      }
+      const artifact = f.store.getArtifact(decision.artifactId);
+      assert.equal(artifact.projectId, binding.projectId);
+      assert.equal(artifact.visibility, "project_private");
+      assert.equal(artifact.boundSessionId, null);
+      const version = f.store.getArtifactVersion(artifact.artifactId, artifact.currentVersion);
+      assert.equal((await artifactService.readVersionBytes(version)).toString(), contents);
+      if (stage === "worktree_commit") {
+        assert.equal(await git(f.mainPath, ["show", "HEAD:approved.md"]), "exact version");
+        const tracked = f.store.getArtifact(resolved.find(event => event.action === "track").artifactId);
+        assert.equal(tracked.projectId, binding.projectId);
+        assert.equal(f.store.selectAll("SELECT * FROM artifact_repository_promotions WHERE artifact_id=?", [tracked.artifactId]).length, 2);
+      }
+    } finally {
+      await artifactService.close();
+    }
+  });
 }
 
 test("one click merges selected unbound checkouts into project main without adopting them", async t => {

@@ -2082,6 +2082,31 @@ test("Markdown decisions verify exact content before ignoring or deleting indivi
   }
 });
 
+test("Markdown deletion requires a reviewed merge for tracked files and treats staged paths literally", async () => {
+  const fixture = await createFixture("integration-markdown-delete", { activeFeatureWorktree: true });
+  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(fixture.store) });
+  const { activeWorktree: path, repositoryId } = fixture;
+  try {
+    await writeFile(join(path, "protected.md"), "keep\n");
+    await git(["add", "protected.md"], path);
+    await git(["commit", "-m", "Existing document"], path);
+    await writeFile(join(path, "[x].md"), "remove\n");
+    await writeFile(join(path, "x.md"), "preserve staged file\n");
+    await git(["add", "--", ":(literal)[x].md", "x.md"], path);
+    const [existing, staged] = await manager.inspectIntegrationMarkdownFiles({ path, relativePaths: ["protected.md", "[x].md"] });
+    const input = file => ({ repositoryId, path, relativePath: file.path, expectedContentHash: file.contentHash });
+    const denied = { code: "COMMIT_POLICY_FILE_TRACKED", statusCode: 409 };
+    await assert.rejects(manager.deleteIntegrationMarkdownFile(input(existing)), denied);
+    await assert.rejects(manager.ignoreIntegrationMarkdownFile(input(existing)), denied);
+    assert.equal(await readFile(join(path, "protected.md"), "utf8"), "keep\n");
+    await manager.deleteIntegrationMarkdownFile(input(staged));
+    await assert.rejects(readFile(join(path, "[x].md")), { code: "ENOENT" });
+    assert.equal((await gitOutput(["diff", "--cached", "--name-only"], path)).trim(), "x.md");
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("Markdown Ignore residue can be committed as-is or replaced by exact-version Git tracking", async () => {
   const fixture = await createFixture("integration-markdown-residue", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({

@@ -54,6 +54,9 @@ function pathContains(parent, candidate) {
 }
 
 function artifactMarkdownPolicyError(error) {
+  if (error?.code === "GIT_ARTIFACT_POLICY_REJECTED" && Array.isArray(error.details?.violations)) {
+    return integrationGitError(error.code, error.message, { violations: error.details.violations, recoverable: false });
+  }
   const output = [error?.stderr, error?.stdout, error?.message]
     .map((value) => String(value ?? "")).join("\n");
   if (!output.includes("GIT_ARTIFACT_POLICY_REJECTED")
@@ -937,8 +940,8 @@ export class GitWorkspaceManager {
       throw integrationGitError("COMMIT_POLICY_FILE_CHANGED", `${relativePath} changed after the decision panel was opened.`);
     }
     const tracked = await this.gitSucceeds(repositoryRoot, ["cat-file", "-e", `HEAD:${relativePath}`]);
-    if (tracked && !await this.#allowsTrackedGraphPolicyDecision(input, ["ignore"])) {
-      throw integrationGitError("COMMIT_POLICY_FILE_TRACKED", `${relativePath} is already tracked and cannot be ignored by this action.`);
+    if (tracked && !await this.#allowsTrackedMergePolicyDecision(input, ["ignore"])) {
+      throw integrationGitError("COMMIT_POLICY_FILE_TRACKED", `${relativePath} 已被 Git 跟踪，当前计划不允许忽略此文件。`, { statusCode: 409 });
     }
     const ignorePath = resolve(repositoryRoot, ".gitignore");
     try {await assertRegularRepositoryFile(repositoryRoot,".gitignore");} catch(error) {
@@ -956,7 +959,7 @@ export class GitWorkspaceManager {
       const separator = current && !current.endsWith("\n") ? "\n" : "";
       await writeFile(ignorePath, `${current}${separator}${rule}\n`, "utf8");
     }
-    if (tracked) await this.runGit(repositoryRoot, ["rm", "--cached", "--", relativePath]);
+    if (tracked) await this.runGit(repositoryRoot, ["rm", "--cached", "--", `:(literal)${relativePath}`]);
     else if(await this.gitSucceeds(repositoryRoot,["ls-files","--error-unmatch","--",relativePath])) {
       if(await this.gitSucceeds(repositoryRoot,["rev-parse","--verify","HEAD"])) await this.runGit(repositoryRoot,["reset","--quiet","HEAD","--",relativePath]);
       else await this.runGit(repositoryRoot,["rm","--cached","--",relativePath]);
@@ -970,6 +973,10 @@ export class GitWorkspaceManager {
   }
 
   async deleteIntegrationMarkdownFile(input) {
+    return withWorktreeOperationLock(input.path, () => this.#deleteIntegrationMarkdownFileLocked(input));
+  }
+
+  async #deleteIntegrationMarkdownFileLocked(input) {
     const repositoryRoot = await realpath((await this.gitOutput(input.path, ["rev-parse", "--show-toplevel"])).trim());
     const relativePath = safeRepositoryRelativePath(input.relativePath);
     const absolute = resolve(repositoryRoot, relativePath);
@@ -980,17 +987,19 @@ export class GitWorkspaceManager {
     const bytes = await readFile(absolute);
     const contentHash = createHash("sha256").update(bytes).digest("hex");
     if (contentHash !== input.expectedContentHash) {
-      throw integrationGitError("COMMIT_POLICY_FILE_CHANGED", `${relativePath} changed after the decision panel was opened.`);
+      throw integrationGitError("COMMIT_POLICY_FILE_CHANGED", `${relativePath} changed after the decision panel was opened.`, { statusCode: 409 });
     }
     const tracked = await this.gitSucceeds(repositoryRoot, ["cat-file", "-e", `HEAD:${relativePath}`]);
-    if (tracked && !await this.#allowsTrackedGraphPolicyDecision(input, ["delete", "artifact"])) {
-      throw integrationGitError("COMMIT_POLICY_FILE_TRACKED", `${relativePath} is already tracked and cannot be deleted by this action.`);
+    if (tracked && !await this.#allowsTrackedMergePolicyDecision(input, ["delete", "artifact"])) {
+      throw integrationGitError("COMMIT_POLICY_FILE_TRACKED", `${relativePath} 已被 Git 跟踪，当前计划不允许删除此文件。`, { statusCode: 409 });
     }
-    if (tracked) await this.runGit(repositoryRoot, ["rm", "--", relativePath]);
+    const pathspec = `:(literal)${relativePath}`;
+    if (tracked) await this.runGit(repositoryRoot, ["rm", "--", pathspec]);
     else {
-      if(await this.gitSucceeds(repositoryRoot,["ls-files","--error-unmatch","--",relativePath])) {
-        if(await this.gitSucceeds(repositoryRoot,["rev-parse","--verify","HEAD"])) await this.runGit(repositoryRoot,["reset","--quiet","HEAD","--",relativePath]);
-        else await this.runGit(repositoryRoot,["rm","--cached","--",relativePath]);
+      if (await this.gitSucceeds(repositoryRoot, ["ls-files", "--error-unmatch", "--", pathspec])) {
+        if (await this.gitSucceeds(repositoryRoot, ["rev-parse", "--verify", "HEAD"])) {
+          await this.runGit(repositoryRoot, ["reset", "--quiet", "HEAD", "--", pathspec]);
+        } else await this.runGit(repositoryRoot, ["rm", "--cached", "--", pathspec]);
       }
       await unlink(absolute);
     }
@@ -998,22 +1007,46 @@ export class GitWorkspaceManager {
     return { relativePath, contentHash, deleted: true };
   }
 
-  async #allowsTrackedGraphPolicyDecision(input, actions) {
-    const job = (await this.store.getWorktreeIntegrationJob?.(input.jobId));
+  async #allowsTrackedMergePolicyDecision(input, actions) {
+    if (!input.jobId || !input.blockerId) return false;
+    const job = await this.store.getWorktreeIntegrationJob?.(input.jobId);
     const blocker = job?.details?.commitPolicyBlocker;
-    const state = job?.details?.graphExecution;
     const plan = job?.details?.plan;
-    const step = state?.steps[state.index];
-    const source = plan?.items.find(item => item.worktreeId === blocker?.worktreeId);
-    if (!plan?.orchestration || job.status !== "paused" || job.phase !== "awaiting_commit_policy_resolution"
-      || !source || source.isMain || blocker.resumeStage !== "merge_source"
-      || step?.targetWorktreeId !== plan.orchestration.mainWorktreeId || !step.sourceWorktreeIds.includes(source.worktreeId)
-      || !(step.kind === "promote_parent" || (step.kind === "merge" &&
-          plan.orchestration.groups.some(group => group.parentWorktreeId === source.worktreeId)))
-      || !(blocker.files ?? []).some(file => file.path === input.relativePath && file.contentHash === input.expectedContentHash)
-      || !actions.some(action => input.decisionId === `${job.id}:${blocker.id}:${blocker.version}:${input.relativePath}:${action}`)
+    if (!plan || job.status !== "paused" || job.phase !== "awaiting_commit_policy_resolution"
+      || job.repositoryId !== input.repositoryId || plan.repositoryId !== job.repositoryId
+      || blocker?.id !== input.blockerId || blocker.resumeStage !== "merge_source"
+      || !blocker.files.some(file => !file.appliedAction && file.path === input.relativePath && file.contentHash === input.expectedContentHash)
+      || !actions.some(action => input.decisionId === `${job.id}:${blocker.id}:${blocker.version}:${input.relativePath}:${action}`)) return false;
+
+    const source = plan.items.find(item => item.worktreeId === blocker.worktreeId);
+    const targetId = plan.targetWorktreeId;
+    const binding = plan.projectGitBinding;
+    if (!source || source.isMain || source.isTarget || source.actualIsMain || source.resolutionHead
+      || !targetId || targetId === source.worktreeId || targetId !== plan.mainWorktreeId
+      || (binding && binding.worktreeId !== targetId)
+      || !plan.sourceWorktreeIds?.includes(source.worktreeId)
+      || (blocker.decisionPath ?? source.path) !== source.path
       || await realpath(source.path) !== await realpath(input.path)) return false;
-    return (await this.gitOutput(input.path, ["rev-parse", "HEAD"])).trim() === (source.commitHead ?? source.sourceHeadBefore);
+
+    // Removing a source file requires an explicit merge decision, even when
+    // neither checkout has an Artifact owner.
+    const graph = plan.orchestration;
+    if (graph) {
+      const state = job.details.graphExecution;
+      const step = state?.steps[state.index];
+      const selected = graph.requestedWorktreeIds?.includes(source.worktreeId);
+      const parent = graph.groups?.some(group => group.parentWorktreeId === source.worktreeId);
+      if (!step || step.id !== state.activeStepId || step.targetWorktreeId !== targetId || targetId !== graph.mainWorktreeId
+        || !step.sourceWorktreeIds.includes(source.worktreeId)
+        || !(step.kind === "promote_parent" || (step.kind === "merge" && (selected || parent)))) return false;
+    } else {
+      if (plan.operationType !== "merge" || plan.taskScope || job.details.graphExecution) return false;
+      await this.store.assertStandaloneWorktreeMutation({ worktreeIds: [source.worktreeId, targetId] });
+    }
+    await sourceGitBinding(this.store, job.repositoryId, [source.worktreeId, targetId], binding?.projectId, binding ?? null);
+    await assertTaskWorktree(this.store, job.repositoryId, source, binding?.projectId);
+    await this.#integrationMarkdownRoot({ path: input.path, repositoryId: job.repositoryId, source });
+    return true;
   }
 
   async resolveIntegrationMarkdownResidue(input) {
@@ -1096,8 +1129,38 @@ export class GitWorkspaceManager {
     return { repositoryRoot, relativePath, content, contentHash, byteLength: content.byteLength };
   }
 
+  async #integrationMarkdownRoot({ path, repositoryId, source }) {
+    const identity = await inspectGitWorkspace(path, { execFile: this.execFile });
+    if (repositoryId && identity.repositoryId !== repositoryId) throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+    if (source) {
+      const [branch, head] = await Promise.all([
+        this.gitOptionalOutput(path, ["symbolic-ref", "--quiet", "HEAD"]),
+        this.gitOutput(path, ["rev-parse", "--verify", "HEAD"])
+      ]);
+      if (identity.worktreeId !== source.worktreeId || branch !== `refs/heads/${source.branchName}`
+        || head.trim() !== (source.commitHead ?? source.sourceHeadBefore)) throw gitTargetError("WORKTREE_HEAD_CHANGED");
+    }
+    return identity.canonicalPath;
+  }
+
   async inspectIntegrationMarkdownFiles(input) {
-    const repositoryRoot = await realpath((await this.gitOutput(input.path, ["rev-parse", "--show-toplevel"])).trim());
+    const repositoryRoot = await this.#integrationMarkdownRoot(input);
+    if (input.mergeFiles) {
+      // A merge-stage recommit stages the whole source tree. Only the staged
+      // effects of decisions already recorded by this job may be present.
+      const allowed = new Set();
+      for (const file of input.mergeFiles) {
+        if (["delete", "artifact", "ignore"].includes(file.appliedAction)) allowed.add(`D  ${file.path}`);
+        if (file.appliedAction === "ignore") {
+          allowed.add("A  .gitignore");
+          allowed.add("M  .gitignore");
+        }
+      }
+      const status = await this.gitOutput(repositoryRoot, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal"]);
+      if (status.split("\0").some(entry => entry && !allowed.has(entry))) {
+        throw integrationGitError("WORKTREE_CHANGES_CHANGED", "来源工作树有其他改动，请先核对改动再继续处理 Markdown。", { statusCode: 409 });
+      }
+    }
     const files = [];
     for (const value of input.relativePaths ?? []) {
       const relativePath = safeRepositoryRelativePath(value);
