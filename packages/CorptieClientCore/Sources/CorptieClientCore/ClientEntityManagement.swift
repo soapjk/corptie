@@ -116,10 +116,15 @@ public enum TaskDeletionConfirmationPolicy {
         }
     }
 
-    public static func canForceDelete(riskCodes: [String], branchName: String?) -> Bool {
-        branchName?.isEmpty == false && riskCodes.allSatisfy {
-            ["UNCOMMITTED_CHANGES", "UNTRACKED_FILES", "NOT_MERGED_INTO_MAIN", "NOT_DELIVERED_TO_PARENT"].contains($0)
+    public static func isCodeRisk(_ code: String) -> Bool {
+        switch code {
+        case "UNCOMMITTED_CHANGES", "UNTRACKED_FILES", "NOT_MERGED_INTO_MAIN", "NOT_DELIVERED_TO_PARENT": true
+        default: false
         }
+    }
+
+    public static func canForceDelete(riskCodes: [String], branchName: String?) -> Bool {
+        branchName?.isEmpty == false && riskCodes.allSatisfy(isCodeRisk)
     }
 }
 

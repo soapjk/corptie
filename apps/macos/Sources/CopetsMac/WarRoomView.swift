@@ -30,8 +30,7 @@ struct WarRoomView: View {
     @State private var projectPendingDeletion: Project?
     @State private var projectDeletionError: String?
     @State private var taskPendingEdit: CorptieWorkerSession?
-    @State private var deletionPresentation: CorptieWorkerSession?
-    @State private var deletionReason: String?
+    @State private var deletionPresentation: TaskDeletionPresentation?
     @State private var deletionNotice: String?
     @State private var deletingWorkerSessionIds = Set<String>()
     /// 记录用户最后选中的 Project，跨窗口/重启恢复，避免有 Project 时看板空白。
@@ -147,12 +146,12 @@ struct WarRoomView: View {
         } message: {
             Text(projectDeletionError ?? "")
         }
-        .sheet(item: $deletionPresentation) { task in
-            TaskDeletionInspectionView(task: task, client: client, onCancel: { deletionPresentation = nil }) { task, plan in
+        .sheet(item: $deletionPresentation) { presentation in
+            TaskDeletionInspectionView(task: presentation.task, client: client, onCancel: { deletionPresentation = nil }) { task, plan in
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: plan,
-                    cleanupReason: deletionReason,
+                    cleanupReason: presentation.reason,
                     onCancel: { deletionPresentation = nil },
                     onMergeFirst: {
                         deletionPresentation = nil
@@ -442,11 +441,10 @@ struct WarRoomView: View {
             tasks.removeAll { $0.id == task.id }
             if selectedWorkerSessionId == task.id { selectedWorkerSessionId = nil }
             tasksReloadToken &+= 1
-        }) { target, reason in
+        }) { presentation in
             guard deletionPresentation == nil, !pendingDeletionIds.contains(task.id),
-                  tasks.contains(where: { $0.id == target.id && $0.currentSessionId == target.currentSessionId }) else { return false }
-            deletionReason = reason
-            deletionPresentation = target
+                  tasks.contains(where: { $0.id == presentation.id && $0.currentSessionId == presentation.task.currentSessionId }) else { return false }
+            deletionPresentation = presentation
             return true
         }
     }

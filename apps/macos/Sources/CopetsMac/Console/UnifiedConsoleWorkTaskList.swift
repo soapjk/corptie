@@ -354,17 +354,15 @@ extension UnifiedConsoleView {
               task.deletionStatus != "deleting", !taskSessionCleanup.isPending(task.id) else { return }
         if let session, session.archived != true,
            session.id != sessionIndexStore.taskSessionLookup.currentSession(for: task)?.id {
-            taskDeletionReason = nil
-            taskDeletionPresentation = task.deletionTarget(for: session)
+            DesktopTaskSessionDeletion.retain(task, reason: "CLEANUP_SCOPE_CHANGED")
             return
         }
         DesktopTaskSessionDeletion.request(task, session: session, submitting: {
             moveSelectionAfterCleanup(projectId: task.projectId, sending: $0)
-        }) { target, reason in
+        }) { presentation in
             guard taskDeletionPresentation == nil, cleanupScope == nil,
                   !pendingTaskDeletionIds.contains(task.id) else { return false }
-            taskDeletionReason = reason
-            taskDeletionPresentation = target
+            taskDeletionPresentation = presentation
             return true
         }
     }

@@ -250,6 +250,7 @@ public final class TaskSessionCleanup {
     @discardableResult
     public func begin(projectId: String, selected: [Item], open: @escaping OpenClient,
                       protected: @escaping Protected, review: Review? = nil,
+                      canSubmit: @escaping @MainActor () -> Bool = { true },
                       submitting: @escaping @MainActor ([Item]) -> Void = { _ in },
                       completed: @escaping Completion) -> Bool {
         var seen = Set(owners.keys)
@@ -272,8 +273,7 @@ public final class TaskSessionCleanup {
         let intent: CleanupRequest.Intent = review == nil ? .batch : .single
         let publish: Completion = { [weak self] notice in
             if let review, let item = notice.items.first, item.state == .retained, let reason = item.reason,
-               !reason.hasPrefix("TASK_BACKGROUND_"),
-               !["CLEANUP_SCOPE_CHANGED", "PREVIEW_FAILED", "DEVICE_AUTH_CHANGED", "INSPECTION_FAILED"].contains(reason),
+               TaskDeletionConfirmationPolicy.isCodeRisk(reason),
                review(reason) {
                 self?.dismiss(notice.id)
                 return
@@ -293,7 +293,9 @@ public final class TaskSessionCleanup {
                     try await Task.sleep(until: deadline, clock: .continuous)
                 }
                 let selection = checked.filter { owners[$0.id] == id }
-                let candidates = selection.filter { $0.state == .eligible }
+                // A deliberate single deletion discards local drafts. A batch
+                // still protects them even when undo leaves only one row.
+                let candidates = intent == .batch ? selection.filter { $0.state == .eligible } : []
                 let drafts: Set<String> = candidates.isEmpty ? [] : try await protected(candidates)
                 try Task.checkCancellation()
                 guard let index = notices.firstIndex(where: { $0.id == id && $0.phase == .reversible }) else { return }
@@ -301,6 +303,10 @@ public final class TaskSessionCleanup {
                 let sending = ready.filter { $0.state == .eligible }
                 if sending.isEmpty {
                     await finish(id, items: ready, completed: publish)
+                    return
+                }
+                guard canSubmit() else {
+                    await finish(id, items: ready.map { $0.state == .eligible ? $0.retained("DEVICE_AUTH_CHANGED") : $0 }, completed: publish)
                     return
                 }
                 guard ContinuousClock.now < deadline.advanced(by: .seconds(3)) else {

@@ -73,8 +73,7 @@ struct UnifiedConsoleView: View {
     @State var taskPendingEdit: CorptieWorkerSession?
     @State var taskPendingRename: CorptieWorkerSession?
     @State var sessionPendingRename: TaskSession?
-    @State var taskDeletionPresentation: CorptieWorkerSession?
-    @State var taskDeletionReason: String?
+    @State var taskDeletionPresentation: TaskDeletionPresentation?
     @State var cleanupScope: TaskSessionCleanupScope?
     @State var taskDeletionError: String?
     @State var taskRestartError: String?
@@ -368,12 +367,12 @@ struct UnifiedConsoleView: View {
             .environmentObject(backendClient)
             .presentationBackground(.clear)
         }
-        .sheet(item: $taskDeletionPresentation) { task in
-            TaskDeletionInspectionView(task: task, client: entityClient, onCancel: { taskDeletionPresentation = nil }) { task, plan in
+        .sheet(item: $taskDeletionPresentation) { presentation in
+            TaskDeletionInspectionView(task: presentation.task, client: entityClient, onCancel: { taskDeletionPresentation = nil }) { task, plan in
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: plan,
-                    cleanupReason: taskDeletionReason,
+                    cleanupReason: presentation.reason,
                     onCancel: { taskDeletionPresentation = nil },
                     onMergeFirst: {
                         taskDeletionPresentation = nil

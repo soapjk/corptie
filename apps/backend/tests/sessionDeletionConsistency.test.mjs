@@ -221,7 +221,7 @@ test("single deletion retains private versions in Resources without granting pro
   assert.deepEqual(f.seed.selectAll("PRAGMA foreign_key_check"),[]);
 });
 
-test("a stopped session with a checklist and an informational notification can use single deletion",async t=>{
+test("single deletion retires a stopped session's checklist, mailbox and idle schedules but protects live work",async t=>{
   const {f,api,add,actor,projectId}=await cleanupFixture(t);
   const id=add("stopped"), other=add("visible");
   const db=f.seed.db;
@@ -238,25 +238,39 @@ test("a stopped session with a checklist and an informational notification can u
     VALUES('note',?,'system','notice','notification','now','now')`,[id]);
   assert.equal((await single.preview()).state,"eligible");
   db.run("UPDATE session_mailbox_messages SET manual_requested=1 WHERE message_id='note'");
-  assert.equal((await single.preview()).reason,"WAITING_INPUT");
+  assert.equal((await single.preview()).state,"eligible");
   db.run("UPDATE session_mailbox_messages SET manual_requested=0,intent='response_required' WHERE message_id='note'");
-  assert.equal((await single.preview()).reason,"WAITING_INPUT");
-  db.run("UPDATE session_mailbox_messages SET intent='notification' WHERE message_id='note'");
+  assert.equal((await single.preview()).state,"eligible");
+  const batchReason=async()=>(await api.handle("preview",{intent:"batch",projectId},actor)).items
+    .find(item=>item.workerSessionId===id).reason;
+  assert.equal(await batchReason(),"WAITING_INPUT");
   db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[id,other]);
   assert.equal((await single.preview()).reason,"RELATED_SESSIONS");
   db.run("UPDATE logical_sessions SET parent_logical_session_id=NULL WHERE logical_session_id=?",[other]);
   db.run(`INSERT INTO execution_checklist_runtime(plan_id,enabled,state,responsible_session_id,body_json,updated_at)
     VALUES('open',1,'waiting_dependency',?,'{}','now')`,[id]);
-  assert.equal((await single.preview()).reason,"CHECKLIST_ACTIVE");
-  db.run("UPDATE execution_checklist_runtime SET state='paused_user' WHERE plan_id='open'");
   const before=await single.preview();
   assert.equal(before.state,"eligible");
-  db.run(`INSERT INTO session_automations(automation_id,logical_session_id,message_json,schedule_type,timezone,environment,created_at,updated_at)
-    VALUES('alarm',?,'{}','once','UTC','test','now','now')`,[id]);
-  assert.equal((await single.preview()).reason,"AUTOMATION_PENDING");
-  assert.equal((await single.submit(before)).reason,"AUTOMATION_PENDING");
+  db.run(`INSERT INTO session_automations(automation_id,logical_session_id,message_json,schedule_type,timezone,environment,created_at,updated_at,next_run_at)
+    VALUES('alarm',?,'{}','once','UTC','test','now','now','2026-01-01')`,[id]);
+  assert.equal(await batchReason(),"AUTOMATION_PENDING");
+  assert.equal((await single.preview()).state,"eligible");
+  const claim={environment:"test",now:"2026-02-01",leaseUntil:"2999-01-01",leaseOwner:"test"};
+  db.run("UPDATE logical_sessions SET deletion_status='deleting' WHERE logical_session_id=?",[id]);
+  assert.deepEqual(f.seed.claimDueScheduledSessionTasks(claim),[]);
+  db.run("UPDATE logical_sessions SET deletion_status=NULL WHERE logical_session_id=?",[id]);
+  assert.equal(f.seed.claimDueScheduledSessionTasks(claim).length,1);
+  assert.equal((await single.submit(before,"leased-alarm")).reason,"SESSION_BUSY");
   assert.ok(f.seed.getSession(id));
   assert.deepEqual(f.calls,[]);
+  db.run("UPDATE session_automations SET lease_owner=NULL,lease_expires_at=NULL WHERE automation_id='alarm'");
+  const result=await single.submit(await single.preview());
+  assert.equal(result.state,"deleted",JSON.stringify(result));
+  assert.equal(f.seed.getSession(id),null);
+  assert.ok(f.seed.getSession(other));
+  assert.equal(f.seed.getScheduledSessionTask("alarm"),null);
+  assert.deepEqual(f.seed.selectAll("SELECT * FROM session_mailbox_messages WHERE message_id='note'"),[]);
+  assert.deepEqual(f.seed.selectAll("SELECT * FROM execution_checklist_plans WHERE plan_id='open'"),[]);
 });
 
 async function occupiedCheckout(t, kind) {

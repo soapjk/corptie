@@ -13,6 +13,12 @@ extension CorptieWorkerSession {
     }
 }
 
+struct TaskDeletionPresentation: Identifiable {
+    let task: CorptieWorkerSession
+    let reason: String
+    var id: String { task.id }
+}
+
 struct TaskDeletionInspectionView<Confirmation: View>: View {
     let task: CorptieWorkerSession
     let client: EntityAPIClient

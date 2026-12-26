@@ -1651,12 +1651,18 @@ private struct PadOutlineRow: View {
                 workspace.deletionIssues[.task(task.id)] = PadL10n("冲突处理状态或会话绑定已变化，请刷新后再删除。")
                 return
             }
-            onEntityRoute(.deleteTask(current))
+            onEntityRoute(.deleteTask(current, reason: PadL10n("请核对冲突处理任务的清理范围")))
             return
         }
-        guard connection.supportsHostManagement, task.deletionStatus == nil, task.currentSessionId == session.id,
+        if task.deletionStatus == "delete_failed" {
+            onEntityRoute(.deleteTask(task, reason: PadL10n("上次删除未完成，请核对清理进度")))
+            return
+        }
+        guard task.currentSessionId == session.id,
               TaskDeletionConfirmationPolicy.canBeginCountdown(SessionExecutionState(executionStatus: session.executionStatus)) else {
-            onEntityRoute(.deleteTask(task))
+            let reason = task.currentSessionId == session.id ? "SESSION_BUSY" : "CLEANUP_SCOPE_CHANGED"
+            connection.operationNotifications.complete(.init(category: .worktree, outcome: .attention,
+                name: PadL10n("已保留会话"), summary: taskSessionCleanupReason(reason)), expectedScope: connection.operationScope)
             return
         }
         let scope = connection.automationNotificationScope

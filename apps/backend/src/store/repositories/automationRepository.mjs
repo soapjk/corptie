@@ -251,6 +251,8 @@ export class AutomationRepository {
       `SELECT automation_id FROM session_automations
        WHERE environment = ? AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND next_run_at IS NOT NULL
          AND next_run_at <= ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+         AND NOT EXISTS (SELECT 1 FROM logical_sessions t WHERE t.logical_session_id=session_automations.logical_session_id
+                         AND t.deletion_status='deleting')
        ORDER BY next_run_at ASC, automation_id ASC LIMIT ?`,
       [input.environment, input.now, input.now, input.now, limit]
     );

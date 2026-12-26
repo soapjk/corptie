@@ -90,19 +90,19 @@ struct TaskSessionCleanupTests {
         #expect(ClientWorkerSessionDeletion(requestId: "delete").artifactDisposition == "retain")
     }
 
-    @Test func directDeletionRechecksDraftsAndUsesTheSameIntentAtPreviewAndExpiry() async throws {
-        for hasDraft in [false, true] {
+    @Test func directDeletionSkipsDraftReadsAndChecksPermissionAgainBeforeSubmitting() async throws {
+        for allowed in [true, false] {
             let cleanup = TaskSessionCleanup(grace: .milliseconds(20))
             let host = CleanupHost()
-            var review: String?
             cleanup.begin(projectId: "p", selected: [item("one")], open: { host.client },
-                          protected: { _ in hasDraft ? ["one"] : [] },
-                          review: { review = $0; return true }, completed: { _ in })
+                          protected: { _ in Issue.record("single deletion read drafts"); return ["one"] },
+                          review: { _ in Issue.record("unexpected confirmation"); return false },
+                          canSubmit: { allowed }, completed: { _ in })
             #expect(cleanup.undoWindow(workerSessionID: "one", sessionID: "session:one") != nil)
             for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
-            #expect(await host.intents == (hasDraft ? ["single"] : ["single", "single"]))
-            #expect(review == (hasDraft ? "LOCAL_DRAFT" : nil))
-            #expect(await host.submits.count == (hasDraft ? 0 : 1))
+            #expect(await host.intents == (allowed ? ["single", "single"] : ["single"]))
+            #expect(await host.submits.count == (allowed ? 1 : 0))
+            #expect(cleanup.notices.first?.items.first?.reason == (allowed ? nil : "DEVICE_AUTH_CHANGED"))
         }
     }
 
@@ -178,7 +178,8 @@ struct TaskSessionCleanupTests {
         #expect(cleanup.hiddenWorkerSessionIDs.isEmpty)
     }
 
-    @Test func singleRowReviewsAnUnmergedWorktreeWithoutSubmittingOrHiding() async throws {
+    @Test(arguments: ["UNCOMMITTED_CHANGES", "UNTRACKED_FILES", "NOT_MERGED_INTO_MAIN", "NOT_DELIVERED_TO_PARENT"])
+    func singleRowReviewsCodeLossWithoutSubmittingOrHiding(_ risk: String) async throws {
         let cleanup = TaskSessionCleanup()
         var review: String?
         let client = TaskSessionCleanupClient { body, _ in
@@ -186,7 +187,7 @@ struct TaskSessionCleanupTests {
             #expect(body?.requestId == nil)
             let retained = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
                 {"workerSessionId":"one","logicalSessionId":"logical:one","sessionId":"session:one",
-                 "state":"retained","reason":"NOT_MERGED_INTO_MAIN"}
+                 "state":"retained","reason":"\(risk)"}
                 """.utf8))
             return .init(requestId: nil, items: [retained], next: nil, finished: nil)
         }
@@ -198,7 +199,7 @@ struct TaskSessionCleanupTests {
                       }, submitting: { _ in Issue.record("unsafe submit") },
                       completed: { _ in Issue.record("duplicate notice") })
         for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(review == "NOT_MERGED_INTO_MAIN")
+        #expect(review == risk)
         #expect(cleanup.notices.isEmpty && cleanup.revision == 0)
     }
 
@@ -224,8 +225,11 @@ struct TaskSessionCleanupTests {
         }
     }
 
-    @Test func processResultsUseTheNoticeWithoutOpeningADeletionSheet() async throws {
-        for (state, reason) in [("deleted", "WORKTREE_RETAINED_FOR_PROCESS"), ("retained", "TASK_BACKGROUND_STOP_INCOMPLETE")] {
+    @Test func nonCodeResultsUseTheNoticeWithoutOpeningADeletionSheet() async throws {
+        for (state, reason) in [("deleted", "WORKTREE_RETAINED_FOR_PROCESS"), ("retained", "TASK_BACKGROUND_STOP_INCOMPLETE"),
+                                ("retained", "RESOURCE_BUSY"), ("retained", "WORKTREE_UNAVAILABLE"),
+                                ("retained", "PROVIDER_UNAVAILABLE"), ("retained", "RELATED_SESSIONS"),
+                                ("retained", "IGNORED_FILES_PRESENT"), ("retained", "GIT_OPERATION_IN_PROGRESS")] {
             let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
             let host = CleanupHost()
             let client = TaskSessionCleanupClient { body, id in
@@ -236,7 +240,7 @@ struct TaskSessionCleanupTests {
                 return .init(requestId: body?.requestId, items: [item], next: nil, finished: true)
             }
             cleanup.begin(projectId: "p", selected: [item("one")], open: { client }, protected: { _ in [] },
-                          review: { _ in Issue.record("unexpected process confirmation"); return true }, completed: { _ in })
+                          review: { _ in Issue.record("unexpected non-code confirmation"); return true }, completed: { _ in })
             for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
             let notice = try #require(cleanup.notices.first)
             #expect(notice.keptOccupiedWorktree == (state == "deleted"))
