@@ -16,20 +16,42 @@ enum DesktopTaskSessionDeletion {
         return TaskSessionCleanupClient(transport: CorptieAppEnvironment.backendTransport, paired: false)
     }
 
+    static func notify(_ event: OperationNotificationEvent, projectID: String) {
+        if ClientWorkspaceScope.isScoped(projectID) {
+            let devices = AppStateStore.shared.deviceProjects
+            if let target = devices.target(projectID) { devices.complete(event, on: target.host) }
+        } else {
+            OperationNotificationManager.shared.complete(event)
+        }
+    }
+
+    static func retain(_ task: CorptieWorkerSession, reason: String) {
+        notify(.init(category: .worktree, outcome: .attention, name: L10n("已保留会话"),
+                     summary: taskSessionCleanupReason(reason)), projectID: task.projectId)
+    }
+
     // The board can show sessions outside the live sidebar page. Use its
     // exact current binding, and never substitute another projection for a row.
     static func request(_ task: CorptieWorkerSession, session: TaskSession?,
                         submitting: @escaping @MainActor ([TaskSessionCleanupItem]) -> Void = { _ in },
                         deleted: @escaping @MainActor () -> Void = {},
-                        review: @escaping @MainActor (CorptieWorkerSession, String?) -> Bool) {
+                        review: @escaping @MainActor (TaskDeletionPresentation) -> Bool) {
         guard available, task.deletionStatus != "deleting", !cleanup.isPending(task.id) else { return }
         let target = task.deletionTarget(for: session)
+        // Interrupted deletions and integration workers use their own recovery plans.
+        if task.deletionStatus == "delete_failed" || task.processingSource != nil {
+            _ = review(.init(task: target, reason: task.processingSource != nil
+                ? L10n("请核对冲突处理任务的清理范围") : L10n("上次删除未完成，请核对清理进度")))
+            return
+        }
+        guard let logicalID = target.logicalSessionId, logicalID == task.logicalSessionId,
+              let sessionID = task.currentSessionId, session == nil || session?.id == sessionID else {
+            retain(task, reason: "CLEANUP_SCOPE_CHANGED")
+            return
+        }
         let state = session?.executionTaskStatus.sharedExecutionState ?? SessionExecutionState(executionStatus: task.executionStatus)
-        guard task.deletionStatus == nil, task.processingSource == nil, session?.awaitingStartupBinding != true,
-              let logicalID = target.logicalSessionId, logicalID == task.logicalSessionId,
-              let sessionID = task.currentSessionId, session == nil || session?.id == sessionID,
-              TaskDeletionConfirmationPolicy.canBeginCountdown(state) else {
-            _ = review(target, nil)
+        guard session?.awaitingStartupBinding != true, TaskDeletionConfirmationPolicy.canBeginCountdown(state) else {
+            retain(task, reason: "SESSION_BUSY")
             return
         }
         let wasIndexed = EntityAPIClient.shared.task(task.id) != nil
@@ -40,7 +62,7 @@ enum DesktopTaskSessionDeletion {
             guard let current = EntityAPIClient.shared.task(task.id) ?? (wasIndexed ? nil : task),
                   current.projectId == task.projectId, current.logicalSessionId == logicalID,
                   current.currentSessionId == sessionID, current.deletionStatus != "deleting" else { return false }
-            return review(current, taskSessionCleanupReason(reason))
+            return review(.init(task: current, reason: taskSessionCleanupReason(reason)))
         }, submitting: submitting, deleted: deleted)
     }
 
@@ -49,10 +71,8 @@ enum DesktopTaskSessionDeletion {
                       deleted: @escaping @MainActor () -> Void = {}) {
         guard available else { return }
         cleanup.begin(projectId: projectId, selected: items, open: { try client(for: projectId) }, protected: { items in
-            let protected = try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
-            guard available else { throw URLError(.notConnectedToInternet) }
-            return protected
-        }, review: review, submitting: submitting, completed: { notice in
+            try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
+        }, review: review, canSubmit: { available }, submitting: submitting, completed: { notice in
             if !ClientWorkspaceScope.isScoped(projectId), notice.deleted + notice.attention > 0 {
                 await AppStateSyncController.shared.refreshSnapshot()
             }
@@ -60,13 +80,8 @@ enum DesktopTaskSessionDeletion {
             let result = OperationNotificationEvent(id: notice.id, category: .worktree,
                 outcome: notice.attention > 0 ? .attention : (notice.retained > 0 || notice.keptOccupiedWorktree ? .partial : .succeeded),
                 name: L10n("清理任务会话"),
-                summary: notice.occupiedWorktreeMessage ?? "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个，需核对 \(notice.attention) 个")
-            if ClientWorkspaceScope.isScoped(projectId) {
-                let deviceProjects = AppStateStore.shared.deviceProjects
-                if let target = deviceProjects.target(projectId) { deviceProjects.complete(result, on: target.host) }
-            } else {
-                OperationNotificationManager.shared.complete(result)
-            }
+                summary: notice.completionMessage)
+            notify(result, projectID: projectId)
         })
     }
 }

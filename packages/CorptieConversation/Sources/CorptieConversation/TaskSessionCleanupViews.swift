@@ -9,10 +9,12 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     case "AUTOMATION_PENDING": "仍有关联的定时工作"
     case "ARTIFACT_ATTACHED": "有关联文档，请查看删除影响"
     case "RELATED_SESSIONS", "SHARED_WITH_ACTIVE_TASK": "有关联会话或子任务"
-    case "CHECKLIST_ACTIVE": "清单仍在执行或等待自动继续"
     case "TASK_BACKGROUND_WORK_RUNNING", "TASK_BACKGROUND_STOP_INCOMPLETE": "后台进程仍在使用工作区"
     case "TASK_BACKGROUND_IDENTITY_UNPROVEN", "TASK_BACKGROUND_INSPECTION_FAILED": "无法核实工作区的后台进程"
-    case "RESOURCE_BUSY": "资源正在使用"
+    case "RESOURCE_BUSY": "会话资源正在使用，请稍后再试"
+    case "ACTIVE_WORKTREE_INTEGRATION_JOB": "工作区正在合入或同步，请等待作业结束"
+    case "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS": "请先完成工作区中的 Git 操作或解决冲突"
+    case "INSPECTION_FAILED": "无法核实工作区状态"
     case "CLEANUP_SCOPE_CHANGED", "WORKSPACE_CHANGED": "会话或工作区已变化，请重新检查"
     case "IGNORED_FILES_PRESENT": "工作区有被 Git 忽略的文件"
     case "MANAGED_SANDBOX": "包含托管沙箱，请查看删除影响"
@@ -257,8 +259,13 @@ public struct TaskSessionCleanupSheet: View {
 }
 
 public extension TaskSessionCleanup.Notice {
-    var occupiedWorktreeMessage: String? {
-        keptOccupiedWorktree ? "已删除会话。无法安全停止占用进程，已保留工作区和分支。" : nil
+    var completionMessage: String {
+        if keptOccupiedWorktree { return "已删除会话。无法安全停止占用进程，已保留工作区和分支。" }
+        if items.count == 1, let item = items.first, let reason = item.reason {
+            if item.state == .retained { return "已保留会话。\(taskSessionCleanupReason(reason))" }
+            if item.state == .attention { return "请核对删除结果。\(taskSessionCleanupReason(reason))" }
+        }
+        return "已删除 \(deleted) 个，保留 \(retained) 个" + (attention == 0 ? "" : "，需核对 \(attention) 个")
     }
 }
 
@@ -310,10 +317,7 @@ public struct TaskSessionCleanupNotices: View {
         switch notice.phase {
         case .reversible, .processing: return "正在后台清理 · 已处理 \(notice.deleted + notice.retained + notice.attention) / \(count)"
         case .reconciling: return "提交结果待确认，正在查询回执"
-        case .finished:
-            if let message = notice.occupiedWorktreeMessage { return message }
-            return "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个" +
-                (notice.attention == 0 ? "" : "，需核对 \(notice.attention) 个")
+        case .finished: return notice.completionMessage
         }
     }
 }

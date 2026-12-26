@@ -98,13 +98,14 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(source.contains("func taskRow(_ task: CorptieWorkerSession, ownsContextMenu: Bool = true"))
         #expect(!source.contains("Button(L10n(\"Open Details\"), systemImage: \"sidebar.right\")"))
         #expect(source.contains("taskPendingEdit = task"))
-        #expect(source.contains("taskDeletionPresentation = task"))
+        #expect(source.contains("taskDeletionPresentation = presentation"))
     }
 
     @Test func deletionInspectionRunsInsideThePresentedSheetAtEveryDesktopEntryPoint() throws {
         let sources = try [warRoomSource(), warRoomSource("WorkTasks/CorptieTaskDetailView.swift"), unifiedConsoleSource()]
         for source in sources {
-            #expect(source.contains("TaskDeletionInspectionView(task: task"))
+            #expect(source.contains("TaskDeletionInspectionView(task: presentation.task"))
+            #expect(source.contains("cleanupReason: presentation.reason"))
             #expect(!source.contains("await client.inspectWorkerSessionDeletion"))
         }
     }

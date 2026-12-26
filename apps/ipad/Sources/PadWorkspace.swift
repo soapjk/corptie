@@ -1271,6 +1271,7 @@ final class PadWorkspace {
     func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], connection: PadConnection,
                       review: TaskSessionCleanup.Review? = nil) {
         let scope = connection.automationNotificationScope
+        let operationScope = connection.operationScope
         guard !connection.deviceCommands().deletions.isPending(.project(projectId)) else { return }
         cleanup.begin(projectId: projectId, selected: items, open: { [weak self] in
             guard let self, scope == connection.automationNotificationScope else { throw CancellationError() }
@@ -1278,7 +1279,12 @@ final class PadWorkspace {
         }, protected: { [weak self] items in
             guard let self, scope == connection.automationNotificationScope else { throw CancellationError() }
             return try self.protectedCleanupTasks(items, connection: connection)
-        }, review: review, submitting: { [weak self] sending in
+        }, review: review, canSubmit: {
+            guard scope == connection.automationNotificationScope, connection.canWriteWorkspace,
+                  connection.showsCurrentDevice else { return false }
+            let deletions = connection.deviceCommands().deletions
+            return !deletions.isPending(.project(projectId)) && (review == nil || !deletions.isBusy)
+        }, submitting: { [weak self] sending in
             guard let self, scope == connection.automationNotificationScope, let id = self.selection,
                   sending.contains(where: { $0.sessionId == id && $0.id == self.sessionsByID[id]?.workerSessionId }) else { return }
             self.selection = nil
@@ -1286,9 +1292,14 @@ final class PadWorkspace {
             guard let self else { return }
             self.cleanup.dismiss(notice.id)
             guard scope == connection.automationNotificationScope else { return }
+            if review != nil, notice.retained + notice.attention > 0 || notice.keptOccupiedWorktree {
+                connection.operationNotifications.complete(.init(id: notice.id, category: .worktree,
+                    outcome: notice.keptOccupiedWorktree ? .partial : .attention, name: PadL10n("清理任务会话"),
+                    summary: notice.completionMessage), expectedScope: operationScope)
+            }
             var issues = self.deletionIssues
             for item in notice.items {
-                issues[.task(item.id)] = item.state == .retained ? PadL10n("删除未完成，原内容仍在。") : nil
+                issues[.task(item.id)] = item.state == .retained ? taskSessionCleanupReason(item.reason) : nil
             }
             if issues != self.deletionIssues { self.deletionIssues = issues }
             if notice.deleted + notice.attention > 0 { await self.inventory(connection) }

@@ -29,8 +29,7 @@ struct CorptieTaskDetailView: View {
     @State private var isLoadingWorktree = false
     @State private var isReclaimingWorktree = false
     @State private var showReclaimConfirmation = false
-    @State private var deletionPresentation: CorptieWorkerSession?
-    @State private var deletionReason: String?
+    @State private var deletionPresentation: TaskDeletionPresentation?
     @State private var isDeletingCorptieTask = false
     @State private var deletionFeedback: String?
     @State private var showAcceptanceReview = false
@@ -123,12 +122,12 @@ struct CorptieTaskDetailView: View {
                 onReject: { rejectAutomaticAcceptance() }
             )
         }
-        .sheet(item: $deletionPresentation) { task in
-            TaskDeletionInspectionView(task: task, client: client, onCancel: { deletionPresentation = nil }) { task, deletionPlan in
+        .sheet(item: $deletionPresentation) { presentation in
+            TaskDeletionInspectionView(task: presentation.task, client: client, onCancel: { deletionPresentation = nil }) { task, deletionPlan in
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: deletionPlan,
-                    cleanupReason: deletionReason,
+                    cleanupReason: presentation.reason,
                     onCancel: { deletionPresentation = nil },
                     onMergeFirst: {
                         deletionPresentation = nil
@@ -243,10 +242,9 @@ struct CorptieTaskDetailView: View {
                         onRequestDeletion()
                     } else {
                         let session = task.currentSessionId.flatMap { backendClient.appState.session($0) }
-                        DesktopTaskSessionDeletion.request(task, session: session, deleted: { onRequestReload() }) { target, reason in
+                        DesktopTaskSessionDeletion.request(task, session: session, deleted: { onRequestReload() }) { presentation in
                             guard deletionPresentation == nil, !isDeletingCorptieTask else { return false }
-                            deletionReason = reason
-                            deletionPresentation = target
+                            deletionPresentation = presentation
                             return true
                         }
                     }

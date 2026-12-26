@@ -484,12 +484,17 @@ test("uncommitted changes in the main worktree can be committed explicitly", asy
   }
 });
 
-test("quick cleanup rejects hidden data, unmerged commits and changed HEAD and uses non-forced Git removal", async t=>{
+test("quick cleanup uses Git status for single deletion, protects ignored data in batches and never forces removal", async t=>{
   const f=await createFixture("quick-cleanup",{activeFeatureWorktree:true});
   t.after(()=>f.close());
+  const path=await realpath(f.activeWorktree);
+  await writeFile(join(path,".gitignore"),"arbitrary output/\n*.node\n.env\n*.db\n");
+  await git(["add",".gitignore"],path);
+  await git(["commit","-m","project ignores"],path);
+  await git(["merge","--ff-only","feature/session-worktree"],f.repository);
+  await git(["config","status.showUntrackedFiles","no"],path);
   const {worktrees}=await createGitWorkspaceSnapshot(f.repository);
   const source=worktrees.find(tree=>!tree.isMain), main=worktrees.find(tree=>tree.isMain);
-  const path=await realpath(f.activeWorktree);
   const task={id:"session:safe",deletion_status:"deleting"};
   const target={workerSessionId:task.id,repositoryId:f.repositoryId,worktreeId:source.worktreeId,
     path,branchName:source.branchName,headOid:source.headOid,directoryIdentity:await deletionDirectoryIdentity(path)};
@@ -497,9 +502,17 @@ test("quick cleanup rejects hidden data, unmerged commits and changed HEAD and u
   const manager=new GitWorkspaceManager({store:{
     getWorkerSession:()=>task,getWorkerSessionDeletionOperation:()=>operation,updateWorkerSessionDeletionOperation:()=>{},
     listLogicalSessionsByWorkspaceId:()=>[],getGitWorktree:id=>worktrees.find(tree=>tree.worktreeId===id),
-    listGitWorktrees:()=>worktrees,getWorkerSessionDeliveryBinding:()=>({worktree_id:source.worktreeId,repository_id:f.repositoryId}),
+    listGitWorktrees:()=>worktrees,getWorkerSessionDeliveryBinding:()=>({worker_session_id:task.id,worktree_id:source.worktreeId,repository_id:f.repositoryId}),
+    readWorkerSessionWorktreeOccupancy:()=>({}),readSharedDeletionWorktree:()=>false,
+    listSessionsByWorkerSession:()=>[],readDeletionChildWorkerSessions:()=>[],readFailedWorkerSessionDeletion:()=>null,
+    listWorkerSessionDeletionBlockingAssociations:()=>({}),readWorkerSessionActiveStartup:()=>null,
+    readWorkerSessionActiveExecutionSpace:()=>null,finalizeWorkerSessionDeletion:assert.fail,
     readWorkerSessionDeletionRecoveryScope:()=>({source,main,sessions:[]})
   }});
+  const {inspectWorkerSessionWorktree}=createTaskWorktreeOperations({store:manager.store,gitWorkspaces:manager});
+  const service=new TaskDeletionService({store:manager.store,authorize:()=>true,inspectWorktree:inspectWorkerSessionWorktree,
+    removeWorktree:assert.fail,deleteSession:assert.fail,handleArtifacts:assert.fail});
+  const preview=intent=>service.inspect(task.id,operation.input.actor,null,true,{item:{intent},preview:{}});
   manager.taskDeletionProcessProbe=async()=>[];
   const remove=()=>manager.removeWorktreeForRepository({repositoryId:f.repositoryId,workingDirectory:f.repository,
     sourceWorktreeId:source.worktreeId,taskDeletionOperationId:operation.operationId});
@@ -510,29 +523,35 @@ test("quick cleanup rejects hidden data, unmerged commits and changed HEAD and u
   await assert.rejects(remove(),{code:"IGNORED_FILES_PRESENT"});
   assert.equal(await readFile(privateFile,"utf8"),"preserve");
   await rm(privateFile);
-  await writeFile(join(f.repository,".git","info","exclude"),".build/\n__pycache__/\nnode_modules/\n");
-  await mkdir(join(path,".build"));
-  await mkdir(join(path,"__pycache__"));
-  await writeFile(join(path,".build","build.db"),"cache");
-  await mkdir(join(path,"node_modules",".cache"),{recursive:true});
-  await writeFile(join(path,"node_modules",".cache","build.tsbuildinfo"),"cache");
-  await writeFile(join(path,"__pycache__","task.cpython-313.pyc"),"cache");
+  await writeFile(join(f.repository,".git","info","exclude"),"node_modules/\n");
+  await mkdir(join(path,"node_modules","lib"),{recursive:true});
+  await writeFile(join(path,"node_modules","lib","index.js"),"dependency");
+  await mkdir(join(path,"arbitrary output"));
+  await writeFile(join(path,"arbitrary output","anything"),"data");
+  await writeFile(join(path,"native.node"),"binary");
+  await writeFile(join(path,".env"),"local");
+  await writeFile(join(path,"test.db"),"test data");
+  await assert.rejects(preview("batch"),{code:"IGNORED_FILES_PRESENT"});
   await assert.rejects(remove(),{code:"IGNORED_FILES_PRESENT"});
   operation.input.cleanupIntent="single";
-  await manager.checkCleanupFiles(path,true);
-  const personal=join(path,".build",".env");
-  await writeFile(personal,"private");
-  await assert.rejects(remove(),{code:"IGNORED_FILES_PRESENT"});
-  assert.equal(await readFile(personal,"utf8"),"private");
-  await rm(personal);
-  await git(["commit","--allow-empty","-m","late change"],path);
+  const calls=[],run=manager.runGit.bind(manager);
+  manager.runGit=async (cwd,args,...rest)=>{calls.push(args);return run(cwd,args,...rest);};
+  assert.equal((await preview("single")).status,"safe");
+  await writeFile(join(path,"feature.swift"),"// untracked");
+  assert.equal((await preview("single")).risks[0].code,"UNTRACKED_FILES");
+  await assert.rejects(remove(),{code:"UNCOMMITTED_CHANGES"});
+  await git(["add","feature.swift"],path);
+  assert.equal((await preview("single")).risks[0].code,"UNCOMMITTED_CHANGES");
+  await assert.rejects(remove(),{code:"UNCOMMITTED_CHANGES"});
+  await git(["commit","-m","feature"],path);
+  assert.equal((await preview("single")).risks[0].code,"NOT_MERGED_INTO_MAIN");
   await assert.rejects(remove(),{code:"NOT_MERGED_INTO_MAIN"});
   await git(["merge","--ff-only",source.branchName],f.repository);
   await assert.rejects(remove(),{code:"CLEANUP_SCOPE_CHANGED"});
   target.headOid=(await gitOutput(["rev-parse","HEAD"],path)).trim();
-  const calls=[],run=manager.runGit.bind(manager);
-  manager.runGit=async (cwd,args,...rest)=>{calls.push(args);return run(cwd,args,...rest);};
   assert.equal((await remove()).forced,false);
+  assert.ok(calls.every(args=>!args.includes("--ignored")));
+  assert.equal(await readFile(join(f.repository,"feature.swift"),"utf8"),"// untracked");
   assert.ok(calls.some(args=>args.join(" ")==="worktree remove "+path));
   assert.ok(calls.some(args=>args[0]==="update-ref" && args.at(-1)===target.headOid));
   assert.ok(calls.every(args=>!args.includes("--force") && !args.includes("-D")));

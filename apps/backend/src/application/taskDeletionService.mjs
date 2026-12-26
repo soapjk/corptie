@@ -527,7 +527,7 @@ export class TaskDeletionService {
     const [activeStart, sandboxStart, inspection] = await Promise.all([
       this.store.readWorkerSessionActiveStartup(workerSessionId),
       this.store.readWorkerSessionActiveExecutionSpace(workerSessionId),
-      preserve ? {status:"none",worktree:null} : this.inspectWorktree(workerSessionId, cleanupOperation, { task: item, sessions, failedStartupOnly: startupCleanup, conflictJob, cleanupPreview: !!preview, single })
+      preserve ? {status:"none",worktree:null} : this.inspectWorktree(workerSessionId, cleanupOperation, { task: item, sessions, failedStartupOnly: startupCleanup, conflictJob, checkIgnoredFiles: !!preview && !single })
     ]);
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });

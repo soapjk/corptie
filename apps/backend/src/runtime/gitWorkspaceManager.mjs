@@ -37,16 +37,8 @@ import { classifyIntegrationRollback } from "../domain/integrationRollbackPlan.m
 
 const execFileAsync = promisify(execFile);
 
-// Match products, not arbitrary contents of a directory called "build".
-// Checkouts, source files, local configuration and repository state stay protected.
-function isGeneratedCacheFile(entry) {
-  if (entry.split("/").includes(".corptie")) return false;
-  if (/(^|\/)__pycache__\/[^/]+\.(?:cpython|pypy)-\d+(?:\.opt-\d+)?\.pyc$/.test(entry)) return true;
-  if (/(^|\/)node_modules\/\.cache\/.*\.(?:tsbuildinfo|pack|pack\.gz|pack\.br)$/.test(entry)) return true;
-  if (/(^|\/)\.build\/(?:build\.db(?:-journal)?|workspace-state\.json|(?:debug|release)\.yaml)$/.test(entry)) return true;
-  return /(?:^|\/)(?:\.build\/[\w-]+\/(?:debug|release)|DerivedData\/[^/]+\/(?:Build\/Intermediates\.noindex|ModuleCache\.noindex))\//.test(entry)
-    && /\.(?:o|d|pcm|swiftmodule|swiftdoc|swiftdeps|swiftsourceinfo|swiftinterface|dia|indexstore|swiftconstvalues)$/.test(entry);
-}
+// Explicitly include untracked files even when status.showUntrackedFiles is off.
+const deletionStatusArgs = ["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"];
 
 function pathContains(parent, candidate) {
   const relation = relative(resolve(parent), resolve(candidate));
@@ -313,7 +305,7 @@ export class GitWorkspaceManager {
     const [targetPath, mainPath, status, targetHead, targetBranch, mainHead] = await Promise.all([
       realpath(target.path),
       realpath(main.path),
-      this.gitOutput(target.path, ["status", "--porcelain=v1"]),
+      this.gitOutput(target.path, deletionStatusArgs),
       this.gitOutput(target.path, ["rev-parse", "--verify", "HEAD"]),
       this.gitOutput(target.path, ["rev-parse", "--abbrev-ref", "HEAD"]),
       this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])
@@ -2894,25 +2886,11 @@ export class GitWorkspaceManager {
     return (await inspectTaskDeletionRecovery(this, operation));
   }
 
-  async checkCleanupFiles(path, single = false) {
-    // Git permits removal of ignored files. Keep --directory on the common
-    // path so a dependency tree never needs to be enumerated just to reject it.
+  // Bulk and unattended cleanup must also protect files outside Git's status.
+  async checkCleanupFiles(path) {
     const ignored = await this.gitOutput(path,
       ["ls-files","--others","--ignored","--exclude-standard","--directory","-z"]);
-    const caches = [];
-    const unsafe = () => deletionSafetyError("IGNORED_FILES_PRESENT","工作区有被 Git 忽略的文件，请检查后处理。");
     for (const entry of ignored.split("\0").filter(Boolean)) {
-      if (single && isGeneratedCacheFile(entry)) continue;
-      if (single && /(?:^|\/)node_modules\/$/.test(entry)) {
-        const entries = await readdir(resolve(path,entry), {withFileTypes:true});
-        if (entries.length !== 1 || entries[0].name !== ".cache" || !entries[0].isDirectory()) throw unsafe();
-        caches.push(":(literal)" + entry + ".cache/");
-        continue;
-      }
-      if (single && /(?:^|\/)(?:\.build|DerivedData|__pycache__|node_modules\/\.cache)\/$/.test(entry)) {
-        caches.push(":(literal)" + entry);
-        continue;
-      }
       if (entry === ".corptie/" || entry === ".corptie/.gitignore") {
         const root = resolve(path,".corptie");
         if ((await lstat(root)).isDirectory() && (await readdir(root)).length === 1) {
@@ -2921,11 +2899,7 @@ export class GitWorkspaceManager {
           if (stat.isFile() && stat.size <= 3 && (await readFile(marker,"utf8")).trim() === "*") continue;
         }
       }
-      throw unsafe();
-    }
-    if (caches.length) {
-      const files = await this.gitOutput(path, ["ls-files","--others","--ignored","--exclude-standard","-z","--",...caches]);
-      for (const file of files.split("\0")) if (file && !isGeneratedCacheFile(file)) throw unsafe();
+      throw deletionSafetyError("IGNORED_FILES_PRESENT", "工作区有被 Git 忽略的文件，请检查后处理。");
     }
   }
 
@@ -3004,7 +2978,7 @@ export class GitWorkspaceManager {
     if (target && !strictCleanup && !conflictCleanup && !startupCleanup && (currentSource.path !== target.path || currentSource.branchName !== target.branchName
         || target.headOid && currentSource.headOid !== target.headOid))
       throw deletionSafetyError("TASK_DELETE_SCOPE_INVALID","工作区或分支已更换，已保留现场。");
-    const dirty = !discard && Boolean((await this.gitOutput(currentSource.path, ["status", "--porcelain=v1"])).trim());
+    const dirty = !discard && Boolean((await this.gitOutput(currentSource.path, deletionStatusArgs)).trim());
     const operationState = !discard && await this.integrationOperationState(currentSource.path);
     const conflicts = discard ? [] : (await this.gitOutput(currentSource.path, ["diff", "--name-only", "--diff-filter=U"]))
       .split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
@@ -3070,7 +3044,8 @@ export class GitWorkspaceManager {
         throw deletionSafetyError("CLEANUP_SCOPE_CHANGED","工作区或分支已改变。");
       }
     }
-    if (target && !discard) await this.checkCleanupFiles(currentSource.path, strictCleanup && operation.input.cleanupIntent === "single");
+    const single = strictCleanup && operation.input.cleanupIntent === "single" && isTaskDeletionUser(operation.input.actor);
+    if (target && !discard && !single) await this.checkCleanupFiles(currentSource.path);
     if (operation) (await this.store.updateWorkerSessionDeletionOperation(operation.operationId, {
       stage: "worktree_cleanup", result: { ...operation.result, cleanup: { removalStarted: true,
         directoryIdentity, sourceHead: currentSource.headOid, sourceWorktreeId,

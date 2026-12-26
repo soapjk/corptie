@@ -9,7 +9,8 @@ function reject(code) {
 }
 
 // These checks apply both to the selected projection and its private delegates.
-// A notification does not schedule work unless the user asks to process it.
+// Single deletion retires the Session's plans, schedules and inbox with it.
+// Only active work needs to finish before that cleanup.
 function activityChecks(single) {
   return `
     WHEN t.deletion_status IS NOT NULL OR t.creation_state IS NOT 'ready' OR t.transition_state IS NOT NULL
@@ -19,19 +20,20 @@ function activityChecks(single) {
     WHEN NOT EXISTS (SELECT 1 FROM provider_thread_bindings b WHERE b.provider_thread_id=t.active_thread_id
       AND b.logical_session_id=t.logical_session_id AND b.state='active') THEN 'PROVIDER_UNAVAILABLE'
     WHEN ${sessionArchiveBlocked} OR s.active_choice_json IS NOT NULL THEN 'SESSION_BUSY'
-    ${single ? `WHEN EXISTS (SELECT 1 FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
-      WHERE p.worker_session_id=t.logical_session_id AND r.enabled=1 AND r.state IN ('queued','running','waiting_dependency'))
-      THEN 'CHECKLIST_ACTIVE'
-    WHEN EXISTS (SELECT 1 FROM artifacts a JOIN artifact_content_operations o USING(artifact_id)
-      WHERE a.bound_session_id=s.id AND o.status IN ('prepared','file_committed')) THEN 'RESOURCE_BUSY'` : ""}
+    ${single ? `WHEN EXISTS (SELECT 1 FROM artifacts a JOIN artifact_content_operations o USING(artifact_id)
+      WHERE a.bound_session_id=s.id AND o.status IN ('prepared','file_committed')) THEN 'RESOURCE_BUSY'
+    WHEN EXISTS (SELECT 1 FROM session_automations a WHERE a.logical_session_id=t.logical_session_id
+      AND (a.lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') OR EXISTS (
+        SELECT 1 FROM scheduled_session_runs r WHERE r.automation_id=a.automation_id
+          AND r.status IN ('claimed','running')))) THEN 'SESSION_BUSY'` : `
     WHEN EXISTS (SELECT 1 FROM session_automations WHERE logical_session_id=t.logical_session_id
-      AND (${single ? "status='active'" : "status IN ('active','paused','failed')"} OR pending_scheduled_for IS NOT NULL)) THEN 'AUTOMATION_PENDING'
+      AND (status IN ('active','paused','failed') OR pending_scheduled_for IS NOT NULL)) THEN 'AUTOMATION_PENDING'
     WHEN EXISTS (SELECT 1 FROM session_mailbox_messages m
       LEFT JOIN session_collaboration_deliveries d ON d.delivery_id=m.channel_delivery_id
       LEFT JOIN agent_operations op ON op.operation_id=m.operation_id WHERE m.recipient_session_id=t.logical_session_id
-      AND m.disposition='pending' AND (m.intent IN ('action_required','response_required'${single ? "" : ",'notification'"}) OR m.manual_requested=1)
+      AND m.disposition='pending' AND (m.intent IN ('action_required','response_required','notification') OR m.manual_requested=1)
       AND COALESCE(d.status,'pending') IN ('pending','queued') AND (op.status IS NULL OR op.status='queued'))
-      THEN 'WAITING_INPUT'
+      THEN 'WAITING_INPUT'`}
     WHEN EXISTS (SELECT 1 FROM logical_sessions c WHERE c.parent_logical_session_id=t.logical_session_id AND c.session_kind='worker'
       AND c.deletion_status IS NOT 'deleted' AND c.deleted_at IS NULL
       ${single ? `AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions WHERE shadow_session_id=c.logical_session_id AND main_session_id=t.logical_session_id)
