@@ -192,9 +192,12 @@ struct ConsoleOverlayScrollerTests {
                     "indicator must share the Project column trailing clearance")
             #expect(scroller.frame.minX >= lane.maxX - 0.5,
                     "indicator must stay entirely inside the trailing gutter")
-            #expect(abs(table.frame.minX - lane.minX) <= 0.5)
+            // The reply text aligns with the composer. The table also owns the
+            // leading card inset, while the trailing gutter stays clear.
+            let leading = ReplyLeadingLayout.contentLeading
+            #expect(abs(table.frame.minX + leading - lane.minX) <= 0.5)
             #expect(abs(table.frame.maxX - lane.maxX) <= 0.5)
-            #expect(abs(table.tableColumns[0].width - lane.width) <= 0.5,
+            #expect(abs(table.tableColumns[0].width - (lane.width + leading)) <= 0.5,
                     "column autoresizing must not pull the message lane back to full width")
         }
         withExtendedLifetime(coordinator) {}

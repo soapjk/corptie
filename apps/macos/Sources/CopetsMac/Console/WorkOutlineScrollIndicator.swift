@@ -3,6 +3,8 @@ import AppKit
 /// AppKit owns knob geometry, tracking and layer fading. Only the capsule
 /// pixels are drawn here, avoiding the inherited bitmap's asymmetric caps.
 class ProjectOutlineThinScroller: ConsoleThinScroller {
+    fileprivate var overlayPending = false
+
     override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
 
     override func drawKnob() {
@@ -13,25 +15,40 @@ class ProjectOutlineThinScroller: ConsoleThinScroller {
     }
 }
 
-/// One local policy for all scrollable Project navigation surfaces.
+/// Shared by the workbench, main sidebar and secondary navigation columns.
 @MainActor
 enum ProjectNavigationScrollStyle {
     static let trailingClearance: CGFloat = 4
 
     /// Appearance only. Each pane retains its content insets, background and scrolling policy.
-    static func configureIndicator(_ scroll: NSScrollView, forceOverlay: Bool) {
-        if forceOverlay, scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
-        if !(scroll.verticalScroller is ProjectOutlineThinScroller) {
-            scroll.verticalScroller = ProjectOutlineThinScroller()
-        }
+    static func configureIndicator(_ scroll: NSScrollView) {
+        let thumb = (scroll.verticalScroller as? ProjectOutlineThinScroller) ?? ProjectOutlineThinScroller()
+        if scroll.verticalScroller !== thumb { scroll.verticalScroller = thumb }
+        if thumb.controlSize != .small { thumb.controlSize = .small }
         if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
+        guard scroll.scrollerStyle != .overlay else { return }
+        // Changing a SwiftUI outline's viewport during disclosure can re-enter layout.
+        // Only a legacy-style list needs a correction after the current layout pass.
+        if scroll.documentView is NSOutlineView, !(scroll is ProjectOutlineScrollView) {
+            guard !thumb.overlayPending else { return }
+            thumb.overlayPending = true
+            DispatchQueue.main.async { [weak scroll, weak thumb] in
+                guard let thumb else { return }
+                thumb.overlayPending = false
+                guard let scroll, scroll.window != nil, scroll.hasVerticalScroller,
+                      scroll.verticalScroller === thumb, scroll.scrollerStyle != .overlay else { return }
+                scroll.scrollerStyle = .overlay
+            }
+        } else {
+            scroll.scrollerStyle = .overlay
+        }
     }
 
     static func configure(_ scroll: NSScrollView, allowsVerticalIndicator: Bool = true) {
         // A transitioning container owns this gate. Never temporarily enable
         // the indicator while applying the shared drawing/fading policy.
         if !allowsVerticalIndicator, scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
-        configureIndicator(scroll, forceOverlay: true)
+        configureIndicator(scroll)
         if scroll.drawsBackground { scroll.drawsBackground = false }
         if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground = false }
         if scroll.borderType != .noBorder { scroll.borderType = .noBorder }

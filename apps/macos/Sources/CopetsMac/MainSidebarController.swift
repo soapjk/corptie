@@ -37,12 +37,14 @@ final class SidebarPage {
     let tab: AppTab
     weak var owner: MainSidebarController?
     var configuration: MainSidebarConfiguration
-    let host = NSHostingView(rootView: AnyView(EmptyView()))
+    // The slot is a sibling of the page host, outside its scroll-view traversal.
+    let host = MainTabHostingView(rootView: AnyView(EmptyView()))
     var pending: AnyView?
 
     init(tab: AppTab, configuration: MainSidebarConfiguration) {
         self.tab = tab
         self.configuration = configuration
+        host.isSidebar = true
         host.sizingOptions = []
         host.autoresizingMask = [.width, .height]
     }
