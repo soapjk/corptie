@@ -22,6 +22,29 @@ import {createSessionApplicationComposition} from '../src/application/sessionApp
 import {createSessionErasure} from '../src/application/sessionErasureService.mjs';
 import {createControlPlaneProjection} from '../src/application/controlPlaneProjection.mjs';
 
+test("committing deletion retires the old live send even before the open window refreshes", async t => {
+  const f = await fixture(t, {worker: true});
+  const {store, input} = f;
+  const cached = await f.resolve(input.id);
+  cached.ordinaryScopeEpoch = store.ordinaryMessageEpoch(cached);
+  const unrelated = { sessionId: "session:unrelated", ordinaryScopeEpoch: cached.ordinaryScopeEpoch };
+  const rejected = { code: "SESSION_NOT_AVAILABLE", dispatchState:"not_sent" };
+  const claim = store.beginAuthorizedWorkerSessionDeletion(input.id, {
+    actor:{type:"user", id:"user:local-macos"}, mode:"safe", deleteWorktree:false,
+    target:{workerSessionId:input.id, projectId:input.projectId, sessionIds:[input.id]}
+  }, "deletion:stale-window");
+  assert.throws(() => store.assertOrdinarySendAllowed(cached), rejected);
+  await claim;
+  for (const state of ["deleting", "delete_failed"]) {
+    if (state === "delete_failed") await store.markWorkerSessionDeletion(input.id, state, "cleanup failed");
+    assert.throws(() => store.assertOrdinarySendAllowed(cached), rejected);
+    assert.doesNotThrow(() => store.assertOrdinarySendAllowed(unrelated));
+    await assert.rejects(store.assertSessionMessageDispatchAllowed(cached, {kind:"user",source:{type:"desktop"}}),
+      { code:"SESSION_UNAVAILABLE" });
+    assert.equal((await store.getSessionReferenceData(input.id, {prepareMessage:true})).preparedMessagePolicy, undefined);
+  }
+});
+
 async function fixture(t,{lostAcknowledgement=false,providerFailures=0,worker=false}={}){
  const directory=await mkdtemp(join(tmpdir(),'corptie-delete-consistency-'));
  const paths={dbPath:join(directory,'db.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory};

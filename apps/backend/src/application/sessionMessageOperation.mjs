@@ -66,12 +66,23 @@ function assertDeviceGrantCurrent(source) {
   }
 }
 
+function assertSendTarget(reference, logical = reference.metadata.logicalRoute) {
+  if (reference.metadata.session.deleting || logical?.deleting)
+    throw Object.assign(new Error("会话已进入删除流程，无法发送消息。"), {
+      code: "SESSION_NOT_AVAILABLE", statusCode: 409, dispatchState: "not_sent"
+    });
+}
+
 function captureActiveMessageBinding(sessionId, identity) {
   const reference = sessionBindingReadinessProbe.activeReference(sessionId);
   const assertBinding = reference && sessionBindingReadinessProbe.dispatchGuard(reference);
   const grant = captureDeviceGrant({ type: "remote-client", deviceId: identity.deviceId });
   return { sessionId: reference?.sessionId ?? sessionId, reference, assertCurrent() {
     assertDeviceGrantCurrent(grant);
+    if (reference) {
+      assertSendTarget(reference);
+      store.assertOrdinarySendAllowed?.(reference);
+    }
     assertBinding?.();
   } };
 }
@@ -91,6 +102,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   }
   let reference = activeAdmission?.reference ?? (!options.fromAgentWorkQueue ? sessionBindingReadinessProbe.activeReference?.(sessionId) : null)
     ?? await beforeMessageDispatch(() => requireSessionReference(sessionId, { includeLogicalRoute: true }));
+  assertSendTarget(reference);
   const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
   const slashCommand = parseSlashCommand(value);
   if ((message.audio || message.files) && (slashCommand || isClearCommand(value))) {
@@ -445,6 +457,7 @@ async function resolveConfirmation(reference, message, source) {
   if (message.audio || message.files || message.images.length) return null;
   const reply = collaborationConfirmationReply(message.text);
   if (!reply) return null;
+  store.assertOrdinarySendAllowed?.(reference);
   const sessionId = reference.logicalSessionId ?? reference.sessionId;
   const receipt = source.clientReceipt;
   const key = receipt && JSON.stringify([receipt.deviceId, receipt.requestId]);
@@ -477,6 +490,7 @@ async function resolveConfirmation(reference, message, source) {
 async function admitReliableMessage(sessionId, input, source, latencyTrace = null, onScheduled, freshIntent = false, interactionSubmission = null) {
   source = captureDeviceGrant(source);
   const reference = sessionBindingReadinessProbe.activeReference?.(sessionId) ?? await requireSessionReference(sessionId, { includeLogicalRoute: true });
+  assertSendTarget(reference);
   const message = normalizeConversationMessage(input);
   const confirmation = !interactionSubmission && !source.clientReceipt?.retryRejectedAt && await resolveConfirmation(reference, message, source);
   if (confirmation) return confirmation;
@@ -507,6 +521,7 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
   const logical = reference.metadata.logicalRoute ?? (reference.logicalSessionId
     ? await store.getLogicalSession(reference.logicalSessionId)
     : await store.getLogicalSessionByLegacySessionId(reference.sessionId));
+  assertSendTarget(reference, logical);
   if (reference.metadata.session.archived || reference.metadata.session.deletedAt || logical?.archived || logical?.deletedAt || !logical?.activeBinding || logical.activeBinding.state !== "active") {
     throw Object.assign(new Error("Session is not available"), { code: "SESSION_NOT_AVAILABLE", statusCode: 409 });
   }
@@ -535,6 +550,7 @@ async function assertSessionRecoveryMessageBoundary(reference) {
     : legacySessionId
       ? await store.getLogicalSessionByLegacySessionId(legacySessionId)
       : null;
+  assertSendTarget(reference, logical);
   if (logical?.transitionState !== "sessionRecovery") return;
   const error = new Error("The Session is recovering. Sending messages is temporarily unavailable.");
   error.code = "SESSION_BUSY";
@@ -731,7 +747,9 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
 async function parentStopCommand(session, message, operation) {
   if (!stopChildren || !isDirectUserOperation(operation) || !session.workerSessionId) return null;
   const command = parseParentChildStop(message);
-  return command && (await store.getWorkerSession(session.workerSessionId))?.legacy_session_id === session.id ? command : null;
+  if (!command) return null;
+  const worker = await store.getWorkerSession(session.workerSessionId);
+  return !worker?.deletion_status && worker?.legacy_session_id === session.id ? command : null;
 }
 
 async function finishParentStop(reference, operation, command) {

@@ -1,6 +1,7 @@
 import { sessionArchiveBlocked } from "../sessionArchiveGuard.mjs";
 import { readWorkerSession } from "./sessionOwnershipRepository.mjs";
 import { workerSessionSQL } from "../storedSessionProjection.mjs";
+import { visibleWorkerSessionSQL } from "../workerSessionScope.mjs";
 import { EntityCreationConflictError } from "../../application/projectApplicationErrors.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { associationError, validateWorkerSessionInput } from "../../domain/projectTaskValidation.mjs";
@@ -173,7 +174,7 @@ export class TaskRepository {
     const rows = this.selectAll(
       `SELECT w.*, w.logical_session_id AS id, ${completionRankSQL} AS completion_rank
        FROM logical_sessions AS w
-       WHERE ${workerSessionSQL('w')} AND w.deleted_at IS NULL AND COALESCE(w.deletion_status,'') NOT IN ('deleted','deleting') AND w.creation_state='ready'
+       WHERE ${visibleWorkerSessionSQL("w")}
          ${projectId ? "AND w.project_id = ?" : ""}
          ${queryTerms.length ? `AND (${queryTerms.map(() => "w.title LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
          ${includeCompleted ? "" : "AND w.lifecycle_state <> 'done'"}

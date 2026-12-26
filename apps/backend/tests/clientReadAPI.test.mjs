@@ -197,7 +197,7 @@ test("session list deltas show commentary until the final reply without advancin
   assert.equal((await store.readClientControlPlaneEntity("session", session.id, {})).replyPreview, null);
 });
 
-test('real Worker device inventory projects task deletion flags and authoritative message cursors',async t=>{
+test('device inventory hides frozen sessions and tasks while retaining message cursors if cleanup is cancelled',async t=>{
  const f=await clientProjectionFixture(t),session=f.addSession();
  f.seed.upsertTimelineItemProjection(session.id,{id:'answer:1',type:'agentMessage',text:'reply',createdAt:'2026-09-30T10:00:00Z'});
  f.seed.appendSessionEvent({eventId:'cursor:answer',sessionId:session.id,type:'CodexThreadCompleted',surface:false,payload:{hasAgentMessage:true},createdAt:'2026-09-30T10:00:00Z'});
@@ -208,10 +208,16 @@ test('real Worker device inventory projects task deletion flags and authoritativ
  f.seed.createScheduledSessionTask({automationId:'scheduled:projection',logicalSessionId:session.logicalSessionId,message:{type:'text',text:'Wake'},scheduleType:'once',runAt:'2027-09-06T00:00:00.000Z',nextRunAt:'2027-09-06T00:00:00.000Z',expiresAt:'2027-09-07T00:00:00.000Z',intervalSeconds:null,timezone:'UTC',missedPolicy:'coalesce_once',sourceType:'session',sourceId:session.logicalSessionId,environment:environmentName});
 
  for(const status of ['deleting','delete_failed',null]){
-  f.seed.db.run("UPDATE logical_sessions SET deletion_status=? WHERE session_kind='worker' AND logical_session_id=?",[status,f.task.id]);
+  f.seed.markWorkerSessionDeletion(f.task.id, status);
   const projected=(await api.list('workerSessions',new URLSearchParams())).items.find(row=>row.id===f.task.id);
-  assert.equal(projected.deletionStatus,status);// Only live, non-deleting logical sessions are eligible for a wake.
-  assert.equal(projected.hasPendingScheduledWake,status === null);
+  const visible=(await api.list('sessions',new URLSearchParams())).items.find(row=>row.id===session.id);
+  if (status) {
+    assert.equal(projected,undefined);
+    assert.equal(visible,undefined);
+  } else {
+    assert.equal(projected.hasPendingScheduledWake,true);
+    assert.equal(visible.lastAgentMessageSequence,cursor.lastAgentMessageSequence);
+  }
  }
 });
 

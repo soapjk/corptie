@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SessionBindingRepository } from "../src/agent-provider/sessionBindingRepository.mjs";
+import { SessionBindingRepository, resolveActiveSessionReference } from "../src/agent-provider/sessionBindingRepository.mjs";
+
+test("a frozen Session can be resolved for cleanup but cannot open or prepare a new message", async () => {
+  const store = { getSessionReferenceData: () => ({ sessionId: "s", session: { deleting: true },
+    logical: { activeBinding: { providerId: "test", providerSessionId: "native" } } }) };
+  for (const options of [{storedRead:true}, {prepareMessage:true}, {includeReadinessContract:true}]) {
+    await assert.rejects(resolveActiveSessionReference(store, {}, "s", options), {code:"SESSION_NOT_FOUND"});
+  }
+  assert.equal((await resolveActiveSessionReference(store, {}, "s")).providerSessionId, "native");
+});
 
 function fixture() {
   const sessions = new Map([

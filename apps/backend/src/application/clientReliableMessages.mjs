@@ -133,6 +133,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       const clips = [];
       let mediaBytes = 0;
       if (hasImages || audio.length || files.length) {
+        binding?.assertCurrent();
         const resolved = binding?.reference ? { sessionId: binding.sessionId, session: binding.reference.metadata.session } : await api.session(targetId);
         sessionId = resolved.sessionId;
         if (files.length && !api.files?.import) throw deviceError("FILE_CAPABILITY_UNSUPPORTED", 409);

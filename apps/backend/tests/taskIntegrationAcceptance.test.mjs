@@ -25,16 +25,20 @@ const git = async (path, args) => (await exec("git", ["-C", path, ...args], {
   encoding: "utf8", timeout: 15000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" }
 })).stdout.trim();
 
-test("delivery rejects a shadow identity, a changed parent or a replaced binding before Git", async () => {
-  const hierarchy = new TaskWorktreeHierarchyService({store: {}, execGit: assert.fail});
+test("delivery rejects a frozen owner, a shadow identity, a changed parent or a replaced binding before Git", async () => {
   const id = "session:worker";
+  const owner = {logicalSessionId:id,workerSessionId:id,isCurrentWorker:true,historicalSessionId:"session:public",projectId:"work:one"};
+  const hierarchy = new TaskWorktreeHierarchyService({store: {getSessionOwnership: async () => owner}, execGit: assert.fail});
   const scope = {rootWorkerSessionId:id, rootLogicalSessionId:id, expectedBindingRevision:3, expectedHierarchyRevision:7};
-  const root = {task:{id, legacy_session_id:"session:public", hierarchy_revision:7}, binding:{binding_revision:3}};
+  const root = {task:{id, project_id:owner.projectId, legacy_session_id:"session:public", hierarchy_revision:7}, binding:{binding_revision:3}};
   hierarchy.resolveWorkerSessionDelivery = async () => root;
   assert.equal(await hierarchy.resolveScopedDelivery(scope), root);
   for (const change of [{rootLogicalSessionId:"session:shadow"}, {expectedBindingRevision:2}, {expectedHierarchyRevision:6}]) {
     await assert.rejects(hierarchy.resolveScopedDelivery({...scope, ...change}), {code:"TASK_HIERARCHY_CHANGED"});
   }
+  owner.isCurrentWorker = false;
+  await assert.rejects(hierarchy.resolveScopedDelivery(scope), {code:"TASK_HIERARCHY_CHANGED"});
+  owner.isCurrentWorker = true;
   root.task.id = "session:other";
   await assert.rejects(hierarchy.resolveScopedDelivery(scope), {code:"TASK_HIERARCHY_CHANGED"});
 });

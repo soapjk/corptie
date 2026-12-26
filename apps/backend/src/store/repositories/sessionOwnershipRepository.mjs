@@ -1,3 +1,4 @@
+import { visibleWorkerSessionSQL } from "../workerSessionScope.mjs";
 import { sessionArchiveBlocked } from "../sessionArchiveGuard.mjs";
 import { createHash } from 'node:crypto';
 import { readReplyHeads, replyPreview } from "../sessionReplyPreview.mjs";
@@ -295,10 +296,10 @@ export class SessionOwnershipRepository {
     return this.selectAll(`SELECT logical_session_id AS logicalSessionId,project_id AS projectId,title,
       lifecycle_state AS lifecycleState,parent_logical_session_id AS parentLogicalSessionId,
       routing_version AS routingVersion,archived FROM logical_sessions
-      WHERE parent_logical_session_id=? AND deleted_at IS NULL AND deletion_status IS NOT 'deleted'
+      WHERE parent_logical_session_id=? AND deleted_at IS NULL AND deletion_status IS NULL
         AND creation_state='ready' AND ${workerSessionSQL("logical_sessions")} AND EXISTS (
         SELECT 1 FROM logical_sessions p WHERE p.logical_session_id=logical_sessions.parent_logical_session_id
-          AND p.project_id=logical_sessions.project_id AND ${workerSessionSQL("p")} AND p.deleted_at IS NULL AND p.deletion_status IS NOT 'deleted')
+          AND p.project_id=logical_sessions.project_id AND ${workerSessionSQL("p")} AND p.deleted_at IS NULL AND p.deletion_status IS NULL)
       ORDER BY created_at,logical_session_id`, [logicalSessionId]);
   }
 
@@ -343,9 +344,8 @@ export class SessionOwnershipRepository {
       LEFT JOIN provider_thread_bindings binding ON binding.provider_thread_id=l.active_thread_id
         AND binding.logical_session_id=l.logical_session_id AND binding.state='active'
       LEFT JOIN session_turns turn ON turn.rowid=${projectedTurnRowSQL("s.id")}
-      WHERE l.project_id=? AND s.project_id=l.project_id AND s.session_kind='worker' AND ${workerSessionSQL("l")}
-      AND l.deleted_at IS NULL AND s.deleted_at IS NULL AND l.creation_state='ready'
-      AND l.deletion_status IS NOT 'deleted' AND l.processing_source IS NULL`;
+      WHERE l.project_id=? AND s.project_id=l.project_id AND s.session_kind='worker' AND ${visibleWorkerSessionSQL("l")}
+      AND s.deleted_at IS NULL AND l.processing_source IS NULL`;
     const rows = this.selectAll(`SELECT ${fields} ${source}
       ${archived ? '' : 'AND l.archived=0'}
       ${completed ? '' : "AND l.lifecycle_state<>'done'"}
@@ -362,7 +362,7 @@ export class SessionOwnershipRepository {
       SELECT value FROM json_each(?)
       UNION SELECT l.parent_logical_session_id FROM logical_sessions l JOIN ancestors a ON l.logical_session_id=a.id
       WHERE l.parent_logical_session_id IS NOT NULL AND l.project_id=? AND l.deleted_at IS NULL
-        AND ${workerSessionSQL("l")} AND l.deletion_status IS NOT 'deleted')
+        AND ${workerSessionSQL("l")} AND l.deletion_status IS NULL)
       SELECT ${fields} ${source} AND l.logical_session_id IN (SELECT id FROM ancestors)`,
       [JSON.stringify(parentIds),projectId,projectId]).filter(row => !returned.has(row.logicalSessionId)) : [];
     const owners = new Map([...ancestors,...page].map(row => [row.logicalSessionId,row]));

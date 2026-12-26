@@ -24,10 +24,10 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     const replyHeads = readReplyHeads(store, residentSessionIds);
     const messageCursors = store.listSessionMessageCursors(residentSessionIds);
     const timelineRevisions = store.listSessionTimelineRevisions(residentSessionIds);
-    const residentWorkerSessions = store.listWorkerSessions({ includeCompleted: false });
+    const residentWorkerSessions = store.listWorkerSessions({ includeCompleted: false }).filter(task => !task.deletion_status);
     // A completed root is context for its still-active children, not an orphan
     // row or a reason to warm every completed Task in this Project.
-    residentWorkerSessions.push(...(store.workerSessionHierarchyAncestors?.(residentWorkerSessions) ?? []));
+    residentWorkerSessions.push(...(store.workerSessionHierarchyAncestors?.(residentWorkerSessions) ?? []).filter(task => !task.deletion_status));
     const pendingScheduledWakeWorkerSessionIds = new Set(store.listWorkerSessionIdsWithPendingScheduledWake({
       environment: environmentName
     }));
@@ -91,7 +91,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     switch (entityType) {
       case "session": {
         const session = store.getSession(entityId);
-        if (!session || session.archived === true) return null;
+        if (!session || session.archived === true || session.deleting) return null;
         return presentControlPlaneSession(session, {
           replyHead: readReplyHeads(store, [entityId]).get(entityId),
           latestMessageTime: store.listLatestSessionMessageTimes([entityId]).get(entityId),
@@ -101,7 +101,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
       }
       case "workerSession": {
         const task = store.getWorkerSession(entityId);
-        return task && task.deletion_status !== "deleted" && (task.creation_state ?? "ready") === "ready" && task.lifecycle_state !== "done" ? presentWorkerSessionForClient(task) : null;
+        return task && !task.deletion_status && (task.creation_state ?? "ready") === "ready" && task.lifecycle_state !== "done" ? presentWorkerSessionForClient(task) : null;
       }
       case "project": return store.getProject(entityId);
       case "agent": {

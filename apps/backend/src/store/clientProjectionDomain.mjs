@@ -36,7 +36,7 @@ export function createClientProjectionDomain(store) {
      WHERE l.deleted_at IS NULL AND l.legacy_session_id IN (${placeholders(ids)})`,ids);
    for(const row of routes){const logical={logicalSessionId:row.logical_session_id,legacySessionId:row.legacy_session_id,
     activeThreadId:row.active_thread_id,activeWorkspaceId:row.active_workspace_id,repositoryId:row.repository_id,
-    routingVersion:Number(row.routing_version),transitionState:row.transition_state,archived:Boolean(row.archived),
+    routingVersion:Number(row.routing_version),transitionState:row.transition_state,archived:Boolean(row.archived),deleting:Boolean(row.deletion_status),
     toolDelivery:row.tool_delivery,
     activeBinding:row.provider_thread_id?{bindingId:row.binding_id,providerThreadId:row.provider_thread_id,state:row.binding_state}:null};
     byLegacy.set(logical.legacySessionId,logical);byLogical.set(logical.logicalSessionId,logical);}
@@ -97,7 +97,9 @@ export function createClientProjectionDomain(store) {
   readSessionSyncHeads(sessionIds, projectIds) {
     const sessions = sessionIds.length ? store.selectAll(`SELECT s.id,
       CAST(COALESCE((SELECT MAX(revision) FROM session_sync_changes c WHERE c.session_id=s.id),0) AS TEXT) AS revision
-      FROM sessions s WHERE s.deleted_at IS NULL AND s.archived=0 AND s.id IN (SELECT value FROM json_each(?))`,
+      FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+      WHERE s.deleted_at IS NULL AND s.archived=0 AND l.deleted_at IS NULL AND l.deletion_status IS NULL
+        AND s.id IN (SELECT value FROM json_each(?))`,
       [JSON.stringify(sessionIds)]) : [];
     const projects = projectIds.length ? store.selectAll(`SELECT value AS id, CAST(COALESCE(
       (SELECT MAX(revision) FROM session_sync_summary_changes c WHERE c.project_id=p.value),0) AS TEXT) AS revision
@@ -118,9 +120,10 @@ export function createClientProjectionDomain(store) {
       CASE WHEN t.execution_status IN ('running','blocked') THEN t.turn_id END AS activeTurnId,
       CAST(COALESCE(
       (SELECT MAX(revision) FROM session_sync_changes c WHERE c.session_id=s.id), 0) AS TEXT) AS revision
-      FROM sessions s LEFT JOIN session_turns t ON t.rowid=(
+      FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+      LEFT JOIN session_turns t ON t.rowid=(
         SELECT turn.rowid FROM session_turns turn WHERE turn.session_id=s.id ORDER BY turn.updated_at DESC LIMIT 1
-      ) WHERE s.project_id=? AND s.deleted_at IS NULL AND s.archived=0
+      ) WHERE s.project_id=? AND s.deleted_at IS NULL AND s.archived=0 AND l.deleted_at IS NULL AND l.deletion_status IS NULL
         ${changedIds.length ? `AND s.id IN (${placeholders(changedIds)})` : ""} ORDER BY s.id`, [projectId, ...changedIds]);
     const ids = rows.map(row => row.sessionId);
     const byId = new Map(rows.map(row => [row.sessionId, row]));
@@ -158,7 +161,7 @@ export function createClientProjectionDomain(store) {
     const rows = store.selectAll(`SELECT DISTINCT w.worktree_id FROM logical_sessions l
       JOIN git_worktrees w ON w.worktree_id=l.active_workspace_id
       LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
-      WHERE l.archived=0 AND l.deleted_at IS NULL AND w.availability='available'
+      WHERE l.archived=0 AND l.deleted_at IS NULL AND l.deletion_status IS NULL AND w.availability='available'
       AND COALESCE(NULLIF(w.canonical_path,''),w.path) IS NOT b.bound_cwd`, []);
     return rows.map(row => store.getGitWorktree(row.worktree_id));
   },
@@ -174,6 +177,7 @@ export function createClientProjectionDomain(store) {
     return [...store.listSessionTimelineRevisions(resident)].map(([sessionId, timelineRevision]) => ({sessionId, timelineRevision}));
   },
   readClientTimelineEvents(sessionId, {hasAfter, after, beforeSequence, limit}) {
+    if (store.getSession(sessionId)?.deleting) fail("SESSION_NOT_AVAILABLE", "Session unavailable");
     const events = beforeSequence != null || !hasAfter
       ? store.listSessionEventPage(sessionId, {beforeSequence, limit})
       : store.listSessionEvents(sessionId, after, limit);
@@ -206,7 +210,7 @@ export function createClientProjectionDomain(store) {
   readClientControlPlaneSnapshot(input={}){const {projection}=context(input);return {revision:store.stateRevision(),state:projection.controlPlaneSnapshot()};},
   readClientControlPlaneChanges(after,input={}){const projection=entityProjection(input);return new ClientStateDatabase({store,snapshot:()=>context(input).projection.controlPlaneSnapshot(),readEntity:projection.readControlPlaneEntity}).changesAfter(after);},
   readClientControlPlaneEntity(type,id,input={}){return entityProjection(input).readControlPlaneEntity(type,id);},
-  readClientWorkerSessionProjection(id,input={}){const task=store.getWorkerSession(id);return task?context(input,[]).projection.presentWorkerSessionForClient(task):null;},
+  readClientWorkerSessionProjection(id,input={}){const task=store.getWorkerSession(id);return task && !task.deletion_status?context(input,[]).projection.presentWorkerSessionForClient(task):null;},
   readClientReadinessSnapshots(ids,input={}){
    if(!Array.isArray(ids)||ids.length>200)fail('CLIENT_PROJECTION_BATCH_INVALID','Readiness batch exceeds 200 Sessions.');
    const sessions=idsOf(ids).map(id=>store.getSession(id)).filter(Boolean),read=context(input,sessions);
@@ -224,10 +228,15 @@ export function createClientProjectionDomain(store) {
   readClientGatewayWorkspaceCandidates(){return visibleStoredSessionProjections(store,[...store.listSessions({archived:false}),...store.listSessions({archived:true})]).map(session=>({cwd:session.external?.cwd??null,updatedAt:session.updatedAt,createdAt:session.createdAt}));},
   readClientSessionWorkspaceInventory(logicalId) {
     const logical = store.getLogicalSession(logicalId);
-    if (!logical) return null;
+    if (!logical || logical.deleting) return null;
     return { logicalSession: logical, bindings: store.listProviderThreadBindings(logicalId) };
   },
-  readClientBindingSnapshot(sessionId,logicalId,bindingId){const binding=store.getAgentSessionBinding(bindingId);if(!binding||binding.logicalSessionId!==logicalId)throw Object.assign(new Error('Session Binding not found.'),{code:'SESSION_BINDING_NOT_FOUND',statusCode:404});return {summary:store.getSession(sessionId),storedDetail:{items:store.getItemsForBinding(sessionId,bindingId)}};},
+  readClientBindingSnapshot(sessionId,logicalId,bindingId){
+    const binding=store.getAgentSessionBinding(bindingId), summary=store.getSession(sessionId);
+    if(!binding || binding.logicalSessionId!==logicalId || !summary || summary.deleting)
+      throw Object.assign(new Error('Session Binding not found.'),{code:'SESSION_BINDING_NOT_FOUND',statusCode:404});
+    return {summary,storedDetail:{items:store.getItemsForBinding(sessionId,bindingId)}};
+  },
   readClientArtifactRevision:()=>store.selectOne("SELECT revision FROM state_change_log WHERE entity_type='artifact' ORDER BY revision DESC LIMIT 1")?.revision??null,
   readClientStoredSessionDetail:(id,options)=>store.getDetail(id,options),
   touchClientProviderReadiness(identities) {

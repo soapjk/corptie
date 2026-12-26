@@ -230,6 +230,42 @@ test("active thread lookup uses the bound provider and skips archived sessions",
   assert.equal(await f.store.hasProviderActiveThread("other"), false);
 });
 
+test("deletion removes both rows and history from desktop and device sync even when cleanup fails", async t => {
+  const f = await clientProjectionFixture(t);
+  const session = f.addSession(), other = f.addSession("session:other");
+  const before = await f.store.readClientStateRevision();
+  const summaries = await f.store.readSessionSyncSummaries(f.project.id, null);
+  for (const state of ["deleting", "delete_failed"]) {
+    f.seed.markWorkerSessionDeletion(session.id, state);
+    const desktop = (await f.store.readClientControlPlaneSnapshot({})).state;
+    for (const snapshot of [desktop, await f.store.readClientInventorySnapshot()]) {
+      assert.deepEqual(snapshot.sessions.map(s => s.id), [other.id]);
+      assert.deepEqual(snapshot.workerSessions.map(s => s.id), [other.id]);
+    }
+    for (const delta of [await f.store.readClientControlPlaneChanges(before, {}), await f.store.readClientInventoryChanges(before)]) {
+      for (const kind of ["sessions", "workerSessions"]) {
+        assert.ok(delta.deletes[kind].includes(session.id), kind);
+        assert.ok(!delta.upserts[kind].some(s => s.id === session.id));
+      }
+    }
+    for (const hierarchy of [await f.store.readOwnedSessionHierarchyPage(f.project.id, []),
+      await f.store.readOwnedSessionHierarchyPage(f.project.id, [["q","session"]])]) {
+      assert.ok(!hierarchy.workerSessions.some(row => row.id === session.id));
+    }
+    assert.deepEqual((await f.store.readSessionSyncHeads([session.id], [])).sessions, []);
+    const changes = await f.store.readSessionSyncSummaries(f.project.id, summaries.revision);
+    assert.ok(changes.changes.flatMap(row => row.ops).some(op => op.op === "summary.delete" && op.sessionId === session.id));
+    await assert.rejects(f.store.readSessionSync(session.id, null, true), { code: "SESSION_NOT_AVAILABLE" });
+    assert.equal(await f.store.readClientStoredSessionDetail(session.id, {}), null);
+    assert.equal(await f.store.readClientSessionWorkspaceInventory(session.id), null);
+    assert.equal((await f.store.readContextSessionIds()).includes(session.id), false);
+    assert.equal((await f.store.readContextMentionTargets()).some(t => t.targetId === session.id), false);
+    assert.equal(await f.store.readOrdinaryMessageScope(session.id, false), false);
+    assert.equal((await f.store.getWorkerSession(session.id)).deletion_status, state);
+    assert.equal((await f.store.getSession(session.id)).deleting, true);
+  }
+});
+
 test("mobile inventory resumes at the committed revision and removes an archived session", async t => {
   const fixture = await clientProjectionFixture(t);
   const session = fixture.addSession("session:inventory", {sessionKind: "assistantChat", workerSessionId: null});

@@ -76,7 +76,7 @@ export function unifiedSearch(store, input) {
   const titleRank=(field)=>`CASE WHEN lower(${field})=lower(?) THEN 0 WHEN lower(${field}) LIKE lower(?) ESCAPE '\\' THEN 1 ELSE 2 END`;
   // Resolve titles and visibility at read time, including results from the message index.
   // A worker must have its own live logical binding. Unbound chats keep their public link.
-  const visibleSession=`s.deleted_at IS NULL AND l.deleted_at IS NULL
+  const visibleSession=`s.deleted_at IS NULL AND l.deleted_at IS NULL AND l.deletion_status IS NULL
     AND (l.logical_session_id IS NULL OR l.project_id IS s.project_id)
     AND (s.session_kind IS NOT 'worker' OR (${activeWorkerSessionSQL}))
     ${projectId?'AND s.project_id=?':''} ${archived==='exclude'?'AND s.archived=0 AND COALESCE(l.archived,0)=0':''}`;
@@ -84,7 +84,7 @@ export function unifiedSearch(store, input) {
   const workerId = "CASE WHEN l.session_kind='worker' THEN l.logical_session_id END";
   if(scope!=='messages') {
     sources.push(`SELECT 'project' AS kind, 'project:'||x.id AS id,x.id AS resourceId,x.name AS title,
-      '' AS snippet,x.updated_at AS createdAt,x.id AS projectId,NULL AS sessionId,NULL AS workerSessionId,
+      '' AS snippet,x.updated_at AS createdAt,x.id AS projectId,NULL AS sessionId,NULL AS workerSessionId,NULL AS messageId,
       x.status='archived' AS archived,${titleRank('x.name')} AS rank FROM projects x
       WHERE x.name LIKE ? ESCAPE '\\' ${projectId?'AND x.id=?':''} ${archived==='exclude'?"AND x.status<>'archived'":''}`);
     params.push(q,pattern.slice(1),pattern,...(projectId?[projectId]:[]));

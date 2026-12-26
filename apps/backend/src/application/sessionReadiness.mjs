@@ -45,6 +45,7 @@ export function withSessionReadiness(session, context = {}) {
 
 export function resolveSessionReadiness(session, context = {}) {
   if (session.deletedAt || context.logicalSession?.deletedAt) return notReady("SESSION_DELETED", "This Session has been deleted.", false);
+  if (session.deleting || context.logicalSession?.deleting) return notReady("SESSION_NOT_AVAILABLE", "会话已进入删除流程，无法发送消息。", false);
   if (session.archived === true || context.logicalSession?.archived === true) {
     return notReady("SESSION_ARCHIVED", "This Session is archived and cannot accept messages.", false);
   }

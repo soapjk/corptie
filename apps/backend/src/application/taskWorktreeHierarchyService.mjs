@@ -144,9 +144,14 @@ export class TaskWorktreeHierarchyService {
     const root=await this.resolveWorkerSessionDelivery(id,{allowAdoption:false});
     if (root.task.id!==id || scope.expectedBindingRevision!==root.binding.binding_revision)
       throw error("TASK_HIERARCHY_CHANGED");
-    // A canonical request also pins the hierarchy shown in the Session card.
-    if (scope.rootLogicalSessionId && (!root.task.legacy_session_id || root.task.transition_state
-      || scope.expectedHierarchyRevision!==root.task.hierarchy_revision)) throw error("TASK_HIERARCHY_CHANGED");
+    // A Session can be frozen or reassigned while the Git inventory is read.
+    if (scope.rootLogicalSessionId) {
+      const owner = await this.store.getSessionOwnership(id);
+      if (!owner?.isCurrentWorker || owner.logicalSessionId !== id || owner.workerSessionId !== id
+        || owner.projectId !== root.task.project_id || owner.historicalSessionId !== root.task.legacy_session_id
+        || !root.task.legacy_session_id || root.task.transition_state
+        || scope.expectedHierarchyRevision!==root.task.hierarchy_revision) throw error("TASK_HIERARCHY_CHANGED");
+    }
     return root;
   }
   async assertOperationFresh(plan,jobId) {

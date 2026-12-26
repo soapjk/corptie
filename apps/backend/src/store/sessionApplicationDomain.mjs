@@ -143,7 +143,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
               child.logical_session_id AS id,substr(child.title,1,120) AS title,child.legacy_session_id AS sessionId,
               child.lifecycle_state AS state,child.execution_status AS executionStatus
             FROM logical_sessions child WHERE child.parent_logical_session_id=? AND child.project_id=?
-              AND child.session_kind='worker' AND child.deleted_at IS NULL AND child.deletion_status IS NOT 'deleted'
+              AND child.session_kind='worker' AND child.deleted_at IS NULL AND child.deletion_status IS NULL
               AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions WHERE shadow_session_id=child.logical_session_id)
               AND NOT EXISTS(SELECT 1 FROM coordination_requests WHERE shadow_session_id=child.logical_session_id)
             ORDER BY child.updated_at DESC LIMIT 20`, [task.id, task.project_id]),
@@ -258,7 +258,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     readContextMentionTargets() {
       return store.selectAll(`SELECT 'session' AS targetType, COALESCE(l.logical_session_id,s.id) AS targetId,
         s.id AS legacyId, s.title AS displayName FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
-        WHERE s.deleted_at IS NULL
+        WHERE s.deleted_at IS NULL AND l.deleted_at IS NULL AND l.deletion_status IS NULL
         UNION ALL SELECT 'project',id,NULL,name FROM projects
         UNION ALL SELECT 'mcp',server_id,NULL,name FROM mcp_server_registry
         UNION ALL SELECT 'skill',skill_id,NULL,COALESCE(NULLIF(manifest_name,''),name) FROM skill_registry`);
@@ -266,7 +266,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     readContextSessionIds() {
       return store.selectAll(`SELECT s.id FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
         JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.state='active'
-        WHERE l.archived=0 AND l.deleted_at IS NULL AND s.archived=0 AND s.deleted_at IS NULL
+        WHERE l.archived=0 AND l.deleted_at IS NULL AND l.deletion_status IS NULL AND s.archived=0 AND s.deleted_at IS NULL
         ORDER BY s.updated_at DESC`).map(row => row.id);
     },
     readMessageContextInputs({ reference, mentions, source, evidence, legacyDiscussion }) {
@@ -286,7 +286,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     assertSessionMessageDispatchAllowed(reference, operation, policy) {
       sessionForkDomainHandlers.assertSessionForkDispatchReady(store, reference.sessionId);
       const logical = currentRoute(reference);
-      if (logical.archived || logical.deletedAt) fail("SESSION_UNAVAILABLE");
+      if (logical.archived || logical.deleting || logical.deletedAt) fail("SESSION_UNAVAILABLE");
       const blocker = taskLifecycleDispatchBlocker(store, { ...reference, logicalSession: logical }, operation);
       if (blocker) throw Object.assign(new Error(blocker.message),
         { code: "SESSION_BUSY", reason: blocker.reason, statusCode: 409 });
@@ -395,7 +395,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const route = currentRoute(reference);
       if (route.transitionState || route.activeBinding?.state !== "active") fail("STALE_SESSION_ROUTE");
       const stored = store.getSession(reference.sessionId);
-      if (!stored || stored.archived || route.archived || route.deletedAt) fail("SESSION_NOT_AVAILABLE");
+      if (!stored || stored.archived || stored.deleting || route.deleting || route.archived || route.deletedAt) fail("SESSION_NOT_AVAILABLE");
       // Only patch the next turn's settings. A provider snapshot can predate a
       // new turn, an approval, or another device's unrelated configuration edit.
       const { sandbox, approvalPolicy, permissionMode } = permissions;

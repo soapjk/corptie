@@ -80,7 +80,7 @@ function projectWorkerSession(task) {
 
 /** Same gates as the desktop menu: deleting hides everything, restart follows the Session action projection. */
 export async function workerSessionActions(api, task) {
-  const deleting = task.deletion_status === "deleting";
+  const deleting = Boolean(task.deletion_status);
   const archived = Boolean(task.archived);
   let retired = false;
   let restart = action(false, deleting ? "TASK_DELETING" : "SESSION_NOT_AVAILABLE");
@@ -98,7 +98,7 @@ export async function workerSessionActions(api, task) {
     restart,
     archive: action(!deleting && !archived, deleting ? "TASK_DELETING" : "TASK_ARCHIVED"),
     unarchive: action(!deleting && archived && !retired, deleting ? "TASK_DELETING" : retired ? "WORKSPACE_RETIRED" : "TASK_NOT_ARCHIVED"),
-    delete: action(!deleting, "TASK_DELETING")
+    delete: action(!deleting || task.deletion_status === "delete_failed", "TASK_DELETING")
   };
 }
 

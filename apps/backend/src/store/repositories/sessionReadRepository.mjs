@@ -9,7 +9,7 @@ import { liveProjectionSQL, sessionProjectionSelectSQL, projectedWorkerSessionId
 function visibleSessionScope(options) {
   // A fork's Provider route can exist before the history transaction publishes it.
   // Only pending reservations need the indexed fork check.
-  const published = `AND projection_logical.deletion_status IS NOT 'deleting' AND (projection_logical.creation_state IS NOT 'pending' OR NOT EXISTS (
+  const published = `AND projection_logical.deletion_status IS NULL AND (projection_logical.creation_state IS NOT 'pending' OR NOT EXISTS (
     SELECT 1 FROM session_fork_operations f WHERE f.target_session_id=sessions.id))`;
   if (options.includeCoordinationShadows && !options.archived && !options.includeArchived) return published;
   return `${published} AND projection_summary.shadow_session_id IS NULL AND projection_request.shadow_session_id IS NULL`;
@@ -25,7 +25,7 @@ export class SessionReadRepository {
 
   getDetail(id, { includeItems = true } = {}) {
     const session = this.getSession(id);
-    if (!session) {
+    if (!session || session.deleting) {
       return null;
     }
 
@@ -67,7 +67,7 @@ export class SessionReadRepository {
       LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id
       LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
         AND b.logical_session_id=l.logical_session_id AND b.state='active'
-      WHERE ${liveProjectionSQL("l")} AND ${effectiveSessionArchivedSQL("l")}=0
+      WHERE ${liveProjectionSQL("l")} AND l.deletion_status IS NULL AND ${effectiveSessionArchivedSQL("l")}=0
         AND lower(COALESCE(b.provider_id,sessions.provider)) IN (SELECT value FROM json_each(?))
         AND ${ordinarySessionSQL("l")}`, [JSON.stringify(names)]);
   }
@@ -88,7 +88,7 @@ export class SessionReadRepository {
   listSessionTitleIdentities() {
     return this.selectAll(`SELECT sessions.id, COALESCE(l.title,sessions.title) AS title
       FROM sessions LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id
-      WHERE ${liveProjectionSQL("l")}`)
+      WHERE ${liveProjectionSQL("l")} AND l.deletion_status IS NULL`)
       .sort((left, right) => left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 

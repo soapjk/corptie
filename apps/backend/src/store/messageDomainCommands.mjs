@@ -220,7 +220,7 @@ export const messageDomainHandlers = Object.freeze({
     const session = dispatchStartedAt ? liveDispatchSession(store, input.sessionId) : store.getSession(input.sessionId);
     const route = input.binding?.logicalSessionId ? store.getLogicalSession(input.binding.logicalSessionId)
             : store.getLogicalSessionByLegacySessionId(input.sessionId);
-    if (!session || session.deleting || session.deletedAt || session.archived || session.status === "deleted") fail("SESSION_UNAVAILABLE");
+    if (!session || session.deleting || route?.deleting || session.deletedAt || session.archived || session.status === "deleted") fail("SESSION_UNAVAILABLE");
     const recoveryAdmission = isUserConversation({ kind: "user", source: input.source });
     if (route?.legacySessionId !== input.sessionId || route?.archived || route?.activeBinding?.state !== "active"
         || ["bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => route?.activeBinding?.[key] !== input.binding?.[key])

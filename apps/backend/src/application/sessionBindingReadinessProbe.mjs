@@ -117,6 +117,11 @@ export class SessionBindingReadinessProbe {
             if (this.activeReference(id) === previous && sessionReadinessStamp(previous) === sessionReadinessStamp(reference))
               this.#set(reference, reference.bindingId, null, false);
           } catch (error) {
+            if (error.code === "SESSION_NOT_FOUND" && this.activeReference(id) === previous) {
+              this.#forget(previous.logicalSessionId ?? id);
+              this.openSessions.delete(id);
+              continue;
+            }
             console.warn("[session-context-refresh]", id, error.code ?? error.name);
           }
         }
@@ -154,7 +159,7 @@ export class SessionBindingReadinessProbe {
     const prepared = await this.resolveReference(id, { prepareMessage: true });
     this.assertOrdinarySendAllowed?.(prepared);
     const {session, logicalRoute} = prepared.metadata ?? {};
-    if (session?.archived || session?.deletedAt || logicalRoute?.archived || logicalRoute?.deletedAt)
+    if (session?.archived || session?.deletedAt || session?.deleting || logicalRoute?.archived || logicalRoute?.deletedAt || logicalRoute?.deleting)
       throw Object.assign(new Error("Session is not available."), {code:"SESSION_NOT_AVAILABLE", statusCode:409, dispatchState:"not_sent"});
     assertBinding();
     if (sessionReadinessStamp(current) !== sessionReadinessStamp(prepared))

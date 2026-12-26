@@ -21,16 +21,18 @@ const referenceKeys = ref => [...identity(ref), resource("request", ref?.prepare
 const session = id("session"), worker = id("logical"), agent = id("agent");
 const reference = ([ref]) => identity(ref);
 const unavailable = "SESSION_NOT_AVAILABLE";
+const deletion = () => unavailable;
 register("createOwnedSession", ([input]) => [resource("logical", input?.logicalSessionId)]);
 register("updateSessionOwnership patchOwnedSessionMetadata", id("logical"));
 register("tombstoneOwnedSession", id("logical"), () => unavailable);
 register("archiveSession", session, ([, archived = true]) => archived ? unavailable : "SESSION_BUSY");
 register("deleteSession", session, () => unavailable);
 register("bindSessionToWorkerSession bindSessionToProject projectTaskBindSession setSessionKind coordinationCoreDetachSession bindExistingManagedSessionAgent grantSessionCapability", session);
-register("claimSessionCleanupItem", ([,,item]) => [resource("logical",item.workerSessionId), ...identity(item)]);
+register("claimSessionCleanupItem", ([,,item]) => [resource("logical",item.workerSessionId), ...identity(item)], deletion);
 register("enqueueSessionCleanup retainSessionCleanupItem", false);
 register("setWorkerSessionArchived", worker, ([, archived]) => archived ? unavailable : "SESSION_BUSY");
-register("projectTaskUpdateWorkerSession projectTaskReviseWorkerSession projectTaskDeleteWorkerSession beginAuthorizedWorkerSessionDeletion beginWorkerSessionDeletionOperation markWorkerSessionDeletion finalizeWorkerSessionDeletion coordinationTurnPolicyChanged", worker);
+register("projectTaskUpdateWorkerSession projectTaskReviseWorkerSession projectTaskDeleteWorkerSession coordinationTurnPolicyChanged", worker);
+register("beginAuthorizedWorkerSessionDeletion beginWorkerSessionDeletionOperation markWorkerSessionDeletion finalizeWorkerSessionDeletion", worker, deletion);
 register("updateRoleWithRegistrySkills updateRole deleteRole deleteAgent setAgentRegistrySkills coordinationCoreUnbindSession", agent);
 register("projectTaskUpdateProject projectTaskDeleteProject updateProject", id("project"));
 register("updateSessionAbilities activateSessionAbilityMentions resetStartupSessionBinding removeSessionApplicationBinding", reference);
@@ -314,10 +316,14 @@ export class OrdinarySendPolicy {
   }
 
   assertAllowed(ref) {
+    const preparedAt = ref.ordinaryScopeEpoch ?? ref.ordinaryDispatch?.epoch;
     for (const key of referenceKeys(ref)) {
       const scope = this.scopes.get(key);
-      if (!scope?.pending.size) continue;
-      const code = [...scope.pending.values()].includes(unavailable) ? unavailable : "SESSION_BUSY";
+      // A cached live send can reach the Provider before its SQLite write. A
+      // committed deletion permanently retires any earlier preparation.
+      const retired = preparedAt != null && scope?.deletionVersion > preparedAt;
+      if (!retired && !scope?.pending.size) continue;
+      const code = retired || [...scope.pending.values()].includes(unavailable) ? unavailable : "SESSION_BUSY";
       throw Object.assign(new Error(code === unavailable ? "Session is not available." : "Session policy is changing."),
         {code, statusCode:409, dispatchState:"not_sent"});
     }
@@ -365,6 +371,7 @@ export class OrdinarySendPolicy {
     for (const key of authorityChanges?.keys ?? []) {
       const scope = this.scopes.get(key) ?? {pending:new Map(), version:0};
       scope.version = version;
+      if (rules.get(method)?.error === deletion) scope.deletionVersion = version;
       scope.writer = method;
       this.scopes.set(key, scope);
     }

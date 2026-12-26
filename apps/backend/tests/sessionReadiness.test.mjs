@@ -11,6 +11,19 @@ const sendable = {
   capabilities: { canSend: true }
 };
 
+test("a frozen Session cannot queue a message, even with an active binding", () => {
+  for (const deleting of [true, false]) {
+    const view = withSessionReadiness({ ...sendable, deleting }, {
+      logicalSession: { deleting: !deleting, activeBinding: {state:"active"} },
+      bindingRuntime: {state:"verifying", retryable:true}
+    });
+    assert.equal(view.readiness, "not_ready");
+    assert.equal(view.canSend, false);
+    assert.equal(view.capabilities.canSend, false);
+    assert.deepEqual(view.actions.send, { available:false, reason:"SESSION_NOT_AVAILABLE", retryable:false });
+  }
+});
+
 test("Session readiness is independent from execution status", () => {
   const descriptor = {
     capabilities: [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]

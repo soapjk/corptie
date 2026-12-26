@@ -164,14 +164,14 @@ export class ClientSessionAPI {
   async session(id, options) {
     if (this.readSession) {
       const data = await this.readSession(id, options);
-      if (!data?.session || data.session.archived) throw deviceError("SESSION_NOT_AVAILABLE", 404);
+      if (!data?.session || data.session.archived || data.session.deleting || data.logical?.deleting) throw deviceError("SESSION_NOT_AVAILABLE", 404);
       return { sessionId: data.sessionId, session: data.session, logicalSessionId: data.logical?.logicalSessionId,
         roleName: data.roleName,
         routingVersion: data.logical?.routingVersion ?? data.session.external?.routingVersion };
     }
     const sessionId = await this.resolveSession(id);
     const session = sessionId ? await this.store.getSession(sessionId) : null;
-    if (!session || session.archived === true) throw deviceError("SESSION_NOT_AVAILABLE", 404);
+    if (!session || session.archived === true || session.deleting) throw deviceError("SESSION_NOT_AVAILABLE", 404);
     return { sessionId, session };
   }
 

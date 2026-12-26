@@ -1,10 +1,11 @@
 import { assertWorktreeAssignable } from "./sessionOwnershipRepository.mjs";
 import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { workerSessionSQL } from "../storedSessionProjection.mjs";
+import { visibleWorkerSessionSQL } from "../workerSessionScope.mjs";
 import { integrationRollbackTargets } from "../../domain/integrationRollbackPlan.mjs";
 import { createHash } from "node:crypto";
 
-const active = `${workerSessionSQL("w")} AND deleted_at IS NULL AND COALESCE(deletion_status,'') NOT IN ('deleted','deleting') AND creation_state='ready'`;
+const active = visibleWorkerSessionSQL("w");
 export function taskHierarchyError(code, message = code, statusCode = 409) {
   return Object.assign(new Error(message), { code, statusCode });
 }

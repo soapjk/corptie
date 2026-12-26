@@ -30,7 +30,7 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
       tools.providerReceipt?.appliedCatalogVersion ?? tools.appliedCatalogVersion,
       tools.providerReceipt?.providerDefinitionsHash, tools.providerReceipt?.providerRevision]) : null;
   }
-  if (prepareMessage && logical?.activeBinding?.state === "active" && !logical.transitionState) {
+  if (prepareMessage && !session.deleting && !logical?.deleting && logical?.activeBinding?.state === "active" && !logical.transitionState) {
     const policy = {};
     policy.executionPolicy = coordinationExecutionPolicy(store, logical.logicalSessionId, delegation => {
       policy.delegation = {requestId:delegation.requestId, mainSessionId:delegation.mainSessionId, ownerSessionId:delegation.ownerSessionId};

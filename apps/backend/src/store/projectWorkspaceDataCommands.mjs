@@ -434,7 +434,7 @@ export const projectWorkspaceDataHandlers={
   if (result.state === "failed") {
     if (result.input.quickCleanup && result.stage === "retained") {
       store.markWorkerSessionDeletion(result.workerSessionId,null);
-      if (result.input.target.sessionIds.length > 1) store.db.run(`UPDATE logical_sessions SET deletion_status=NULL
+      if (result.input.target.sessionIds.length > 1) store.db.run(`UPDATE logical_sessions SET deletion_status=NULL, ownership_revision=ownership_revision+1
         WHERE deletion_status='deleting' AND deleted_at IS NULL AND legacy_session_id IN (SELECT value FROM json_each(?))
           AND logical_session_id IN (SELECT shadow_session_id FROM coordination_shadow_sessions WHERE main_session_id=?
             UNION SELECT shadow_session_id FROM coordination_requests WHERE main_session_id=?)`,

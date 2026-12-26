@@ -85,6 +85,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       logical = store.getLogicalSessionByLegacySessionId(task.sessionId), boundRole, probe = false) {
     if (awaitingDispatchReceipt(task) || task.source?.liveDispatchReserved || task.status === 'queued' && attempted(task)) return dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked');
     if (!session || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
+    if (session.deleting || logical?.deleting) return dispatchBlocked('SESSION_NOT_AVAILABLE', 'rejected', '会话已进入删除流程，无法发送消息。');
     if (session.archived) return dispatchBlocked('RECIPIENT_SESSION_ARCHIVED', 'blocked');
     if (session.workerSessionId && childReclamationActive(store, session.workerSessionId))
       return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');

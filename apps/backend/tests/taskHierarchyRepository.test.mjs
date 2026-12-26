@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { clientProjectionFixture } from "./helpers/clientProjectionFixture.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
-import { readWorkerSessionHierarchyPage } from "../src/application/taskHierarchyService.mjs";
+import { readTaskHierarchyPage } from "../src/application/taskHierarchyService.mjs";
 import { validateWorkerSessionInput } from "../src/domain/projectTaskValidation.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
@@ -45,7 +45,7 @@ test("repository counts keep a failed worker with a bound runtime projection",as
   assert.equal(read().byParentWorkerSessionId.get(f.root.id).length,1);
   assert.equal(f.store.hasWorkerSessionChildren(f.root.id),false);
   assert.equal(f.store.hierarchySummaries([f.root.id]).get(f.root.id).childCount,0);
-  const projection={id:"session:historical-child",title:"History",provider:"provider:test",
+  const projection={id:child.id,title:"History",provider:"provider:test",
     status:"complete",projectId:f.project.id,workerSessionId:child.id};
   assert.throws(()=>f.store.upsertSession(projection),{code:"SESSION_BINDING_CHANGED"});
   f.store.setWorkerSessionCreationState(child.id,"pending");
@@ -58,7 +58,7 @@ test("repository counts keep a failed worker with a bound runtime projection",as
 });
 
 async function fixture(t) {
-  const {seed:store,store:port,agent,project,workerSession:root}=await clientProjectionFixture(t);
+  const {seed:store,store:port,agent,project,task:root}=await clientProjectionFixture(t);
   const service = new ProjectApplicationService({store:port});
   const child = (title="Child", parent=root) => store.createWorkerSession({projectId:project.id,title,parentWorkerSessionId:parent.id}, {}, {expectedParentResourceVersion:store.getWorkerSession(parent.id).ownership_revision});
   return {store,service,project,root,child};
@@ -74,8 +74,8 @@ test("child creation is atomic, multi-level and same-Project without a parent ve
   assert.equal(grandchild.parent_logical_session_id,child.id);
   const summary=f.store.hierarchySummaries([grandchild.id]).get(grandchild.id);
   assert.equal(summary.depth,2);assert.equal(summary.rootWorkerSessionId,f.root.id);
-  const page=readWorkerSessionHierarchyPage(f.store,f.project.id,new URLSearchParams({parentWorkerSessionId:child.id}));
-  assert.equal(page.workerSessions[0].id,grandchild.id);
+  const page=readTaskHierarchyPage(f.store,f.project.id,new URLSearchParams({parentWorkerSessionId:child.id}));
+  assert.equal(page.tasks[0].id,grandchild.id);
   assert.deepEqual(f.store.workerSessionHierarchyAncestors([grandchild]).map(workerSession=>workerSession.id),[child.id,f.root.id]);
   const other=await f.service.createProject({name:"Other",contributorAgentIds:f.project.contributorAgentIds});
   assert.throws(()=>f.store.createWorkerSession({projectId:other.id,title:"Wrong",parentWorkerSessionId:f.root.id},{},{expectedParentResourceVersion:1}),{code:"TASK_PARENT_UNAVAILABLE"});
@@ -88,16 +88,16 @@ test("child creation is atomic, multi-level and same-Project without a parent ve
   assert.deepEqual(f.store.selectAll("PRAGMA foreign_key_check"),[]);
 });
 
-test("invalid parent state and any reparenting are rejected, including direct SQL", async t=>{
+test("commands reject reparenting and deletion dependencies, and SQL rejects parent cycles", async t=>{
   const f=await fixture(t);
   const child=f.child();
   assert.throws(()=>validateWorkerSessionInput({parentWorkerSessionId:f.root.id},"update"),{code:"TASK_REPARENT_UNSUPPORTED"});
-  assert.throws(()=>f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=NULL WHERE logical_session_id=?",[child.id]),/TASK_REPARENT_UNSUPPORTED/);
+  assert.throws(()=>f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[child.id,f.root.id]),/SESSION_PARENT_CYCLE/);
   assert.throws(()=>f.store.setWorkerSessionArchived(f.root.id,true),{code:"TASK_HAS_CHILDREN"});
   await assert.rejects(f.service.deleteWorkerSession(f.root.id),{code:"TASK_HIERARCHY_DEPENDENCY"});
-  assert.throws(()=>f.store.deleteWorkerSession(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
-  assert.throws(()=>f.store.deleteWorkerSession(child.id),/TASK_HIERARCHY_DEPENDENCY/);
-  assert.throws(()=>f.store.finalizeWorkerSessionDeletion(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
+  await assert.rejects(f.service.deleteWorkerSession(child.id),{code:"TASK_HIERARCHY_DEPENDENCY"});
+  assert.throws(()=>f.store.deleteWorkerSession(f.root.id),{code:"TASK_HAS_CHILDREN"});
+  assert.throws(()=>f.store.finalizeWorkerSessionDeletion(f.root.id),{code:"TASK_HAS_CHILDREN"});
   f.store.updateWorkerSession(f.root.id,{});
   assert.equal(f.store.createWorkerSession({projectId:f.project.id,title:"Stale_legacy",parentWorkerSessionId:f.root.id},{},{expectedParentResourceVersion:1}).parent_logical_session_id,f.root.id);
 });
@@ -106,22 +106,22 @@ test("hierarchy pages preserve root/child/search scope and return hidden ancesto
   const f=await fixture(t);
   f.child("Match_one"); f.child("Match_two");
   const query = value=>new URLSearchParams(value);
-  const roots=readWorkerSessionHierarchyPage(f.store,f.project.id,query("limit=1"));
-  assert.deepEqual(roots.workerSessions.map(t=>t.id),[f.root.id]);
-  assert.equal(roots.workerSessions[0].hierarchy.childCount,2);
-  const children=readWorkerSessionHierarchyPage(f.store,f.project.id,query(`parentWorkerSessionId=${f.root.id}&limit=1`));
+  const roots=readTaskHierarchyPage(f.store,f.project.id,query("limit=1"));
+  assert.deepEqual(roots.tasks.map(t=>t.id),[f.root.id]);
+  assert.equal(roots.tasks[0].hierarchy.childCount,2);
+  const children=readTaskHierarchyPage(f.store,f.project.id,query(`parentWorkerSessionId=${f.root.id}&limit=1`));
   assert.equal(children.hasMore,true);
   assert.equal(children.ancestors[0].id,f.root.id);
-  const next=readWorkerSessionHierarchyPage(f.store,f.project.id,query(`parentWorkerSessionId=${f.root.id}&limit=1&cursor=${children.nextCursor}`));
-  assert.notEqual(next.workerSessions[0].id,children.workerSessions[0].id);
+  const next=readTaskHierarchyPage(f.store,f.project.id,query(`parentWorkerSessionId=${f.root.id}&limit=1&cursor=${children.nextCursor}`));
+  assert.notEqual(next.tasks[0].id,children.tasks[0].id);
   assert.equal(next.hasMore,false);
-  assert.throws(()=>readWorkerSessionHierarchyPage(f.store,f.project.id,query(`cursor=${children.nextCursor}`)),{code:"INVALID_CURSOR"});
-  const search=readWorkerSessionHierarchyPage(f.store,f.project.id,query("q=Match"));
-  assert.equal(search.workerSessions.length,2);
+  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query(`cursor=${children.nextCursor}`)),{code:"INVALID_CURSOR"});
+  const search=readTaskHierarchyPage(f.store,f.project.id,query("q=Match"));
+  assert.equal(search.tasks.length,2);
   assert.deepEqual(search.ancestors.map(t=>t.id),[f.root.id]);
-  assert.throws(()=>readWorkerSessionHierarchyPage(f.store,f.project.id,query("limit=101")),{code:"INVALID_QUERY"});
-  assert.throws(()=>readWorkerSessionHierarchyPage(f.store,f.project.id,query("q=x&q=y")),{code:"INVALID_QUERY"});
-  assert.equal(roots.workerSessionHierarchyCapabilities.worktreeOperations,true);
+  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query("limit=101")),{code:"INVALID_QUERY"});
+  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query("q=x&q=y")),{code:"INVALID_QUERY"});
+  assert.equal(roots.taskHierarchyCapabilities.worktreeOperations,true);
 });
 
 test("creation replay compares null parent as well as child parent",async t=>{
@@ -137,16 +137,16 @@ test("local and authenticated device hierarchy routes share pagination and rejec
   const local=await new Promise(resolve=>{
     const response={headersSent:false,writeHead(status){this.status=status;},end(text){resolve({status:this.status,body:JSON.parse(text)});}};
     handleEntityHttpRequest({request:{method:"GET",headers:{}},response,
-      url:new URL(`http://localhost/projects/${encodeURIComponent(f.project.id)}/worker-sessions/hierarchy?parentWorkerSessionId=${f.root.id}`),projectService:f.service});
+      url:new URL(`http://localhost/projects/${encodeURIComponent(f.project.id)}/worker-session-hierarchy?parentWorkerSessionId=${f.root.id}`),projectService:f.service});
   });
   assert.equal(local.status,200);
-  assert.equal(local.body.workerSessions[0].parentWorkerSessionId,f.root.id);
+  assert.equal(local.body.tasks[0].parentWorkerSessionId,f.root.id);
   const authority={authenticate(token){if(token!=="a".repeat(43)) throw Object.assign(new Error("denied"),{code:"DEVICE_AUTH_REQUIRED",status:401});return {deviceId:"device:test"};}};
   const gateway=new ClientDeviceGateway(authority,{readAPI:{store:f.service.store}});
   const device=async (method,token="a".repeat(43))=>{
     let output;
     const response={writeHead(status){this.status=status;},end(text){output={status:this.status,body:JSON.parse(text)};}};
-    await gateway.handle({method,url:`/client/v1/projects/${encodeURIComponent(f.project.id)}/worker-sessions/hierarchy?parentWorkerSessionId=${f.root.id}`,
+    await gateway.handle({method,url:`/client/v1/projects/${encodeURIComponent(f.project.id)}/worker-session-hierarchy?parentWorkerSessionId=${f.root.id}`,
       headers:{authorization:`Bearer ${token}`},socket:{encrypted:true,remoteAddress:"127.0.0.1"}},response);
     return output;
   };

@@ -205,6 +205,26 @@ test("dispatching admitted chat text cannot approve a pending channel request", 
   assert.deepEqual(messages, ["确认"]);
 });
 
+test("frozen sessions reject desktop, queued and paired-device sends before side effects", async () => {
+  for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLACKY_PROVIDER_ID, "antigravity"]) {
+    for (const cached of [true, false]) {
+      const reference = { sessionId:"session", logicalSessionId:"logical", providerId,
+        metadata:{session:{id:"session",status:"complete",deleting:cached},logicalRoute:{...activeRoute(),deleting:!cached}} };
+      const {operation, calls} = fixture({
+        requireSessionReference: () => reference,
+        sessionBindingReadinessProbe: { activeReference: () => cached ? reference : null, verify: assert.fail },
+        admitActiveUserMessage:assert.fail, resolveSessionChannelRequest:assert.fail
+      });
+      const rejected = { code:"SESSION_NOT_AVAILABLE", dispatchState:"not_sent" };
+      await assert.rejects(operation.sendUnifiedSessionMessage("session", "hello", {type:"desktop"}), rejected);
+      await assert.rejects(operation.sendUnifiedSessionMessage("session", "/clear", {type:"desktop"}), rejected);
+      await assert.rejects(operation.sendUnifiedSessionMessage("session", "hello", {type:"desktop"}, {fromAgentWorkQueue:true}), rejected);
+      await assert.rejects(operation.admitReliableMessage("session", "确认", {type:"remote-client"}), rejected);
+      assert.deepEqual(calls, []);
+    }
+  }
+});
+
 test("ordinary user text is durably admitted without waiting for a Provider probe", async () => {
   const { operation, calls } = fixture();
   assert.deepEqual(await operation.sendUnifiedSessionMessage("session", "hello"), {

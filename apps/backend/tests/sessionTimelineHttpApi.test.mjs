@@ -42,6 +42,19 @@ function fixture() {
   return { calls, dependencies, dispatch, published: () => published };
 }
 
+test("an old window cannot keep reading or acknowledging a frozen Session", async () => {
+  const { dependencies, dispatch, calls } = fixture();
+  dependencies.sessionApplicationService.referenceFor = async () => ({
+    sessionId:"stored", metadata:{session:{deleting:true}}
+  });
+  dependencies.store.getSession = () => ({ id:"stored", deleting:true });
+  for (const route of ["timeline/changes", "quick-messages", "events", "usage", "read-receipt"]) {
+    const {result} = dispatch("/sessions/stored/" + route, route === "read-receipt" ? "POST" : "GET");
+    assert.equal((await result).status, 404);
+  }
+  assert.deepEqual(calls, []);
+});
+
 test("timeline revisions and snapshots retain response envelopes", async () => {
   const f = fixture();
   assert.deepEqual(await f.dispatch("/session-timelines/revisions").result,

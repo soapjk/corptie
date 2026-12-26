@@ -89,7 +89,9 @@ function defaultResolveProviderId(providerId) {
 // Shared by the HTTP host and the Worker-backed Session service.
 export async function resolveActiveSessionReference(domainStore, agentProviderRegistry, sessionId, { storedRead = false, includeLogicalRoute = false, includeReadinessContract = false, prepareMessage = false } = {}) {
   const data = await domainStore.getSessionReferenceData(sessionId, { includeReadinessContract, prepareMessage });
-  if (!data) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
+  // Cleanup still needs the Provider binding until its history has been erased.
+  if (!data || (storedRead || prepareMessage || includeReadinessContract) && (data.session.deleting || data.logical?.deleting))
+    throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
   const { session, logical } = data;
   if (session.awaitingStartupBinding) {
     if (!storedRead) throw Object.assign(new Error(session.sendUnavailableReason), { code: "SESSION_NOT_READY", statusCode: 409 });

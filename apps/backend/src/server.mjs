@@ -1694,8 +1694,8 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   observed: (id, logicalId) => clientDeviceGateway?.sessionSync?.hasLiveSubscription(id, logicalId),
   canWarm: reference => {
     const { session, logicalRoute } = reference.metadata;
-    return !developmentPreview && !session.archived && !session.deletedAt
-      && logicalRoute?.activeBinding?.state === "active" && !logicalRoute.archived && !logicalRoute.deletedAt
+    return !developmentPreview && !session.archived && !session.deletedAt && !session.deleting
+      && logicalRoute?.activeBinding?.state === "active" && !logicalRoute.archived && !logicalRoute.deletedAt && !logicalRoute.deleting
       && agentProviderRegistry.supports(reference.providerId, AGENT_PROVIDER_CAPABILITIES.SESSION_BINDING_PROBE)
       && typeof session.superAgentEnabled === "boolean" && !sessionApplicationService.coordinationTurns.enabled(reference);
   },

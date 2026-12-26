@@ -34,9 +34,10 @@ export class TaskDeletionRepository {
 
   markWorkerSessionDeletion(id, status, error = null) {
     this.db.run(
-      `UPDATE logical_sessions AS t SET deletion_status=?, deletion_error=?, updated_at=?
+      `UPDATE logical_sessions AS t SET deletion_status=?, deletion_error=?, updated_at=?,
+        ownership_revision=ownership_revision+((deletion_status IS NULL) <> (? IS NULL))
         WHERE logical_session_id=? AND ${primaryWorker} AND deletion_status IS NOT 'deleted'`,
-      [status, error, createdAtFromOrNow(), id]
+      [status, error, createdAtFromOrNow(), status, id]
     );
     this.scheduleSave();
   }
@@ -121,7 +122,7 @@ export class TaskDeletionRepository {
         throw error;
       }
       // Shadows share the freeze. Keep the high-frequency message path a single indexed lookup.
-      if (input.target?.sessionIds?.length > 1) this.db.run(`UPDATE logical_sessions SET deletion_status='deleting'
+      if (input.target?.sessionIds?.length > 1) this.db.run(`UPDATE logical_sessions SET deletion_status='deleting', ownership_revision=ownership_revision+1
         WHERE deleted_at IS NULL AND logical_session_id IN (
           SELECT shadow_session_id FROM coordination_shadow_sessions WHERE main_session_id=?
           UNION SELECT shadow_session_id FROM coordination_requests WHERE main_session_id=?)`,[id,id]);

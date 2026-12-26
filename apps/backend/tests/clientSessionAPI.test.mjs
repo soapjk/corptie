@@ -13,6 +13,12 @@ import { createCodexSessionCommands } from "../src/adapters/codexSessionCommands
 
 const identity = { deviceId: "device:one" };
 
+test("a paired device cannot open a frozen session by its old ID", async () => {
+  const session = { id:"session:frozen", deleting:true };
+  const api = new ClientSessionAPI({store:{}, readSession: async () => ({session, sessionId:session.id})});
+  await assert.rejects(api.session(session.id), {code:"SESSION_NOT_AVAILABLE"});
+});
+
 test("a transient schema preparation failure does not poison subsequent receipt requests", async () => {
   let preparations = 0, reads = 0;
   const receipt = { status: "accepted", requestId: "request:retry" };

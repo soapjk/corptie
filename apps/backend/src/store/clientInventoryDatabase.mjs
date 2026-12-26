@@ -1,5 +1,5 @@
 import { clientProjectSelect, projectMaintenanceFields } from "./repositories/projectRepository.mjs";
-import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
+import { activeWorkerSessionSQL, visibleWorkerSessionSQL } from "./workerSessionScope.mjs";
 import {isMainThread} from "node:worker_threads";
 import {deviceError} from "../application/clientDeviceAuthority.mjs";
 import { readReplyHeads, replyPreview } from "./sessionReplyPreview.mjs";
@@ -192,8 +192,7 @@ export class ClientInventoryDatabase {
       if (!ids[kind].size) continue;
       const query = kind === "projects"
         ? clientProjectSelect
-        : `SELECT l.*,l.logical_session_id AS id FROM logical_sessions l WHERE ${activeWorkerSessionSQL}
-            AND l.creation_state='ready' AND COALESCE(l.deletion_status,'') NOT IN ('deleted','deleting')`;
+        : `SELECT l.*,l.logical_session_id AS id FROM logical_sessions l WHERE ${visibleWorkerSessionSQL("l")}`;
       const rows = this.store.selectAll(`${query} AND ${kind === "projects" ? "p.id" : "l.logical_session_id"} IN (SELECT value FROM json_each(?))`, [JSON.stringify([...ids[kind]])]);
       result.upserts[kind] = this.projectRows(kind, rows);
       const visible = new Set(rows.map(row => row.id));

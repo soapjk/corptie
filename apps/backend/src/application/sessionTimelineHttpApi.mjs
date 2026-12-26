@@ -7,6 +7,12 @@ export function handleSessionTimelineHttpRequest({
   readSessionHistory, readSessionTimelineWindow, publishStateChangesIfNeeded,
   readJson, sendJson, unifiedErrorStatus
 }) {
+  async function timelineReference(id) {
+    const reference = await sessionApplicationService.referenceFor(id);
+    if (reference.metadata?.session?.deleting || reference.metadata?.logicalRoute?.deleting)
+      throw Object.assign(new Error("Session not found."), { code:"SESSION_NOT_FOUND", statusCode:404 });
+    return reference;
+  }
   const markerMatch = url.pathname.match(/^\/sessions\/([^/]+)\/message-memory-markers$/);
   if (request.method === "POST" && markerMatch) {
     Promise.resolve().then(async () => {
@@ -32,7 +38,7 @@ export function handleSessionTimelineHttpRequest({
   }
   const progressMatch=url.pathname.match(/^\/sessions\/([^/]+)\/coordination-progress\/([^/]+)$/);
   if(request.method==='GET'&&progressMatch){
-    sessionApplicationService.referenceFor(decodeURIComponent(progressMatch[1]))
+    timelineReference(decodeURIComponent(progressMatch[1]))
       .then(reference=>{const service=coordinationProgress ?? new AsyncCoordinationProgressService({store}),batch=decodeURIComponent(progressMatch[2]),offset=Number(url.searchParams.get('offset')??0);
         return url.searchParams.has('assignment')?service.report(reference.sessionId,batch,url.searchParams.get('assignment'),offset):service.page(reference.sessionId,batch,offset);})
       .then(result=>sendJson(response,200,result)).catch(error=>sendJson(response,unifiedErrorStatus(error),{code:error.code}));
@@ -50,7 +56,7 @@ export function handleSessionTimelineHttpRequest({
 //   }
   const quickMessagesMatch = url.pathname.match(/^\/sessions\/([^/]+)\/quick-messages$/);
   if (request.method === "GET" && quickMessagesMatch) {
-    sessionApplicationService.referenceFor(decodeURIComponent(quickMessagesMatch[1]))
+    timelineReference(decodeURIComponent(quickMessagesMatch[1]))
       .then(reference => getTimelineReadPool().readQuickMessages({ sessionId: reference.sessionId }))
       .then(result => result.preparationStatus === "building"
         ? sendJson(response, 503, { code: "QUICK_MESSAGE_STATISTICS_PREPARING", error: "Quick-message history statistics are preparing." })
@@ -83,7 +89,7 @@ export function handleSessionTimelineHttpRequest({
   const sessionTimelineChangesMatch = url.pathname.match(/^\/sessions\/([^/]+)\/timeline\/changes$/);
   if (request.method === "GET" && sessionTimelineChangesMatch) {
     const sessionId = decodeURIComponent(sessionTimelineChangesMatch[1]);
-    sessionApplicationService.referenceFor(sessionId)
+    timelineReference(sessionId)
       .then((reference) => getTimelineReadPool().readTimelineChanges({
         sessionId: reference.sessionId,
         after: Number(url.searchParams.get("after") ?? 0),
@@ -125,7 +131,7 @@ export function handleSessionTimelineHttpRequest({
   if (request.method === "GET" && sessionUsageMatch) {
     const sessionId = decodeURIComponent(sessionUsageMatch[1]);
     Promise.resolve().then(() => store.getSession(sessionId)).then(async session => {
-      if (!session) return sendJson(response, 404, { error: "Session not found." });
+      if (!session || session.deleting) return sendJson(response, 404, { error: "Session not found." });
       const usage = await readSessionUsage(sessionId, session, { requireFreshAccount: url.searchParams.get("freshAccount") === "1" });
       sendJson(response, 200, usage);
     }).catch(error => sendJson(response, 503, { error: error.message }));
@@ -135,7 +141,7 @@ export function handleSessionTimelineHttpRequest({
   const sessionEventsMatch = url.pathname.match(/^\/sessions\/([^/]+)\/events$/);
   if (request.method === "GET" && sessionEventsMatch) {
     const sessionId = decodeURIComponent(sessionEventsMatch[1]);
-    sessionApplicationService.referenceFor(sessionId)
+    timelineReference(sessionId)
       .then(async (reference) => {
         const hasAfter = url.searchParams.has("after");
         const after = Number(url.searchParams.get("after") || 0);
@@ -165,7 +171,7 @@ export function handleSessionTimelineHttpRequest({
     const publicSessionId = decodeURIComponent(sessionReadReceiptMatch[1]);
     readJson(request)
       .then(async (input) => {
-        const reference = await sessionApplicationService.referenceFor(publicSessionId);
+        const reference = await timelineReference(publicSessionId);
         const { changed, ...receipt } = await store.markSessionMessagesRead(
           reference.sessionId,
           input?.throughSequence ?? null, true

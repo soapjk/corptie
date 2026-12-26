@@ -81,7 +81,7 @@ export function readSessionSync(store, sessionId, after) {
     WHERE session_id=sessions.id),0) AS TEXT) AS revision, q.revision AS queue_revision, q.pending_count, q.paused, q.generation
     FROM sessions LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id
     LEFT JOIN session_message_queues q ON q.session_id=sessions.id
-    WHERE sessions.id=? AND ${liveProjectionSQL("l")} AND ${effectiveSessionArchivedSQL("l")}=0`, [sessionId]);
+    WHERE sessions.id=? AND ${liveProjectionSQL("l")} AND l.deletion_status IS NULL AND ${effectiveSessionArchivedSQL("l")}=0`, [sessionId]);
   if (!head) throw Object.assign(new Error("Session unavailable"), {code: "SESSION_NOT_AVAILABLE"});
   const {revision} = head;
   if (revision === after) return { revision };
