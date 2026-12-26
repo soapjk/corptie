@@ -101,6 +101,7 @@
   line-height:1.55;border:1px solid var(--line);user-select:text}
 .creation textarea:focus {background:var(--hover)}
 .modal .creation-options label {position:relative;display:flex;flex:1 1 134px;min-width:0;align-items:center}
+.creation-options .creation-host > span {position:absolute;left:7px;pointer-events:none}
 .creation-options svg {position:absolute;left:8px;pointer-events:none;color:var(--soft)}
 .creation-options svg:last-child {left:auto;right:6px}
 .modal .creation-options select {appearance:none;width:100%;text-overflow:ellipsis;padding:6px 22px 6px 28px;

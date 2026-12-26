@@ -375,7 +375,9 @@ struct WorkspaceView: View {
             let old = current
             workbench.update(directory.devices, gateway: connection, primary: workspace, controls: controls, avatars: projectAvatars)
             if let old, !workbench.contains(old) { compactPath = [] }
-            if let creationTarget, !workbench.contains(creationTarget) { self.creationTarget = nil }
+            if let creationTarget, creationTarget.gatewayScope != connection.automationNotificationScope {
+                self.creationTarget = nil
+            }
             if let focusedProject, let primary {
                 expandedProjectIDs.insert(primary.key(focusedProject.id))
             } else if !connection.serverID.isEmpty {

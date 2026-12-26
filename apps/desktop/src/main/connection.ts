@@ -187,7 +187,7 @@ export class Connection {
   }
   // The event stream carries invalidations only. Existing authenticated list
   // requests remain the source of rows and of per-session authorization.
-  async inventoryEvents(signal: AbortSignal, changed: () => void) {
+  async inventoryEvents(signal: AbortSignal, changed: (changes?: 'roles' | 'both') => void) {
     if (this.relay && !this.relay.grant.principalId) throw new Error('CAPABILITY_UNSUPPORTED')
     const authorization = 'Bearer ' + await this.access()
     return new Promise<void>((resolve, reject) => {
@@ -212,7 +212,9 @@ export class Connection {
             if (!line.startsWith('data:')) continue
             try {
               const data = JSON.parse(line.slice(5))
-              if (data?.schemaVersion === 1 && data.inventory === true) changed()
+              if (data?.schemaVersion !== 1) continue
+              if (data.control === true) changed(data.inventory === true ? 'both' : 'roles')
+              else if (data.inventory === true) changed()
             } catch { res.destroy(new Error('INVALID_RESPONSE')); return }
           }
           if (buffer.length > 256 * 1024) res.destroy(new Error('RESPONSE_TOO_LARGE'))

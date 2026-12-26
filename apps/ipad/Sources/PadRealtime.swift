@@ -189,7 +189,8 @@ extension PadWorkspace {
             do {
                 liveStatus = "正在连接实时更新"
                 realtimeConnected = false
-                let api = ClientEvents(transport: try await connection.transport())
+                let transport = try await connection.transport()
+                let api = ClientEvents(transport: transport)
                 Self.realtimeLog.info("Subscribe attempt: generation=\(generation, privacy: .public) recoveryRevision=\(connectionRevision) failures=\(failures)")
                 // Selection prioritizes bootstrap only. The stream still pushes
                 // updates globally; cached timelines resume their own cursors.
@@ -283,7 +284,10 @@ extension PadWorkspace {
                            SessionExecutionState(executionStatus: current) != SessionExecutionState(executionStatus: syncExecutionStatus) {
                             await syncHandle?.catchUp()
                         }
-                    case .controlPage(let page):
+                    case .controlPage(let first):
+                        let page = try await ClientControlAPI(transport: transport).completeRolePage(first)
+                        guard !Task.isCancelled, realtimeGeneration == generation,
+                              connection.recoveryRevision == connectionRevision else { return }
                         controlPages[page.kind] = page
                         controlResourceRevision = page.resourceRevision
                         controlRevision += 1

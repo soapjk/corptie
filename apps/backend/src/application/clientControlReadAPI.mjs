@@ -9,7 +9,7 @@ const projections = {
     logicalSessionId: row.logicalSessionId, sessionId: row.sessionId ?? null, scheduleType: row.scheduleType,
     nextRunAt: row.nextRunAt ?? null, expiresAt: row.expiresAt ?? null,
     lastRunStatus: row.lastRunStatus ?? null, updatedAt: row.updatedAt }),
-  agents: row => ({ id: row.agentId, name: row.name, description: text(row.description),
+  agents: row => ({ id: row.agentId, name: row.name, status: row.status, description: text(row.description),
     ...(builtinRoleAvatarId(row.avatarPath) ? { avatarReference: row.avatarPath } : {}),
     updatedAt: row.updatedAt }),
   skills: row => ({ id: row.skillId, name: row.name, description: text(row.description),

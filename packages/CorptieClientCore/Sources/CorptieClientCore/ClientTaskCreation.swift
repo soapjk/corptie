@@ -137,6 +137,7 @@ public struct ClientWorkerSessionCreationOptions: Decodable, Sendable {
     public let sourceSessionId: String
     public let project: Resource
     public let roles: [Resource]
+    public let defaultRoleId: String?
     public let providers: [Provider]
     public let providerId: String?
     public let defaultProviderId: String?
@@ -154,6 +155,7 @@ public struct ClientWorkerSessionCreationOptions: Decodable, Sendable {
         case sourceSessionId
         case project
         case roles = "agents"
+        case defaultRoleId
         case providers
         case providerId
         case defaultProviderId
@@ -208,6 +210,8 @@ extension ClientWorkerSessionCreationOptions {
         sourceSessionId = try values.decode(String.self, forKey: .sourceSessionId)
         project = try values.decode(Resource.self, forKey: .project)
         roles = try values.decode([Resource].self, forKey: .roles)
+        defaultRoleId = try values.decode(String?.self, forKey: .defaultRoleId)
+        try CreationTarget.validate(defaultRoleId, in: roles)
         providers = try values.decode([Provider].self, forKey: .providers)
         providerId = try values.decodeIfPresent(String.self, forKey: .providerId)
         defaultProviderId = try values.decodeIfPresent(String.self, forKey: .defaultProviderId)

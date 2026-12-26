@@ -8,19 +8,20 @@ struct UnifiedCreationContext {
     var roleID: String?
     var providerID: String?
     var modelID: String?
-    var explicitChatRole = false
+    var workspace: ClientWorkspaceScope?
 
     static func botChat(roleID: String) -> Self {
-        .init(roleID: roleID, explicitChatRole: true)
+        let key = BotChatKey(scopedRoleID: roleID)
+        return .init(roleID: key.roleID, workspace: key.workspace)
     }
 
     static func resolve(session: TaskSession?, projectID: String?, chatSpace: Bool = false) -> Self {
         let targetProject = chatSpace ? nil : (projectID ?? session?.projectId)
-        let source = session.flatMap { ClientWorkspaceScope.parse($0.id)?.scope }
-        let destination = targetProject.flatMap { ClientWorkspaceScope.parse($0)?.scope }
-        guard source == destination else { return .init(projectID: targetProject) }
-        return .init(projectID: targetProject, roleID: session?.roleId,
-                     providerID: session?.external?.provider, modelID: session?.external?.currentModel)
+        if let targetProject {
+            return .init(projectID: targetProject, workspace: ClientWorkspaceScope.parse(targetProject)?.scope)
+        }
+        guard let session, session.isPersonalChat else { return .init() }
+        return .init(roleID: session.roleId, workspace: session.botChatKey.workspace)
     }
 }
 
@@ -28,7 +29,12 @@ struct UnifiedCreationContext {
 final class UnifiedCreationDraft: ObservableObject {
     var context = UnifiedCreationContext()
     var parentWorkerSessionID: String?
-    var taskMode: Bool { projectID != nil }
+    @Published private(set) var destination = CreationTarget(hostID: DesktopProjectDirectory.localID, mode: .chat)
+    var awaitingProject: Bool { destination.mode == .awaitingProject }
+    var taskMode: Bool { projectID != nil || awaitingProject }
+    var hostID: String { destination.hostID }
+    @Published private(set) var localOptionsReady = false
+    private var localDefaultRoleID: String?
     var creationScene: SessionCreationScene { !taskMode ? .chat : (parentWorkerSessionID == nil ? .task : .childTask) }
     private(set) var initializedScene: SessionCreationScene?
     @Published var projectID: String? = nil
@@ -40,7 +46,6 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published var serviceTier = "default"
     var permissionInitialized = false
     @Published private(set) var draftModels: ClientProviderModels?
-    private var localPermission: ComposerPermissionChoice?
     var modelSelection: SessionModelSelection {
         .init(providerId: providerID, model: modelID.isEmpty ? nil : modelID,
               reasoningLevel: reasoningLevel, serviceTier: serviceTier)
@@ -94,14 +99,17 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published private(set) var projectCatalog: ProviderCatalogStore?
     @Published private(set) var optionsError: Error?
     @Published private(set) var optionsRevision = 0
-    private var localSelection: (role: String?, provider: String, model: String, reasoning: String?, tier: String, scene: SessionCreationScene?)?
-
-    var usesWorkspace: Bool { ClientWorkspaceScope.isScoped(projectID) }
+    var usesWorkspace: Bool { hostID != DesktopProjectDirectory.localID }
 
     func catalog(local: ProviderCatalogStore, directory: DesktopProjectDirectory) -> ProviderCatalogStore? {
+        guard !awaitingProject else { return nil }
         guard usesWorkspace else { return local }
-        guard let target = directory.target(projectID), let workspace = projectCatalog?.workspace,
-              workspace.id == target.id, workspace.transport === target.transport else { return nil }
+        guard let route = directory.creationRoute(hostID), let projectCatalog,
+              route === projectCatalog.creationTransport else { return nil }
+        if let projectID {
+            guard let target = directory.target(projectID), target.id == projectCatalog.workspace?.id,
+                  target.transport === route else { return nil }
+        }
         return projectCatalog
     }
 
@@ -125,9 +133,9 @@ final class UnifiedCreationDraft: ObservableObject {
 
     func reconcile(roles: [Role], catalog: ProviderCatalogStore) {
         guard !submissionStarted else { return }
-        if !roles.isEmpty, !roles.contains(where: { $0.roleId == roleID }) {
-            roleID = context.explicitChatRole && !taskMode ? nil : roles.first?.roleId
-        }
+        let preferred = destination.requestedRoleID ?? (usesWorkspace ? catalog.defaultRoleId : localDefaultRoleID)
+        let chosen = preferred.flatMap { id in roles.contains { $0.roleId == id } ? id : nil }
+        if roleID != chosen { roleID = chosen }
         let providers = catalog.creationProviders
         guard let provider = providers.first(where: { $0.id == providerID })
             ?? providers.first(where: { $0.id == catalog.defaultSessionProviderId }) ?? providers.first else { return }
@@ -138,81 +146,132 @@ final class UnifiedCreationDraft: ObservableObject {
         if serviceTier != "default" && !provider.supports("configuration.serviceTier.switch") { serviceTier = "default" }
     }
 
-    func selectProject(_ id: String?, route: BackendTransport? = nil) {
+    func selectRole(_ id: String, on host: String) {
         guard !submissionStarted, !busy else { return }
-        guard projectID != id else {
-            if optionsError != nil || (route != nil && route !== projectCatalog?.workspace?.transport) { reloadOptions() }
+        var next = destination
+        next.selectRole(id, on: host)
+        guard next.hostID == host else { return }
+        if next.hostID != hostID {
+            setDestination(next)
+        } else {
+            destination = next
+            roleID = id
+            error = nil
+        }
+    }
+
+    func selectHost(_ id: String) {
+        guard !submissionStarted, !busy, parentWorkerSessionID == nil else { return }
+        var next = destination
+        next.selectHost(id)
+        if next != destination { setDestination(next) }
+    }
+
+    func selectProject(_ id: String?, route: BackendTransport? = nil) {
+        guard !submissionStarted, !busy, parentWorkerSessionID == nil else { return }
+        var next = destination
+        let host = id.map { ClientWorkspaceScope.parse($0)?.scope.key ?? DesktopProjectDirectory.localID } ?? hostID
+        next.selectProject(id, on: host)
+        guard next != destination else {
+            if optionsError != nil || (route != nil && route !== projectCatalog?.creationTransport) { reloadOptions() }
             return
         }
-        let remote = ClientWorkspaceScope.isScoped(id)
-        let source = projectID.flatMap { ClientWorkspaceScope.parse($0)?.scope }
-        let destination = id.flatMap { ClientWorkspaceScope.parse($0)?.scope }
-        if !usesWorkspace && remote {
-            localSelection = (roleID, providerID, modelID, reasoningLevel, serviceTier, initializedScene)
-            if permissionInitialized { localPermission = permission }
-        }
-        if usesWorkspace && !remote {
-            roleID = localSelection?.role
-            providerID = localSelection?.provider ?? ""
-            modelID = localSelection?.model ?? ""
-            reasoningLevel = localSelection?.reasoning
-            serviceTier = localSelection?.tier ?? "default"
-            initializedScene = localSelection?.scene
-            localSelection = nil
-            permissionInitialized = localPermission != nil
-            permission = localPermission ?? .init(sandbox: "workspace-write", approval: "on-request")
-            localPermission = nil
-        } else if remote && (destination == nil || source != destination) {
-            roleID = nil
+        setDestination(next)
+    }
+
+    private func setDestination(_ next: CreationTarget) {
+        let reset = next.hostID != hostID || next.mode != destination.mode
+        destination = next
+        projectID = next.projectID
+        roleID = next.requestedRoleID
+        if reset {
             selectModel(provider: "", model: "")
-        }
-        if remote && source != destination {
             initializedScene = nil
             permissionInitialized = false
             permission = .init(sandbox: "workspace-write", approval: "on-request")
         }
-        parentWorkerSessionID = nil
         error = nil
-        projectID = id
         reloadOptions()
     }
 
     func reloadOptions() {
         guard !submissionStarted else { return }
         projectCatalog = nil
+        localOptionsReady = false
+        localDefaultRoleID = nil
         draftModels = nil
         optionsError = nil
         optionsRevision &+= 1
     }
 
-    func loadWorkspaceOptions(directory: DesktopProjectDirectory, baseURL: URL) async {
-        guard usesWorkspace, !submissionStarted, let id = projectID,
-              optionsError == nil, projectCatalog == nil, !Task.isCancelled else { return }
+    func loadLocalOptions() async {
+        guard !usesWorkspace, !awaitingProject, !submissionStarted, !localOptionsReady else { return }
         let revision = optionsRevision
         do {
-            guard let target = directory.target(id) else { throw ClientConnectionError.invalidCredential }
-            let result = ProviderCatalogStore(baseURL: baseURL, publishError: { _ in })
-            try await result.loadWorkspace(target)
-            guard !Task.isCancelled, revision == optionsRevision, projectID == id, !submissionStarted else { return }
-            guard directory.target(id)?.transport === target.transport else { throw ClientConnectionError.invalidCredential }
-            optionsError = nil
-            projectCatalog = result
+            let client = ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+            let role: String?
+            if let projectID {
+                role = try await client.projectWorkerSessionOptions(projectID: projectID).defaultRoleId
+            } else {
+                role = try await client.chatCreationOptions().defaultRoleId
+            }
+            guard !Task.isCancelled, revision == optionsRevision, !submissionStarted else { return }
+            localDefaultRoleID = role
+            localOptionsReady = true
         } catch {
-            guard !Task.isCancelled, revision == optionsRevision, projectID == id, !submissionStarted else { return }
+            guard !Task.isCancelled, revision == optionsRevision, !submissionStarted else { return }
             optionsError = error
         }
     }
-    func prepare(_ context: UnifiedCreationContext, parentWorkerSessionID: String? = nil) {
-        guard !submissionStarted, !editingProject else { return }
-        guard prompt.isEmpty, !editor.draft.hasAttachments else {
-            if context.explicitChatRole && (taskMode || roleID != context.roleID) {
-                error = L10n("已保留当前草稿。请先发送或清空草稿，再切换 BOT。")
+
+    func loadWorkspaceOptions(directory: DesktopProjectDirectory, baseURL: URL) async {
+        guard usesWorkspace, !awaitingProject, !submissionStarted, optionsError == nil,
+              projectCatalog == nil, !Task.isCancelled else { return }
+        let revision = optionsRevision
+        do {
+            guard let route = directory.creationRoute(hostID) else { throw ClientConnectionError.invalidCredential }
+            let result = ProviderCatalogStore(baseURL: baseURL, publishError: { _ in })
+            if let id = projectID {
+                guard let target = directory.target(id), target.transport === route else {
+                    throw ClientConnectionError.invalidCredential
+                }
+                try await result.loadWorkspace(target)
+            } else {
+                try await result.loadChat(on: route)
             }
+            guard !Task.isCancelled, revision == optionsRevision, !submissionStarted else { return }
+            guard directory.creationRoute(hostID) === route else { throw ClientConnectionError.invalidCredential }
+            if !permissionInitialized {
+                let initial = parentWorkerSessionID == nil ? result.workspacePermissionDefaults : result.workspaceChildPermissionDefaults
+                if let initial { permission = initial }
+                permissionInitialized = true
+            }
+            optionsError = nil
+            projectCatalog = result
+        } catch {
+            guard !Task.isCancelled, revision == optionsRevision, !submissionStarted else { return }
+            optionsError = error
+        }
+    }
+
+    func prepare(_ context: UnifiedCreationContext, parentWorkerSessionID: String? = nil,
+                 keepingContent: Bool = false) {
+        guard !submissionStarted, !editingProject else { return }
+        guard keepingContent || (prompt.isEmpty && !editor.draft.hasAttachments) else {
+            error = L10n("已保留当前草稿。请先发送或清空草稿，再切换 BOT。")
             return
         }
-        selectProject(context.projectID)
-        self.context = context; self.parentWorkerSessionID = parentWorkerSessionID
-        projectID = context.projectID; roleID = context.roleID
+        let mode: CreationTarget.Mode
+        if let project = context.projectID {
+            mode = parentWorkerSessionID.map { .child(project: project, parent: $0) } ?? .task(project)
+        } else {
+            mode = .chat
+        }
+        let host = context.projectID.flatMap { ClientWorkspaceScope.parse($0)?.scope } ?? context.workspace
+        self.context = context
+        self.parentWorkerSessionID = parentWorkerSessionID
+        setDestination(.init(hostID: host?.key ?? DesktopProjectDirectory.localID, mode: mode,
+                             requestedRoleID: context.roleID))
         selectModel(provider: context.providerID ?? "", model: context.modelID ?? "")
         reasoningLevel = nil
         serviceTier = "default"
@@ -302,14 +361,19 @@ struct UnifiedConversationCreateView: View {
     }
     private var selectedProvider: AgentProviderDescriptor? { providers.first { $0.id == providerID } }
     private var validation: String? {
-        if !directory.allowsCreation(in: projectID) {
+        if !directory.allowsCreation(on: draftState.hostID) {
             return L10n("请在所选设备中选择可用项目，或切换设备范围。")
         }
+        if draftState.awaitingProject { return L10n("请在当前设备选择项目。") }
+        if !draftState.usesWorkspace && !draftState.localOptionsReady { return L10n("正在读取配置…") }
         if catalog == nil {
             return draftState.projectCatalog == nil ? L10n("正在读取远端配置…") : ProjectAccessIssue.denied.message
         }
         if taskMode && project == nil { return L10n("请选择项目。") }
-        if roles.isEmpty && taskMode { return L10n("此项目没有可用 BOT。") }
+        if roles.isEmpty { return taskMode ? L10n("此项目没有可用 BOT。") : L10n("此设备没有可用 BOT。") }
+        if draftState.destination.requestedRoleID != nil && roleID == nil {
+            return L10n("所选 BOT 在当前目标不可用，请重新选择 BOT 或项目。")
+        }
         if providers.isEmpty { return L10n("此设备没有可用的执行引擎。") }
         if !roles.contains(where: { $0.roleId == roleID }) { return L10n("请选择可用的 BOT。") }
         if !providers.contains(where: { $0.id == providerID }) { return L10n("请选择可用执行引擎。") }
@@ -342,7 +406,7 @@ struct UnifiedConversationCreateView: View {
                 .ignoresSafeArea(.container, edges: .top)
                 .modifier(ConversationSkinHost())
             } else if editingProject {
-                ProjectCreateView(isFirstRun: true, dismissOnCreated: false, onCancel: { editingProject = false }, onCreated: { created in
+                ProjectCreateView(isFirstRun: true, dismissOnCreated: false, initialHost: directory.creationHost(draftState.hostID), onCancel: { editingProject = false }, onCreated: { created in
                     draftState.selectProject(created.id)
                     editingProject = false
                     reconcile()
@@ -357,8 +421,18 @@ struct UnifiedConversationCreateView: View {
         .overlay(alignment: .topTrailing) {
             if !submissionStarted { MainWindowTaskSurfaceView().padding(.trailing, 12) }
         }
-        .task(id: directory.allowsCreation(in: projectID) ? "\(draftState.optionsRevision):\(draftState.creationScene.rawValue)" : nil) {
-            if directory.allowsCreation(in: projectID) { await loadProjectOptions() }
+        .task(id: directory.allowsCreation(on: draftState.hostID) ? draftState.optionsRevision : nil) {
+            if directory.allowsCreation(on: draftState.hostID), !draftState.awaitingProject {
+                await loadProjectOptions()
+            }
+        }
+        .onChange(of: directory.creationRoute(draftState.hostID).map(ObjectIdentifier.init)) { _, _ in
+            if draftState.usesWorkspace && (draftState.projectCatalog != nil || draftState.optionsError != nil) {
+                draftState.reloadOptions()
+            }
+        }
+        .onChange(of: directory.roleRevision(on: draftState.hostID)) { _, _ in
+            if draftState.usesWorkspace && draftState.projectCatalog != nil { draftState.reloadOptions() }
         }
         .onAppear { draftState.isPresented = true; completeVisibleCreation() }
         .onDisappear {
@@ -373,8 +447,15 @@ struct UnifiedConversationCreateView: View {
             guard let catalog else { return }
             await draftState.loadDraftModels(from: catalog)
         }
-        .onChange(of: client.roles) { _, _ in reconcile() }
-        .onChange(of: client.projects) { _, _ in reconcile() }
+        .onChange(of: client.roles) { _, _ in
+            if !draftState.usesWorkspace && draftState.localOptionsReady { draftState.reloadOptions() }
+        }
+        .onChange(of: project?.primaryAgentId) { _, _ in
+            if !draftState.usesWorkspace && draftState.localOptionsReady { draftState.reloadOptions() }
+        }
+        .onChange(of: project?.contributorRoleIds) { _, _ in
+            if !draftState.usesWorkspace && draftState.localOptionsReady { draftState.reloadOptions() }
+        }
         .onChange(of: catalog?.agentProviders) { _, _ in reconcile() }
         .onChange(of: attachmentImport.errorMessage) { _, reason in
             if let reason {
@@ -397,7 +478,7 @@ struct UnifiedConversationCreateView: View {
 
     private var creationTitle: some View {
         let selected = project
-        return ConversationCreationTitle(projectTitle: projectID.map { _ in selected?.projectTitle ?? ClientProjectTitle(L10n("Project")) },
+        return ConversationCreationTitle(projectTitle: taskMode ? (selected?.projectTitle ?? ClientProjectTitle(L10n("选择项目"))) : nil,
                                          chatTitle: L10n("这次想聊什么？")) { size in
             if let selected {
                 CreationProjectLogo(project: selected, size: size, local: localIconSource(selected),
@@ -495,15 +576,58 @@ struct UnifiedConversationCreateView: View {
             .environment(\.locale, AppLanguageController.shared.locale)
     }
 
+    private func botChoices(_ hosts: [CreationHostOption]) -> [CreationBotOption] {
+        var result: [CreationBotOption] = []
+        let active = draftState.hostID
+        for host in hosts where parentWorkerSessionID == nil || active == host.id {
+            if active == host.id && !draftState.awaitingProject {
+                let scope = directory.creationRoute(active)?.workspaceScope
+                let allowed = roles
+                for role in allowed {
+                    let remote = scope.flatMap { directory.role(BotChatKey(roleID: role.roleId, workspace: $0)) }
+                    result.append(.init(host: host, roleID: role.roleId, name: role.name,
+                                        avatar: remote?.avatarReference ?? role.avatarPath))
+                }
+                if let scope, projectID != nil, catalog != nil {
+                    let ids = Set(allowed.map(\.roleId))
+                    for role in directory.roles(on: scope) where role.status == "available" && !ids.contains(role.id) {
+                        result.append(.init(host: host, roleID: role.id, name: role.name,
+                                            avatar: role.avatarReference, issue: L10n("此项目不可用")))
+                    }
+                }
+            } else if host.id == DesktopProjectDirectory.localID {
+                for role in client.roles where role.status == "available" {
+                    result.append(.init(host: host, roleID: role.roleId, name: role.name, avatar: role.avatarPath))
+                }
+            } else if let scope = directory.creationRoute(host.id)?.workspaceScope {
+                for role in directory.roles(on: scope) where role.status == "available" {
+                    result.append(.init(host: host, roleID: role.id, name: role.name, avatar: role.avatarReference))
+                }
+            }
+        }
+        return result
+    }
+
     private var creationDestination: some View {
-        ConversationCreationDestination(roles: roles, id: \.roleId, name: \.name, selected: roleID,
-            select: { roleID = $0 }) { role, size in
-                RoleCardAvatar(role: role, size: size)
+        let hosts = directory.creationHosts
+        let choices = botChoices(hosts)
+        let selected = choices.first { $0.host.id == draftState.hostID && $0.roleID == roleID }
+        let changeHost: ((String) -> Void)?
+        if parentWorkerSessionID == nil { changeHost = { draftState.selectHost($0) } } else { changeHost = nil }
+        return ConversationCreationDestination(roles: choices, id: \CreationBotOption.id, name: \CreationBotOption.name, selected: selected?.id,
+            hosts: hosts, hostID: draftState.hostID, selectHost: changeHost,
+            hostForRole: { $0.host }, roleIssue: { $0.issue }, select: { option in
+                guard directory.allowsCreation(on: option.host.id) else { return }
+                draftState.selectRole(option.roleID, on: option.host.id)
+            }) { option, size in
+                RoleAvatarPicture(roleID: option.roleID, path: option.avatar, animates: false)
+                    .frame(width: size, height: size).clipShape(Circle())
             } project: {
                 DesktopProjectPicker(draft: draftState, projectTitle: project?.projectTitle)
+                    .disabled(parentWorkerSessionID != nil)
             }
             .id(draftState.optionsRevision)
-            .disabled(submissionStarted || busy)
+            .disabled(submissionStarted || busy || attachmentImport.busy)
     }
 
     private func reconcile() {
@@ -551,11 +675,6 @@ struct UnifiedConversationCreateView: View {
         if draftState.usesWorkspace {
             await draftState.loadWorkspaceOptions(directory: directory, baseURL: backend.baseURL)
             guard !Task.isCancelled, let catalog else { return }
-            if draftState.initializedScene != draftState.creationScene,
-               let permissions = parentWorkerSessionID == nil ? catalog.workspacePermissionDefaults : catalog.workspaceChildPermissionDefaults {
-                draftState.permission = permissions
-                draftState.permissionInitialized = true
-            }
             draftState.applyDefaults(parentWorkerSessionID == nil ? catalog.workspaceTaskDefaults : catalog.workspaceChildDefaults)
         } else {
             if draftState.initializedScene != draftState.creationScene {
@@ -579,6 +698,7 @@ struct UnifiedConversationCreateView: View {
             if client.roles.isEmpty { await client.refreshRoles() }
             guard !Task.isCancelled else { return }
             if client.projects.isEmpty { await client.refreshProjects() }
+            await draftState.loadLocalOptions()
             guard !Task.isCancelled else { return }
         }
         if !Task.isCancelled { reconcile() }
@@ -587,6 +707,7 @@ struct UnifiedConversationCreateView: View {
     private func submit() {
         let service = UnifiedCreationService(backend: backend)
         guard !busy, !attachmentImport.busy, validation == nil, let roleID,
+              (catalog?.creationTransport?.workspaceScope?.key ?? DesktopProjectDirectory.localID) == draftState.hostID,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || composerDraft.hasAttachments else { return }
         if !composerDraft.files.isEmpty && prompt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
             error = L10n("请单独发送斜杠命令。")
@@ -598,7 +719,8 @@ struct UnifiedConversationCreateView: View {
             permission: selectedProvider?.supports("configuration.permissions.update") == true ? draftState.permission : nil,
             serviceTier: draftState.serviceTier,
             supportsServiceTier: selectedProvider?.supports("configuration.serviceTier.switch") == true,
-            reasoningLevel: draftState.reasoningLevel, files: composerDraft.files), service: service)
+            reasoningLevel: draftState.reasoningLevel, files: composerDraft.files,
+            targetScope: catalog?.creationTransport?.workspaceScope), service: service)
     }
 
     private func completeVisibleCreation() {

@@ -32,6 +32,13 @@ import { TaskIntegrationAcceptanceService } from "./taskIntegrationAcceptanceSer
 import { integrationJobAccepted, worktreeErrorBody } from "./repositoryWorkspaceHttpApi.mjs";
 import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
 
+// Delegated workspaces can already list chat roles. Keep settings, descriptions
+// and other controls off their directory and push channels.
+export function workspaceRolePage(page) {
+  return { ...page, items: page.items.map(({ id, name, status, avatarReference, updatedAt }) =>
+    ({ id, name, status, avatarReference, updatedAt })) };
+}
+
 export const reply = (response, status, body) => {
   logHttpFailure("clientDeviceGateway.response", response, status, body);
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store",
@@ -117,8 +124,10 @@ export class ClientDeviceGateway {
       userDecisionNotices,
       inventoryChanges: after => this.readAPI.store.readClientInventoryChanges(after),
       stateSnapshot: async () => this.readAPI?.realtimeSnapshot?.() ?? null,
-      controlPage: async kind => ({
-        kind, ...(await this.controlAPI.list(kind)), resourceRevision: await this.controlAPI.resourceRevision()
+      controlPage: this.controlAPI && (async (kind, workspaceOnly) => {
+        const page = await this.controlAPI.list(kind);
+        if (workspaceOnly) return { kind, ...workspaceRolePage(page) };
+        return { kind, ...page, resourceRevision: await this.controlAPI.resourceRevision() };
       }),
       controlSnapshot: async () => this.controlAPI?.realtimeSnapshot?.() ?? null,
       timeline: async (identity, sessionId, after, options) =>
@@ -858,8 +867,10 @@ export class ClientDeviceGateway {
       }
       if (request.method === "GET" && (control || repository) && this.controlAPI) {
         let result;
-        if (control) result = await this.controlAPI.list(control[1], url.searchParams);
-        else {
+        if (control) {
+          result = await this.controlAPI.list(control[1], url.searchParams);
+          if (identity.sshWorkspace && control[1] === "agents") result = workspaceRolePage(result);
+        } else {
           let id;
           try { id = decodeURIComponent(repository[1]); } catch { throw deviceError("INVALID_REPOSITORY_ID", 400); }
           result = await this.controlAPI.repository(id);

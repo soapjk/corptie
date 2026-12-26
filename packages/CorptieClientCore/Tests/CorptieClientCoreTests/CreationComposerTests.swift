@@ -18,7 +18,7 @@ struct CreationComposerTests {
     }
 
     @Test func oldHostWithoutPermissionCapabilityCannotBeConfigured() throws {
-        let data = Data(#"{"schemaVersion":1,"agents":[],"providers":[{"id":"p","name":"Engine","available":true}]}"#.utf8)
+        let data = Data(#"{"schemaVersion":1,"defaultRoleId":null,"agents":[],"providers":[{"id":"p","name":"Engine","available":true}]}"#.utf8)
         let chat = try JSONDecoder().decode(ClientChatCreationOptions.self, from: data)
         let provider = ClientCatalogProvider(chat: try #require(chat.providers.first), settings: nil)
         let config = ClientCreationConfiguration(provider: provider, permission: .choices.last,

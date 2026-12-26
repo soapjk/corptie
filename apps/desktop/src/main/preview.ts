@@ -114,8 +114,8 @@ export class Preview implements Source {
     })
     return { items: [...projectMatches, ...matches], nextCursor: null }
   }
-  async catalog() {
-    return { agents: roles, providers, models: demoModels.map(({ id, name }) => ({ id, name })) }
+  async catalog(projectId: string | null) {
+    return { agents: roles, defaultRoleId: projectId ? 'engineer' : null, providers, models: demoModels.map(({ id, name }) => ({ id, name })) }
   }
   async create(draft: Draft) {
     const key = 'session:' + randomUUID()

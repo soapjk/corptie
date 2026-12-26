@@ -24,6 +24,10 @@ final class ProviderCatalogStore: ObservableObject {
     private var resolvedSessionID: String?
     private var workspaceVersion: Int?
     private(set) var roles: [Role] = []
+    private(set) var defaultRoleId: String?
+    private var chatTransport: BackendTransport?
+    private var chatSettings: TaskCreationSettings?
+    var creationTransport: BackendTransport? { workspace?.transport ?? chatTransport }
     private var configuredCreationModel: String?
     var creationProviders: [AgentProviderDescriptor] {
         agentProviders.filter { $0.supports("session.create") && $0.isExecutionEnabled }
@@ -64,6 +68,7 @@ final class ProviderCatalogStore: ObservableObject {
         guard options.project.id == target.id else { throw ClientConnectionError.invalidResponse }
         roles = options.roles.map { Role(roleId: $0.id, name: $0.name, description: "", status: "available",
             systemPrompt: "", capabilities: [], createdAt: "", updatedAt: "") }
+        defaultRoleId = options.defaultRoleId
         defaultSessionProviderId = options.defaultProviderId
         workspaceTaskDefaults = options.taskDefaults
         workspaceChildDefaults = options.childTaskDefaults
@@ -71,6 +76,26 @@ final class ProviderCatalogStore: ObservableObject {
         workspacePermissionDefaults = options.permissionDefaults
         workspaceChildPermissionDefaults = options.childPermissionDefaults
         agentProviders = options.providers.map { .init(task: $0) }
+    }
+
+    func loadChat(on transport: BackendTransport) async throws {
+        let client = ClientSessionAPI(transport: transport)
+        let options = try await client.chatCreationOptions()
+        try Task.checkCancellation()
+        let settings = try await client.taskCreationSettings(providerId: options.preferredProvider)
+        try Task.checkCancellation()
+        chatTransport = transport
+        chatSettings = settings
+        roles = options.roles.map { Role(roleId: $0.id, name: $0.name, description: "", status: "available",
+            systemPrompt: "", capabilities: [], createdAt: "", updatedAt: "") }
+        defaultRoleId = options.defaultRoleId
+        defaultSessionProviderId = options.preferredProvider
+        workspaceTaskDefaults = settings.value[.chat]
+        workspacePermissionDefaults = options.permissionDefaults
+        configuredCreationModel = settings.selectedProviderId == options.preferredProvider ? settings.currentModel : nil
+        agentProviders = options.providers.map { provider in
+            .init(chat: provider, settings: settings.providers.first { $0.id == provider.id })
+        }
     }
 
     func bind(_ target: RemoteProjectTarget, session: TaskSession) {
@@ -92,6 +117,14 @@ final class ProviderCatalogStore: ObservableObject {
     }
 
     func fetchModels(for provider: String, forceRefresh: Bool) async throws -> CodexModelsResponse {
+        if let chatTransport {
+            if !forceRefresh, let chatSettings, chatSettings.selectedProviderId == provider {
+                return .init(settings: chatSettings, scene: .chat)
+            }
+            let settings = try await ClientSessionAPI(transport: chatTransport).taskCreationSettings(providerId: provider)
+            guard settings.selectedProviderId == provider else { throw ClientConnectionError.invalidResponse }
+            return .init(settings: settings, scene: .chat)
+        }
         guard let workspace else { return try await api.models(for: provider, forceRefresh: forceRefresh) }
         let client = ClientSessionAPI(transport: workspace.transport)
         if let workspaceSessionID {

@@ -13,10 +13,10 @@ struct PadEntityCommandTests {
         let preset = PadChatPreset(roleID: "b", connection: connection)
         #expect(preset.matches(connection))
         let options = try JSONDecoder().decode(ClientChatCreationOptions.self, from: Data("""
-        {"schemaVersion":1,"agents":[{"id":"a","name":"Same"},{"id":"b","name":"Same"}],
+        {"schemaVersion":1,"defaultRoleId":null,"agents":[{"id":"a","name":"Same"},{"id":"b","name":"Same"}],
          "providers":[{"id":"p","name":"Provider","available":true}],"defaultProviderId":"p"}
         """.utf8))
-        #expect(options.initialRoleID(requested: nil) == "a")
+        #expect(options.initialRoleID(requested: nil) == nil)
         #expect(options.initialRoleID(requested: preset.roleID) == "b")
         #expect(options.initialRoleID(requested: "removed") == nil)
         #expect(options.preferredProvider == "p")

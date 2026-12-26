@@ -1,3 +1,4 @@
+import { creationRoles } from "./creationRoles.mjs";
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
@@ -18,8 +19,7 @@ export async function clientDiscussionOptions(api, identity, projectId) {
     available: row.available === true, reason: row.available === true ? null : "PROVIDER_CAPABILITY_UNAVAILABLE"
   }));
   const result = { schemaVersion: 1, project: { id: current.id, name: current.name },
-    agents: (await Promise.all((current.contributorAgentIds ?? []).map(id => api.store.getAgent(id)))).filter(Boolean)
-      .map(agent => ({ id: agent.agentId, name: agent.name })), providers,
+    ...(await creationRoles(api.store, current)), providers,
     defaultProviderId: providers.some(row => row.id === catalog.defaultProviderId && row.available) ? catalog.defaultProviderId : null };
   if (Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024) throw deviceError("CATALOG_TOO_LARGE", 413);
   return result;

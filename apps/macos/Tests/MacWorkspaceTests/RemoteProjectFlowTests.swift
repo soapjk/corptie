@@ -61,7 +61,7 @@ private actor RemoteRequests {
             let selected = url.query == "providerId=engine"
             return try json("""
             {"schemaVersion":1,"sourceSessionId":"","project":{"id":"p","name":"Remote"},
-             "agents":[{"id":"remote-agent","name":"Remote role"}],
+             "defaultRoleId":"remote-agent","agents":[{"id":"remote-agent","name":"Remote role"}],
              "providers":[{"id":"disabled","name":"Disabled","available":false,"supportsModels":false},
                           {"id":"engine","name":"Engine","available":true,"supportsModels":true,
                            "supportsReasoning":false,"supportsServiceTier":true,"supportsAccountUsage":true,"supportsPermissions":\(editable)}],
@@ -152,6 +152,12 @@ private actor RemoteRequests {
             result["kind"] = "task_update"
             result["entityResult"] = ["logicalSessionId": "logical:thread", "sessionId": "session:thread",
                 "workerSessionId": "logical:thread", "coordinationEnabled": true, "resourceVersion": 5]
+        case "/client/v1/chats/create":
+            XCTAssertEqual(input?["agentId"] as? String, "remote-agent")
+            XCTAssertEqual((input?["initialMessage"] as? [String: Any])?["text"] as? String, "hello")
+            XCTAssertNil(input?["projectId"])
+            result["kind"] = "chat_create"
+            result["entityResult"] = ["logicalSessionId": "logical:chat", "sessionId": "session:bound", "title": "Chat"]
         case "/client/v1/projects/create":
             XCTAssertEqual(input?["directoryPath"] as? String, "/remote/demo")
             XCTAssertEqual(input?["description"] as? String, "detail")
@@ -452,7 +458,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertTrue(store.state.sessions.isEmpty)
     }
 
-    @MainActor func testRemoteDraftUsesScopedCatalogAndRestoresLocalChoicesWithoutReloadingOnTyping() async throws {
+    @MainActor func testRemoteDraftUsesScopedCatalogAndClearsPreviousChoicesWithoutReloadingOnTyping() async throws {
         let log = RemoteRequests()
         let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
@@ -506,11 +512,11 @@ final class RemoteProjectFlowTests: XCTestCase {
         draft.selectProject("p")
         XCTAssertTrue(draft.catalog(local: local, directory: directory) === local)
         XCTAssertEqual(draft.prompt, "hello 99")
-        XCTAssertEqual(draft.roleID, "local-agent")
-        XCTAssertEqual(draft.providerID, "local")
-        XCTAssertEqual(draft.modelID, "local-model")
-        XCTAssertEqual(draft.reasoningLevel, "high")
-        XCTAssertEqual(draft.serviceTier, "fast")
+        XCTAssertNil(draft.roleID)
+        XCTAssertTrue(draft.providerID.isEmpty)
+        XCTAssertTrue(draft.modelID.isEmpty)
+        XCTAssertNil(draft.reasoningLevel)
+        XCTAssertEqual(draft.serviceTier, "default")
     }
 
     @MainActor func testCreationLoadsActualModelLabelAndKeepsPermissionsOnTheirOwnDevice() async throws {
@@ -532,12 +538,18 @@ final class RemoteProjectFlowTests: XCTestCase {
         draft.reconcile(roles: catalog.roles, catalog: catalog)
         XCTAssertTrue(catalog.creationProviders.first?.supports("configuration.permissions.update") == true)
         XCTAssertEqual(draft.permission.sandbox, "read-only")
+        XCTAssertTrue(draft.permissionInitialized)
         await draft.loadDraftModels(from: catalog)
         XCTAssertEqual(draft.modelSelection.modelName(in: draft.draftModels), "Model")
         XCTAssertNil(draft.modelSelection.model, "Showing the default does not pin an override")
+        draft.permission = .init(sandbox: "workspace-write", approval: "on-request")
+        draft.reloadOptions()
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
+        XCTAssertEqual(draft.permission.sandbox, "workspace-write", "Refreshing the same target must preserve an explicit choice")
         draft.selectProject(nil)
         XCTAssertNil(draft.draftModels)
-        XCTAssertEqual(draft.permission.sandbox, "danger-full-access")
+        XCTAssertEqual(draft.permission.sandbox, "workspace-write")
+        XCTAssertTrue(draft.usesWorkspace)
     }
 
     @MainActor func testAccessDeniedDoesNotFallBackToLocalOrRetryUntilReload() async throws {
@@ -875,7 +887,7 @@ final class RemoteProjectFlowTests: XCTestCase {
             title: "Old", role: "remote-agent", updated: "then", status: "complete")
         directory.accept(old)
         XCTAssertNil(UnifiedCreationContext.resolve(session: old, projectID: "local-project").roleID)
-        XCTAssertEqual(UnifiedCreationContext.resolve(session: old, projectID: project.id).roleID, "remote-agent")
+        XCTAssertNil(UnifiedCreationContext.resolve(session: old, projectID: project.id).roleID)
         let key = host.id.uuidString
         let id = scope.scopedID("logical:saved")
         try directory.receive(inventoryDelta(inventoryFrame(1, workers: savedWorker, sessions: savedRuntime)), on: key, route: route)
@@ -1012,6 +1024,31 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertEqual(cached?.revision, 2)
     }
 
+    @MainActor func testFirstRemotePersonalChatUsesItsOwnPrincipalAndBindingOnlyOnce() async throws {
+        let log = RemoteRequests()
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let device = ClientSharedHost(hostId: UUID(), name: "Remote", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: device)
+        let scope = try XCTUnwrap(route.workspaceScope)
+        let store = AppStateStore()
+        try store.deviceProjects.insert(.init(host: .shared(device), transport: route, id: "p", name: "Demo"))
+        let service = UnifiedCreationService(backend: BackendClient(appState: store))
+        let input = UnifiedCreationSubmission(requestID: UUID().uuidString, text: "hello", images: [],
+            projectID: nil, parentWorkerSessionID: nil, roleID: "remote-agent", providerID: "engine", modelID: "",
+            permission: nil, serviceTier: "default", supportsServiceTier: false, targetScope: scope)
+        let session = try await service.create(input) { _ in }
+        XCTAssertEqual(session.id, scope.scopedID("logical:chat"))
+        XCTAssertEqual(session.workspaceSessionID, "session:bound")
+        XCTAssertTrue(session.isPersonalChat)
+        XCTAssertTrue(store.state.sessions.isEmpty)
+        XCTAssertEqual(store.activeSessions.map(\.id), [session.id])
+        XCTAssertTrue(try store.deviceProjects.route(for: session.id) === route)
+        let paths = await log.paths, principals = await log.principals
+        XCTAssertEqual(paths, ["/client/v1/hosts/\(device.id.uuidString.lowercased())/api/client/v1/chats/create"])
+        XCTAssertEqual(principals, [device.principalId?.uuidString.lowercased()])
+    }
+
     @MainActor func testEmptyProjectAndFirstSessionUseNormalDesktopStateWithoutDiscussion() async throws {
         let log = RemoteRequests()
         let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
@@ -1031,8 +1068,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         let draft = UnifiedCreationDraft()
         let image = URL(fileURLWithPath: "/tmp/draft.png")
         draft.localDraftImages = [.init(local: .init(id: UUID(), fileURL: image, thumbnailURL: image, byteLength: 1))]
-        draft.projectID = "p"
-        draft.parentWorkerSessionID = "local-only"
+        draft.selectProject("p")
         draft.prompt = "hello"
         draft.selectProject(project.id)
         XCTAssertNil(draft.parentWorkerSessionID)

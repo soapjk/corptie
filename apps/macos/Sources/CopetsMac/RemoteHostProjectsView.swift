@@ -344,10 +344,10 @@ struct DesktopProjectPicker: View {
 
     var body: some View {
         CreationProjectButton(selected?.projectTitle ?? projectTitle ?? ClientProjectTitle(L10n("选择项目")),
-                              device: selected?.host.titleDevice, presented: $presented)
+                              presented: $presented)
         .conversationCard(isPresented: $presented, above: true, alignLeading: true) {
             ConversationProjectPicker(devices: devices,
-                selectedDevice: selected?.host.id ?? "local",
+                selectedDevice: directory.creationHost(draft.hostID)?.id ?? "local",
                 selectedProject: selected?.id ?? draft.projectID,
                 localize: L10n, localFailure: directory.includesLocal ? client.projectsLoadError : nil,
                 retryLocal: { Task { await client.refreshProjects() } },
@@ -356,10 +356,6 @@ struct DesktopProjectPicker: View {
                 create: { presented = false; draft.editingProject = true },
                 chat: {
                     presented = false
-                    guard directory.includesLocal else {
-                        draft.error = L10n("无项目聊天仅支持本机，请选择远端项目或在设备筛选中加入本机。")
-                        return
-                    }
                     draft.selectProject(nil)
                 })
                 .disabled(draft.submissionStarted || draft.busy)

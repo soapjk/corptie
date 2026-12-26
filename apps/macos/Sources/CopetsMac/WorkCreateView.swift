@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct ProjectCreateView: View {
     var isFirstRun = false
     var dismissOnCreated = true
+    var initialHost: ProjectDevice?
     var onCancel: (() -> Void)? = nil
     var onCreated: (Project) -> Void = { _ in }
     @State private var route: BackendTransport?
@@ -87,6 +88,7 @@ struct ProjectCreateView: View {
     var body: some View {
         projectForm
             .task(id: attempt) {
+                if attempt == 0, let initialHost { changeDevice(initialHost); return }
                 guard let remoteHost, directory.includesDevice(remoteHost) else { return }
                 do {
                     let connection: BackendTransport

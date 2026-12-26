@@ -5,6 +5,7 @@ import type { Draft, Hit, Host, Project, Session, SessionChange } from '../../..
 import { cn, explain, Field, IconButton, Modal, Status } from '../../ui/common'
 import { Conversation } from '../conversation/Conversation'
 import { seedDraft } from '../conversation/Composer'
+import type { Creation } from '../../../client/creation'
 import { Create, Find, NewProject } from './Dialogs'
 import { Boundary, useSidebar } from '../../app/Sidebar'
 import { DeviceNotice, DeviceSelector, useDevices } from './Devices'
@@ -19,7 +20,6 @@ import type { ChatBot, Mode, Order } from './outline'
 
 const api = window.desktop
 const chat: Project = { id: '', name: '聊天' }
-type Creation = { scope: string; project?: Project; roleId?: string }
 export type Navigation = { id?: string; query?: boolean; archive?: boolean; token: number }
 export function Workbench({ host, navigation, account }: { host: Host; navigation?: Navigation; account: () => void }) {
   const { active, revision, directory, busy: discovering } = useDevices()
@@ -29,7 +29,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const sessions = useInventory<Session>(active, revision, readSessions)
   const history = useInventory<Session>(active, revision, readArchive, archive)
   const chatDevices = useMemo(() => active.filter(d => d.chat), [active])
-  const bots = useInventory<ChatBot>(chatDevices, revision, readChatBots, true, false)
+  const bots = useInventory<ChatBot>(chatDevices, revision, readChatBots, true, 'roles')
   const visible = archive ? history : sessions
   const [selection, select] = useState<Session>()
   const [reveal, setReveal] = useState<Reveal>()
@@ -97,7 +97,6 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     navVersion.current++
     hideMenu()
     prompt(undefined)
-    setCreation(undefined)
     pickDevice(false)
     setTarget(undefined)
     setAnchor(undefined)
@@ -181,11 +180,13 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const beginTask = useCallback((p: Project) => setCreation({ project: p, scope: scopeOf(p.id) }), [])
   const start = archive || creating ? undefined :
     current?.projectId ? (project?.canCreate && device?.tasks ? () => beginTask(project) : undefined) :
-    device ? (device.chat ? () => setCreation({ scope: device.scope }) : undefined) :
+    device ? (device.chat ? () => setCreation({ scope: device.scope, roleId: current?.roleId && scopeOf(current.roleId) === device.scope ? rawID(current.roleId) : undefined }) : undefined) :
     canCreateChat ? () => beginChat() : undefined
 
   async function create(input: Omit<Draft,'requestId'>, message: string) {
-    if (creating || !creatingOn || !creation || (creation.project ? !creatingOn.tasks : !creatingOn.chat)) return
+    if (creating || !creatingOn || !creation || creation.awaitingProject ||
+        (creation.project ? !creatingOn.tasks || scopeOf(creation.project.id) !== creation.scope ||
+          rawID(creation.project.id) !== input.projectId : !creatingOn.chat || input.projectId !== null)) return
     const { scope } = creatingOn
     const version = navVersion.current
     const body = JSON.stringify(input)
@@ -347,8 +348,8 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     {chatPicker && <Modal label="选择聊天设备" close={() => pickDevice(false)}>
       {chatDevices.map(d => <button key={d.scope} onClick={() => { pickDevice(false); setCreation({ scope: d.scope }) }}>{d.name}</button>)}
     </Modal>}
-    {creation && creatingOn && (creation.project ? creatingOn.tasks : creatingOn.chat) && <Create project={creation.project} device={creatingOn} close={() => setCreation(undefined)} submit={create}
-      initialRoleId={creation.roleId}
+    {creation && <Create target={creation} changeTarget={setCreation} devices={active} projects={projects.items}
+      bots={bots.items} close={() => setCreation(undefined)} submit={create}
       retry={attempt.current?.scope === creation.scope && (!creation.roleId || creation.roleId === attempt.current.draft.agentId) && attempt.current.draft.projectId ===
         (creation.project ? rawID(creation.project.id) : null) ? attempt.current : undefined}/>}
     {notice && createPortal(<div className={cn('notification', notice.phase)} role={notice.phase === 'error' ? 'alert' : 'status'}>

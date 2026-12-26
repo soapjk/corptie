@@ -28,11 +28,21 @@ async function fixture() {
 const identity = { deviceId: "device:test" };
 const input = { requestId: "chat-create-001", title: "New_Chat-v2", agentId: "agent:test", providerId: "provider:a" };
 
+test("chat receipt carries the logical owner separately from the bound session", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  f.chatCreation.create = async () => ({ id: "session:physical", logicalSessionId: "logical:owner" });
+  const receipt = await f.api.createChat(identity, input);
+  assert.equal(receipt.entityResult.sessionId, "session:physical");
+  assert.equal(receipt.entityResult.logicalSessionId, "logical:owner");
+});
+
 test("Chat creation exposes resources and is Provider-neutral, receipt-backed and replay-safe", async () => {
   const f = await fixture();
   try {
     const options = await f.api.chatCreationOptions();
     assert.equal(options.schemaVersion, 1);
+    assert.equal(options.defaultRoleId, "agent:test");
     assert.deepEqual(options.permissionDefaults, { sandbox: "read-only", approvalPolicy: "on-request" });
     assert.ok(options.agents.some(agent => agent.id === "agent:test" && agent.name === "Test"));
     for (const providerId of ["provider:a", "provider:b"]) {

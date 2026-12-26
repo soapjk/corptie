@@ -26,7 +26,7 @@ export type Control = { id: string; name: string; description?: string; status?:
 export type Category = 'automations' | 'repositories' | 'agents' | 'skills'
 export type Hit = { id: string; title: string; snippet: string; sessionId?: string | null; projectId?: string | null; resourceId: string; kind: string }
 export type Choice = { id: string; name: string; available?: boolean; supportsPermissions?: boolean }
-export type Catalog = { providers: Choice[]; agents: Choice[]; models: Choice[]; defaultProviderId?: string }
+export type Catalog = { defaultRoleId: string | null; providers: Choice[]; agents: Choice[]; models: Choice[]; defaultProviderId?: string }
 export type Draft = { projectId: string | null; title: string; agentId: string; providerId: string; model?: string; sandbox?: Sandbox; requestId: string }
 export type Option = { id: string; label: string; selected?: boolean }
 export type Question = {
@@ -92,7 +92,7 @@ export type Event =
   | { kind: 'feed'; value: Update; scope: string }
   | { kind: 'directoryChanged' }
   | { kind: 'floatingChanged'; id: string; open: boolean }
-  | { kind: 'inventoryChanged'; scope: string }
+  | { kind: 'inventoryChanged'; scope: string; changes?: 'roles' | 'both' }
   | { kind: 'availability'; online: boolean }
   | { kind: 'renamed'; id: string; title: string }
   | { kind: 'host'; host: Host }

@@ -250,12 +250,17 @@ struct ComposerShellMetricsTests {
     @Test @MainActor func compactCreationDestinationKeepsTouchHeightForEmptyAndLongRoles() {
         let name = String(repeating: "很长的角色名称", count: 10)
         let expectedHeight: CGFloat = 100 + 44 + 4
+        let devices = [
+            CreationHostOption(id: "A", device: .init(id: "a", icon: .mac, name: name)),
+            CreationHostOption(id: "B", device: .init(id: "b", icon: .windows, name: name))
+        ]
         for roles in [[], [name], [name, "Reviewer"]] {
             let surface = ConversationCreationSurface { EmptyView() } composer: {
                 Color.clear.frame(height: 100)
             } destination: {
                 ConversationCreationDestination(roles: roles, id: \.self, name: \.self, selected: roles.first,
-                    select: { _ in }) { _, size in
+                    hosts: roles.count > 1 ? devices : [], hostID: roles.count > 1 ? "A" : nil,
+                    selectHost: { _ in }, select: { _ in }) { _, size in
                         Color.clear.frame(width: size, height: size)
                     } project: {
                         CreationProjectButton(ClientProjectTitle(String(repeating: "Host / Project ", count: 12),

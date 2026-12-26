@@ -44,11 +44,86 @@ final class DesktopProjectDirectory: ObservableObject {
     var archiveSources: [String] { visibleHosts.compactMap { routes[$0.id] == nil ? nil : $0.id } }
     var visibleArchives: [TaskSession] { archiveSources.flatMap { archives[$0] ?? [] } }
     private(set) var discoveryError: String?
+    private var rolePages: [ClientWorkspaceScope: [ClientControlItem]] = [:]
+    private var roleReads: [String: Task<Void, Never>] = [:]
+    private var roleIndex: [ClientWorkspaceScope: [String: ClientControlItem]] = [:]
+    private var roleRevisions: [String: UInt64] = [:]
+    func roleRevision(on hostID: String) -> UInt64 { roleRevisions[hostID] ?? 0 }
+
+    func creationHost(_ key: String) -> ProjectDevice? {
+        visibleHosts.first { routes[$0.id]?.workspaceScope?.key == key }
+    }
+
+    func creationRoute(_ key: String) -> BackendTransport? {
+        guard let host = creationHost(key) else { return nil }
+        return routes[host.id]
+    }
+
+    func roles(on scope: ClientWorkspaceScope) -> [ClientControlItem] {
+        rolePages[scope] ?? []
+    }
+
+    func role(_ key: BotChatKey) -> ClientControlItem? {
+        guard let scope = key.workspace, let id = key.roleID else { return nil }
+        return roleIndex[scope]?[id]
+    }
+
+    var availableRemoteRoleIDs: [String] {
+        visibleHosts.flatMap { host -> [String] in
+            guard let scope = routes[host.id]?.workspaceScope else { return [] }
+            return roles(on: scope).compactMap { $0.status == "available" ? scope.scopedID($0.id) : nil }
+        }
+    }
+
+    var creationHosts: [CreationHostOption] {
+        var result: [CreationHostOption] = []
+        if includesLocal {
+            result.append(.init(id: Self.localID, device: .init(id: Self.localID, icon: .local, name: L10n("本机")), showSingleBadge: false))
+        }
+        for host in visibleHosts {
+            let key = routes[host.id]?.workspaceScope?.key
+            result.append(.init(id: key ?? host.id, device: host.titleDevice,
+                                issue: key == nil || pages[host.id]?.error != nil ? L10n("设备暂不可用") : nil))
+        }
+        return result
+    }
+
+    func allowsCreation(on host: String) -> Bool {
+        host == Self.localID ? includesLocal : creationHost(host).map { pages[$0.id]?.error == nil } == true
+    }
+
+    private func receiveRoles(_ page: ClientControlUpdate, host: String, route: BackendTransport) {
+        guard let scope = route.workspaceScope, page.kind == .roles else { return }
+        roleReads[host]?.cancel()
+        roleReads[host] = Task { [weak self] in
+            do {
+                let items = try await ClientControlAPI(transport: route).roleDirectory(page)
+                guard !Task.isCancelled, let self, self.routes[host] === route else { return }
+                self.roleReads[host] = nil
+                guard self.rolePages[scope] != items else { return }
+                self.rolePages[scope] = items
+                self.roleIndex[scope] = items.reduce(into: [:]) { $0[$1.id] = $1 }
+                self.roleRevisions[scope.key, default: 0] &+= 1
+                self.revision &+= 1
+            } catch {
+                guard !Task.isCancelled, let self, self.routes[host] === route else { return }
+                self.roleReads[host] = nil
+                if ProjectAccessIssue(error) != nil { self.remove(host) }
+            }
+        }
+    }
+
     private var routes: [String: BackendTransport] = [:] {
         didSet {
             guard defaults != nil else { return }
             for (id, old) in oldValue where routes[id] !== old {
                 inventoryStreams.removeValue(forKey: id)?.cancel()
+                roleReads.removeValue(forKey: id)?.cancel()
+                if let scope = old.workspaceScope {
+                    rolePages[scope] = nil
+                    roleIndex[scope] = nil
+                    roleRevisions[scope.key] = nil
+                }
                 if let scope = old.workspaceScope, routes[id]?.workspaceScope != scope {
                     Task { try? await ClientInventoryStore.shared.remove(scope: scope.key) }
                 }
@@ -91,6 +166,7 @@ final class DesktopProjectDirectory: ObservableObject {
     deinit {
         discoveryRetry?.cancel()
         for task in inventoryStreams.values { task.cancel() }
+        for task in roleReads.values { task.cancel() }
         for task in reconnectTasks.values { task.cancel() }
         for task in publishedHosts.values { task.cancel() }
     }
@@ -115,6 +191,10 @@ final class DesktopProjectDirectory: ObservableObject {
                     for try await event in stream {
                         guard !Task.isCancelled, let self, self.routes[host] === route else { return }
                         // The authenticated stream already multiplexes operation events.
+                        if case .controlPage(let page) = event {
+                            self.receiveRoles(page, host: host, route: route)
+                            continue
+                        }
                         guard case .inventory(let delta) = event else {
                             self.observeNotification(event, scope: scope)
                             continue
@@ -800,6 +880,16 @@ final class DesktopProjectDirectory: ObservableObject {
     }
 
     func accept(_ session: TaskSession) {
+        if session.isPersonalChat, sessions[session.id] == nil,
+           let scoped = ClientWorkspaceScope.parse(session.id),
+           let host = creationHost(scoped.scope.key) {
+            chatHosts[session.id] = host.id
+            bindRuntime(session.workspaceSessionID, to: session.id, scope: scoped.scope)
+            sessions[session.id] = session
+            revision &+= 1
+            sessionsChanged(true, false)
+            return
+        }
         if chatHosts[session.id] != nil {
             guard let previous = sessions[session.id], previous != session,
                   session.sessionKind == previous.sessionKind, session.projectId == previous.projectId,

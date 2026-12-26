@@ -4,6 +4,7 @@ import type { Project, Session } from '../../../bridge/api'
 import { Badge, cn, IconButton, relative } from '../../ui/common'
 import { chatGroups, outline, previewCount, type ChatBot, type Mode, type Order } from './outline'
 import type { MenuPoint } from './SessionMenu'
+import { DeviceBadge } from '../../ui/DeviceBadge'
 import { ProjectMarkers } from './ProjectMarkers'
 import { projectTarget } from './inventory'
 import { ProjectGroups } from './ProjectGroups'
@@ -141,6 +142,7 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
           <button className="bot-name" title={name} aria-expanded={open && !!rows.length} disabled={!rows.length}
             onClick={() => collapse(prev => toggle(prev, id))}>
             <ChevronRight size={13} className="chevron"/><span className="clip">{name}</span>
+            {deviceName && bot?.deviceId && <DeviceBadge id={bot.deviceId} icon={bot.deviceIcon} side={16}/>}
             {deviceName && <span className="device-name clip">{deviceName}</span>}
           </button>
           {bot && createChat && <IconButton label={'与「' + name + '」新建聊天'} onClick={() => createChat(bot)}>

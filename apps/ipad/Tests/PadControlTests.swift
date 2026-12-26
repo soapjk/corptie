@@ -808,7 +808,7 @@ struct PadControlTests {
         #expect(sent["skillIds"] as? [String] == draft.skillIds)
         #expect(sent["providerId"] == nil && sent["mcpIds"] == nil)
         let update = try JSONDecoder().decode(ClientControlUpdate.self, from:
-            Data(#"{"kind":"agents","items":[{"id":"role:confirmed","name":"已更新"}]}"#.utf8))
+            Data(#"{"kind":"agents","items":[{"id":"role:confirmed","name":"已更新","status":"available"},{"id":"role:offline","name":"停用","status":"disabled"}]}"#.utf8))
         store.apply([.roles: update])
         store.acceptCreatedRole(id, draft: draft)
         #expect(store.roleIDs == [id])

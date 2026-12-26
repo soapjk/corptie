@@ -261,8 +261,8 @@ final class PadTaskCreationState {
                 guard catalog.project.id == projectID else { throw ClientConnectionError.invalidResponse }
                 baseOptions = catalog
                 options = catalog
-                if !catalog.roles.contains(where: { $0.id == draft.roleID }) {
-                    draft.roleID = catalog.roles.first?.id ?? ""
+                if draft.roleID.isEmpty {
+                    draft.roleID = catalog.defaultRoleId ?? ""
                 }
                 if !catalog.providers.contains(where: { $0.id == provider && $0.available }) {
                     let available = catalog.providers.filter(\.available)

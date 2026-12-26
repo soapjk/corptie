@@ -263,6 +263,19 @@ public struct ClientChatCreationOptions: Decodable, Sendable {
     public let providers: [Provider]
     public let defaultProviderId: String?
 
+    public let defaultRoleId: String?
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        roles = try values.decode([ClientWorkerSessionCreationOptions.Resource].self, forKey: .roles)
+        defaultRoleId = try values.decode(String?.self, forKey: .defaultRoleId)
+        try CreationTarget.validate(defaultRoleId, in: roles)
+        providers = try values.decode([Provider].self, forKey: .providers)
+        defaultProviderId = try values.decodeIfPresent(String.self, forKey: .defaultProviderId)
+        permissionDefaults = try values.decodeIfPresent(ComposerPermissionChoice.self, forKey: .permissionDefaults)
+    }
+
     public var preferredProvider: String? {
         providers.first { $0.available && $0.id == defaultProviderId }?.id ?? providers.first(where: \.available)?.id
     }
@@ -271,7 +284,7 @@ public struct ClientChatCreationOptions: Decodable, Sendable {
         case schemaVersion
         case roles = "agents"
         case providers
-        case defaultProviderId, permissionDefaults
+        case defaultProviderId, permissionDefaults, defaultRoleId
     }
 }
 public struct ClientChatCreation: Encodable, Sendable {

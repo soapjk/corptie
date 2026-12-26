@@ -30,6 +30,7 @@ export function sessionOwnerRoute(method, path) {
 }
 
 const reads = [
+  /^\/client\/v1\/control\/agents$/,
   /^\/client\/v1\/sessions\/[^/]+\/(detail\/receipts\/[A-Za-z0-9_-]{8,128}|execution-checklist|coordination-progress\/[^/]+|verification-budgets)$/,
   /^\/client\/v1\/(projects|worker-sessions|sessions|me|events|capabilities|search|settings\/project-directories|provider-settings\/task-creation)$/,
   /^\/client\/v2\/events$/,

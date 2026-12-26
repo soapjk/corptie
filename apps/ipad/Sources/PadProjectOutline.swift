@@ -1386,7 +1386,7 @@ struct PadProjectOutline: View {
         let name = key.roleID.flatMap { source.controls.roleNames[$0] }
         let title = name ?? key.roleID ?? PadL10n("未绑定 BOT")
         let create: (() -> Void)? = key.roleID.flatMap { id in
-            guard name != nil, source.ready, !source.connection.deviceCommands().chats.isBusy else { return nil }
+            guard name != nil, source.controls.roleIDs.contains(id), source.ready, !source.connection.deviceCommands().chats.isBusy else { return nil }
             return { entity(source, .createChat(roleID: id)) }
         }
         let empty = group.rows.isEmpty

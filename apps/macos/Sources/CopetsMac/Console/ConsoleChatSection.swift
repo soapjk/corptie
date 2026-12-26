@@ -24,19 +24,21 @@ import CorptieConversation
                        hasUnread: Bool = false, isProcessing: Bool = false, isActive: Bool = true,
                        toggle: (() -> Void)?, create: @escaping (String) -> Void) -> some View {
         let local = key.workspace == nil ? key.roleID.flatMap { state.agent($0) } : nil
-        let device = firstID.flatMap { state.deviceProjects.titleDevice(for: $0) }
-        let name = local?.name ?? key.roleID ?? L10n("未绑定 BOT")
+        let directory = state.deviceProjects
+        let remote = directory.role(key)
+        let device = key.workspace.flatMap { directory.creationHost($0.key)?.titleDevice }
+        let title = local?.name ?? remote?.name ?? key.roleID ?? L10n("未绑定 BOT")
         let action: (() -> Void)?
-        if canCreate, let local, local.status == "available" {
-            let id = local.roleId
+        if canCreate, let id = key.scopedRoleID, (local?.status ?? remote?.status) == "available",
+           directory.allowsCreation(on: key.workspace?.key ?? DesktopProjectDirectory.localID) {
             action = { create(id) }
         } else {
             action = nil
         }
-        return OutlineGroupHeader(botTitle: name, expanded: expanded, count: count,
+        return OutlineGroupHeader(botTitle: title, expanded: expanded, count: count,
                                   toggle: toggle, create: action) {
             if let id = key.roleID {
-                RoleAvatarPicture(roleID: id, path: local?.avatarPath, animates: false)
+                RoleAvatarPicture(roleID: id, path: local?.avatarPath ?? remote?.avatarReference, animates: false)
                     .clipShape(Circle())
             } else {
                 ChatGroupIcon()

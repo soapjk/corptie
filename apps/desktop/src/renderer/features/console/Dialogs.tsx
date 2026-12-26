@@ -1,11 +1,14 @@
 import { roleName, roleNameHint } from '../../../bridge/roleName'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { MessageSquare, Folder, ChevronRight, ChevronDown, Cpu, UserRound, Boxes } from 'lucide-react'
 import type { Draft, Hit, Project, Sandbox } from '../../../bridge/api'
 import { explain, Field, Modal, Status, useLoad } from '../../ui/common'
 
 import type { Device } from '../../../bridge/devices'
-import { rawID } from '../../../bridge/devices'
+import { rawID, scoped, scopeOf } from '../../../bridge/devices'
+import { chooseHost, chooseProject, chooseRole, resolveRole, type Creation } from '../../../client/creation'
+import { DeviceBadge } from '../../ui/DeviceBadge'
+import type { ChatBot } from './outline'
 import { searchRow } from './inventory'
 import { useDevices } from './Devices'
 
@@ -44,45 +47,101 @@ function SearchPage({ query, pick, device }: { query: string; pick: (row: Hit) =
   </>
 }
 
-export function Create({ project, device, close, submit, retry, initialRoleId }: {
-  device: Device
-  initialRoleId?: string
-  project?: Project; close: () => void; submit: (input: Omit<Draft,'requestId'>, message: string) => void
+export function Create({ target, changeTarget, devices, projects, bots, close, submit, retry }: {
+  target: Creation; changeTarget: (target: Creation) => void
+  devices: Device[]; projects: Project[]; bots: ChatBot[]
+  close: () => void; submit: (input: Omit<Draft,'requestId'>, message: string) => void
   retry?: { draft: Draft; message: string }
 }) {
+  const { scope, project, awaitingProject } = target
+  const device = devices.find(d => d.scope === scope)
+  const task = !!project || !!awaitingProject
+  const eligible = useMemo(() => devices.filter(d => task ? d.tasks : d.chat), [devices, task])
+  const connected = eligible.some(d => d.scope === scope)
+  const withDraft = device && !device.readOnly && device.messages !== false
   const [permission, setPermission] = useState<Sandbox | undefined>(retry?.draft.sandbox)
-  const withDraft = !device.readOnly && device.messages !== false
-  const [message, write] = useState(withDraft ? retry?.message ?? '' : '')
-  const [title] = useState(() => retry?.draft.title ?? (project ? '新任务_' + crypto.randomUUID().slice(0, 6) : '新对话'))
-  const [agent, setAgent] = useState(initialRoleId ?? retry?.draft.agentId ?? '')
+  const [message, write] = useState(retry?.message ?? '')
+  const [taskTitle] = useState(() => retry?.draft.projectId ? retry.draft.title : '新任务_' + crypto.randomUUID().slice(0, 6))
+  const [chatTitle] = useState(() => retry?.draft.projectId === null ? retry.draft.title : '新对话')
   const [provider, setProvider] = useState(retry?.draft.providerId ?? '')
   const [model, setModel] = useState(retry?.draft.model ?? '')
   const [version, reload] = useState(0)
-  const api = window.desktop
+  const [restored, setRestored] = useState(retry?.draft.agentId)
+  const selection = restored && !target.roleId ? { ...target, roleId: restored } : target
   const projectId = project ? rawID(project.id) : null
-  const { value: options, error: loadError } = useLoad(() => api.catalog(projectId, provider || undefined, device.scope),
-    JSON.stringify([device.scope, projectId, provider, version]))
+  const ready = connected && !awaitingProject
+  useEffect(() => window.desktop.onEvent(event => {
+    if (event.kind === 'inventoryChanged' && event.scope === scope && event.changes) reload(x => x + 1)
+  }), [scope])
+  const { value: options, error: loadError } = useLoad(() => ready
+    ? window.desktop.catalog(projectId, provider || undefined, scope) : Promise.resolve(null),
+    JSON.stringify([scope, ready, projectId, provider, version]))
   const available = options?.providers.filter(p => p.available !== false) ?? []
   const active = provider || available.find(p => p.id === options?.defaultProviderId)?.id || available[0]?.id
-  const role = agent ? options?.agents.find(a => a.id === agent)?.id : options?.agents[0]?.id
-  const supportsPermissions = device.demo || available.find(p => p.id === active)?.supportsPermissions === true
-  const canCreate = available.some(p => p.id === active) && options?.agents.some(a => a.id === role)
+  const role = resolveRole(selection, options)
+  const choices = useMemo(() => {
+    const choices: (ChatBot & { unavailable?: boolean })[] = options ? options.agents.map(a => ({ ...a, id: scoped(scope, a.id),
+      deviceName: eligible.length > 1 ? device?.name : undefined })) : []
+    const allowed = new Set(choices.map(a => a.id))
+    const hosts = new Set(eligible.map(d => d.scope))
+    for (const bot of bots) {
+      const host = scopeOf(bot.id)
+      if (!hosts.has(host)) continue
+      if (host !== scope || awaitingProject) choices.push(bot)
+      else if (options && project && !allowed.has(bot.id)) choices.push({ ...bot, unavailable: true })
+    }
+    return choices
+  }, [bots, eligible, device, scope, project, awaitingProject, options])
+  const selectedRole = awaitingProject ? selection.roleId : role
+  const supportsPermissions = device?.demo || available.find(p => p.id === active)?.supportsPermissions === true
+  const canCreate = ready && !!role && available.some(p => p.id === active) && (!model || options?.models.some(m => m.id === model))
+  function change(next: Creation) {
+    if (scope !== next.scope || project?.id !== next.project?.id || awaitingProject !== next.awaitingProject) {
+      setProvider('')
+      setPermission(undefined)
+      setModel('')
+    }
+    setRestored(undefined)
+    changeTarget(next)
+  }
   function create() {
-    if (!options || !canCreate || !role || !active) return
-    submit({ title, agentId: role, projectId, providerId: active,
+    if (!canCreate || !role || !active || (!withDraft && message)) return
+    submit({ title: task ? taskTitle : chatTitle, agentId: role, projectId, providerId: active,
       model: model || undefined, sandbox: supportsPermissions ? permission : undefined }, withDraft ? message : '')
   }
-  return <Modal close={close} label={project ? '新建会话 · ' + project.name : '新建聊天'}>
+  return <Modal close={close} label={project ? '新建会话 · ' + project.name : task ? '新建会话' : '新建聊天'}>
     <form className="creation" onSubmit={e => { e.preventDefault(); create() }}>
       <fieldset>
-        {withDraft && <textarea aria-label="首条消息草稿" aria-describedby="draft-hint" value={message}
-          onChange={e => write(e.target.value)} placeholder={project ? '输入一些文字…' : '这次想聊什么？'}/>}
-        {!options ? <Status error={loadError} retry={() => { setProvider(''); reload(x => x + 1) }}/> : <>
+        {(withDraft || !device || !!message) && <textarea aria-label="首条消息草稿" aria-describedby="draft-hint" value={message}
+          onChange={e => write(e.target.value)} placeholder={task ? '输入一些文字…' : '这次想聊什么？'}/>}
+        <div className="creation-options">
+          {(eligible.length > 1 || !connected) && <label title="设备" className="creation-host">
+            {device && <DeviceBadge id={device.id} icon={device.deviceIcon} side={16}/>}
+            <select aria-label="设备" value={connected ? scope : ''} onChange={e => change(chooseHost(selection, e.target.value))}>
+              {!connected && <option value="" disabled>设备不可用</option>}
+              {eligible.map(d => <option key={d.scope} value={d.scope}>{d.name}</option>)}
+            </select><ChevronDown size={12}/></label>}
+          <label title="项目"><Folder size={14}/><select aria-label="项目" value={project?.id ?? (task ? 'waiting' : '')}
+            onChange={e => {
+              const picked = projects.find(p => p.canCreate && p.id === e.target.value)
+              if (picked || !e.target.value) change(chooseProject(selection, picked))
+            }}>
+            {awaitingProject && <option value="waiting" disabled>请选择项目</option>}
+            {device?.chat && <option value="">普通聊天</option>}
+            {projects.filter(p => p.canCreate).map(p => <option key={p.id} value={p.id}>{p.name}{p.device && ' · ' + p.device.name}</option>)}
+          </select><ChevronDown size={12}/></label>
+          <label title="BOT"><UserRound size={14}/><select aria-label="BOT" value={selectedRole ? scoped(scope, selectedRole) : ''}
+            onChange={e => change(chooseRole(selection, e.target.value))}>
+            {!selectedRole && <option value="" disabled>{selection.roleId && options ? 'BOT 不可用，请重选' : '请选择 BOT'}</option>}
+            {choices.map(a => <option key={a.id} value={a.id} disabled={a.unavailable}>
+              {a.name}{a.deviceName && ' · ' + a.deviceName}{a.unavailable && ' · 此项目不可用'}
+            </option>)}
+          </select><ChevronDown size={12}/></label>
+        </div>
+        {!connected ? <p role="alert" className="warning">目标设备未连接或无创建权限，草稿已保留。</p>
+          : awaitingProject ? <p className="caption">请选择项目后再创建任务会话。</p>
+          : !options ? <Status error={loadError} retry={() => { setProvider(''); reload(x => x + 1) }}/> : <>
           <div className="creation-options">
-            <label title="BOT"><UserRound size={14}/><select aria-label="BOT" value={role ?? ''} onChange={e => setAgent(e.target.value)}>
-              {!role && <option value="" disabled>请选择 BOT</option>}
-              {options.agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select><ChevronDown size={12}/></label>
             <label title="Provider"><Boxes size={14}/><select aria-label="Provider" value={active ?? ''} onChange={e => { setProvider(e.target.value); setModel('') }}>
               {options.providers.map(p => <option key={p.id} value={p.id} disabled={p.available === false}>{p.name}{p.available === false ? ' · 不可用' : ''}</option>)}
             </select><ChevronDown size={12}/></label>
@@ -102,10 +161,11 @@ export function Create({ project, device, close, submit, retry, initialRoleId }:
           </div> : <p className="caption">当前执行引擎不支持更改权限。</p>}
           {(!role || !active) && <p className="warning">请选择目标设备上可用的 BOT 和 Provider。</p>}
         </>}
-        {!device.demo && <p className="caption">创建到 · {device.name}</p>}
+        {connected && device && eligible.length === 1 && !device.demo && <p className="caption">创建到 · {device.name}</p>}
+        {!withDraft && message && <p className="warning">目标设备不支持消息，请先移除草稿或切换设备。</p>}
         <footer>{withDraft && <span id="draft-hint" className="caption">消息将保留为草稿，创建后再发送。</span>}
           <button type="button" onClick={close}>取消</button>
-          <button className="primary" disabled={!canCreate}>创建</button>
+          <button className="primary" disabled={!canCreate || (!withDraft && !!message)}>创建</button>
         </footer>
       </fieldset>
     </form>
