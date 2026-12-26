@@ -137,6 +137,9 @@ public final class TaskSessionCleanup {
         public var deleted: Int { items.filter { $0.state == .deleted }.count }
         public var retained: Int { items.filter { $0.state == .retained }.count }
         public var attention: Int { items.filter { $0.state == .attention }.count }
+        public var keptOccupiedWorktree: Bool {
+            items.contains { $0.state == .deleted && $0.reason == "WORKTREE_RETAINED_FOR_PROCESS" }
+        }
     }
 
     public private(set) var hiddenWorkerSessionIDs: Set<String> = []
@@ -269,6 +272,7 @@ public final class TaskSessionCleanup {
         let intent: CleanupRequest.Intent = review == nil ? .batch : .single
         let publish: Completion = { [weak self] notice in
             if let review, let item = notice.items.first, item.state == .retained, let reason = item.reason,
+               !reason.hasPrefix("TASK_BACKGROUND_"),
                !["CLEANUP_SCOPE_CHANGED", "PREVIEW_FAILED", "DEVICE_AUTH_CHANGED", "INSPECTION_FAILED"].contains(reason),
                review(reason) {
                 self?.dismiss(notice.id)

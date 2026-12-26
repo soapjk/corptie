@@ -224,6 +224,26 @@ struct TaskSessionCleanupTests {
         }
     }
 
+    @Test func processResultsUseTheNoticeWithoutOpeningADeletionSheet() async throws {
+        for (state, reason) in [("deleted", "WORKTREE_RETAINED_FOR_PROCESS"), ("retained", "TASK_BACKGROUND_STOP_INCOMPLETE")] {
+            let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
+            let host = CleanupHost()
+            let client = TaskSessionCleanupClient { body, id in
+                if body?.requestId == nil { return try await host.handle(body, id) }
+                let item = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+                    {"workerSessionId":"one","logicalSessionId":"logical:one","state":"\(state)","reason":"\(reason)"}
+                    """.utf8))
+                return .init(requestId: body?.requestId, items: [item], next: nil, finished: true)
+            }
+            cleanup.begin(projectId: "p", selected: [item("one")], open: { client }, protected: { _ in [] },
+                          review: { _ in Issue.record("unexpected process confirmation"); return true }, completed: { _ in })
+            for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
+            let notice = try #require(cleanup.notices.first)
+            #expect(notice.keptOccupiedWorktree == (state == "deleted"))
+            #expect(notice.items.first?.reason == reason)
+        }
+    }
+
     @Test func draftCreatedBeforeExpiryIsPreserved() async throws {
         let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
         let host = CleanupHost()

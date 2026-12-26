@@ -43,9 +43,10 @@ struct TaskHierarchyTests {
 
     @Test func backgroundDeletionOnlyResolvesProvenOwnership() {
         var options = ClientWorkerSessionDeletionOptions()
-        #expect(!options.resolves("TASK_BACKGROUND_WORK_RUNNING"))
-        options.stopRunning = true
         #expect(options.resolves("TASK_BACKGROUND_WORK_RUNNING"))
+        #expect(!options.resolves("SESSION_BUSY"))
+        options.stopRunning = true
+        #expect(options.resolves("SESSION_BUSY"))
         #expect(!options.resolves("TASK_BACKGROUND_IDENTITY_UNPROVEN"))
         #expect(!options.resolves("TASK_DELETE_SCOPE_INVALID"))
         for code in ["TASK_BACKGROUND_WORK_RUNNING", "TASK_BACKGROUND_IDENTITY_UNPROVEN", "PROJECT_MAINTENANCE_WORKTREE"] {

@@ -854,7 +854,7 @@ struct PadDeleteTaskSheet: View {
         }
 
         let processes = plan.blockers.flatMap { $0.processes ?? [] }
-        if !processes.isEmpty {
+        if deleteWorktree && !processes.isEmpty {
             Section("使用工作区的进程") {
                 TaskDeletionProcessDetails(processes: processes)
             }
@@ -884,7 +884,7 @@ struct PadDeleteTaskSheet: View {
         if visible.hasContent {
             Section("删除选项") {
                 if visible.stopRunning {
-                    Toggle("停止关联会话和后台工作后删除", isOn: $deletionOptions.stopRunning)
+                    Toggle("停止正在运行的会话后删除", isOn: $deletionOptions.stopRunning)
                 }
                 if visible.cancelStartup {
                     Toggle("中断启动后删除", isOn: $deletionOptions.cancelStartup)
@@ -912,15 +912,6 @@ struct PadDeleteTaskSheet: View {
         }
 
         Section {
-            if visible.stopBackground {
-                Button(role: .destructive) {
-                    executeDeletion(plan: plan, force: true, stopBackground: true)
-                } label: {
-                    Text("停止后台进程并删除").fontWeight(.semibold).frame(maxWidth: .infinity)
-                }
-                .corptieFormRow()
-                .disabled(submitting || commands.isBusy || blockers.contains { !["SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING"].contains($0.code) })
-            }
             Button(role: .destructive) {
                 executeDeletion(plan: plan, force: true)
             } label: {
@@ -987,7 +978,7 @@ struct PadDeleteTaskSheet: View {
         }
     }
 
-    private func executeDeletion(plan: ClientWorkerSessionDeletionPlan, force: Bool, stopBackground: Bool = false) {
+    private func executeDeletion(plan: ClientWorkerSessionDeletionPlan, force: Bool) {
         submitting = true
         deleteNotice = nil
         Task {
@@ -996,7 +987,7 @@ struct PadDeleteTaskSheet: View {
                 request.mode = force ? "force" : "safe"
                 request.deleteWorktree = deleteWorktree
                 request.artifactDisposition = artifactDisposition
-                request.stopRunning = stopBackground || deletionOptions.stopRunning
+                request.stopRunning = deletionOptions.stopRunning && plan.blockers.contains { $0.code == "SESSION_BUSY" }
                 request.cancelStartup = deletionOptions.cancelStartup
                 request.selection = plan.selection
                 request.cancelIntegration = deletionOptions.cancelIntegration

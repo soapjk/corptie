@@ -16,13 +16,12 @@ struct TaskDeletionReview {
         let controls = TaskDeletionOptionVisibility(blockerCodes: active.lazy.map(\.code),
                                                     childCount: plan.childWorkerSessionIds?.count ?? 0)
         self.controls = controls
-        requiresSessionStop = active.contains { $0.code == "SESSION_BUSY" }
+        requiresSessionStop = controls.stopRunning
         processes = active.flatMap { $0.processes ?? [] }
 
-        // The process action explicitly confirms stopping background work. A running
-        // conversation still needs the separate user choice, even when both are present.
+        // Only an explicit choice can interrupt a running conversation.
         var options = selection
-        if !requiresSessionStop { options.stopRunning = controls.stopBackground }
+        options.stopRunning = requiresSessionStop && selection.stopRunning
         options.selection = plan.selection
         self.options = options
         blockers = active.filter { !options.resolves($0.code) }

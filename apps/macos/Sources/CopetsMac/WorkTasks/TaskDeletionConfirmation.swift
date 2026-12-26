@@ -299,7 +299,7 @@ struct CorptieTaskDeletionConfirmationView: View {
     }
 
     private func footer(_ review: TaskDeletionReview) -> some View {
-        let title = review.controls.stopBackground ? "停止进程并删除" : (plan.recoveryAvailable == true ? "继续清理" : "删除")
+        let title = plan.recoveryAvailable == true ? "继续清理" : "删除"
         return HStack(spacing: 12) {
             Text(L10n("删除后无法撤销")).foregroundStyle(Color.primary.opacity(0.72))
             Spacer(minLength: 0)

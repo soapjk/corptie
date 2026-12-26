@@ -126,7 +126,9 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
 function batch(store, actorId, requestId) {
   return store.selectAll(`SELECT i.intent, i.project_id AS projectId, i.worker_session_id AS workerSessionId,
     i.logical_id AS logicalSessionId, i.stamp, i.reason, i.operation_id AS operationId,
-    o.state AS operationState, o.error_code AS errorCode, o.stage
+    o.state AS operationState, o.error_code AS errorCode, o.stage,
+    CASE WHEN i.intent='single' AND o.state='succeeded'
+      THEN json_extract(o.result_json,'$.cleanup.retainedForProcess') END AS retainedForProcess
     FROM session_cleanup_items i LEFT JOIN session_deletion_operations o ON o.operation_id=i.operation_id AND o.worker_session_id=i.worker_session_id
     WHERE i.actor_id=? AND i.request_id=? ORDER BY i.worker_session_id`, [actorId,requestId]);
 }

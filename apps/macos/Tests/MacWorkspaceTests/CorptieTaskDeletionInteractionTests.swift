@@ -41,6 +41,8 @@ struct CorptieTaskDeletionInteractionTests {
         let mobile = try String(contentsOf: package.appendingPathComponent("../ipad/Sources/PadEntityMenus.swift"), encoding: .utf8)
         for source in [desktop, mobile] {
             #expect(source.contains("TaskDeletionConfirmationPolicy.isTaskLevelBlocker"))
+            #expect(!source.contains("停止进程并删除"))
+            #expect(!source.contains("停止后台进程并删除"))
             #expect(source.contains("删除此会话及其子会话；已合入父分支的代码不受影响。"))
         }
         #expect(!desktop.contains("TextField("))
@@ -228,7 +230,7 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(!shared.options.stopRunning && shared.blockers.isEmpty)
         let exclusive = deletionPlan(blockers: [risk("TASK_BACKGROUND_WORK_RUNNING")])
         let deleting = TaskDeletionReview(plan: exclusive, deleteWorktree: true, selection: .init())
-        #expect(deleting.options.stopRunning && deleting.blockers.isEmpty)
+        #expect(!deleting.options.stopRunning && !deleting.requiresSessionStop && deleting.blockers.isEmpty)
         let keeping = TaskDeletionReview(plan: exclusive, deleteWorktree: false, selection: .init())
         #expect(!keeping.controls.stopBackground && !keeping.options.stopRunning && keeping.blockers.isEmpty)
     }
@@ -346,7 +348,7 @@ struct CorptieTaskDeletionInteractionTests {
             #expect(submission.0)
             #expect(submission.1 == (disposition == .delete))
             #expect(submission.2 == disposition)
-            #expect(submission.3.stopRunning == submission.1)
+            #expect(!submission.3.stopRunning)
         }
     }
 

@@ -14,9 +14,7 @@ public struct TaskDeletionOptionVisibility {
         for code in blockerCodes {
             switch code {
             case "SESSION_BUSY": stopRunning = true
-            case "TASK_BACKGROUND_WORK_RUNNING":
-                stopRunning = true
-                stopBackground = true
+            case "TASK_BACKGROUND_WORK_RUNNING": stopBackground = true
             case "START_IN_PROGRESS": cancelStartup = true
             case "ACTIVE_WORKTREE_INTEGRATION_JOB": cancelIntegration = true
             default: break
