@@ -10,6 +10,7 @@ export function createProviderStartupMaintenance({
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager,
   setProviderRuntimeReadiness,
+  shouldStartProvider = () => true,
   codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
   resumeSessionPreparationsAtStartup = async () => {},
@@ -64,7 +65,7 @@ export function createProviderStartupMaintenance({
     ]);
     const operations = [
       runContainedStartupOperation("codex-reset-monitor", async () => {
-        codexResetForecastMonitor.start();
+        if (shouldStartProvider("codex-app-server")) codexResetForecastMonitor.start();
       }),
       runContainedStartupOperation("session-recovery", resumeSessionRecoveryAttemptsAtStartup),
       runContainedStartupOperation("session-preparation", resumeSessionPreparationsAtStartup),
@@ -91,6 +92,7 @@ export function createProviderStartupMaintenance({
   }
 
   async function runContainedStartupOperation(name, operation, providerId = null) {
+    if (providerId && !shouldStartProvider(providerId)) return;
     try {
       return await operation();
     } catch (error) {

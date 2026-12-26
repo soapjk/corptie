@@ -31,6 +31,17 @@ function fixture(overrides = {}) {
   return { ...runner, events };
 }
 
+test("local demo skips disabled engines and quota monitoring without skipping recovery", async () => {
+  const { runProviderStartupMaintenance, events } = fixture({ shouldStartProvider: id => id === "showcase-local" });
+  await runProviderStartupMaintenance([]);
+  for (const event of ["codex", "codex-initialize", "claude", "openclacky", "openclacky-start", "monitor"]) {
+    assert.equal(events.includes(event), false, event);
+  }
+  for (const event of ["interrupted", "toolset", "session-preparation", "session-recovery", "transitions", "release"]) {
+    assert.ok(events.includes(event), event);
+  }
+});
+
 test("construction is inert and startup preserves initialization and cleanup barriers", async () => {
   const { runProviderStartupMaintenance, events } = fixture();
   assert.deepEqual(events, []);

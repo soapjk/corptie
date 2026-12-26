@@ -1266,8 +1266,7 @@ const gitHubPushes = new GitHubPushManager({
   commitProtection: gitCommitProtection,
   ensureCommitGate: assertRepositoryArtifactCommit
 });
-const agentProviderRegistry = createProviderRuntimeRegistryComposition({
-  antigravityCommand, antigravityEnvironment, loadAntigravityModels,
+const nativeProviderEvents = {
   publishNativeAcpEvent(reference, event) {
     return publishLiveProviderEvent(reference.providerId, reference.providerSessionId, binding =>
       (!reference.bindingId || reference.bindingId === binding.bindingId) && providerEnvelope(binding, event));
@@ -1282,7 +1281,10 @@ const agentProviderRegistry = createProviderRuntimeRegistryComposition({
     }
     const result = await providerEventIngestion.ingest(pending?.args[0] ?? providerEnvelope(binding, event), pending);
     if (result.status === "applied") await handleCommittedProviderTerminalLifecycle(result);
-  },
+  }
+};
+const agentProviderRegistry = createProviderRuntimeRegistryComposition({
+  antigravityCommand, antigravityEnvironment, loadAntigravityModels, ...nativeProviderEvents,
   readProviderWorkspaceProof: input => domainStore.readProviderWorkspaceProof(input),
   store:domainStore, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
@@ -1302,6 +1304,16 @@ const agentProviderRegistry = createProviderRuntimeRegistryComposition({
   codexToolHostAttachment, withProjectChatCodexContext,
   collaborationProviderRuntimeOptionsWithAgentContext
 });
+let showcase = null;
+if (environmentName === "development" && !developmentPreview && process.env.CORPTIE_DATA_ROOT
+    && dataLocation.dataRoot === process.env.CORPTIE_DATA_ROOT) {
+  const { showcaseLanguage, createShowcaseProvider } = await import("./agent-provider/providers/developmentShowcaseProvider.mjs");
+  const language = showcaseLanguage(environmentName, dataLocation.dataRoot);
+  if (language) {
+    const provider = createShowcaseProvider({ store: domainStore, language, ...nativeProviderEvents });
+    showcase = agentProviderRegistry.register(provider);
+  }
+}
 // Composition root: provider-specific executable ports are confined here.
 const codexNotificationReceiver = createCodexNotificationReceiver({
   publishLiveProviderEvent, store: domainStore, codexRuntime, sessionStateDiagnostics, requireSessionReference: requireAsyncSessionReference,
@@ -1317,9 +1329,11 @@ const claudeNotificationReceiver = createClaudeNotificationReceiver({
 
 providerRuntimeSettings = new ProviderRuntimeSettings({
   path: () => join(dataLocation.layout.stateDirectory, "provider-credential-sources.json"),
-  adapters: createProviderCredentialAdapters({ antigravityHome, codexPaths: corptieCodexRuntimePaths,
+  adapters: { ...createProviderCredentialAdapters({ antigravityHome, codexPaths: corptieCodexRuntimePaths,
     claudePaths: corptieClaudeRuntimePaths, openClackyPaths: corptieOpenClackyRuntimePaths,
     nativeCodexHome: codexEnvironmentRegistry.nativeHome }),
+    ...(showcase && { [showcase.id]: { runtimeDirectory: dataLocation.dataRoot,
+      unsupportedReason: showcase.displayName } }) },
   isBusy: async providerId => (agentProviderRegistry.activeExecutions.get(providerId) ?? 0) > 0
     || await domainStore.hasProviderActiveThread(providerId),
   onChanged: (providerId) => {
@@ -1384,6 +1398,16 @@ const firstRunSetup = new FirstRunSetupService({
     sessionCollaborationService.defaultProviderId = providerId;
   },
   providers: [
+    ...(showcase ? [{
+      id: showcase.id, name: showcase.displayName, discover: () => process.execPath,
+      configure: path => { if (path !== process.execPath) throw new Error("The local demo runs in-process."); },
+      probe: async path => {
+        if (path !== process.execPath) throw new Error("The local demo runs in-process.");
+        const main = await requireAsyncSessionReference("session:showcase-favorites");
+        const result = await agentProviderRegistry.invoke(showcase.id, AGENT_PROVIDER_CAPABILITIES.SESSION_BINDING_PROBE, main);
+        return { ok: result.ready, effectiveModel: showcase.displayName };
+      }
+    }] : []),
     { id: "codex-app-server", name: "Codex", discover: resolveCodexCommand,
       programDiscovery: new ProviderExecutableDiscovery({ candidates: codexExecutableCandidates,
         controlledPath: controlledCodexCommand }),
@@ -1783,6 +1807,9 @@ async function closeKnowledgeEffects() {
   await artifactService.close();
 }
 const foundationModelSettings = new FoundationModelSettings(dataLocation.dataRoot);
+// The isolated demo has no account until the user configures one. Keep normal
+// startup and recovery for other installations, including ordinary Development.
+const shouldStartProvider = id => !showcase || firstRunSetup.isEnabled(id);
 const backgroundAgentService = new BackgroundAgentService({
   getModelSettings: () => foundationModelSettings.value,
   isEnabled: () => !developmentPreview,
@@ -1807,7 +1834,8 @@ memoryExtractor.classifyLegacyMany = createLegacyMemoryClassifier({ backgroundAg
 memoryTopicService.classify = createMemoryTopicClassifier({ backgroundAgent: backgroundAgentService });
 const initialMessageTitleService = new InitialMessageTitleService({ store: domainStore, backgroundAgent: backgroundAgentService, emitEvent });
 const taskSummaryService = new TaskSummaryService({ store: domainStore, runtimeDirectory: () => dataLocation.layout.runtimeDirectory, backgroundAgent: backgroundAgentService,
-  isEnabled: () => !developmentPreview });
+  isEnabled: () => !developmentPreview && (foundationModelSettings.value.mode !== "default"
+    || shouldStartProvider(backgroundAgentService.defaultProviderId)) });
 skillRegistryService.setDiscoveryAssistant(createSkillPackageDiscoveryAssistant({
   backgroundAgent: backgroundAgentService
 }));
@@ -3217,7 +3245,7 @@ function startBackendRuntime() {
     return;
   }
   publishedContexts.start();
-  codexQuotaMonitor.start();
+  if (shouldStartProvider("codex-app-server")) codexQuotaMonitor.start();
   runtimeFollowups.start();
   historyFollowups.start();
   trackStartupMaintenance(startKnowledgeEffects());
@@ -3330,7 +3358,7 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   recoverSandboxTurns: () => projectSessionStartApplicationService.managedSandboxCoordinator.recoverPendingTurns(),
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager,
-  setProviderRuntimeReadiness,
+  setProviderRuntimeReadiness, shouldStartProvider,
   codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
   recoverPendingWorkspaceTransitions: async () => {

@@ -155,7 +155,14 @@ corptie_launch_development_app() {
     /usr/bin/open "${options[@]}" -W "${app}" 7>&- 8>&- &
     DEVELOPMENT_OPEN_PID=$!
   else
-    /usr/bin/open "${options[@]}" "${app}"
+    # Launch arguments affect this process only. Match both Corptie's language
+    # picker and native macOS controls without writing any user preferences.
+    options+=("${app}")
+    case "${5:-}" in
+      zh) options+=(--args -corptie.appLanguage simplifiedChinese -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN) ;;
+      en) options+=(--args -corptie.appLanguage english -AppleLanguages '(en)' -AppleLocale en_US) ;;
+    esac
+    /usr/bin/open "${options[@]}"
   fi
   for _ in {1..50}; do
     DEVELOPMENT_APP_PID="$(corptie_development_app_pids "${executable}")"

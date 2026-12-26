@@ -9,6 +9,7 @@ import CorptieClientCore
 /// unavailable it shows one reason only, then retries on its own.
 @MainActor
 public struct SessionPreparationNotice: View {
+    @Environment(\.locale) private var locale
     private let activity: ConversationDetailPresentationActivity?
     private var isActive: Bool { activity?.isActive ?? true }
     private let sessionID: String
@@ -39,19 +40,22 @@ public struct SessionPreparationNotice: View {
     }
 
     private var displayedReason: String {
-        Self.message(preparation: preparation, issue: issue, fallback: fallbackReason)
+        Self.message(preparation: preparation, issue: issue, fallback: fallbackReason, locale: locale)
     }
 
-    static func message(preparation: ClientSessionPreparation?, issue: String?, fallback: String) -> String {
+    static func message(preparation: ClientSessionPreparation?, issue: String?, fallback: String, locale: Locale) -> String {
+        let zh = locale.language.languageCode == "zh"
         if preparation?.isReady == true {
             if let issue = issue?.trimmingCharacters(in: .whitespacesAndNewlines), !issue.isEmpty {
-                return "会话核验已完成，状态同步失败（\(issue)），正在重试…"
+                return zh ? "会话核验已完成，状态同步失败（\(issue)），正在重试…"
+                    : "Session verified. Sync failed (\(issue)). Retrying sync…"
             }
-            return "会话核验已完成，正在同步会话状态…"
+            return zh ? "会话核验已完成，正在同步会话状态…" : "Session verified. Syncing session status…"
         }
-        return [issue, preparation?.failureDetail, fallback].compactMap {
+        let unavailable = zh ? "会话不可用" : "Session unavailable"
+        return [issue, preparation?.failureDetail(locale: locale), fallback == "会话不可用" ? unavailable : fallback].compactMap {
             $0?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.first { !$0.isEmpty } ?? "会话不可用"
+        }.first { !$0.isEmpty } ?? unavailable
     }
 
     private func run() async {
@@ -99,7 +103,7 @@ public struct SessionPreparationNotice: View {
                 return
             } catch {
                 guard accepts() else { return }
-                issue = ClientSessionPreparation.requestFailureDetail(error)
+                issue = ClientSessionPreparation.requestFailureDetail(error, locale: locale)
             }
             // A terminal non-ready outcome or a transport failure is retried
             // automatically. The reason stays visible until the authoritative
