@@ -27,6 +27,13 @@ source "${ROOT}/scripts/macos-development-runtime.sh"
   lsof() { echo 222; }
   ps() { echo "$$"; }
   [[ "$(corptie_wait_for_development_backend "$$" 48000 2>/dev/null)" == 222 ]]
+  curl() { echo '{"ok":true,"storeReady":false}'; }
+  if corptie_wait_for_development_backend "$$" 48000 store >/dev/null 2>&1; then
+    echo 'Showcase accepted a listener before the store was ready' >&2
+    exit 1
+  fi
+  curl() { echo '{"ok":true,"storeReady":true}'; }
+  [[ "$(corptie_wait_for_development_backend "$$" 48000 store 2>/dev/null)" == 222 ]]
   ps() { echo 1; }
   if corptie_wait_for_development_backend "$$" 48000 2>/dev/null; then
     echo "An unrelated listener was mistaken for an app-owned backend" >&2

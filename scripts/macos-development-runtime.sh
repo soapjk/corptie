@@ -168,11 +168,21 @@ corptie_launch_development_app() {
   return 1
 }
 
+# The transport starts before the store, which can still fail to open.
+corptie_development_backend_ready() {
+  local args=(-fsS --noproxy '*' --max-time 1 "http://127.0.0.1:$1/health")
+  if [[ "$2" == store ]]; then
+    curl "${args[@]}" 2>/dev/null | grep -Eq '"storeReady"[[:space:]]*:[[:space:]]*true'
+  else
+    curl "${args[@]}" >/dev/null 2>&1
+  fi
+}
+
 corptie_wait_for_development_backend() {
-  local app_pid="$1" port="$2" attempt listener
+  local app_pid="$1" port="$2" readiness="${3:-transport}" attempt listener
   for attempt in {1..70}; do
     kill -0 "${app_pid}" 2>/dev/null || return 1
-    if curl -fsS --noproxy '*' --max-time 1 "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
+    if corptie_development_backend_ready "${port}" "${readiness}"; then
       listener="$(lsof -tiTCP:"${port}" -sTCP:LISTEN 2>/dev/null | head -1 || true)"
       if [[ -n "${listener}" && "$(ps -p "${listener}" -o ppid= | tr -d ' ')" == "${app_pid}" ]]; then
         printf '%s\n' "${listener}"
