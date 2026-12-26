@@ -74,7 +74,9 @@ struct MainWindowNavigationRail: View {
                 .frame(height: Self.height)
                 .background { surface }
             if let deviceFilter {
-                deviceFilter.background { surface }
+                deviceFilter.background {
+                    surface.overlay { Circle().strokeBorder(.primary.opacity(0.07), lineWidth: 0.5) }
+                }
             }
         }
         .frame(maxWidth: 320)
@@ -89,7 +91,6 @@ struct MainWindowNavigationRail: View {
         Color.clear
             .modifier(SessionSidebarFunctionBarGlassModifier(regular: true))
             .overlay { Capsule().fill(WorkbenchStyle.sidebarColor.opacity(0.82)) }
-            .overlay { Capsule().strokeBorder(.primary.opacity(0.07), lineWidth: 0.5) }
             .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
     }
 
