@@ -645,6 +645,89 @@ test("dependent creation survives recovery and starts once only on matching pare
   await assert.rejects(f.coordinator.acceptDispatch(f.source,{items:[{...f.item("bad"),afterDeliveryOf:f.parent.id}]}),{code:"TASK_PARENT_OUTSIDE_SCOPE"});
 });
 
+async function finishWithDependentDelivery(f, policy = {}) {
+  const [base] = (await f.coordinator.acceptDispatch(f.source,{items:[{...f.item("base"),...policy}]})).dispatches;
+  await f.coordinator.runDispatch(base.dispatchId);
+  const row = await f.coordinator.get(base.dispatchId);
+  const child = f.store.getLogicalSession(row.target_worker_session_id);
+  const [dependent] = (await f.coordinator.acceptDispatch(f.source,{items:[
+    {...f.item("dependent"),afterDeliveryOf:child.logicalSessionId}
+  ]})).dispatches;
+  const delivery = await f.coordinator.deliverChild(
+    {sessionId:child.legacySessionId,providerBindingId:child.activeBinding.bindingId},
+    {workerSessionId:child.logicalSessionId,requestKey:"self"});
+  const work = f.store.updateAgentTask(row.operation_id,{status:"completed",targetTurnId:"turn:base"});
+  historyItem(f,work.sessionId,"base","Result pending delivery");
+  await f.coordinator.onRuntimeEvent("AgentWorkCompleted",{task:work});
+  await f.drainEffects();
+  const port = projectWorkspaceTestStore(f.store);
+  const claim = await port.command("childDeliveryClaimOperation",[
+    await port.query("childDeliveryGetOperation",[delivery.operationId])
+  ]);
+  return {baseId:base.dispatchId,dependentId:dependent.dispatchId,claim,port};
+}
+
+test("a retained delivery owns the dependency until completion without another shadow turn",async t=>{
+  const f = await recoveryFixture(t);
+  const {baseId,dependentId,claim,port}=await finishWithDependentDelivery(f);
+  const waiting=await port.command("childDeliveryAdvance",[claim,{state:"waiting",errorCode:"CHILD_DELIVERY_GIT_RUNNING"}]);
+  await f.coordinator.flushReports();
+  assert.equal((await f.coordinator.get(baseId)).report_message_id,null);
+  assert.equal((await f.coordinator.get(dependentId)).error_code,"WAITING_CHILD_DELIVERY");
+  assert.ok(f.store.hasSessionEvent(`child-result:${baseId}:${(await f.coordinator.get(baseId)).report_generation}:reported`));
+  await port.command("childDeliveryAdvance",[waiting,{state:"completed",phase:"completed",errorCode:null}]);
+  await f.drainEvents();
+  await f.drainEffects();
+  const report = (await f.coordinator.get(baseId)).report_message_id;
+  const mail = await f.mailbox.raw(f.original.shadow_session_id, report);
+  assert.equal(mail.intent,"acknowledgement");
+  assert.equal(mail.operation_id,null);
+  assert.equal(JSON.parse(mail.authorization_json).purpose,"child_result_receipt");
+  assert.ok((await f.coordinator.get(dependentId)).target_worker_session_id);
+  assert.equal(f.starts.length,2);
+  await f.coordinator.flushReports();
+  assert.equal((await f.coordinator.get(baseId)).report_message_id,report);
+});
+
+for (const [state,errorCode] of [["blocked","CHILD_DELIVERY_FAILED"],["waiting","CHILD_DELIVERY_CONFLICT_DECISION"]]) {
+  test(`a deferred result alerts the shadow once on ${errorCode} without releasing the dependent`,async t=>{
+    const f=await recoveryFixture(t);
+    const {baseId,dependentId,claim,port}=await finishWithDependentDelivery(f);
+    assert.equal((await f.coordinator.get(baseId)).report_message_id,null);
+    await port.command("childDeliveryAdvance",[claim,{state,errorCode,errorMessage:"Delivery needs attention"}]);
+    await f.drainEvents();
+    await f.drainEffects();
+    const report=(await f.coordinator.get(baseId)).report_message_id;
+    const mail=await f.mailbox.raw(f.original.shadow_session_id,report);
+    assert.equal(mail.intent,"response_required");
+    assert.equal(JSON.parse(mail.authorization_json).purpose,"shadow_report");
+    await f.coordinator.flushReports();
+    assert.equal((await f.coordinator.get(baseId)).report_message_id,report);
+    assert.equal((await f.coordinator.get(dependentId)).error_code,"WAITING_CHILD_DELIVERY");
+  });
+}
+
+test("a retained delivery predating the work cannot cover the new result",async t=>{
+  const f=await recoveryFixture(t);
+  const {baseId,claim}=await finishWithDependentDelivery(f);
+  f.store.db.run("UPDATE child_session_delivery_operations SET created_at='2001-01-01' WHERE operation_id=?",[claim.operationId]);
+  await f.coordinator.flushReports();
+  const row=await f.coordinator.get(baseId);
+  assert.equal((await f.mailbox.raw(f.original.shadow_session_id,row.report_message_id)).intent,"response_required");
+});
+
+test("an existing retained delivery cannot silence explicit review or signoff",async t=>{
+  for(const policy of [{closeoutMode:"model_review",reviewCriteria:"Check scope"},{closeoutMode:"user_signoff"}]) {
+    const f=await recoveryFixture(t);
+    const {baseId,dependentId}=await finishWithDependentDelivery(f,policy);
+    const row=await f.coordinator.get(baseId);
+    if(policy.closeoutMode==="model_review") {
+      assert.equal((await f.mailbox.raw(f.original.shadow_session_id,row.report_message_id)).intent,"response_required");
+    } else assert.equal(row.error_code,"CHILD_SIGNOFF_REQUIRED");
+    assert.equal((await f.coordinator.get(dependentId)).error_code,"WAITING_CHILD_DELIVERY");
+  }
+});
+
 test("a pending amendment blocks an existing delivery until explicitly cancelled, then wakes one successor",async t=>{
   const f=await fixture(t),port=projectWorkspaceTestStore(f.store);
   const child=f.child("Login"), worker=f.open("login",child.id);
@@ -2631,9 +2714,49 @@ test("a summary and its main share a delivery receipt while only the live execut
   assert.equal(f.store.getWorkerSession(parent.id).legacy_session_id, f.source.sessionId);
 });
 
+test("routine results and host closeout proceed while a separate model review is in progress", async t=>{
+  const f=await shadowReviewTimeoutFixture(t);
+  const {dispatches}=await f.coordinator.acceptDispatch(f.source,{items:[
+    f.item("retained"),{...f.item("automatic"),closeoutMode:"host_on_result"}
+  ]});
+  for(const {dispatchId} of dispatches) await f.coordinator.runDispatch(dispatchId);
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  const review=f.start(f.root,async ()=>{
+    entered.resolve();
+    await release.promise;
+    return {text:JSON.stringify({kind:"discussion",reply:"已核对",items:[],progressUpdates:[
+      {workerSessionId:f.dispatch.target_worker_session_id,summary:"已核对",outcome:"ready"}]})};
+  });
+  try {
+    await Promise.race([entered.promise,review.then(()=>assert.fail("expected a model review"))]);
+    for(const {dispatchId} of dispatches) {
+      const {operation_id}=await f.coordinator.get(dispatchId);
+      const work=f.store.updateAgentTask(operation_id,{status:"completed",targetTurnId:`turn:${dispatchId}`});
+      historyItem(f,work.sessionId,dispatchId,"Done");
+      await f.coordinator.onRuntimeEvent("AgentWorkCompleted",{task:work});
+    }
+    await f.coordinator.flushReports();
+    const [retained,automatic]=await Promise.all(dispatches.map(d=>f.coordinator.get(d.dispatchId)));
+    const mail=await f.mailbox.raw(f.original.shadow_session_id,retained.report_message_id);
+    assert.equal(mail.intent,"acknowledgement");
+    assert.equal(mail.operation_id,null);
+    assert.equal(automatic.report_message_id,null);
+    assert.ok(f.store.selectOne("SELECT operation_id FROM child_reclamation_receipts WHERE dispatch_id=?",
+      [automatic.dispatch_id])?.operation_id);
+    assert.deepEqual(f.delivered,[]);
+  } finally {
+    release.resolve();
+    await review;
+  }
+  assert.deepEqual(f.delivered,[f.dispatch.target_worker_session_id]);
+});
+
 test("a requirement revision alone cannot retire a still-current result under review",async t=>{
   const f=await shadowReviewTimeoutFixture(t);
   await f.start(f.root,async input=>{
+    assert.match(input.developerInstructions,/Review only the exact results in reviewableResults/);
+    assert.match(input.developerInstructions,/For all other progressUpdates use outcome=null/);
+    assert.doesNotMatch(input.developerInstructions,/For every inspected child/);
     const [target]=JSON.parse(input.prompt).reviewableResults;
     assert.equal(target.dispatchId,f.dispatch.dispatch_id);
     assert.equal(target.finalMessageId,"final:review_timeout");
@@ -4791,12 +4914,14 @@ test("creation failures and recovered failures remain visible with scoped retry 
 });
 
 
-test("planner prompts make host-driven inspection explicit across supported Providers",async t=>{
+test("planner prompts distinguish routine results from requested review across Providers",async t=>{
  for(const provider of ["codex-app-server","claude-sdk"])await t.test(provider,async t=>{
   const f=await restrictedFixture(t,provider);f.output({kind:"discussion",reply:"直接回答",items:[]});
   await f.application.sendMessage(f.source.sessionId,"解释一下",{idempotencyKey:"compact-prompt"});
   const prompt=f.requests[0].developerInstructions;
-  assert.match(prompt,/host detects stopped children/);
+  assert.match(prompt,/host detects stopped children and records routine results/);
+  assert.match(prompt,/Children self-check in their own turn/);
+  assert.match(prompt,/only assess delivery readiness with explicit closeoutMode=model_review/);
   assert.match(prompt,/Children need not report completion or find the shadow/);
   assert.match(prompt,/host owns batch IDs, card presentation/);
   assert.doesNotMatch(prompt,/briefly acknowledge|Return batchId=null|presentation=progress/);

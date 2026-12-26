@@ -4,7 +4,7 @@ import { integrationBlocksWorkspaceCapture } from "../domain/worktreeCreationSco
 import { dispatchPaused, routeUnavailable, recoverRejectedInstruction } from "./coordinationReassignment.mjs";
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
-import { readDispatchRequest, closeoutPolicy } from "./storedDispatchRequest.mjs";
+import { readDispatchRequest, closeoutPolicy, latestWorkDispatch } from "./storedDispatchRequest.mjs";
 import { isUnstartedChild, retireEmptyReclamations, skippedReclamation, resumeUnstartedChild, settleUnstartedChildren, unstartedChildFailure } from "./unstartedChildCreation.mjs";
 import { isMainThread } from "node:worker_threads";
 import { coordinationProgressFor } from '../application/coordinationProgressService.mjs';
@@ -29,6 +29,13 @@ function dispatchBatchReceipt(batchId, dispatches, instruction) {
 
 const terminal = new Set(["completed", "failed", "cancelled"]);
 const inspectable = new Set([...terminal, "blocked", "waiting_input"]);
+// Resource waits stay with the delivery job. Conflicts requiring a decision
+// and delivery failures must still reach the summary shadow.
+function deliveryInProgress({state, errorCode}) {
+  return state === "queued" || state === "running" || (state === "waiting" &&
+    ["CHILD_DELIVERY_GIT_RUNNING", "CHILD_DELIVERY_RESOLVING_CONFLICT", "REPOSITORY_COMMIT_IN_PROGRESS",
+      "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP].includes(errorCode));
+}
 function withReceiptStatus(row) {
   return row?.status === "unknown" ? { ...row, status:"blocked", error_code:"DISPATCH_RECEIPT_NOT_FOUND",
     error_message:"缺少原投递记录，未重发指令。" } : row;
@@ -756,6 +763,13 @@ export class TaskCoordinationDatabaseService {
       this.progress.scheduleWorkerSession(payload.entity.id);
       if (["child-delivery-state","deletion-started","deletion-failed","deleted"].includes(payload.action))
         this.resumeRework(payload.entity.id);
+      if (payload.action === "child-delivery-state" && payload.delivery?.purpose === "deliver_only"
+          && !deliveryInProgress(payload.delivery) && this.store.selectOne(
+            `SELECT 1 FROM session_coordination_dispatches WHERE target_worker_session_id=? AND parent_worker_session_id=?
+             AND status='completed' AND report_message_id IS NULL AND created_at<=? LIMIT 1`,
+            [payload.entity.id, payload.delivery.parentWorkerSessionId, payload.delivery.createdAt])) {
+        this.scheduleReports();
+      }
       if (["deletion-started","deletion-failed","deleted"].includes(payload.action)) {
         const task = this.store.selectOne(`SELECT creation_state,idempotency_key,created_by_session_id FROM logical_sessions t WHERE t.logical_session_id=? AND ${ordinaryWorker()}`,[payload.entity.id]);
         const dispatchId = task?.creation_state === "failed" && /^coordination:(dispatch:[^:]+)/.exec(task.idempotency_key)?.[1];
@@ -1016,15 +1030,23 @@ export class TaskCoordinationDatabaseService {
           }
         }
         if (row.report_message_id) continue;
-        if(!closeoutMode && !contract.conflictJobId && !policy?.needsDelivery) {
-          const reply=final.presentation_role==="final_answer" && final;
-          if(reply){
+        if (!closeoutMode && !contract.conflictJobId && final.presentation_role === "final_answer") {
+          if (policy?.needsDelivery) {
+            // Feedback is already visible. Leave this report pending until
+            // the matching delivery settles or needs attention.
+            const delivery = this.store.selectOne(`SELECT state,error_code AS errorCode FROM child_session_delivery_operations
+              WHERE parent_worker_session_id=? AND child_worker_session_id=? AND created_at>=?
+                AND state IN ('queued','running','waiting') AND json_extract(progress_json,'$.purpose')='deliver_only' LIMIT 1`,
+              [row.parent_worker_session_id, row.target_worker_session_id, row.created_at]);
+            if (delivery && deliveryInProgress(delivery) &&
+                latestWorkDispatch(this.store, row.target_worker_session_id)?.dispatch_id === row.dispatch_id) continue;
+          } else {
             const recipient=recipientFor(this.reportOwner(row));
             if (!recipient) continue;
-            const result={childSessionId:work.sessionId,turnId:work.targetTurnId,finalMessageId:reply.id};
+            const result={childSessionId:work.sessionId,turnId:work.targetTurnId,finalMessageId:final.id};
             this.store.runInTransaction(()=>{
               const receipt=this.mailbox.receiveEvent({recipientSessionId:recipient,sourceType:"background",sourceId:row.dispatch_id,
-                intent:"acknowledgement",body:JSON.stringify({...result,resultExcerpt:reply.excerpt}),idempotencyKey:"child-final:"+reply.id,
+                intent:"acknowledgement",body:JSON.stringify({...result,resultExcerpt:final.excerpt}),idempotencyKey:"child-final:"+final.id,
                 authorization:{ownerLogicalSessionId:recipient,sourceId:row.dispatch_id,purpose:"child_result_receipt"}});
               this.recordResultReceipt(row,result,receipt.messageId);
               this.update(row.dispatch_id,{report_message_id:receipt.messageId});

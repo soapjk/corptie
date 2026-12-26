@@ -362,10 +362,15 @@ export class ExecutionChecklistContinuationDatabaseService {
       }
       changes.changed(plan);
     }
-    changes.dependency('operation',this.store.getAgentTaskForTurn(session.id,event.turnId)?.operationId);
+    const operation=this.store.getAgentTaskForTurn(session.id,event.turnId);
+    changes.dependency('operation',operation?.operationId);
     const task=session.workerSessionId&&this.store.getWorkerSession(session.workerSessionId);
-    if(task?.parent_logical_session_id)for(const row of this.store.selectAll(`SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
-      WHERE p.worker_session_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')`,[task.parent_logical_session_id]))changes.changed(JSON.parse(row.body_json));
+    if(task?.parent_logical_session_id) {
+      const source=operation?.source;
+      const originalId=source?.checklistContinuation?.sourceOperationId ?? source?.verificationContinuation?.sourceOperationId;
+      const dispatchId=source?.coordinationDispatchId ?? (originalId && this.store.getAgentTask(originalId)?.source?.coordinationDispatchId);
+      changes.child(task.parent_logical_session_id,task.id,dispatchId);
+    }
   }
   onDependencyChanged(kind,id) {
     if(this.readOnly||!id)return;
@@ -414,6 +419,20 @@ export class ExecutionChecklistContinuationDatabaseService {
         AND json_extract(request_json,'$.action') IN ('send','create')
       ORDER BY created_at DESC,rowid DESC LIMIT 1`,[parentId,childId,createdAt]);
   }
+  childPlanIds(parentId, childId, dispatchId, createdAt, pendingOnly = false) {
+    const links=this.repository.assignments(parentId,dispatchId?[dispatchId]:[],{childId,pendingOnly});
+    const plans=new Set();
+    // assignments() matches by dispatch OR child. An event with a known
+    // dispatch or delivery boundary cannot speak for another assignment.
+    for (const {planId,step} of links) {
+      const assignment=step.assignment;
+      if (step.status==="completed" || (createdAt && assignment.assignedAt>createdAt)
+          || (assignment.workerSessionId && assignment.workerSessionId!==childId)
+          || ((dispatchId || createdAt) && assignment.dispatchId && assignment.dispatchId!==dispatchId)) continue;
+      plans.add(planId);
+    }
+    return plans;
+  }
   scheduleDeliveredChild({parentWorkerSessionId,workerSessionId,createdAt}) {
     // Resolve one dispatch at the receipt boundary, never every historical
     // progress batch of a reused child. Reconcile rechecks the live authority.
@@ -427,14 +446,7 @@ export class ExecutionChecklistContinuationDatabaseService {
       ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1`,[workerSessionId,createdAt,parentWorkerSessionId])?.batch_id;
     if(batchId)this.coordinator.progress.schedule(batchId);
     const dispatchId=dispatch?.status==='completed' ? dispatch.dispatch_id : null;
-    const links=this.repository.assignments(parentWorkerSessionId,dispatchId?[dispatchId]:[],{childId:workerSessionId,pendingOnly:true});
-    const plans=new Set();
-    for(const {planId,step:{assignment}} of links){
-      if(assignment.assignedAt>createdAt || assignment.workerSessionId && assignment.workerSessionId!==workerSessionId ||
-         assignment.dispatchId && assignment.dispatchId!==dispatchId)continue;
-      plans.add(planId);
-    }
-    for(const id of plans)this.schedule(id);
+    for(const id of this.childPlanIds(parentWorkerSessionId,workerSessionId,dispatchId,createdAt,true))this.schedule(id);
   }
   applyDelivery(plan,step,receipt=null) {
     const assignment=step.assignment;
@@ -540,6 +552,9 @@ export class ExecutionChecklistContinuationDatabaseService {
         updates.push({ planId: plan.planId, workerSessionId: plan.workerSessionId, revision: plan.revision, runtime, patch, publish });
       },
       changed: plan => { for (const id of this.affectedPlans(plan)) wake.add(id); },
+      child: (parentId, childId, dispatchId, createdAt) => {
+        for(const id of this.childPlanIds(parentId,childId,dispatchId,createdAt))wake.add(id);
+      },
       dependency: (kind, id) => {
         if (id) for (const row of this.store.selectAll(
           'SELECT DISTINCT plan_id FROM execution_checklist_waits WHERE kind=? AND resource_id=?', [kind, id])) wake.add(row.plan_id);
@@ -615,8 +630,14 @@ export class ExecutionChecklistContinuationDatabaseService {
       for(const row of rows)changes.changed({planId:row.plan_id,steps:[]});
     }
     if(type.startsWith('ChildTaskDelivery')||type==='WorkerSessionChanged'){
-      const parent=payload.operation?.parentWorkerSessionId??payload.task?.parentWorkerSessionId??payload.parentWorkerSessionId??payload.entity?.parent_logical_session_id??payload.entity?.parentWorkerSessionId??payload.delivery?.parentWorkerSessionId??this.store.getWorkerSession(payload.workerSessionId??payload.entity?.id??'')?.parent_logical_session_id;
-      if(parent)for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE p.worker_session_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')",[parent]))changes.changed(JSON.parse(row.body_json));
+      const delivery=payload.delivery??payload.operation;
+      const child=delivery?.workerSessionId??payload.entity?.id??payload.task?.workerSessionId??payload.workerSessionId??payload.task?.id;
+      const parent=delivery?.parentWorkerSessionId??payload.task?.parentWorkerSessionId??payload.parentWorkerSessionId
+        ??payload.entity?.parent_logical_session_id??payload.entity?.parentWorkerSessionId??this.store.getWorkerSession(child??'')?.parent_logical_session_id;
+      if (parent && child) {
+        const dispatch=delivery?.createdAt && this.deliveryDispatch(parent,child,delivery.createdAt);
+        changes.child(parent,child,dispatch?.dispatch_id,delivery?.createdAt);
+      }
     }
   }
 }

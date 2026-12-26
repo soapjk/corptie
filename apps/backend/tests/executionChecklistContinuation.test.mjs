@@ -482,10 +482,39 @@ async function claimRetainedDelivery(f,child) {
 }
 const finishDelivery=(f,claim)=>f.namedStore.command('childDeliveryAdvance',[claim,{state:'completed',phase:'completed'}]);
 
+function openChecklistChild(f) {
+  const child=f.store.createWorkerSession({projectId:f.project.id,title:'Worker',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
+  f.store.createSession({id:child.id,agentId:f.agent.agentId,title:child.title,provider:'codex-app-server',
+    projectId:f.project.id,workerSessionId:child.id,sessionKind:'worker',status:'idle'});
+  f.store.createLogicalSessionRoute({logicalSessionId:child.id,legacySessionId:child.id,providerId:'codex-app-server',
+    providerThreadId:'child',providerSessionId:'provider:child',boundCwd:'/tmp',sessionName:child.title});
+  return child;
+}
+
+test('child events wake its assignments and exact operation waits without touching unrelated plans',async t=>{
+  const f=await fixture(t),child=openChecklistChild(f);
+  const assigned=await f.create();
+  await f.change(assigned,{action:'assign',itemId:assigned.steps[0].stepId,workerSessionId:child.id});
+  const waiting=await f.create([{text:'Wait'}],{turnId:'wait',instructionId:'instruction:wait'});
+  await f.create([{text:'Unrelated'}],{turnId:'other',instructionId:'instruction:other'});
+  const operationId='child:work';
+  f.store.enqueueAgentTask({operationId,sessionId:child.id,agentId:f.agent.agentId,kind:'user',priority:5,
+    text:'Implement',source:{type:'desktop'}});
+  await f.repository.wait(waiting.planId,{stepId:waiting.steps[0].stepId,kind:'operation',resourceId:operationId});
+  const task=f.store.updateAgentTask(operationId,{status:'completed',targetTurnId:'turn:child'});
+  const settled=await f.continuation.prepareEvent('AgentWorkCompleted',{task});
+  assert.deepEqual(new Set(settled.wake),new Set([assigned.planId,waiting.planId]));
+  const changed=await f.continuation.prepareEvent('WorkerSessionChanged',{entity:child});
+  assert.deepEqual(changed.wake,[assigned.planId]);
+  const unrelated=await f.continuation.prepareEvent('ChildTaskDeliveryChanged',{
+    operation:{parentWorkerSessionId:f.task.id,workerSessionId:'session:unrelated'}});
+  assert.deepEqual(unrelated.wake,[]);
+});
+
 test('retained delivery corrects the first parent and child delta and wakes only its current batch and plan once',async t=>{
   const f=await fixture(t);
   decisionService(f);
-  const child=f.store.createWorkerSession({projectId:f.project.id,title:'Reused',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
+  const child=openChecklistChild(f);
   const records=f.store.records.coordinationProgress;
   for(const [id,time] of [['previous','2025-01-01'],['current','2025-01-02']]) {
     records.createBatch('batch:'+id,f.task.id,f.logicalId,'turn:'+id,time);
@@ -499,7 +528,17 @@ test('retained delivery corrects the first parent and child delta and wakes only
   await f.change(prior,{action:'assign',itemId:prior.steps[0].stepId,dispatchId:'previous'});
   const plan=await f.create([{text:'Layout'},{text:'Logo'},{text:'Review'}]);
   await f.change(plan,{action:'assign',itemIds:plan.steps.slice(0,2).map(s=>s.stepId),dispatchId:'current'});
+  f.store.enqueueAgentTask({operationId:'work:previous',sessionId:child.id,agentId:f.agent.agentId,kind:'user',
+    priority:5,text:'Earlier request',source:{type:'mailbox_event',coordinationDispatchId:'previous'}});
+  const previous=f.store.updateAgentTask('work:previous',{status:'completed',targetTurnId:'turn:previous'});
+  assert.deepEqual((await f.continuation.prepareEvent('AgentWorkCompleted',{task:previous})).wake,[prior.planId]);
   const claim=await claimRetainedDelivery(f,child);
+  const changed=await f.continuation.prepareEvent('WorkerSessionChanged',{
+    action:'child-delivery-state',entity:child,delivery:claim});
+  assert.deepEqual(changed.wake,[plan.planId]);
+  const late=await f.continuation.prepareEvent('ChildTaskDeliveryChanged',{
+    operation:{...claim,createdAt:'2024-12-31'}});
+  assert.deepEqual(late.wake,[]);
   const progress=new CoordinationProgressService({store:f.namedStore});
   const snapshot=await progress.refresh('batch:current');
   assert.equal(Object.hasOwn(snapshot.items[0],'deliveryOperationId'),false);
