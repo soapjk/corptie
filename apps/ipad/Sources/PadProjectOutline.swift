@@ -607,7 +607,6 @@ struct PadProjectOutline: View {
     @State private var showingDeviceIssues = false
     @State private var showingNotifications = false
     @State private var showingAccount = false
-    @State private var managingDevices = false
     @State private var listPosition = ScrollPosition()
     @State private var scrollBeforeSearch: CGFloat?
     @State private var lastRestingOffset: CGFloat = 0
@@ -672,18 +671,6 @@ struct PadProjectOutline: View {
             }
             .onChange(of: [sortRaw, viewMode, searchText, String(showingArchived)]) { activeSwipeID = nil }
             .safeAreaInset(edge: .top, spacing: 0) { outlineToolbar }
-            .sheet(isPresented: $managingDevices) {
-                NavigationStack {
-                    PadDeviceSettingsView(connection: connection, workspace: workspace) { managingDevices = false }
-                        .navigationTitle("设备管理")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { managingDevices = false }.buttonStyle(.corptieInline)
-                            }
-                        }
-                }
-            }
             .task(id: connection.networkAvailable) {
                 sustainedOutage = false
                 guard !connection.networkAvailable, !connection.additionalHost else { return }
@@ -1192,32 +1179,27 @@ struct PadProjectOutline: View {
     }
 
     private var tabletIdentity: some View {
-        HStack(spacing: 6) {
-            Button { showingAccount = true } label: {
-                AccountIdentityLabel(signedIn: connection.cloudSignedIn, style: .workbench,
-                                     needsLogin: connection.cloudNeedsLogin)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieContainer)
-            .accessibilityIdentifier("workbench-account")
-            .accessibilityHint("打开我的账号")
-            .sheet(isPresented: $showingAccount) {
-                NavigationStack {
-                    PadPhoneAccountPage(connection: connection, workspace: workspace)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { showingAccount = false }.buttonStyle(.corptieInline)
-                            }
-                        }
-                }
-                .frame(idealWidth: 380, idealHeight: 520)
-            }
-            Spacer(minLength: 0)
-            PadWorkspaceDeviceButton(connection: connection, workspace: workspace, workbench: workbench,
-                                     inHeader: true) { managingDevices = true }
-                .frame(maxWidth: 144, alignment: .trailing).layoutPriority(1)
+        Button { showingAccount = true } label: {
+            AccountIdentityLabel(signedIn: connection.cloudSignedIn, style: .workbench,
+                                 needsLogin: connection.cloudNeedsLogin)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.corptieContainer)
+        .accessibilityIdentifier("workbench-account")
+        .accessibilityHint("打开我的账号")
+        .sheet(isPresented: $showingAccount) {
+            NavigationStack {
+                PadPhoneAccountPage(connection: connection, workspace: workspace)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showingAccount = false }.buttonStyle(.corptieInline)
+                        }
+                    }
+            }
+            .frame(idealWidth: 380, idealHeight: 520)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var tabletToolbar: some View {

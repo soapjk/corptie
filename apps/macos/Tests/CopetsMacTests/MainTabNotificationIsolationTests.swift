@@ -51,7 +51,7 @@ struct MainTabNotificationIsolationTests {
     }
 
     @Test
-    func navigationUsesOneSplitAndOneRailPerLayout() throws {
+    func everyTabSharesOneBottomRailAndDeviceSelector() throws {
         let source = try mainTabSource()
         #expect(source.contains("MainSidebarSlot(controller: sidebar)"))
         #expect(source.contains("sharedSidebar: MainSidebar.shared"))
@@ -64,13 +64,16 @@ struct MainTabNotificationIsolationTests {
         let rail = try String(contentsOf: railURL, encoding: .utf8)
         let chrome = try String(contentsOf: railURL.deletingLastPathComponent()
             .appendingPathComponent("MainSidebarController.swift"), encoding: .utf8)
-        #expect(chrome.components(separatedBy: "MainWindowNavigationRail(selection:").count == 3)
-        #expect(chrome.contains("MainWindowNavigationRail(selection: selection, vertical: true)"))
-        #expect(chrome.contains("if tab != .console {"))
-        #expect(chrome.contains("inHeader: true"))
+        let frame = try sourceSlice(chrome, from: "struct MainSidebarFrame: View {",
+                                    through: "private struct DesktopAccountButton: View {")
+        #expect(chrome.components(separatedBy: "MainWindowNavigationRail(selection:").count == 2)
+        #expect(frame.contains(".overlay(alignment: .bottom)"))
+        #expect(chrome.contains(#".environment(\.sidebarScrollInset, MainWindowNavigationRail.clearance)"#))
+        #expect(!frame.contains("if tab != .console {"))
+        #expect(!rail.contains("VStackLayout"))
         #expect(rail.contains("main-window.tab-menu"))
         #expect(rail.components(separatedBy: "main-window.sidebar").count == 2)
-        #expect(chrome.components(separatedBy: "deviceFilter: ConsoleDeviceFilter(").count == 2)
+        #expect(chrome.components(separatedBy: "ConsoleDeviceFilter(").count == 2)
         #expect(rail.contains("if let deviceFilter"))
         #expect(chrome.contains("DesktopAccountButton()"))
         #expect(!rail.contains("CompactWindowControls()"))

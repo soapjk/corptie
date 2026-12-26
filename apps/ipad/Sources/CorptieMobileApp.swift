@@ -217,9 +217,15 @@ private struct PadOfflineProjects: View {
 
     @State private var controls = PadControlStore()
 
+    private var offlineTabletBar: PadTabletBottomBar<PadTabletDeviceButton>? {
+        guard UIDevice.current.userInterfaceIdiom == .pad, primary.deviceScope != nil else { return nil }
+        return PadTabletBottomBar(tabs: nil, device: PadTabletDeviceButton(
+            connection: primary, workspace: workspace, workbench: workbench))
+    }
+
     private var projects: some View {
         WorkspaceView(connection: primary, workspace: workspace, workbench: workbench, compactOpenSessionRequest: 0,
-                      onOpenWorktrees: {}, openAutomation: { _, _ in }, offlineHostIDs: hostIDs)
+                      tabletBar: offlineTabletBar, onOpenWorktrees: {}, openAutomation: { _, _ in }, offlineHostIDs: hostIDs)
             .environment(controls)
             .task(id: primary.inventoryScope) { await workspace.restoreInventory(primary) }
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -260,7 +266,7 @@ struct WorkspaceView: View {
     @Bindable var workspace: PadWorkspace
     let workbench: PadWorkbench
     let compactOpenSessionRequest: Int
-    var tabletBar: PadBottomTabBar? = nil
+    var tabletBar: PadTabletBottomBar<PadTabletDeviceButton>? = nil
     var phoneBar: ((CGFloat) -> PadPhoneBottomBar)? = nil
     let onOpenWorktrees: () -> Void
     let openAutomation: (String, ClientControlItem?) -> Void

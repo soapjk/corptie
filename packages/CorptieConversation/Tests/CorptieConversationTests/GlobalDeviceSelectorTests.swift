@@ -122,35 +122,28 @@ struct GlobalDeviceSelectorTests {
         #expect(missing.remaining == 1)
     }
 
-    @Test func workbenchIdentityFitsBesideLongNamesAndDeviceCounts() throws {
+    @Test func workbenchIdentityKeepsItsOwnRow() throws {
         #expect(AccountIdentityLabel.Style.workbench.avatarSize == 32)
-        let scopes: [Set<String>?] = [nil, ["c"], ["a", "b"], ["pending"]]
-        for ids in scopes {
-            for scheme in [ColorScheme.light, .dark] {
-                let row = HStack(spacing: 6) {
-                    AccountIdentityLabel(signedIn: false, style: .workbench, needsLogin: false)
-                        .frame(minWidth: 44, minHeight: 44)
-                    Spacer(minLength: 0)
-                    GlobalDeviceSelector(devices: devices, selection: .constant(ids), diameter: 34,
-                                         showsName: true, manageDevices: {})
-                        .frame(maxWidth: 144, alignment: .trailing).layoutPriority(1)
-                }
+        for scheme in [ColorScheme.light, .dark] {
+            let row = AccountIdentityLabel(signedIn: false, style: .workbench, needsLogin: false)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: row)
-                renderer.proposedSize = ProposedViewSize(width: 218, height: nil)
-                let image = try #require(renderer.cgImage)
-                #expect(image.width == 218 && image.height == 44)
-            }
+            let renderer = ImageRenderer(content: row)
+            renderer.proposedSize = ProposedViewSize(width: 218, height: nil)
+            let image = try #require(renderer.cgImage)
+            #expect(image.width == 218 && image.height == 44)
         }
     }
 
-    @Test func bothButtonSizesAreStableAcrossCountsAndAppearances() throws {
-        for options in [[], Array(devices.prefix(1)), devices, devices + [
-            GlobalDeviceOption(id: "offline", name: "Remote", issue: "Offline")
-        ]] {
+    @Test func bottomDeviceButtonKeepsItsDiameterAcrossCountsAndAppearances() throws {
+        let cases: [([GlobalDeviceOption], Set<String>?)] = [
+            ([], nil), (Array(devices.prefix(1)), ["local"]), (devices, nil),
+            (devices, ["c"]), (devices, ["a", "b"]), (devices, ["pending"]),
+            (devices + [GlobalDeviceOption(id: "offline", name: "Remote", issue: "Offline")], nil)
+        ]
+        for (options, ids) in cases {
             for scheme in [ColorScheme.light, .dark] {
-                for diameter: CGFloat in [46, 60] {
-                    let ids: Set<String>? = options.count == 1 ? ["local"] : nil
+                for diameter: CGFloat in [46, 48, 60] {
                     let button = GlobalDeviceSelector(devices: options, selection: .constant(ids), diameter: diameter, manageDevices: {})
                         .environment(\.colorScheme, scheme)
                     let renderer = ImageRenderer(content: button)
