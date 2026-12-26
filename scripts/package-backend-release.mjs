@@ -67,7 +67,8 @@ export function vendorLinuxCrates(sources) {
   execFileSync("tar", ["-xf", sources, "-C", folder, native]);
   execFileSync("cargo", ["vendor", "--locked", "--respect-source-config", "--quiet", "vendor"],
     { cwd: join(folder, native), stdio: ["ignore", "ignore", "inherit"] });
-  execFileSync("tar", ["-rf", sources, "-C", folder, native + "/vendor"],
+  // Omit macOS extended attributes and creation times unknown to GNU tar.
+  execFileSync("tar", ["-rf", sources, "--format=ustar", "-C", folder, native + "/vendor"],
     { env: { ...process.env, COPYFILE_DISABLE: "1" } });
 }
 
