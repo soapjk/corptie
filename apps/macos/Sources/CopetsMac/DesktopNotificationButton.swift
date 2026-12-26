@@ -5,9 +5,15 @@ import SwiftUI
 /// Read badges independently of outline rows. Operation results never
 /// acknowledge a conversation or resolve a pending user decision.
 struct DesktopNotificationButton: View {
-    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
-    private let manager = OperationNotificationManager.shared
+    @ObservedObject private var directory: DesktopProjectDirectory
+    private let manager: OperationNotificationManager
     @State private var showing = false
+
+    init(directory: DesktopProjectDirectory = AppStateStore.shared.deviceProjects,
+         manager: OperationNotificationManager = .shared) {
+        self.directory = directory
+        self.manager = manager
+    }
 
     private struct Source: Identifiable {
         let host: ProjectDevice?
@@ -47,11 +53,24 @@ struct DesktopNotificationButton: View {
     }
 
     private var panel: some View {
-        let visible = sources.filter { !$0.inbox.history.isEmpty }
+        let visible = sources.map { (source: $0, history: $0.inbox.history) }.filter { !$0.history.isEmpty }
         return VStack(spacing: 0) {
             HStack {
                 Text(L10n("通知")).font(.headline)
                 Spacer()
+                if !visible.isEmpty {
+                    ClearAllButton {
+                        let current = Set(sources.map(\.id))
+                        for group in visible where current.contains(group.source.id) {
+                            if group.source.host == nil {
+                                manager.clearHistory(group.history)
+                            } else {
+                                group.source.inbox.clearHistory(group.history)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("outline-notifications-clear-all")
+                }
                 Button { showing = false } label: {
                     Image(systemName: "xmark").frame(width: 28, height: 28).contentShape(Rectangle())
                 }
@@ -65,11 +84,12 @@ struct DesktopNotificationButton: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(visible) { source in
+                        ForEach(visible, id: \.source.id) { group in
+                            let source = group.source
                             Label(source.name, systemImage: "desktopcomputer")
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                                 .lineLimit(1).padding(.horizontal, 8).padding(.top, 8)
-                            ForEach(source.inbox.history) { event in
+                            ForEach(group.history) { event in
                                 row(event, source: source)
                             }
                         }
@@ -79,7 +99,7 @@ struct DesktopNotificationButton: View {
             }
         }
         .frame(width: 340, height: visible.isEmpty ? 188 : 370)
-        .onAppear { for source in visible { source.inbox.markRead() } }
+        .onAppear { for group in visible { group.source.inbox.markRead() } }
     }
 
     @ViewBuilder private func row(_ event: OperationNotificationEvent, source: Source) -> some View {

@@ -121,11 +121,20 @@ final class OperationNotificationManager {
         conflictDecisions.receive(notice)
         if notice.resolved == true {
             inbox.resolve(notice.id)
-            let identifiers = ["operation:\(notice.id)"]
-            let center = SystemNotificationCenter.currentIfAvailable()
-            center?.removePendingNotificationRequests(withIdentifiers: identifiers)
-            center?.removeDeliveredNotifications(withIdentifiers: identifiers)
+            removeSystemNotifications([notice.id])
         } else if let event = notice.notification { complete(event, messageId: notice.messageId) }
+    }
+
+    func clearHistory(_ displayed: [OperationNotificationEvent]) {
+        inbox.clearHistory(displayed)
+        removeSystemNotifications(displayed.map(\.id))
+    }
+
+    private func removeSystemNotifications(_ eventIDs: [String]) {
+        guard let center = SystemNotificationCenter.currentIfAvailable() else { return }
+        let identifiers = eventIDs.map { "operation:\($0)" }
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
     func complete(_ event: OperationNotificationEvent, messageId: String? = nil) {
@@ -137,7 +146,7 @@ final class OperationNotificationManager {
         Task {
             let settings = await center.notificationSettings()
             guard [.authorized, .provisional].contains(settings.authorizationStatus),
-                  preferences.allows(event) else { return }
+                  inbox.history.contains(event), preferences.allows(event) else { return }
             let content = UNMutableNotificationContent()
             content.title = L10n(event.outcome.title)
             content.body = preferences.hideDetails ? L10n(event.category.title)

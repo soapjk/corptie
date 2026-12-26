@@ -243,6 +243,64 @@ public extension ButtonStyle where Self == CorptieInlineButtonStyle {
     static var corptieContainer: Self { Self(.container) }
 }
 
+public struct ClearAllButton: View {
+    private let action: @MainActor () -> Void
+
+    public init(action: @escaping @MainActor () -> Void) {
+        self.action = action
+    }
+
+    public var body: some View {
+        let title = Text("全部清除", bundle: .module)
+        #if os(iOS)
+        let diameter: CGFloat = 44
+        let iconSize: CGFloat = 22
+        #else
+        let diameter: CGFloat = 28
+        let iconSize: CGFloat = 17
+        #endif
+        Button(action: action) {
+            BroomMark()
+                .stroke(style: StrokeStyle(lineWidth: iconSize / 11, lineCap: .round, lineJoin: .round))
+                .foregroundStyle(.primary)
+                .frame(width: iconSize, height: iconSize)
+                .frame(width: diameter, height: diameter)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.corptieCircle)
+        .background(.primary.opacity(0.08), in: Circle())
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}
+
+private struct BroomMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: 21.5, y: 2))
+        path.addLine(to: CGPoint(x: 13.75, y: 9.75))
+        path.move(to: CGPoint(x: 9, y: 10))
+        path.addLine(to: CGPoint(x: 10.5, y: 8.5))
+        path.addQuadCurve(to: CGPoint(x: 12.5, y: 8.5), control: CGPoint(x: 11.5, y: 7.5))
+        path.addLine(to: CGPoint(x: 16, y: 12))
+        path.addQuadCurve(to: CGPoint(x: 16, y: 14), control: CGPoint(x: 17, y: 13))
+        path.addLine(to: CGPoint(x: 14.5, y: 15.5))
+        path.closeSubpath()
+
+        // Flare the bristles towards the trailing edge of the sweep.
+        path.move(to: CGPoint(x: 9, y: 10))
+        path.addQuadCurve(to: CGPoint(x: 2, y: 16.5), control: CGPoint(x: 7, y: 15))
+        path.addQuadCurve(to: CGPoint(x: 12, y: 21.5), control: CGPoint(x: 5.5, y: 21.5))
+        path.addQuadCurve(to: CGPoint(x: 14.5, y: 15.5), control: CGPoint(x: 14, y: 19))
+        path.move(to: CGPoint(x: 5.5, y: 19.8))
+        path.addLine(to: CGPoint(x: 8, y: 17.3))
+        path.move(to: CGPoint(x: 8.8, y: 21.1))
+        path.addLine(to: CGPoint(x: 10.5, y: 18.7))
+        return path.applying(CGAffineTransform(a: rect.width / 24, b: 0, c: 0, d: rect.height / 24,
+                                               tx: rect.minX, ty: rect.minY))
+    }
+}
+
 /// The shadow belongs to the shape alone. Text and nested controls stay crisp.
 private struct FormSurface: View {
     @Environment(\.colorScheme) private var scheme

@@ -40,6 +40,53 @@ struct OperationNotificationTests {
         #expect(ledger.deletionJobIDs == ["deletion:one"])
     }
 
+    @Test func clearingHistorySurvivesRestartWithoutReplayingResultsOrDroppingJobs() throws {
+        let suite = "OperationNotifications.\(UUID())"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let preferences = OperationNotificationPreferences(defaults: store)
+        let inbox = OperationNotificationInbox(defaults: store, scope: "server")
+        let other = OperationNotificationInbox(defaults: store, scope: "other")
+        inbox.ledger.track(jobID: "job:one")
+        inbox.ledger.track(jobID: "cleanup", kind: "task_delete")
+        let failure = OperationNotificationEvent(id: "failure", category: .worktree, outcome: .failed, name: "Sync")
+        inbox.record(.init(category: .worktree, outcome: .succeeded, name: "Task cleanup"), preferences: preferences)
+        inbox.record(failure, preferences: preferences)
+        other.record(failure, preferences: preferences)
+        #expect(inbox.hasUnread && inbox.history.count == 2)
+        inbox.clearHistory(inbox.history)
+        #expect(!inbox.hasUnread && inbox.history.isEmpty)
+
+        let restored = OperationNotificationInbox(defaults: store, scope: "server")
+        #expect(restored.record(failure, preferences: preferences) == .duplicate)
+        #expect(!restored.hasUnread && restored.history.isEmpty)
+        #expect(restored.ledger.deletionJobIDs == ["cleanup"])
+        let next = try #require(restored.ledger.observe(try job("failed", revision: 2)))
+        #expect(restored.record(next, preferences: preferences) == .included)
+        #expect(restored.hasUnread && restored.history == [next])
+        let untouched = OperationNotificationInbox(defaults: store, scope: "other")
+        #expect(untouched.hasUnread && untouched.history == [failure])
+    }
+
+    @Test func clearingOnlyTheDisplayedSnapshotKeepsNewArrivals() {
+        let store = defaults()
+        let preferences = OperationNotificationPreferences(defaults: store)
+        let inbox = OperationNotificationInbox(defaults: store, scope: "server")
+        for index in 0..<64 {
+            inbox.record(.init(id: "event:\(index)", category: .worktree, outcome: .failed, name: "Sync"),
+                         preferences: preferences)
+        }
+        inbox.markRead()
+        let displayed = inbox.history
+        let new = OperationNotificationEvent(category: .verification, outcome: .attention, name: "Review")
+        inbox.record(new, preferences: preferences)
+        inbox.clearHistory(displayed)
+        inbox.clearHistory(displayed)
+        #expect(inbox.hasUnread && inbox.history == [new])
+        let restored = OperationNotificationInbox(defaults: store, scope: "server")
+        #expect(restored.hasUnread && restored.history == [new])
+    }
+
     @Test func settingsPersistAndEveryGateApplies() {
         let store = defaults()
         let preferences = OperationNotificationPreferences(defaults: store)

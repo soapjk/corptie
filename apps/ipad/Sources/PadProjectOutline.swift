@@ -492,18 +492,19 @@ private struct PadOutlineNotificationCenter: View {
     @State private var localResult: OperationNotificationEvent?
 
     var body: some View {
-        let hosts = notices.hosts.filter { host in
+        let groups = notices.hosts.map { host in
             let operations = host.operationNotifications
-            return host.projectCommands().reviewNotice != nil || (operations.matches(host) && !operations.history.isEmpty)
-        }
+            return (host: host, scope: host.operationScope, history: operations.matches(host) ? operations.history : [])
+        }.filter { !$0.history.isEmpty || $0.host.projectCommands().reviewNotice != nil }
         NavigationStack {
             List {
-                ForEach(hosts, id: \.operationScope) { host in
+                ForEach(groups, id: \.scope) { group in
+                    let host = group.host
                     Section(host.projectTitleDevice.name) {
                         commandReview(host)
                         let operations = host.operationNotifications
-                        if operations.matches(host) {
-                            ForEach(operations.history) { event in
+                        if operations.matches(host), host.operationScope == group.scope {
+                            ForEach(group.history) { event in
                                 Button {
                                     guard operations.matches(host), operations.result(event.id) == event else { return }
                                     if host === notices.primary, !host.additionalHost {
@@ -533,17 +534,32 @@ private struct PadOutlineNotificationCenter: View {
                 }
             }
             .overlay {
-                if hosts.isEmpty { ContentUnavailableView("暂无通知", systemImage: "bell") }
+                if groups.isEmpty { ContentUnavailableView("暂无通知", systemImage: "bell") }
             }
             .navigationTitle("通知")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if groups.contains(where: { !$0.history.isEmpty }) {
+                    ToolbarItem(placement: .topBarLeading) {
+                        ClearAllButton {
+                            let current = Set(notices.hosts.map(ObjectIdentifier.init))
+                            for group in groups where current.contains(ObjectIdentifier(group.host)) {
+                                let operations = group.host.operationNotifications
+                                guard operations.matches(group.host) else { continue }
+                                operations.clearHistory(group.history, expectedScope: group.scope)
+                            }
+                        }
+                        .accessibilityIdentifier("outline-notifications-clear-all")
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }.buttonStyle(.corptieInline)
                 }
             }
             .onAppear {
-                for host in hosts {
+                for group in groups {
+                    let host = group.host
                     host.projectCommands().markNoticeRead()
                     let operations = host.operationNotifications
                     if operations.matches(host) {
