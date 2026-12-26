@@ -194,10 +194,9 @@ struct SettingsView: View {
     @State private var selectedTab = SettingsTab.general
     @ObservedObject private var appSelection = AppTabRouter.shared.selectionState
     @State private var providerPage = ProviderSettingsState()
-    @State private var usageHosts: [ProviderSettingsHost] = []
-    @State private var usageOnline = BackendClient.shared.isOnline
-    @State private var usageDirectoryFailed = false
-    @State private var usageDirectoryRevision = 0
+    @State private var providerOnline = BackendClient.shared.isOnline
+    @State private var providerDirectoryFailed = false
+    @State private var providerDirectoryRevision = 0
     @State private var managedEngine: String?
     @State private var archivedSessionPendingDeletion: TaskSession?
     @State private var draft = SettingsDraftState()
@@ -442,10 +441,11 @@ struct SettingsView: View {
 
     private func settingsDetail(compact: Bool, inset: CGFloat) -> some View {
         Group {
-            if selectedTab.isEmbeddedManagementPage {
+            switch selectedTab {
+            case .account, .roles, .memory:
                 embeddedManagementPage
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else {
+            default:
                 settingsForm(compact: compact, inset: inset)
             }
         }
@@ -459,8 +459,6 @@ struct SettingsView: View {
             RoleManagementView(topInset: 0)
         case .memory:
             MemoryCenterView(focus: memoryNavigation.focus)
-        case .tokenUsage:
-            tokenUsageTab
         default:
             EmptyView()
         }
@@ -474,24 +472,26 @@ struct SettingsView: View {
             } else {
                 selectedSettingsTab
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .disabled(draft.isSaving)
+                    .disabled(draft.isSaving && selectedTab != .tokenUsage)
             }
-            Divider()
-            settingsFeedback
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 12) {
-                    saveStatus.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 12)
-                    saveActions
+            if !selectedTab.isEmbeddedManagementPage {
+                Divider()
+                settingsFeedback
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 12) {
+                        saveStatus.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 12)
+                        saveActions
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        saveStatus
+                        HStack { Spacer(minLength: 0); saveActions }
+                    }
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    saveStatus
-                    HStack { Spacer(minLength: 0); saveActions }
-                }
+                .frame(minHeight: 52)
             }
-            .frame(minHeight: 52)
         }
-        .frame(maxWidth: selectedTab == .provider ? 960 : SettingsPageLayout.formMaximumWidth, alignment: .leading)
+        .frame(maxWidth: (selectedTab == .provider || selectedTab == .tokenUsage) ? 960 : SettingsPageLayout.formMaximumWidth, alignment: .leading)
         .padding(inset)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -635,7 +635,7 @@ struct SettingsView: View {
         switch selectedTab {
         case .general:
             generalSettingsTab
-        case .provider:
+        case .provider, .tokenUsage:
             providerSettingsTab
         case .appearance:
             AppearanceSettingsView()
@@ -649,7 +649,7 @@ struct SettingsView: View {
             feishuSettingsTab
         case .archivedSessions:
             archivedSessionsTab
-        case .account, .roles, .memory, .tokenUsage:
+        case .account, .roles, .memory:
             // Rendered by `embeddedManagementPage`, which owns the full column.
             EmptyView()
         }
@@ -774,13 +774,14 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var providerSettingsTab: some View {
-        if let managedEngine {
+        if selectedTab == .provider, let managedEngine {
             ProviderEnvironmentSettingsView(providerID: managedEngine, draft: draft.providerDraft) {
                 self.managedEngine = nil
                 providerPage.reload()
             }
         } else {
-            ProviderSettingsPanel(model: providerPage, active: appSelection.selectedTab == .settings,
+            let active = appSelection.selectedTab == .settings && providerOnline
+            ProviderSettingsPanel(model: providerPage, active: active, showsUsage: selectedTab == .tokenUsage,
                 addPath: addProviderProgram, manage: { engine in
                     if providerPage.drafts.isEmpty { self.managedEngine = engine.id }
                     else { providerPage.message = "请先保存或放弃当前引擎修改，再管理账号与来源" }
@@ -795,12 +796,17 @@ struct SettingsView: View {
                                                 common: common, backend: backendClient)
                 }
             }
-            .padding(.trailing, 8)
-            .task(id: appSelection.selectedTab == .settings) {
-                guard appSelection.selectedTab == .settings else { return }
-                await loadProviderDevices()
+            .onReceive(backendClient.$isOnline.removeDuplicates()) { providerOnline = $0 }
+            .onReceive(backendClient.appState.deviceProjects.hostListChanged) { _ in
+                if active { providerDirectoryRevision += 1 }
+            }
+            .task(id: active ? providerDirectoryRevision : nil) {
+                if active { await loadProviderDevices() }
             }
             .onChange(of: router.pendingQuota, initial: true) { _, _ in openPendingQuota() }
+            if providerDirectoryFailed {
+                Text(L10n("未能读取远端设备列表")).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -808,36 +814,6 @@ struct SettingsView: View {
         guard !providerPage.hosts.isEmpty, let target = router.pendingQuota else { return }
         providerPage.open(target)
         router.pendingQuota = nil
-    }
-
-    private var tokenUsageTab: some View {
-        let active = appSelection.selectedTab == .settings && usageOnline
-        let directory = backendClient.appState.deviceProjects
-        return VStack(alignment: .leading) {
-            TokenUsagePanel(hosts: usageHosts, active: active)
-            if usageDirectoryFailed {
-                Text(L10n("未能读取远端设备列表")).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: 960).padding(20)
-        .onDisappear { usageHosts = [] }
-        .onReceive(backendClient.$isOnline.removeDuplicates()) { usageOnline = $0 }
-        .onReceive(directory.hostListChanged) { _ in
-            if active { usageDirectoryRevision += 1 }
-        }
-        .task(id: active ? usageDirectoryRevision : nil) {
-            guard active else { usageHosts = []; return }
-            usageHosts = [localProviderHost]
-            usageDirectoryFailed = false
-            do {
-                let remote = try await remoteProviderHosts()
-                try Task.checkCancellation()
-                usageHosts = [localProviderHost] + remote
-            } catch {
-                guard !Task.isCancelled else { return }
-                usageDirectoryFailed = true
-            }
-        }
     }
 
     private var localProviderHost: ProviderSettingsHost {
@@ -857,6 +833,7 @@ struct SettingsView: View {
 
     private func loadProviderDevices() async {
         let local = localProviderHost
+        providerDirectoryFailed = false
         if providerPage.hosts.isEmpty {
             providerPage.install([local])
             openPendingQuota()
@@ -867,7 +844,8 @@ struct SettingsView: View {
             providerPage.install([local] + remote)
             openPendingQuota()
         } catch {
-            if !Task.isCancelled { providerPage.message = "未能读取远端设备列表" }
+            guard !Task.isCancelled else { return }
+            providerDirectoryFailed = true
         }
     }
 

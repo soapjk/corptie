@@ -155,6 +155,29 @@ struct ProviderSettingsTests {
         #expect(model.catalog?.serverId == "local")
     }
 
+    @MainActor @Test func reconnectRestoresOnlyTheSelectedDeviceWithItsCurrentGrant() throws {
+        let local = ProviderSettingsHost(id: "local", name: "Local") { try engineTransport("local") }
+        func remote(_ grant: UUID) -> ProviderSettingsHost {
+            ProviderSettingsHost(id: "server", name: "Remote", expectedServer: "server", principalID: grant) {
+                try engineTransport("server")
+            }
+        }
+        let model = ProviderSettingsState()
+        let old = remote(UUID()), new = remote(UUID())
+        model.install([local, old])
+        model.select(old)
+        model.install([local])
+        #expect(model.host == nil)
+        model.install([local, new])
+        #expect(model.host?.id == new.id)
+        #expect(model.host?.principalID == new.principalID)
+        #expect(model.catalog == nil)
+        model.install([local])
+        model.select(local)
+        model.install([local, new])
+        #expect(model.host?.id == local.id)
+    }
+
     @Test func workspaceRelayCarriesSameTargetAndPUTWithoutASecondGrant() async throws {
         let id = UUID()
         let server = id.uuidString.lowercased()

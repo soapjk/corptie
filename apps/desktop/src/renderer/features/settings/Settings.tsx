@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { ChartColumn, Cpu, Laptop, Monitor, Moon, QrCode, Sun, Activity, Archive, Users, Plug, Network, Waypoints, Brain } from 'lucide-react'
+import { Popover } from '@base-ui/react/popover'
+import { ChartColumn, Check, ChevronDown, Cpu, Laptop, Monitor, Moon, QrCode, Sun, Activity, Archive, Users, Plug, Network, Waypoints, Brain } from 'lucide-react'
 import type { Host, Theme } from '../../../bridge/api'
 import { TokenUsage } from './TokenUsage'
 import { AccountIdentity, AccountPage, CloudDevices } from './Account'
@@ -41,23 +42,44 @@ function Pair({ host }: { host: Host }) {
     <p className="caption">配对信息只在本机处理。退出应用后需重新配对。断开配对会关闭会话悬浮窗并清空此主机的草稿，请先保留未发送内容。</p>
   </>
 }
-function EngineDevices({ revision, retry, host }: { revision: number; retry: () => void; host: Host }) {
-  const { selected } = useDevices()
+function EngineDevices({ revision, retry, host, usage, active }: {
+  revision: number; retry: () => void; host: Host; usage: boolean; active: boolean
+}) {
+  const { selected, issue } = useDevices()
   const devices = selected.filter(item => item.kind !== 'projects')
-  const [scope, switchTo] = useState<string>()
+  const [id, switchTo] = useState<string>()
   const [locked, lock] = useState(false)
-  const current = scope ? devices.find(item => item.scope === scope) : devices.find(item => item.scope === host.scope) ?? devices[0]
-  useEffect(() => { if (!scope && current) switchTo(current.scope) }, [scope, current])
+  const current = id ? devices.find(item => item.id === id) :
+    devices.find(item => item.scope === host.scope) ?? devices.find(item => !item.readOnly) ?? devices[0]
+  useEffect(() => { if (!id && current) switchTo(current.id) }, [id, current])
   const target = host.demo ? host : current
-  return <><h1>执行引擎</h1>
-    {!host.demo && <label>设备 <select className="manage-filter" disabled={locked} value={target?.scope ?? ''}
-      onChange={e => switchTo(e.target.value)}>
-      {!target && <option value="" disabled>请选择已连接设备</option>}
-      {devices.map(d => <option key={d.scope} value={d.scope} disabled={!d.online}>{d.name}</option>)}
-    </select></label>}
+  return <>
+    <div className="engine-header">
+      <h1>{usage ? '用量统计' : '执行引擎'}</h1>
+      {!host.demo && <Popover.Root>
+        <Popover.Trigger className="device-trigger" aria-label="目标设备" title={target?.name} disabled={locked || !devices.length}>
+          <Monitor size={15}/><span className="clip">{target?.name ?? '选择设备'}</span><ChevronDown size={13}/>
+        </Popover.Trigger>
+        <Popover.Portal><Popover.Positioner align="end" sideOffset={5} className="toolbar-layer">
+          <Popover.Popup className="toolbar-popup device-picker" aria-label="选择设备">
+            <div className="device-list scroller">{devices.map(d =>
+              <div key={d.id} className="device-choice">
+                <Popover.Close aria-pressed={d.id === current?.id} disabled={locked || (usage && d.readOnly)}
+                  onClick={() => switchTo(d.id)}>
+                  {d.id === current?.id && <Check size={14}/>}
+                  <span className="clip">{d.name}<small>{deviceDetail(d)}</small></span>
+                </Popover.Close>
+              </div>)}</div>
+          </Popover.Popup>
+        </Popover.Positioner></Popover.Portal>
+      </Popover.Root>}
+    </div>
     {locked && <p className="caption">请先保存或放弃修改，再切换设备。</p>}
-    {target && (target.online || target.demo) ? <Engines key={target.scope} host={target} {...{ revision, retry, lock }}/> :
-      <p className="caption">所选设备未连接或授权已失效。</p>}
+    {usage && <TokenUsage active={active} device={target} issue={issue}/>}
+    {(!usage || locked) && <div hidden={usage}>
+      {target && (target.online || target.demo) ? <Engines key={target.scope} host={target} {...{ revision, retry, lock }}/> :
+        <p className="caption">所选设备未连接或授权已失效。</p>}
+    </div>}
   </>
 }
 function Engines({ revision, retry, host, lock }: { revision: number; retry: () => void; host: Host; lock: (value: boolean) => void }) {
@@ -97,9 +119,9 @@ function Diagnostics({ revision, retry, host }: { revision: number; retry: () =>
 }
 const pages = [['设备接入',Laptop],['外观',Sun],['执行引擎',Cpu],['用量统计',ChartColumn],['连接检查',Activity],
   ['角色',Users,'roles'],['MCP 服务',Plug,'mcps'],['代理',Network,'proxy'],['网关',Waypoints,'gateway'],['记忆',Brain,'memory']] as const
-export function Settings({ host, theme, change, labels, changeLabels, accountRequest, archive }: {
+export function Settings({ active, host, theme, change, labels, changeLabels, accountRequest, archive }: {
   host: Host; theme: Theme; change: (t: Theme) => void; labels: boolean; changeLabels: (value: boolean) => void
-  accountRequest: number; archive: () => void
+  active: boolean; accountRequest: number; archive: () => void
 }) {
   const [page, choose] = useState(accountRequest ? -1 : 0)
   const section = pages[page]?.[2]
@@ -122,7 +144,7 @@ export function Settings({ host, theme, change, labels, changeLabels, accountReq
     <Field label="搜索设置" value={q} onChange={search}/>
     <div className="scroller">{categories(q.trim())}</div>
   </>}>
-    <div className="settings-body">
+    <div className={cn("settings-body", (page === 2 || page === 3) && "engine-settings")}>
       {page === -1 && <AccountPage manage={() => choose(0)}/>}
       <div hidden={page !== 0}>
         <h1>设备接入</h1>
@@ -139,8 +161,7 @@ export function Settings({ host, theme, change, labels, changeLabels, accountReq
       </div></section>
       <section><label className="navigation-labels">显示导航文字<input type="checkbox" role="switch" checked={labels}
         onChange={e => changeLabels(e.target.checked)}/></label></section></div></>}
-      {page === 2 && <EngineDevices key={host.scope} {...{ host, revision, retry }}/>}
-      {page === 3 && <TokenUsage/>}
+      {(page === 2 || page === 3) && <EngineDevices key={host.scope} {...{ active, host, revision, retry }} usage={page === 3}/>}
       {page === 4 && <Diagnostics {...{ host, revision, retry }}/>}
       {section && <Preferences key={host.scope + section} title={pages[page][0]} {...{ host, section, revision, retry }}/>}
     </div>

@@ -69,7 +69,7 @@ export function usageSummary(rows: UsageReading[]) {
   }
   const coverage = !turns ? '无记录' : !measured ? '未回报逐轮用量 · ' + turns + ' 轮'
     : '已统计 ' + measured + ' / ' + turns + ' 轮'
-  return { total: sum('total'), coverage, partial: measured > 0 && measured < turns, sum }
+  return { total: sum('total'), turns, measured, coverage, partial: measured > 0 && measured < turns, sum }
 }
 
 export function syncRestriction(tree: Tree, writable: boolean) {
