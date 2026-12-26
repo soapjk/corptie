@@ -177,7 +177,8 @@ struct PadControlTests {
         let source = try String(contentsOf: url, encoding: .utf8)
         #expect(source.contains("WorkbenchActionRow(openSearch: beginSearch)"))
         #expect(source.contains("if isSearching { searchEditor } else { tabletToolbar }"))
-        #expect(source.contains("PadWorkspaceDeviceButton(connection: connection"))
+        #expect(!source.contains("PadWorkspaceDeviceButton("))
+        #expect(!source.contains("PadTabletDeviceButton("))
         #expect(source.contains("style: .workbench"))
         #expect(!source.contains("PadOutlineToolbarControlStyle"))
     }
@@ -251,15 +252,25 @@ struct PadControlTests {
         _ = NSApplication.shared
         for scheme in [ColorScheme.light, .dark] {
             for tabs in [PadTab.allCases, [.workspace, .settings]] {
-                for (phone, width, height) in [(false, 294, 64), (false, 368, 64), (true, 273, 60)] {
-                    let bar = PadBottomTabBar(selection: .constant(.workspace), tabs: tabs, isPhone: phone)
-                        .environment(\.colorScheme, scheme)
-                    let renderer = ImageRenderer(content: bar)
+                for width in [294, 320, 368] {
+                    let device = GlobalDeviceSelector(devices: [.init(id: "mac", name: String(repeating: "Mac", count: 50))],
+                                                      selection: .constant(nil), diameter: PadBottomTabBar.tabletHeight,
+                                                      manageDevices: {})
+                    let bar = PadTabletBottomBar(
+                        tabs: PadBottomTabBar(selection: .constant(.workspace), tabs: tabs, isPhone: false),
+                        device: device.padGlassSurface(in: Circle(), interactive: true))
+                    let renderer = ImageRenderer(content: bar.environment(\.colorScheme, scheme))
                     renderer.proposedSize = .init(width: CGFloat(width), height: nil)
                     let image = try #require(renderer.cgImage)
-                    #expect(image.height == height)
-                    #expect(image.width == (phone ? width : min(width, tabs.count * 64 + 24)))
+                    #expect(image.height == 64)
+                    #expect(image.width <= width)
+                    #expect(image.width >= tabs.count * 44 + 48 + 10)
                 }
+                let phone = PadBottomTabBar(selection: .constant(.workspace), tabs: tabs, isPhone: true)
+                let renderer = ImageRenderer(content: phone.environment(\.colorScheme, scheme))
+                renderer.proposedSize = .init(width: 273, height: nil)
+                let image = try #require(renderer.cgImage)
+                #expect(image.width == 273 && image.height == 60)
             }
         }
     }
@@ -268,8 +279,13 @@ struct PadControlTests {
         _ = NSApplication.shared
         let width = PadWorkspaceLayoutPolicy.outlineWidth
         var selection = PadTab.workspace
-        let bar = PadBottomTabBar(selection: Binding(get: { selection }, set: { selection = $0 }),
-                                  tabs: PadTab.allCases, isPhone: false)
+        var openedDevices = 0
+        let tabs = PadBottomTabBar(selection: Binding(get: { selection }, set: { selection = $0 }),
+                                   tabs: PadTab.allCases, isPhone: false)
+        let device = Button { openedDevices += 1 } label: {
+            Circle().frame(width: PadBottomTabBar.tabletHeight, height: PadBottomTabBar.tabletHeight)
+        }.buttonStyle(.corptieCircle)
+        let bar = PadTabletBottomBar(tabs: tabs, device: device)
         let host = NSHostingView(rootView: bar.environment(\.layoutDirection, .leftToRight))
         let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: width, height: 64),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -278,19 +294,24 @@ struct PadControlTests {
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        let step = (width - 32) / CGFloat(PadTab.allCases.count)
-        for index in [1, 2, 3, 4, 0] {
-            let x = 16 + (CGFloat(index) + 0.5) * step
+        func click(_ x: CGFloat) throws {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: x, y: 34),
+                let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: x, y: 36),
                     modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
                     pressure: type == .leftMouseUp ? 0 : 1))
                 window.sendEvent(event)
             }
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            #expect(selection == PadTab.allCases[index])
         }
+        for index in [1, 2, 3, 4, 0] {
+            try click(8 + (CGFloat(index) + 0.5) * 44)
+            #expect(selection == PadTab.allCases[index])
+            #expect(openedDevices == 0)
+        }
+        try click(width - 6 - 24)
+        #expect(openedDevices == 1)
+        #expect(selection == .workspace)
     }
 
     @Test func botHeaderKeepsBothIconsVisibleAndDimsOnlyCollapse() throws {

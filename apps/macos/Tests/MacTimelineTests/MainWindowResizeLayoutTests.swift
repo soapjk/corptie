@@ -507,12 +507,12 @@ struct MainWindowResizeLayoutTests {
 
     @Test
     func windowMinimumSizeIsSumOfVisibleColumnMinimums() {
-        // Workbench rail 56 + project list 352 + divider 1 + transcript 360 + 12 padding.
+        // The bottom controls fit inside the 352 pt project list, plus divider 1, transcript 360 and padding 12.
         // The toolbar folds to its icon-only compact form below this floor, so
         // the `+` and placeholder stay inside the glass shell at 360pt.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
             projectColumnCollapsed: false, navigationShowsLabels: false
-        ) == NSSize(width: 781, height: 480))
+        ) == NSSize(width: 725, height: 480))
         // Legacy navigation label preferences no longer consume window width.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(projectColumnCollapsed: false,
             navigationShowsLabels: true, projectWidth: 540, dividerThickness: 1).width == 913)
@@ -523,7 +523,7 @@ struct MainWindowResizeLayoutTests {
             projectColumnCollapsed: true, navigationShowsLabels: true
         ) == NSSize(width: 372, height: 480))
         #expect(MainWindowMinimumSizePolicy.defaultContentMinSize
-                == NSSize(width: 781, height: 480))
+                == NSSize(width: 725, height: 480))
         // The startup floor is deliberately larger than the resizable floor.
         #expect(MainWindowInitialLayout.minimumContentSize.width
                 > MainWindowMinimumSizePolicy.defaultContentMinSize.width)

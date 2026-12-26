@@ -56,6 +56,57 @@ struct ConsoleWindowSplitViewTests {
     }
 
     @Test
+    func sidebarKeepsAllTabsAndDeviceButtonInOneBottomRow() async throws {
+        _ = NSApplication.shared
+        let slot = NSView()
+        let search = NSTextField()
+        func sidebar(_ page: AppTab) -> some View {
+            MainSidebarFrame(tab: page, configuration: nil, search: search, slot: slot)
+                .environment(\.accessibilityEnabled, true)
+        }
+        let host = NSHostingView(rootView: sidebar(.console))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: 0, width: 352, height: 480),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        func frame(_ id: String) throws -> NSRect {
+            let item = try #require(element(id, in: host), "Missing \(id)")
+            let rect: NSRect? = (item as AnyObject).accessibilityFrame?()
+            return try #require(rect)
+        }
+
+        for width in [MainWindowMinimumSizePolicy.projectColumnMinimumWidth,
+                      MainWindowMinimumSizePolicy.projectColumnDefaultWidth, 540] {
+            window.setContentSize(.init(width: width, height: 480))
+            for page in [AppTab.console, .settings, .console] {
+                host.rootView = sidebar(page)
+                host.layoutSubtreeIfNeeded()
+                _ = host.accessibilityChildrenInNavigationOrder()
+                try await Task.sleep(for: .milliseconds(250))
+                #expect(abs(slot.bounds.width - width) < 1)
+                let device = try frame("project-outline-devices")
+                #expect(abs(device.width - MainWindowNavigationRail.height) <= 1)
+                #expect(abs(device.height - device.width) <= 1)
+                #expect(abs(device.minY - window.frame.minY - MainWindowNavigationRail.bottomInset) <= 1)
+                #expect(device.maxX <= window.frame.maxX)
+                var trailing = window.frame.minX
+                for tab in AppTab.allCases {
+                    let button = try frame(tab.navigationAccessibilityIdentifier)
+                    #expect(button.minX >= trailing - 1)
+                    #expect(button.width >= 32)
+                    #expect(abs(button.midY - device.midY) <= 1)
+                    trailing = button.maxX
+                }
+                #expect(trailing < device.minX)
+            }
+        }
+    }
+
+    @Test
     func sidebarKeepsSearchAndScrollContentUnderNavigation() throws {
         struct Row: Identifiable { let id: String }
         _ = NSApplication.shared

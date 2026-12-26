@@ -400,9 +400,13 @@ private struct PadResidentTabPage: View {
         navigation.secondaryTab == page || (navigation.secondaryTab == nil && navigation.selection == page)
     }
 
-    private var tabletBar: PadBottomTabBar? {
+    private var tabletBar: PadTabletBottomBar<PadTabletDeviceButton>? {
         guard isTablet else { return nil }
-        return PadBottomTabBar(selection: $navigation.selection, tabs: preferences.visibleTabs, isPhone: false)
+        return PadTabletBottomBar(
+            tabs: PadBottomTabBar(selection: $navigation.selection, tabs: preferences.visibleTabs, isPhone: false),
+            // Keep the hidden Work list's bottom inset without observing its device inventory twice.
+            device: active ? PadTabletDeviceButton(connection: connection, workspace: workspace, workbench: navigation.workbench) : nil
+        )
     }
 
     var body: some View {
@@ -499,12 +503,37 @@ private extension PadWorkspaceDevice {
     }
 }
 
+struct PadTabletDeviceButton: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let workbench: PadWorkbench
+    @State private var managingDevices = false
+
+    var body: some View {
+        PadWorkspaceDeviceButton(connection: connection, workspace: workspace, workbench: workbench, isPhone: false) {
+            managingDevices = true
+        }
+        .sheet(isPresented: $managingDevices) {
+            NavigationStack {
+                PadDeviceSettingsView(connection: connection, workspace: workspace) { managingDevices = false }
+                    .navigationTitle("设备管理")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { managingDevices = false }.buttonStyle(.corptieInline)
+                        }
+                    }
+            }
+        }
+    }
+}
+
 struct PadWorkspaceDeviceButton: View {
     @ObservedObject private var profile = AccountProfileStore.shared
     let connection: PadConnection
     let workspace: PadWorkspace
     let workbench: PadWorkbench
-    var inHeader = false
+    var isPhone = true
     let manageDevices: () -> Void
 
     var body: some View {
@@ -533,19 +562,15 @@ struct PadWorkspaceDeviceButton: View {
                     routes: device.routeIcons(using: connection, hasCloud: row.registration != nil),
                     state: status.state, issue: issue)
             }
-            let selector = GlobalDeviceSelector(devices: options, selection: Binding(
+            GlobalDeviceSelector(devices: options, selection: Binding(
                 get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
-            ), diameter: inHeader ? 34 : PadPhoneBottomBar.height, showsName: inHeader, retry: { id in
+            ), diameter: isPhone ? PadBottomTabBar.phoneHeight : PadBottomTabBar.tabletHeight, retry: { id in
                 guard let source = sources[id], workbench.contains(source),
                       source.gatewayScope == connection.automationNotificationScope else { return }
                 source.retryRemote()
             }, manageDevices: manageDevices)
-            if inHeader {
-                selector.accessibilityIdentifier("project-outline-devices")
-            } else {
-                selector.padGlassSurface(in: Circle(), interactive: true)
-                    .accessibilityIdentifier("phone-device-selector")
-            }
+            .padGlassSurface(in: Circle(), interactive: true)
+            .accessibilityIdentifier(isPhone ? "phone-device-selector" : "project-outline-devices")
         }
     }
 }
@@ -553,7 +578,6 @@ struct PadWorkspaceDeviceButton: View {
 /// The workbench owns its bottom controls so the native push moves them with
 /// the list. Other tabs keep their bar outside their own navigation stacks.
 struct PadPhoneBottomBar: View {
-    static let height = PadBottomTabBar.phoneHeight
     @Bindable fileprivate var navigation: PadMobileNavigation
     let preferences: PadTabPreferences
     let connection: PadConnection

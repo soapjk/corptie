@@ -734,8 +734,8 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.fittingSize.height == height)
         let cases: [(CGFloat, NSAppearance.Name)] = [
-            (MainWindowMinimumSizePolicy.projectColumnMinimumWidth - 57, .aqua),
-            (MainWindowMinimumSizePolicy.projectColumnDefaultWidth - 57, .darkAqua),
+            (MainWindowMinimumSizePolicy.projectColumnMinimumWidth, .aqua),
+            (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
             (540, .aqua)
         ]
         #expect(height > MainWindowLayoutMetrics.titlebarHeight + 50)
@@ -758,19 +758,17 @@ struct UnifiedConsoleControlSurfaceTests {
             #expect(editor == nil)
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
             let account = try #require(frames["project-outline-account"])
-            let devices = try #require(frames["project-outline-devices"])
+            #expect(frames["project-outline-devices"] == nil)
             let bell = try #require(frames["outline-notifications"])
             let search = try #require(frames["project-outline-search-toggle"])
             let options = try #require(frames["project-outline-view"])
             let create = try #require(frames["project-outline-create"])
             #expect(abs(account.minX - row.minX - 14) < 1)
-            #expect(account.width >= 32 && account.maxX <= devices.minX)
-            #expect(abs(account.midY - devices.midY) < 1)
-            #expect(abs(devices.maxX - row.maxX + 14) < 1)
+            #expect(account.width >= 32 && account.maxX <= row.maxX - 13)
             #expect(abs(bell.minX - account.minX) < 1)
             #expect(bell.maxX <= search.minX && search.maxX <= options.minX)
             #expect(options.maxX <= create.minX && create.width >= 70 && create.height >= 44)
-            #expect(abs(create.maxX - devices.maxX) < 1)
+            #expect(abs(create.maxX - row.maxX + 14) < 1)
             for action in [bell, search, options, create] {
                 #expect(action.maxY <= account.minY)
                 #expect(abs(action.midY - search.midY) < 1)
@@ -789,7 +787,7 @@ struct UnifiedConsoleControlSurfaceTests {
         var expandedFrames: [String: NSRect] = [:]
         collectSwiftUIFrames(host, into: &expandedFrames)
         #expect(expandedFrames["project-outline-account"] != nil)
-        #expect(expandedFrames["project-outline-devices"] != nil)
+        #expect(expandedFrames["project-outline-devices"] == nil)
         #expect(expandedFrames["project-outline-search-close"] != nil)
         #expect(expandedFrames["project-outline-create"] == nil)
         #expect(expandedFrames["project-outline-search-toggle"] == nil)

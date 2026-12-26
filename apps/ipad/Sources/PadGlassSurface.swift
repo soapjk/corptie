@@ -2,10 +2,30 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-/// The phone pairs the labelled capsule with its device selector. On iPad
-/// the selector lives in the header, leaving a single row of icons below.
+/// The device selector is a sibling of the capsule, outside its Tab Bar accessibility group.
+struct PadTabletBottomBar<Device: View>: View {
+    let tabs: PadBottomTabBar?
+    let device: Device?
+
+    var body: some View {
+        PlatformNavigationGlassContainer {
+            HStack(spacing: 10) {
+                tabs
+                device
+            }
+        }
+        .frame(maxWidth: 320, alignment: tabs == nil ? .trailing : .center)
+        .padding(.horizontal, 6)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+    }
+}
+
 struct PadBottomTabBar: View {
     static let phoneHeight: CGFloat = 60
+    // At 294 pt, five 44 pt targets, 4 pt of capsule padding, a 10 pt gap
+    // and a 48 pt device button leave 6 pt on each edge.
+    static let tabletHeight: CGFloat = 48
     @Binding var selection: PadTab
     let tabs: [PadTab]
     let isPhone: Bool
@@ -46,16 +66,13 @@ struct PadBottomTabBar: View {
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selected)
-        .padding(4)
+        .padding(isPhone ? 4 : 2)
         .frame(maxWidth: isPhone ? .infinity : CGFloat(tabs.count) * 64)
-        .frame(height: isPhone ? Self.phoneHeight : 52)
+        .frame(height: isPhone ? Self.phoneHeight : Self.tabletHeight)
         .padGlassSurface(in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityIdentifier(isPhone ? "phone-tab-bar" : "tablet-tab-bar")
-        .padding(.horizontal, isPhone ? 0 : 12)
-        .padding(.top, isPhone ? 0 : 4)
-        .padding(.bottom, isPhone ? 0 : 8)
     }
 }
 
