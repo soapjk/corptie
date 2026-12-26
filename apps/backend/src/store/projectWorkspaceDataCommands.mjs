@@ -657,38 +657,51 @@ function authorizesParentDeletion(store, logicalSessionId, child) {
     && parent.lifecycle_state !== "done" && isDescendant(store,parent,child));
 }
 
-function readCommitPolicyArtifactBinding(store, item) {
-  const workerSessionIds = new Set();
+function readCommitPolicyArtifactBinding(store, jobId, worktreeId) {
+  const job = store.getWorktreeIntegrationJob(jobId);
+  const plan = job?.details.plan;
+  const item = plan?.items.find(entry => entry.worktreeId === worktreeId);
+  const blocker = job?.details.commitPolicyBlocker;
+  if (job?.status !== "paused" || !item || plan.repositoryId !== job.repositoryId
+    || (blocker && blocker.worktreeId !== worktreeId)) {
+    fail("COMMIT_POLICY_BLOCKER_CHANGED", "The Markdown decision no longer belongs to this Worktree.");
+  }
+  const binding = plan.projectGitBinding;
+  if (binding && (binding.repositoryId !== job.repositoryId || binding.status !== "ready"
+    || !isDeepStrictEqual(binding, { ...projectGitHandlers.getProjectGitBinding(store, binding.projectId) }))) {
+    fail("PROJECT_GIT_BINDING_CHANGED", "项目维护分支已变更，请刷新后重新确认操作。");
+  }
+  const workers = new Map();
   const projectIds = new Set();
+  const owner = projectGitHandlers.getWorktreeProjectId(store, worktreeId);
+  if (owner) projectIds.add(owner);
   for (const association of item.associations ?? []) {
     const session = association.sessionId ? store.getSession(association.sessionId) : null;
-    const logical = association.logicalSessionId && store.getLogicalSession
-      ? store.getLogicalSession(association.logicalSessionId)
-      : null;
-    const workerSessionId = association.workerSessionId ?? session?.workerSessionId ?? session?.worker_session_id
-      ?? logical?.workerSessionId ?? logical?.worker_session_id ?? null;
+    const logical = association.logicalSessionId ? store.getLogicalSession(association.logicalSessionId) : null;
+    const workerSessionId = association.workerSessionId ?? session?.workerSessionId ?? logical?.workerSessionId;
     const task = workerSessionId ? store.getWorkerSession(workerSessionId) : null;
-    const projectId = task?.project_id ?? task?.projectId ?? session?.projectId ?? session?.project_id
-      ?? logical?.projectId ?? logical?.project_id ?? null;
-    if (workerSessionId && task) workerSessionIds.add(workerSessionId);
-    if (projectId) projectIds.add(projectId);
+    if (workerSessionId && (!task?.legacy_session_id || task.deletion_status)) {
+      fail("SESSION_BINDING_CHANGED", "The document owner no longer has a bound Session.");
+    }
+    if (task) workers.set(workerSessionId, task);
+    for (const id of [task?.project_id, session?.projectId, logical?.projectId]) {
+      if (id) projectIds.add(id);
+    }
   }
-  if (projectIds.size !== 1) {
-    const error = new Error(
-      "The blocked Worktree must be associated with exactly one Project before its Markdown can become an Artifact."
-    );
-    error.code = "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS";
-    error.statusCode = 409;
-    throw error;
+  // A local branch explicitly selected for one-click integration need not
+  // have a Session. Only the reviewed destination may own its document.
+  const graph = plan.orchestration;
+  if (!projectIds.size && !item.associations?.length && binding && graph?.mainWorktreeId === binding.worktreeId
+    && graph.requestedWorktreeIds?.includes(worktreeId) && worktreeId !== binding.worktreeId) {
+    projectIds.add(binding.projectId);
   }
-  const projectId = [...projectIds][0];
-  const workerSessionId = workerSessionIds.size === 1
-    ? [...workerSessionIds].find((id) => {
-      const task = store.getWorkerSession(id);
-      return (task?.project_id ?? task?.projectId) === projectId;
-    }) ?? null
-    : null;
-  return { projectId, workerSessionId, sessionId: workerSessionId ? store.getWorkerSession(workerSessionId).legacy_session_id : null };
+  const [projectId] = projectIds;
+  if (projectIds.size !== 1 || (binding && projectId !== binding.projectId)
+    || !readMarkdownCommitOwners(store, job.repositoryId).some(row => row.projectId === projectId)) {
+    fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS", "无法确定 Artifact 所属项目，请核对来源工作树和目标项目的绑定后重新生成集成计划。");
+  }
+  const worker = workers.size === 1 ? workers.values().next().value : null;
+  return { projectId, workerSessionId: worker?.id ?? null, sessionId: worker?.legacy_session_id ?? null };
 }
 
 function resolveConflictResolutionAgentContext(item, store) {

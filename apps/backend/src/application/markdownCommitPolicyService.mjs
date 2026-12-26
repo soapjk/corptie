@@ -21,11 +21,12 @@ export function validateDecisions(files, entries, {supportedActions=null}={}) {
 
 // Shared Artifact boundary. The caller supplies trusted ownership and optional
 // integration-only propagation; standalone commits never propagate consent.
-export function createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,resolveOwner,trackingTargets=async()=>[]}) {
+export function createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,trackingTargets=async()=>[]}) {
   return async(input,{removeSource,allowTracking})=>{
-    const binding=await resolveOwner(input);
+    const binding=input.owner;
     const worker = binding.workerSessionId ? await store.getWorkerSession(binding.workerSessionId) : null;
-    if (binding.workerSessionId && (!worker?.legacy_session_id || worker.project_id !== binding.projectId))
+    if (binding.workerSessionId && (!worker?.legacy_session_id || worker.project_id !== binding.projectId
+      || worker.legacy_session_id !== binding.sessionId))
       throw fail("SESSION_BINDING_CHANGED", "The document owner no longer has a bound Session.");
     const file=await gitWorkspaces.readIntegrationMarkdownFile({path:input.item.path,relativePath:input.relativePath,expectedContentHash:input.expectedContentHash});
     const identity=createHash("sha256").update([input.jobId,input.blockerId,input.relativePath,input.expectedContentHash,allowTracking?"track":"artifact"].join("\0")).digest("hex");
@@ -57,7 +58,7 @@ export class MarkdownCommitPolicyService {
   constructor({store,gitWorkspaces,artifactService,now=()=>Date.now()}) {
     Object.assign(this,{store,gitWorkspaces,artifactService,now});
     this.reviews=new Map();this.inFlight=new Map();
-    this.artifactDecision=createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,resolveOwner:input=>input.owner});
+    this.artifactDecision=createMarkdownArtifactDecision({store,gitWorkspaces,artifactService});
   }
   async owners(repositoryId,worktreeId) { return this.store.readMarkdownCommitOwners(repositoryId,worktreeId); }
   async inspect(context) {

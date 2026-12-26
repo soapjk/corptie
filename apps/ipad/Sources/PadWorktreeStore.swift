@@ -21,6 +21,8 @@ enum PadWorktreeFailure {
                 "BRANCH_CHANGED": "分支状态已变化，请重新查看分支列表后再删除。",
                 "INTEGRATION_JOB_ACTIVE": "已有集成任务，请先查看并处理原任务。",
                 "EXPLICIT_CONFIRMATION_REQUIRED": "计划已变更或确认信息不匹配，请重新审查计划。",
+                "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS": "无法确定 Artifact 所属项目，请核对来源工作树和目标项目的绑定后重新生成集成计划。",
+                "COMMIT_POLICY_FILE_TRACKED": "文件已被 Git 跟踪，当前计划不允许移除。请核对来源分支和目标分支后重新生成集成计划。",
                 "SOURCE_WORKTREE_REQUIRED": "至少选择一个不同于目标的来源 Worktree。",
                 "SOURCE_EQUALS_TARGET": "来源不能包含目标 Worktree。",
                 "TARGET_WORKTREE_REQUIRED": "请选择目标 Worktree。",
@@ -33,7 +35,7 @@ enum PadWorktreeFailure {
                 localize: { busyTranslations[$0] ?? $0 }) ?? reasons[failure.code] ?? "服务端返回错误。"
             let uncertain = mutation && failure.statusCode >= 500 ? "\n执行结果可能未确认，请先核对状态，不要重复提交。" : ""
             let diagnosis = failure.diagnosis.map { "\n\($0.taskTitle ?? $0.workerSessionId) · \($0.reason)" + ($0.recovery.map { "\n\($0)" } ?? "") } ?? ""
-            let detail = failure.message.map { "\n\n\($0)" } ?? ""
+            let detail = failure.message.map { $0 == reason ? "" : "\n\n\($0)" } ?? ""
             return "\(stage)：\(reason)\n\(failure.code) · HTTP \(failure.statusCode)\(detail)\(diagnosis)\(uncertain)"
         }
         let detail: String

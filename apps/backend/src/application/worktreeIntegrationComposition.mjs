@@ -51,7 +51,6 @@ export function createWorktreeIntegrationServices({
   authorizeAutomaticFollow
 }) {
   const applyArtifactDecision = createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,
-    resolveOwner:async input=>(await store.readCommitPolicyArtifactBinding(input.item)),
     trackingTargets:async(input,path)=>integrationTrackingTargets(await store.getWorktreeIntegrationJob(input.jobId),path)});
   const repositoryWorktreeIntegrationService = new RepositoryWorktreeIntegrationService({
     store,

@@ -1734,7 +1734,7 @@ export class WorktreeIntegrationJobService {
 
   async resolveCommitPolicy(jobId, input = {}) {
     let job = (await this.#requireJob(jobId));
-    await this.#assertPlanBinding(job.details.plan);
+    await this.#assertPlanBinding(job.details.plan, { sourceId: job.details.commitPolicyBlocker?.worktreeId });
     if (job.details.plan.orchestration) await this.integrationGraph.assertFresh(job.details.plan.orchestration);
     const blocker = job.details.commitPolicyBlocker;
     if (job.status !== "paused" || job.phase !== "awaiting_commit_policy_resolution" || !blocker) {
@@ -1757,13 +1757,19 @@ export class WorktreeIntegrationJobService {
     const item = job.details.plan.items.find((candidate) => candidate.worktreeId === blocker.worktreeId);
     if (!item) throw new WorktreeIntegrationJobError("WORKTREE_NOT_FOUND", "The blocked Worktree no longer exists.", 404);
     const decisionItem = { ...item, path: blocker.decisionPath ?? item.path };
-    if (job.details.plan.orchestration && blocker.resumeStage === "merge_source" && decisionItem.path === item.path) {
-      await this.hierarchy.assertIdle([item.worktreeId], false);
-    }
+    const { orchestration, operationType, taskScope } = job.details.plan;
+    const reviewingSource = blocker.resumeStage === "merge_source" && decisionItem.path === item.path
+      && (orchestration || (operationType === "merge" && !taskScope));
+    if (reviewingSource) await this.hierarchy.assertIdle([item.worktreeId], false);
+    const inspection = {
+      path: decisionItem.path, repositoryId: job.repositoryId,
+      source: decisionItem.path === item.path ? item : null
+    };
     const pendingFiles = blocker.files.filter((file) => !file.appliedAction);
     if (pendingFiles.length > 0) {
       const inspected = await this.inspectCommitPolicyFiles({
-        path: decisionItem.path,
+        ...inspection,
+        mergeFiles: reviewingSource ? blocker.files : null,
         relativePaths: pendingFiles.map((file) => file.path)
       });
       const inspectedByPath = new Map(inspected.map((file) => [file.path, file]));
@@ -1776,6 +1782,9 @@ export class WorktreeIntegrationJobService {
         );
       }
     }
+    // Resolve the whole batch before an earlier delete or ignore can change the tree.
+    const owner = pendingFiles.some(file => ["artifact", "track"].includes(decisions.get(file.path)))
+      ? await this.store.readCommitPolicyArtifactBinding(job.id, item.worktreeId) : null;
     for (const file of pendingFiles) {
       const action = decisions.get(file.path);
       const common = {
@@ -1789,11 +1798,11 @@ export class WorktreeIntegrationJobService {
         expectedContentHash: file.contentHash
       };
       let result;
-      await this.#assertPlanBinding(job.details.plan);
+      await this.#assertPlanBinding(job.details.plan, { sourceId: item.worktreeId });
       if (action === "ignore") result = await this.ignoreCommitPolicyFile(common);
       else if (action === "delete") result = await this.deleteCommitPolicyFile(common);
-      else if (action === "artifact") result = await this.convertCommitPolicyFileToArtifact(common);
-      else result = await this.allowCommitPolicyFileTracking(common);
+      else if (action === "artifact") result = await this.convertCommitPolicyFileToArtifact({ ...common, owner });
+      else result = await this.allowCommitPolicyFileTracking({ ...common, owner });
       const current = (await this.#requireJob(job.id));
       const currentBlocker = current.details.commitPolicyBlocker;
       if (!currentBlocker || currentBlocker.id !== blocker.id || currentBlocker.version !== blocker.version) {
@@ -1815,15 +1824,21 @@ export class WorktreeIntegrationJobService {
       }));
     }
     let refreshed = await this.#refreshWorktreeItem(job, blocker.worktreeId);
-    if (job.details.plan.orchestration && blocker.resumeStage === "merge_source"
-      && decisionItem.path === item.path && refreshed.item.dirty) {
+    if (reviewingSource && refreshed.item.dirty) {
+      await this.inspectCommitPolicyFiles({
+        ...inspection, relativePaths: [], mergeFiles: job.details.commitPolicyBlocker.files
+      });
       // Record the reviewed file decisions on the source branch before resuming.
       const changed = { ...refreshed.item, commitStatus: "pending", commitHead: null,
         commitMessage: `Corptie: apply Markdown decisions in ${item.branchName}`,
         commitProtection: withProtectedPathsDigest(await this.inspectCommitProtection(item.path)) };
-      const plan = { ...refreshed.job.details.plan, items: refreshed.job.details.plan.items.map(entry => entry.worktreeId === item.worktreeId ? changed : entry),
-        writeWorktreeIds: [...new Set([...refreshed.job.details.plan.writeWorktreeIds, item.worktreeId])] };
-      const updated = (await this.#update(refreshed.job, { details: { ...refreshed.job.details, plan, graphPolicyRecommit: { worktreeId: item.worktreeId } } }));
+      const { details } = refreshed.job;
+      const plan = { ...details.plan, items: details.plan.items.map(entry => entry.worktreeId === item.worktreeId ? changed : entry) };
+      // A regular merge already owns its sources. A graph step must reclaim
+      // this source until its reviewed removal has a new commit.
+      if (orchestration) plan.writeWorktreeIds = [...new Set([...plan.writeWorktreeIds, item.worktreeId])];
+      const updated = await this.#update(refreshed.job, { details: { ...details, plan,
+        ...(orchestration && { graphPolicyRecommit: { worktreeId: item.worktreeId } }) } });
       refreshed = { job: updated, item: changed };
     }
     const resumePatch = blocker.resumeStage === "merge_source"
@@ -1889,6 +1904,8 @@ export class WorktreeIntegrationJobService {
     if (!sourceItem) {
       throw new WorktreeIntegrationJobError("WORKTREE_NOT_FOUND", "The Markdown source Worktree no longer exists.", 404);
     }
+    const owner = residue.paths.some(path => decisions.get(path) === "track")
+      ? await this.store.readCommitPolicyArtifactBinding(job.id, sourceItem.worktreeId) : null;
     const mainPath = job.details.plan.executionPath ?? job.details.plan.mainPath;
     const auditDecisions = [];
     for (const path of residue.paths) {
@@ -1896,7 +1913,7 @@ export class WorktreeIntegrationJobService {
       let contentHash = null;
       let artifactId = null;
       if (action === "track") {
-        const [file] = await this.inspectCommitPolicyFiles({ path: mainPath, relativePaths: [path] });
+        const [file] = await this.inspectCommitPolicyFiles({ repositoryId: job.repositoryId, path: mainPath, relativePaths: [path] });
         if (!file) {
           throw new WorktreeIntegrationJobError(
             "COMMIT_POLICY_RESIDUE_FILE_MISSING",
@@ -1905,7 +1922,9 @@ export class WorktreeIntegrationJobService {
           );
         }
         contentHash = file.contentHash;
+        await this.#assertPlanBinding(job.details.plan, { sourceId: sourceItem.worktreeId });
         const promoted = await this.allowCommitPolicyFileTracking({
+          owner,
           repositoryId: job.repositoryId,
           jobId: job.id,
           blockerId: `commit_policy_residue:${job.id}`,

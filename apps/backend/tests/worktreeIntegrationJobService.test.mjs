@@ -114,6 +114,7 @@ function memoryFixture({
   }
   const store = {
     selectAll: () => [],
+    readCommitPolicyArtifactBinding: async () => ({ projectId: "project:fixture", workerSessionId: null, sessionId: null }),
     readWorkerSessionDeliveryParticipation: () => ({byWorkerSessionId:new Map(),byParentWorkerSessionId:new Map()}),
     listWorktreeRepositorySummaries: () => [{ id: repository.id, path: "/repo/.git", name: "repo", mainPath: "/repo", availability: "available", worktreeCount: worktrees.filter(tree => tree.availability === "available").length }],
     getGitWorktree: (id, repo) => repo === repository.id ? worktrees.find(tree => tree.worktreeId === id) : null,
@@ -2361,6 +2362,32 @@ test("a pending batch source with a document decision pauses before Session deli
   const completed = await waitForJob(service, job.id, "completed");
   assert.equal(completed.status, "completed");
   assert.ok(calls.includes("track:pending.md"));
+});
+
+test("an unresolved Markdown owner blocks a mixed batch before deleting or ignoring any file", async () => {
+  const paths = ["a.md", "b.md", "c.md"];
+  const policy = Object.assign(new Error("Approval required"), {
+    code: "GIT_ARTIFACT_POLICY_REJECTED",
+    violations: paths.map(path => ({ code: "GIT_MARKDOWN_PROMOTION_REQUIRED", path }))
+  });
+  const { service, calls, store } = memoryFixture({ commitErrors: [policy] });
+  const job = await service.preflight("repository:1");
+  await service.confirm(job.id, { confirmed: true, planFingerprint: job.planFingerprint });
+  const { commitPolicyBlocker: blocker } = await waitForJob(service, job.id, "paused");
+  const before = [...calls];
+  store.readCommitPolicyArtifactBinding = (id, worktreeId) => {
+    assert.equal(id, job.id);
+    assert.equal(worktreeId, blocker.worktreeId);
+    throw Object.assign(new Error(), { code: "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS" });
+  };
+  for (const action of ["artifact", "track"]) {
+    await assert.rejects(service.resolveCommitPolicy(job.id, {
+      blockerId: blocker.id, version: blocker.version,
+      decisions: [{ path: "a.md", action: "delete" }, { path: "b.md", action: "ignore" }, { path: "c.md", action }]
+    }), { code: "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS" });
+  }
+  assert.deepEqual(calls, before);
+  assert.deepEqual((await service.get(job.id)).commitPolicyBlocker, blocker);
 });
 
 test("Markdown policy decisions apply a different supported action to every file", async () => {
