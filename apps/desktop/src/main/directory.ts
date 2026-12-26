@@ -20,7 +20,7 @@ export class DeviceDirectory {
   private file?: string
 
   constructor(source: Source, folder: string, private make: (source: Source) => Hub,
-    private removed: (scope: string) => void, private inventory?: (scope: string, denied: boolean) => void) {
+    private removed: (scope: string) => void, private inventory?: (scope: string, denied: boolean, changes?: 'roles' | 'both') => void) {
     this.primary = make(source)
     this.routes.set(source.host.scope, { id: 'direct', hub: this.primary, kind: source.host.demo ? 'demo' : 'direct' })
     if (source instanceof Remote && source.serverID) {
@@ -150,7 +150,7 @@ export class DeviceDirectory {
         route.events = undefined
       } else if (!route.events) {
         route.events = new AbortController()
-        void source.watchInventory(route.events.signal, () => this.inventory?.(scope, false), () => {
+        void source.watchInventory(route.events.signal, changes => this.inventory?.(scope, false, changes), () => {
           this.unavailable(scope, 'authorization')
           this.inventory?.(scope, true)
         })

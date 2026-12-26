@@ -20,6 +20,7 @@ struct UnifiedCreationSubmission: Sendable {
     /// One worker identity for creation, progress and exact-target cleanup.
     var workerSessionID: String { "session:\(requestID)" }
     var files: [ComposerDraftFile] = []
+    var targetScope: ClientWorkspaceScope? = nil
     var displayText: String { ([text] + files.map { "📎 " + $0.fileName }).filter { !$0.isEmpty }.joined(separator: "\n") }
     var initialTitle: String { projectID == nil ? "新对话" : "新任务_\(requestID.prefix(6))" }
 }
@@ -93,7 +94,7 @@ extension UnifiedCreationDraft {
                     }
                     let code = failure.receipt.error?.code ?? failure.receipt.errorCode
                     self.error = TaskCreationFailure.detail(code)
-                } else if ClientWorkspaceScope.isScoped(submission.projectID), let issue = ProjectAccessIssue(error) {
+                } else if submission.targetScope != nil || ClientWorkspaceScope.isScoped(submission.projectID), let issue = ProjectAccessIssue(error) {
                     self.error = issue.message
                 } else {
                     self.error = ClientCreationMessage.failureDescription(error)
@@ -221,6 +222,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
                 .filter { $0.workerSessionID == input.workerSessionID }
                 .sink { progress($0.stage) }
             defer { observation.cancel() }
+            guard input.targetScope == nil else { throw ClientConnectionError.invalidCredential }
             var inputBody = ClientWorkerSessionCreation(requestId: input.workerSessionID, projectId: projectID,
                 title: input.initialTitle, mainRoleId: input.roleID, providerId: input.providerID)
             inputBody.permissions = input.permission
@@ -258,6 +260,24 @@ final class UnifiedCreationService: UnifiedCreationServing {
         }
         let chat = ClientChatCreation(requestId: input.requestID, title: input.initialTitle, roleId: input.roleID,
                                       providerId: input.providerID, model: input.modelID.isEmpty ? nil : input.modelID, permissions: input.permission, initialMessage: message)
+        if let scope = input.targetScope {
+            let directory = backend.appState.deviceProjects
+            guard let route = directory.creationRoute(scope.key), route.workspaceScope == scope,
+                  directory.allowsCreation(on: scope.key) else { throw ClientConnectionError.invalidCredential }
+            let receipt = try await ClientSessionAPI(transport: route).createChat(chat)
+            guard receipt.kind == "chat_create", receipt.requestId == input.requestID, receipt.status == "completed",
+                  let raw = receipt.entityResult?.sessionId, !raw.isEmpty else {
+                throw BackendError.message(ClientCreationMessage.failureDescription(code: receipt.errorCode))
+            }
+            guard directory.creationRoute(scope.key) === route else { throw ClientConnectionError.invalidCredential }
+            let owner = try ClientSessionOwnershipContract.requireLogicalID(receipt.entityResult?.logicalSessionId)
+            var session = TaskSession.workspace(scope, owner: owner, project: nil,
+                title: receipt.entityResult?.title ?? chat.title, role: chat.roleId, updated: receipt.updatedAt,
+                status: "complete", kind: .assistantChat, provider: chat.providerId)
+            session.workspaceSessionID = raw
+            session.sortAt = receipt.updatedAt
+            return backend.appState.acceptCreatedSession(session)
+        }
         data = try await post("desktop/chats/create", fields: chat, headers: ["Accept": ClientCreationReceipt.accept])
         let result = try JSONDecoder().decode(CreatedChat.self, from: data)
         guard result.receipt.requestId == input.requestID, result.receipt.kind == "chat_create", result.receipt.status == "completed", let session = result.session,
@@ -269,7 +289,8 @@ final class UnifiedCreationService: UnifiedCreationServing {
 
     private func createWorkspaceTask(_ input: UnifiedCreationSubmission, message: ClientCreationMessage, projectID: String) async throws -> TaskSession {
         let directory = backend.appState.deviceProjects
-        guard let target = directory.target(projectID), let scope = target.transport.workspaceScope else {
+        guard let target = directory.target(projectID), let scope = target.transport.workspaceScope,
+              input.targetScope == nil || input.targetScope == scope else {
             throw ClientConnectionError.invalidCredential
         }
         var body = ClientWorkerSessionCreation(requestId: input.requestID, projectId: target.id, title: input.initialTitle,

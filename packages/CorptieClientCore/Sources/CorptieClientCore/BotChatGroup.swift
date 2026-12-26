@@ -8,6 +8,15 @@ public struct BotChatKey: Hashable, Sendable {
         self.roleID = roleID?.isEmpty == false ? roleID : nil
     }
 
+    public init(scopedRoleID: String) {
+        let parsed = ClientWorkspaceScope.parse(scopedRoleID)
+        self.init(roleID: parsed?.resource ?? scopedRoleID, workspace: parsed?.scope)
+    }
+
+    public var scopedRoleID: String? {
+        roleID.map { workspace?.scopedID($0) ?? $0 }
+    }
+
     public var outlineID: String {
         "bot:" + (workspace?.key ?? "local") + (roleID.map { ":role:" + $0 } ?? ":unbound")
     }
@@ -35,7 +44,7 @@ public struct BotChatGroup<Row>: Identifiable {
             groups[position].rows.append(row(chat))
         }
         for id in availableRoleIDs where !id.isEmpty {
-            _ = index(for: .init(roleID: id))
+            _ = index(for: .init(scopedRoleID: id))
         }
         return groups
     }
@@ -53,7 +62,7 @@ extension ClientSession {
 extension ClientChatCreationOptions {
     /// A removed or disabled BOT must never silently send a new chat to a peer.
     public func initialRoleID(requested: String?) -> String? {
-        guard let requested else { return roles.first?.id }
+        guard let requested else { return defaultRoleId }
         return roles.contains(where: { $0.id == requested }) ? requested : nil
     }
 }

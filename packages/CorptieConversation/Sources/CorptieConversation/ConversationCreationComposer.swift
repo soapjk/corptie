@@ -487,13 +487,11 @@ struct DraftModelPicker: View {
 
 public struct CreationProjectButton: View {
     let title: ClientProjectTitle
-    let device: ProjectTitleDevice?
     @Binding var presented: Bool
     @Environment(\.compactCreationControls) private var compact
 
-    public init(_ title: ClientProjectTitle, device: ProjectTitleDevice? = nil, presented: Binding<Bool>) {
+    public init(_ title: ClientProjectTitle, presented: Binding<Bool>) {
         self.title = title
-        self.device = device
         _presented = presented
     }
 
@@ -515,11 +513,92 @@ public struct CreationProjectButton: View {
             .accessibilityLabel(title.plainText)
             .help(title.plainText)
             .accessibilityIdentifier("creation-project-button")
-            if let device { ProjectTitleDeviceBadge(device) }
         }
-        #if os(iOS)
-        .projectDeviceNameHints()
-        #endif
+    }
+}
+
+public struct CreationHostOption: Identifiable {
+    public let id: String
+    public let device: ProjectTitleDevice
+    public let issue: String?
+    public let showSingleBadge: Bool
+
+    public init(id: String, device: ProjectTitleDevice, issue: String? = nil, showSingleBadge: Bool = true) {
+        self.id = id
+        self.device = device
+        self.showSingleBadge = showSingleBadge
+        self.issue = issue
+    }
+}
+
+public struct CreationBotOption: Identifiable {
+    public let host: CreationHostOption
+    public let roleID: String
+    public let name: String
+    public let avatar: String?
+    public let issue: String?
+    public var id: String { "\(host.id.utf8.count):\(host.id)\(roleID)" }
+
+    public init(host: CreationHostOption, roleID: String, name: String, avatar: String? = nil,
+                issue: String? = nil) {
+        self.host = host
+        self.roleID = roleID
+        self.name = name
+        self.avatar = avatar
+        self.issue = issue ?? host.issue
+    }
+}
+
+private struct CreationHostButton: View {
+    let hosts: [CreationHostOption]
+    let current: CreationHostOption?
+    let choose: (String) -> Void
+    @Environment(\.compactCreationControls) private var compact
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented = true } label: {
+            HStack(spacing: 4) {
+                if let device = current?.device {
+                    DeviceBadge(id: device.id, icon: device.icon, side: 18)
+                    if !compact { Text(device.name).lineLimit(1).frame(maxWidth: 104) }
+                } else {
+                    Image(systemName: "desktopcomputer")
+                }
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .frame(minHeight: compact ? 24 : creationControlHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.corptieAttribute(minimumHitSize: compact ? creationTouchTarget : nil))
+        .accessibilityLabel("选择设备")
+        .accessibilityValue(current?.device.name ?? "")
+        .accessibilityIdentifier("creation-host-button")
+        .help(current?.device.name ?? "选择设备")
+        .conversationCard(isPresented: $presented, above: true, alignLeading: true) {
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(hosts) { host in
+                        Button {
+                            presented = false
+                            if current?.id != host.id { choose(host.id) }
+                        } label: {
+                            HStack {
+                                DeviceBadge(id: host.device.id, icon: host.device.icon, side: 20)
+                                VStack(alignment: .leading) {
+                                    Text(host.device.name).lineLimit(1)
+                                    if let issue = host.issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
+                                }
+                                Spacer()
+                                if current?.id == host.id { Image(systemName: "checkmark") }
+                            }.padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.corptieInline).disabled(host.issue != nil)
+                    }
+                }
+            }
+            .frame(width: 248, height: min(320, CGFloat(hosts.count) * 46))
+            .padding(8)
+        }
     }
 }
 
@@ -528,20 +607,35 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
     let id: KeyPath<Role, String>
     let name: KeyPath<Role, String>
     let selected: String?
-    let select: (String) -> Void
+    let hosts: [CreationHostOption]
+    let hostID: String?
+    let selectHost: ((String) -> Void)?
+    let hostForRole: (Role) -> CreationHostOption?
+    let roleIssue: (Role) -> String?
+    let select: (Role) -> Void
     let avatar: (Role, CGFloat) -> Avatar
     let project: Project
     @State private var choosingRole = false
+    @State private var query = ""
     @Environment(\.compactCreationControls) private var compact
     @Environment(\.controlSize) private var controlSize
 
     public init(roles: [Role], id: KeyPath<Role, String>, name: KeyPath<Role, String>, selected: String?,
-                select: @escaping (String) -> Void, @ViewBuilder avatar: @escaping (Role, CGFloat) -> Avatar,
+                hosts: [CreationHostOption] = [], hostID: String? = nil,
+                selectHost: ((String) -> Void)? = nil,
+                hostForRole: @escaping (Role) -> CreationHostOption? = { _ in nil },
+                roleIssue: @escaping (Role) -> String? = { _ in nil },
+                select: @escaping (Role) -> Void, @ViewBuilder avatar: @escaping (Role, CGFloat) -> Avatar,
                 @ViewBuilder project: () -> Project) {
         self.roles = roles
         self.id = id
         self.name = name
         self.selected = selected
+        self.hosts = hosts
+        self.hostID = hostID
+        self.selectHost = selectHost
+        self.hostForRole = hostForRole
+        self.roleIssue = roleIssue
         self.select = select
         self.avatar = avatar
         self.project = project()
@@ -550,8 +644,14 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
     public var body: some View {
         let role = roles.first(where: { $0[keyPath: id] == selected })
         HStack(spacing: compact ? 6 : 12) {
+            if let selectHost, hosts.count > 1 || (hostID != nil && hosts.first?.id != hostID) {
+                CreationHostButton(hosts: hosts, current: hosts.first { $0.id == hostID }, choose: selectHost)
+                    .layoutPriority(1)
+            } else if let host = hosts.first(where: { $0.id == hostID }), host.showSingleBadge {
+                ProjectTitleDeviceBadge(host.device)
+            }
             project
-            Button { choosingRole = true } label: {
+            Button { query = ""; choosingRole = true } label: {
                 HStack(spacing: compact ? 4 : 6) {
                     if let role {
                         avatar(role, compact ? 16 : 20)
@@ -569,30 +669,49 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
             .accessibilityValue(role?[keyPath: name] ?? "")
             .disabled(roles.isEmpty)
             .conversationCard(isPresented: $choosingRole) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(roles, id: id) { role in
-                            Button {
-                                select(role[keyPath: id])
-                                choosingRole = false
-                            } label: {
-                                HStack(spacing: 8) {
-                                    avatar(role, 24)
-                                    Text(role[keyPath: name]).lineLimit(1)
-                                    Spacer(minLength: 12)
-                                    if role[keyPath: id] == selected { Image(systemName: "checkmark") }
-                                }
-                                .padding(8).frame(minHeight: 40).contentShape(Rectangle())
-                            }.buttonStyle(.corptieInline)
+                let matches = query.isEmpty ? roles : roles.filter {
+                    $0[keyPath: name].localizedStandardContains(query)
+                        || hostForRole($0)?.device.name.localizedStandardContains(query) == true
+                }
+                VStack(spacing: 4) {
+                    if hosts.count > 1 || roles.count > 6 {
+                        TextField("搜索 BOT 或设备", text: $query).textFieldStyle(.plain).padding(8)
+                    }
+                    if matches.isEmpty { Text("没有匹配的 BOT").foregroundStyle(.secondary) }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(matches, id: id) { role in
+                                let issue = roleIssue(role)
+                                Button {
+                                    select(role)
+                                    choosingRole = false
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        avatar(role, 24)
+                                        VStack(alignment: .leading) {
+                                            Text(role[keyPath: name]).lineLimit(1)
+                                            if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
+                                        }
+                                        Spacer(minLength: 4)
+                                        if role[keyPath: id] == selected { Image(systemName: "checkmark") }
+                                        if hosts.count > 1, let device = hostForRole(role)?.device {
+                                            Text(device.name).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                                            DeviceBadge(id: device.id, icon: device.icon, side: 18)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
+                                }.buttonStyle(.corptieInline).disabled(issue != nil)
+                            }
                         }
                     }
+                    .frame(height: min(320, CGFloat(matches.count) * 46))
                 }
-                .frame(width: 240, height: min(320, CGFloat(roles.count) * 44))
+                .frame(width: hosts.count > 1 ? 280 : 240)
                 .padding(8)
             }
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: 412, alignment: .leading)
+        .frame(maxWidth: hosts.count > 1 ? 600 : 412, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
         .accessibilityIdentifier("creation-destination")

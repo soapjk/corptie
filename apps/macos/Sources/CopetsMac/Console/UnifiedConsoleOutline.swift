@@ -359,8 +359,11 @@ extension UnifiedConsoleView {
     }
 
     var availableChatRoleIDs: [String] {
-        guard deviceProjects.includesLocal, !isShowingWorkerArchive, sidebarRequest.search.isEmpty else { return [] }
-        return entityClient.roles.compactMap { $0.status == "available" ? $0.roleId : nil }
+        guard !isShowingWorkerArchive, sidebarRequest.search.isEmpty else { return [] }
+        let local = deviceProjects.includesLocal ? entityClient.roles.compactMap {
+            $0.status == "available" ? $0.roleId : nil
+        } : []
+        return local + deviceProjects.availableRemoteRoleIDs
     }
 
     private func collapseBotGroups(_ visible: Set<String>) {
@@ -383,7 +386,7 @@ extension UnifiedConsoleView {
     private func outlineChatGroups(_ chats: [BotChatGroup<String>], index: SessionIndexStore,
                                    searching: Bool) -> [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
         let visible = chats.filter { group in
-            guard let first = group.rows.first else { return deviceProjects.includesLocal }
+            guard let first = group.rows.first else { return deviceProjects.allowsCreation(on: group.id.workspace?.key ?? DesktopProjectDirectory.localID) }
             return deviceProjects.includes(first)
         }
         let sectionExpanded = searching || !outlineExpansionPreferences.isAssistantCollapsed

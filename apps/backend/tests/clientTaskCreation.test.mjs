@@ -33,6 +33,7 @@ test("creation options are Project-scoped, read-only and explicitly projected", 
     const api = f.make();
     const choices = await api.workerSessionCreationOptions(identity, "session:test", new URLSearchParams());
     assert.deepEqual(choices.agents, [{ id: "agent:test", name: "Test" }]);
+    assert.equal(choices.defaultRoleId, "agent:test");
     assert.equal(choices.project.id, "work:test");
     assert.equal(choices.defaultProviderId, "provider:test");
     assert.equal("priorities" in choices, false);

@@ -452,6 +452,21 @@ struct PadTaskCreationTests {
         #expect(state.draft.reasoning == "low")
     }
 
+    @Test func invalidExplicitRoleDoesNotSwitchToDefaultOnRefresh() async throws {
+        let (_, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let state = PadTaskCreationState(projectID: "project:a", connection: connection,
+            defaults: defaults, forConversation: true)
+        state.draft.title = "New_task"
+        state.draft.roleID = "agent:gone"
+        await state.loadOptions(connection)
+        await state.loadOptions(connection, refresh: true)
+        #expect(state.draft.roleID == "agent:gone")
+        #expect(!state.canSubmit)
+        state.draft.roleID = "agent:a"
+        #expect(state.canSubmit)
+    }
+
     @Test func firstTaskDoesNotNeedAnExistingSession() async throws {
         let (_, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -803,7 +818,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
             if Self.mode == "scenes" {
                 let models = ["ordinary", "child"].map { ["id": $0, "name": $0, "reasoningLevels": ["low", "high"]] as [String: Any] }
                 respond(200, ["schemaVersion": 1, "sourceSessionId": direct ? "" : "session:a", "project": ["id": "project:a", "name": "Project"],
-                    "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
+                    "defaultRoleId": "agent:a", "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
                     "taskHierarchyCapabilities": ["version": 1, "createChild": true, "worktreeOperations": true, "integrationAcceptance": true],
                     "taskDefaults": ["providerId": "provider:a", "model": "ordinary", "reasoningLevel": "low"],
                     "childTaskDefaults": ["providerId": "provider:a", "model": "child", "reasoningLevel": "high"],
@@ -811,7 +826,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
                 return
             }
             respond(200, ["schemaVersion": 1, "sourceSessionId": direct ? "" : "session:a", "project": ["id": "project:a", "name": "Project"],
-                "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
+                "defaultRoleId": "agent:a", "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
                 "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": []])
             return
         }

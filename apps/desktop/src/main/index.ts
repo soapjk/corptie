@@ -67,9 +67,9 @@ function makeDirectory(source: Source) {
       value: { ...value, sessionId: scoped(scope, value.sessionId) }, scope }))
   }, scope => {
     for (const { key, win } of windows.values()) if (key && scopeOf(key) === scope) win.destroy()
-  }, (scope, denied) => {
+  }, (scope, denied, changes) => {
     for (const [reader, window] of windows) {
-      if (!window.key) post(reader, denied ? { kind: 'directoryChanged' } : { kind: 'inventoryChanged', scope })
+      if (!window.key) post(reader, denied ? { kind: 'directoryChanged' } : { kind: 'inventoryChanged', scope, changes })
     }
   })
 }

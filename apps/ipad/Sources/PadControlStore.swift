@@ -351,7 +351,7 @@ final class PadControlStore {
         guard items[kind] != values else { return }
         items[kind] = values
         if kind == .roles {
-            let ids = values.map(\.id)
+            let ids = values.compactMap { $0.status == "available" ? $0.id : nil }
             if ids != roleIDs { roleIDs = ids }
             let avatars = values.reduce(into: [String: String]()) { $0[$1.id] = $1.avatarReference }
             if avatars != roleAvatars { roleAvatars = avatars }

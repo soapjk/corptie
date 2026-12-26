@@ -100,6 +100,7 @@ struct UnifiedConsoleView: View {
     @State private var creationIssue: String?
     @State private var lastOpenedChatID: String?
     @State private var creationDraft = UnifiedCreationDraft()
+    @State private var pendingCreationSwitch: (UnifiedCreationContext, String?)?
 
     struct TaskCreationTarget: Identifiable {
         let id = UUID()
@@ -293,6 +294,14 @@ struct UnifiedConsoleView: View {
         }
         .sheet(isPresented: $isCreatingProject) {
             ProjectCreateView()
+        }
+        .confirmationDialog(L10n("带着当前草稿切换目标？"), isPresented: Binding(
+            get: { pendingCreationSwitch != nil }, set: { if !$0 { pendingCreationSwitch = nil } }
+        ), titleVisibility: .visible, presenting: pendingCreationSwitch) { value in
+            Button(L10n("带草稿切换")) {
+                creationDraft.prepare(value.0, parentWorkerSessionID: value.1, keepingContent: true)
+            }
+            Button(L10n("取消"), role: .cancel) {}
         }
         .alert(L10n("无法新建会话"), isPresented: Binding(
             get: { creationIssue != nil }, set: { if !$0 { creationIssue = nil } }
@@ -1001,23 +1010,38 @@ struct UnifiedConsoleView: View {
     }
 
     private func beginCreation(_ context: UnifiedCreationContext, parentWorkerSessionID: String? = nil) {
+        var next = context
+        if next.projectID == nil, next.workspace == nil, next.roleID == nil, !deviceProjects.includesLocal {
+            let hosts = deviceProjects.visibleHosts
+            if hosts.count == 1 { next.workspace = deviceProjects.connection(to: hosts[0])?.workspaceScope }
+        }
+        let host = next.workspace?.key ?? DesktopProjectDirectory.localID
+        guard deviceProjects.allowsCreation(on: host) ||
+                (next.projectID == nil && next.roleID == nil && next.workspace == nil) else {
+            creationIssue = L10n("设备暂不可用")
+            return
+        }
         backgroundSubmittedCreation()
-        if deviceProjects.allowsCreation(in: context.projectID) {
-            creationDraft.prepare(context, parentWorkerSessionID: parentWorkerSessionID)
+        if !creationDraft.prompt.isEmpty || creationDraft.editor.draft.hasAttachments {
+            pendingCreationSwitch = (next, parentWorkerSessionID)
         } else {
-            // Do not carry a role, provider or child task across devices.
-            creationDraft.prepare(.init())
+            creationDraft.prepare(next, parentWorkerSessionID: parentWorkerSessionID)
         }
         showNewSessionCreation = true
     }
 
     var canCreateBotChat: Bool {
-        backendClient.isOnline && !isShowingWorkerArchive && deviceProjects.allowsCreation(in: nil)
+        backendClient.isOnline && !isShowingWorkerArchive &&
+            (deviceProjects.includesLocal || !deviceProjects.visibleHosts.isEmpty)
     }
 
     func beginBotChat(_ roleID: String) {
-        guard canCreateBotChat, backendClient.appState.agent(roleID)?.status == "available" else { return }
-        setChatGroup(BotChatKey(roleID: roleID).outlineID, expanded: true)
+        let key = BotChatKey(scopedRoleID: roleID)
+        let available = key.workspace == nil
+            ? backendClient.appState.agent(roleID)?.status == "available"
+            : deviceProjects.role(key)?.status == "available"
+        guard canCreateBotChat, available else { creationIssue = L10n("BOT 暂不可用"); return }
+        setChatGroup(key.outlineID, expanded: true)
         beginCreation(.botChat(roleID: roleID))
         clearSelectionForCreation()
     }
@@ -1039,21 +1063,11 @@ struct UnifiedConsoleView: View {
             }
             beginCreation(.resolve(session: backendClient.selectedSession, projectID: id))
         case .bot(let key):
-            guard key.workspace == nil, let roleID = key.roleID, canCreateBotChat,
-                  backendClient.appState.agent(roleID)?.status == "available" else {
-                creationIssue = key.workspace != nil ? L10n("当前设备不支持新建 BOT 聊天") :
-                    (backendClient.isOnline ? L10n("BOT 暂不可用") : L10n("设备暂不可用"))
-                return
-            }
+            guard let roleID = key.scopedRoleID else { creationIssue = L10n("BOT 暂不可用"); return }
             beginBotChat(roleID)
             return
         case nil:
             let selected = backendClient.selectedSession
-            if let selected, selected.isPersonalChat, selected.botChatKey.workspace != nil,
-               deviceProjects.includes(selected.id) {
-                creationIssue = L10n("当前设备不支持新建 BOT 聊天")
-                return
-            }
             beginCreation(.resolve(session: selected, projectID: selectedProjectId,
                                    chatSpace: selectedCategory == .assistant))
         }

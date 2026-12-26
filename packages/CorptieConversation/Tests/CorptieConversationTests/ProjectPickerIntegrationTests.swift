@@ -42,6 +42,7 @@ private actor PickerHost {
             if request.httpMethod == "GET" {
                 response["project"] = ["id": "p", "name": "Same"]
                 response["agents"] = [["id": "role", "name": "Role"]]
+                response["defaultRoleId"] = "role"
                 response["providers"] = [["id": "provider", "name": "Provider", "available": true]]
             } else {
                 XCTAssertEqual(request.httpMethod, "POST")

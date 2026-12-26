@@ -20,7 +20,7 @@ export const readArchive = sessions(true)
 export async function readChatBots(d: Device) {
   const { agents } = await window.desktop.catalog(null, undefined, d.scope)
   return { items: agents.map(a => ({ id: scoped(d.scope, a.id), name: a.name,
-    deviceName: d.demo ? undefined : d.name })), nextCursor: null }
+    deviceName: d.demo ? undefined : d.name, deviceId: d.id, deviceIcon: d.deviceIcon })), nextCursor: null }
 }
 type Page<T> = { items: T[]; cursor?: string | null; busy?: boolean; error?: string }
 type Row = { id: string }
@@ -28,7 +28,7 @@ type Row = { id: string }
 // Keep each device's list, error, cursor and request lifetime independent.
 // Filter synchronously during render, before an effect can clean up a removed scope.
 export function useInventory<T extends Row>(devices: Device[], revision: number,
-  read: (d: Device, cursor: string | null) => Promise<Listing<T>>, enabled = true, live = true) {
+  read: (d: Device, cursor: string | null) => Promise<Listing<T>>, enabled = true, live: boolean | 'roles' = true) {
   const [pages, set] = useState<Map<string, Page<T>>>(new Map())
   const requests = useRef(new Map<string, symbol>())
   const depth = useRef(new Map<string, number>())
@@ -89,6 +89,7 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
     if (!enabled || !live) return
     return window.desktop.onEvent(event => {
       if (event.kind !== 'inventoryChanged') return
+      if (live === 'roles' ? !event.changes : event.changes === 'roles') return
       const device = devices.find(d => d.scope === event.scope)
       if (!device) return
       if (pending.current.has(device.scope)) dirty.current.add(device.scope)

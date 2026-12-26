@@ -398,7 +398,14 @@ export class ClientEventStream {
   }
 
   async #pushControl(client, kinds = ["agents", "skills", "repositories", "automations"]) {
-    if (client.workspaceOnly) return;
+    if (client.workspaceOnly) {
+      if (!this.controlPage || !client.completeInventory || !kinds.includes("agents")) return;
+      client.authenticate();
+      const page = await this.controlPage("agents", true);
+      client.authenticate();
+      await client.waitForWritable(client.write("control-page", page));
+      return;
+    }
     const identity = client.authenticate();
     if (client.automationNotifications && this.automationNotifications) {
       let batch;
@@ -412,7 +419,7 @@ export class ClientEventStream {
       } while (batch.hasMore && !client.closed);
       client.automationRecovery = false;
     }
-    if (client.completeInventory) {
+    if (client.completeInventory && this.controlPage) {
       for (const kind of kinds) {
         if (client.closed) return;
         const page = await this.controlPage(kind);

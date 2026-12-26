@@ -606,3 +606,30 @@ test("complete mobile inventory keeps the revision until all fragments have been
     assert.deepEqual(data(response.frames.at(-1)).deletes, { projects: [], workerSessions: [], sessions: ["old"] });
   } finally { hub.close(); }
 });
+
+test("workspace inventory publishes only chat role summaries on bootstrap", async () => {
+  const response = new Response();
+  const calls = [];
+  const hub = new ClientEventStream({
+    inventoryChanges: async () => ({ reset: true, revision: 1,
+      upserts: { projects: [], workerSessions: [], sessions: [] }, deletes: { projects: [], workerSessions: [], sessions: [] } }),
+    controlPage: async (kind, scoped) => {
+      calls.push([kind, scoped]);
+      return { kind, schemaVersion: 1, items: [], nextCursor: null };
+    }
+  });
+  try {
+    hub.attachV2(response, () => identity, {
+      ...parseRealtimeResumeQuery(new URLSearchParams("inventoryMode=complete&backgroundTimelineLimit=0")), workspaceOnly: true
+    });
+    const [client] = hub.clients;
+    await client.tail;
+    assert.deepEqual(calls, [["agents", true]]);
+    assert.equal(response.frames.filter(frame => frame.includes("event: control-page")).length, 1);
+    hub.publishControl("agents");
+    hub.publishControl("skills");
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.tail;
+    assert.deepEqual(calls, [["agents", true], ["agents", true]]);
+  } finally { hub.close(); }
+});

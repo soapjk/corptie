@@ -1,3 +1,4 @@
+import { creationRoles, requireAvailableRole } from "./creationRoles.mjs";
 import { validPermissions } from "../contracts/sessionPermissions.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { executeClientCommand } from "./clientEntityCommands.mjs";
@@ -7,7 +8,7 @@ export async function clientChatCreationOptions(api) {
   if (!api.chatCreation) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const options = await api.chatCreation.options();
   return { schemaVersion: 1,
-    agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })),
+    ...(await creationRoles(api.store)),
     ...(options.permissionDefaults && { permissionDefaults: {
       sandbox: options.permissionDefaults.sandbox, approvalPolicy: options.permissionDefaults.approvalPolicy
     } }),
@@ -32,8 +33,7 @@ export async function createClientChat(api, identity, input, revalidateIdentity)
   // its Agent or Provider was subsequently removed or disabled.
   return executeClientCommand(api, identity, revalidateIdentity, { kind: "chat_create", entityId: "chats",
     requestId: input.requestId, fields, failureCode: submit ? "CHAT_CREATION_FAILED" : null, uncertainCode: "CHAT_CREATION_UNCERTAIN", run: async () => {
-      const agent = await api.store.getAgent(fields.agentId);
-      if (!agent) throw deviceError("AGENT_NOT_FOUND", 404);
+      const agent = await requireAvailableRole(api.store, fields.agentId);
       const options = await api.chatCreation.options();
       if (!options.providers.some(provider => provider.id === fields.providerId && provider.available)) {
         throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
@@ -47,7 +47,9 @@ export async function createClientChat(api, identity, input, revalidateIdentity)
         ...(fields.title === "新对话" && { autoUniqueTitle: true })
       });
       if (!session?.id) throw deviceError("CHAT_CREATION_UNCERTAIN", 503);
+      const logicalSessionId = session.logicalSessionId ?? session.external?.logicalSessionId
+        ?? (api.readSession ? (await api.session(session.id)).logicalSessionId : null);
       if (submit) await submit(session);
-      return { sessionId: session.id, title: session.title ?? fields.title };
+      return { sessionId: session.id, ...(logicalSessionId && { logicalSessionId }), title: session.title ?? fields.title };
     } });
 }

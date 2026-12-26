@@ -143,7 +143,18 @@ struct PadCreateChatSheet: View {
 struct PadCreateProjectSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
-    var onCreated: ((PadConnection, String, ClientProjectTitle) -> Void)? = nil
+    var onCreated: ((PadConnection, String, ClientProjectTitle) -> Void)?
+    let creationDevices: [PadOutlineDevice]
+
+    init(connection: PadConnection, commands: PadEntityCommandState,
+         initialHost: PadConnection? = nil, devices: [PadOutlineDevice] = [],
+         onCreated: ((PadConnection, String, ClientProjectTitle) -> Void)? = nil) {
+        self.connection = connection
+        self.commands = commands
+        self.creationDevices = devices
+        self.onCreated = onCreated
+        _target = State(initialValue: initialHost === connection ? nil : initialHost)
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var target: PadConnection?
     @State private var name = PadProjectNameDraft()
@@ -182,8 +193,8 @@ struct PadCreateProjectSheet: View {
                             Button(connection.connectedCloudMacName ?? connection.address) { switchHost(nil) }
                         }
                         if onCreated != nil {
-                            ForEach(PadProjectHost.alternatives(to: connection, forCreation: true)) { item in
-                                Button(item.name) { switchHost(item.resolve()) }
+                            ForEach(creationDevices.filter { !$0.isPrimary && $0.ready }) { source in
+                                Button(source.titleDevice.name) { switchHost(source.connection) }
                             }
                         }
                     } label: {
@@ -263,11 +274,11 @@ struct PadCreateProjectSheet: View {
             .task(id: hostKey) {
                 guard loadedHost != hostKey else { return }
                 if target == nil, onCreated != nil, !connection.showsCurrentDevice {
-                    guard let first = PadProjectHost.alternatives(to: connection, forCreation: true).first else {
+                    guard let first = creationDevices.first(where: { $0.ready && !$0.isPrimary }) else {
                         error = "没有可用于新建项目的设备。"
                         return
                     }
-                    switchHost(first.resolve())
+                    switchHost(first.connection)
                     return
                 }
                 await loadOptions(host)

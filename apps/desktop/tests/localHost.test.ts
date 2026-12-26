@@ -29,7 +29,7 @@ test('local workspace shares the client protocol, never refreshes or replays a d
       void gateway.handle(req, res)
     } else if (req.url === '/client/v1/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      res.end('data: {"schemaVersion":1,"inventory":true}\n\n')
+      res.end('data: {"schemaVersion":1,"inventory":true}\n\ndata: {"schemaVersion":1,"control":true}\n\ndata: {"schemaVersion":1,"control":true,"inventory":true}\n\n')
     } else res.writeHead(401).end('{}')
   })
   const sockets = new WebSocketServer({ server })
@@ -50,9 +50,9 @@ test('local workspace shares the client protocol, never refreshes or replays a d
   assert.equal(source.host.local, true)
   assert.equal(source.host.tasks, true)
   assert(!JSON.stringify(source.host).includes(token))
-  let updates = 0
-  await connection.inventoryEvents(new AbortController().signal, () => updates++)
-  assert.equal(updates, 1)
+  const updates: (string | undefined)[] = []
+  await connection.inventoryEvents(new AbortController().signal, changes => updates.push(changes))
+  assert.deepEqual(updates, [undefined, 'roles', 'both'])
   await once(await connection.socket(), 'close')
   await assert.rejects(connection.call('sessions/a/messages', { text: 'test' }), /AUTH_REQUIRED/)
   assert.deepEqual(visited, ['/client/v1/capabilities', '/client/v1/events', '/client/v1/sessions/a/messages'])

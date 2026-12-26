@@ -42,6 +42,11 @@ final class UnifiedCreationContextTests: XCTestCase {
         XCTAssertEqual(draft.serviceTier, "default")
         XCTAssertNil(draft.reasoningLevel)
         draft.selectProject(nil)
+        draft.selectHost("other")
+        XCTAssertEqual(draft.creationScene, .childTask)
+        XCTAssertEqual(draft.projectID, "p")
+        XCTAssertEqual(draft.parentWorkerSessionID, "parent")
+        draft.prepare(.init())
         XCTAssertEqual(draft.creationScene, .chat)
         draft.applyDefaults(.init(providerId: "chat"))
         XCTAssertEqual(draft.providerID, "chat")
@@ -57,10 +62,15 @@ final class UnifiedCreationContextTests: XCTestCase {
     func testChatSpaceIgnoresStaleProjectAndSessionProject() throws {
         let context = UnifiedCreationContext.resolve(session: try session(project: "old"), projectID: "stale", chatSpace: true)
         XCTAssertNil(context.projectID)
-        XCTAssertEqual(context.roleID, "agent:a")
+        XCTAssertNil(context.roleID)
     }
     func testSelectedProjectWinsAndNoContextDefaultsToChat() throws {
-        XCTAssertEqual(UnifiedCreationContext.resolve(session: try session(project: "old"), projectID: "current").projectID, "current")
+        let targeted = UnifiedCreationContext.resolve(session: try session(project: "old"), projectID: "current")
+        XCTAssertEqual(targeted.projectID, "current")
+        XCTAssertNil(targeted.roleID)
+        XCTAssertNil(targeted.providerID)
+        XCTAssertNil(targeted.modelID)
+        XCTAssertNil(UnifiedCreationContext.resolve(session: try session(), projectID: "current").roleID)
         XCTAssertNil(UnifiedCreationContext.resolve(session: nil, projectID: nil).projectID)
         XCTAssertEqual(UnifiedCreationContext.resolve(session: try session(project: "current"), projectID: nil).projectID, "current")
     }
@@ -101,7 +111,7 @@ final class UnifiedCreationContextTests: XCTestCase {
 
     @MainActor func testProjectSelectionDeterminesTypeWithoutChangingDraftOrRetryIdentity() {
         let draft = UnifiedCreationDraft()
-        draft.prepare(.init(projectID: "original"), parentWorkerSessionID: "parent")
+        draft.prepare(.init(projectID: "original"))
         draft.prompt = "Keep this message"
         let requestID = draft.requestID
         draft.selectProject(nil)
@@ -117,4 +127,37 @@ final class UnifiedCreationContextTests: XCTestCase {
         XCTAssertTrue(draft.taskMode)
     }
 
+
+    @MainActor func testSwitchingToRemoteBotKeepsTaskAndLocalText() throws {
+        let draft = UnifiedCreationDraft()
+        let scope = try XCTUnwrap(ClientWorkspaceScope.parse("workspace:\(UUID()):\(UUID()):bot")?.scope)
+        draft.prepare(.init(projectID: "a", roleID: "old"))
+        draft.prompt = "keep me"
+        draft.selectRole("bot", on: scope.key)
+        XCTAssertTrue(draft.awaitingProject && draft.taskMode)
+        XCTAssertNil(draft.projectID)
+        draft.selectProject(scope.scopedID("b"))
+        XCTAssertFalse(draft.awaitingProject)
+        XCTAssertEqual(draft.roleID, "bot")
+        draft.selectProject(scope.scopedID("c"))
+        XCTAssertNil(draft.roleID)
+        XCTAssertEqual(draft.prompt, "keep me")
+        draft.selectProject(nil)
+        XCTAssertFalse(draft.taskMode)
+        XCTAssertEqual(draft.hostID, scope.key)
+        let chat = UnifiedCreationContext.botChat(roleID: scope.scopedID("fitness"))
+        XCTAssertEqual(chat.roleID, "fitness")
+        XCTAssertEqual(chat.workspace, scope)
+    }
+
+    @MainActor func testParentCreationRejectsSwitchingHostOrProject() {
+        let draft = UnifiedCreationDraft()
+        draft.prepare(.init(projectID: "p"), parentWorkerSessionID: "parent")
+        draft.selectHost("other")
+        draft.selectProject(nil)
+        draft.selectRole("elsewhere", on: "other")
+        XCTAssertEqual(draft.projectID, "p")
+        XCTAssertEqual(draft.creationScene, .childTask)
+        XCTAssertNil(draft.roleID)
+    }
 }

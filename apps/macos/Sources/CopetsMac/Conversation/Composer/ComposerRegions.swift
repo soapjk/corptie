@@ -199,7 +199,7 @@ enum DraftComposerUsageSource {
 
     @MainActor init(catalog: ProviderCatalogStore?, baseURL: URL) {
         guard let catalog else { self = .pending; return }
-        if let target = catalog.workspace { self = .workspace(target.transport) }
+        if let transport = catalog.creationTransport { self = .workspace(transport) }
         else { self = .local(baseURL) }
     }
 

@@ -843,7 +843,7 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
             #expect(path == "/client/v1/sessions/session:test/worker-sessions")
             if request.httpMethod == "GET" {
                 #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "provider:test")
-                json = #"{"schemaVersion":1,"sourceSessionId":"session:test","project":{"id":"project:test","name":"Project"},"agents":[],"providers":[{"id":"provider:test","name":"Test","available":true,"supportsModels":true}],"providerId":"provider:test","models":[{"id":"m","name":"Model","reasoningLevels":["high"]}]}"#
+                json = #"{"schemaVersion":1,"sourceSessionId":"session:test","project":{"id":"project:test","name":"Project"},"defaultRoleId":null,"agents":[],"providers":[{"id":"provider:test","name":"Test","available":true,"supportsModels":true}],"providerId":"provider:test","models":[{"id":"m","name":"Model","reasoningLevels":["high"]}]}"#
             } else {
                 #expect(request.httpMethod == "POST")
                 json = #"{"schemaVersion":1,"requestId":"create_123","sessionId":"session:test","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"workerSessionId":"logical:new","sessionId":"session:new","projectId":"project:test"}}"#

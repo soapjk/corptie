@@ -1,3 +1,4 @@
+import { creationRoles, requireAvailableRole } from "./creationRoles.mjs";
 import { validPermissions } from "../contracts/sessionPermissions.mjs";
 import { createHash } from "node:crypto";
 import { requireSessionOwner } from "./clientSessionOwnershipCommands.mjs";
@@ -64,10 +65,9 @@ export async function clientWorkerSessionCreationCatalog(api, identity, sourceID
     reasoningLevels: Array.isArray(row.reasoningLevels) ? row.reasoningLevels.filter(value => typeof value === "string") : [],
     defaultReasoningLevel: typeof row.defaultReasoningLevel === "string" ? row.defaultReasoningLevel : null
   }));
-  const agents = (await Promise.all((currentProject.contributorAgentIds ?? []).map(id => api.store.getAgent(id)))).filter(Boolean)
-    .map(agent => ({ id: agent.agentId ?? agent.id, name: agent.name }));
+  const roles = await creationRoles(api.store, currentProject, projectID !== null && identity.desktopOwner === true);
   const result = { schemaVersion: 1, sourceSessionId: sessionId, taskHierarchyCapabilities,
-    project: { id: currentProject.id, name: currentProject.name }, agents, providers, providerId,
+    project: { id: currentProject.id, name: currentProject.name }, ...roles, providers, providerId,
     ...(projectID !== null && options.permissionDefaults && { permissionDefaults: {
       sandbox: options.permissionDefaults.sandbox, approvalPolicy: options.permissionDefaults.approvalPolicy
     } }),
@@ -129,7 +129,7 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   if (!project) {
     throw deviceError("TASK_OUTSIDE_PROJECT", 403);
   }
-  if (!(await api.store.getAgent(taskInput.mainAgentId))) throw deviceError("AGENT_NOT_FOUND", 404);
+  await requireAvailableRole(api.store, taskInput.mainAgentId);
   const provider = Object.fromEntries(providerFields.filter(key => input[key] !== undefined).map(key => [key, input[key]]));
   if (input.permissions) provider.permissions = input.permissions;
   if (input.initialMessage?.reasoningLevel) provider.reasoningLevel = input.initialMessage.reasoningLevel;
@@ -145,16 +145,14 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   // Recheck scope after asynchronous preflight, before claiming or dispatching.
   if (direct) {
     const current = await api.store.getProject(projectID);
-    if (!current?.contributorAgentIds?.includes(taskInput.mainAgentId)) throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
+    if (!current || (!identity.desktopOwner && !current.contributorAgentIds?.includes(taskInput.mainAgentId))) throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
   } else {
     const currentSession = await api.session(sourceID);
     if (currentSession.sessionId !== sessionId || currentSession.session.projectId !== taskInput.projectId) {
       throw deviceError("SOURCE_SESSION_CHANGED", 409);
     }
   }
-  if (!(await api.store.getAgent(taskInput.mainAgentId))) {
-    throw deviceError("AGENT_NOT_FOUND", 404);
-  }
+  await requireAvailableRole(api.store, taskInput.mainAgentId);
   const claim = await api.messageStore.claimClientCommandReceipt({ principal: identity.deviceId, requestId: input.requestId,
     sessionId, kind: "create_task", fingerprint });
   if (!claim.inserted) return api.receipt(identity, input.requestId);

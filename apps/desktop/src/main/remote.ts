@@ -24,7 +24,8 @@ const control = z.object({ id, name, description: field, status: field, sessionI
   updatedAt: field, sourceType: field, installationMode: field, worktreeCount: z.number().nullish().transform(n => n ?? undefined) })
 const choice = z.object({ id: z.string(), name, available: z.boolean().optional(), supportsPermissions: z.boolean().optional() })
 const catalog = z.object({ agents: z.array(choice), providers: z.array(choice), models: z.array(choice).default([]),
-  defaultProviderId: field })
+  defaultProviderId: field, defaultRoleId: id.nullable() })
+  .refine(c => c.defaultRoleId === null || c.agents.some(role => role.id === c.defaultRoleId))
 const created = z.object({ sessionId: id, logicalSessionId: id.nullish(), workerSessionId: id.nullish(), projectId: id.nullish() })
 const receipt = z.object({ status: z.string(), requestId: field, sessionId: field, workerSessionResult: created.nullish(), entityResult: created.nullish() })
 const number = z.number().nonnegative().nullish().transform(n => n ?? undefined)
@@ -173,10 +174,10 @@ export class Remote implements Source {
       : await this.connection.call('chats/create', { ...input, agentId })
     const result = receipt.parse(value)
     const entity = projectId ? result.workerSessionResult : result.entityResult
-    if (result.status !== 'completed' || !entity?.sessionId) throw new Error('CREATION_UNCERTAIN')
+    if (result.status !== 'completed' || result.requestId !== requestId || !entity?.sessionId) throw new Error('CREATION_UNCERTAIN')
     const key = entity.sessionId
     const workerSessionId = entity.workerSessionId ?? undefined
-    if (projectId && (result.requestId !== requestId || entity.projectId !== projectId ||
+    if (projectId && (entity.projectId !== projectId ||
       !workerSessionId || !/^(logical|session):.+/.test(workerSessionId) ||
       (entity.logicalSessionId && entity.logicalSessionId !== workerSessionId))) throw new Error('CREATION_UNCERTAIN')
     this.advertised.set(key, { id: key, title, projectId, workerSessionId, roleId: agentId,
@@ -295,12 +296,12 @@ export class Remote implements Source {
       throw new Error('CAPABILITY_UNSUPPORTED')
     return new Stream(this.connection, key, emit)
   }
-  async watchInventory(signal: AbortSignal, changed: () => void, denied: () => void) {
+  async watchInventory(signal: AbortSignal, changed: (changes?: 'roles' | 'both') => void, denied: () => void) {
     let backoff = 1000
     while (!signal.aborted) {
       try {
-        await this.connection.inventoryEvents(signal, () => {
-          if (!signal.aborted) { backoff = 1000; changed() }
+        await this.connection.inventoryEvents(signal, changes => {
+          if (!signal.aborted) { backoff = 1000; changed(changes) }
         })
       } catch (error) {
         if (signal.aborted) return

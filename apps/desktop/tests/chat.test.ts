@@ -182,7 +182,7 @@ test('worker creation keeps the original runtime key and rejects a conflicting l
         { id: 'session:delegated', shadowOwnerSessionId: workerSessionId, sessionKind: 'worker' }
       ] }
       assert.equal(path, 'projects/work%3Ap/worker-sessions')
-      if (!body) return { agents: [{ id: 'role' }], providers: [{ id: 'p' }] }
+      if (!body) return { defaultRoleId: 'role', agents: [{ id: 'role' }], providers: [{ id: 'p' }] }
       assert.equal(body.mainAgentId, draft.agentId)
       assert.deepEqual(body.permissions, { sandbox: "danger-full-access", approvalPolicy: "never" })
       assert.equal(body.requestId, draft.requestId)
@@ -214,7 +214,7 @@ test('session changes verify advertised ownership and receipt, inspector and quo
       if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, workerSessionManagement: true, chatCreation: true }
       if (path === 'chats/create') {
         assert.deepEqual(body?.permissions, { sandbox:'read-only', approvalPolicy:'on-request' })
-        return { status: 'completed', entityResult: { sessionId:'new' } }
+        return { status: 'completed', requestId: body?.requestId, entityResult: { sessionId:'new' } }
       }
       if (path.startsWith('sessions?')) return { items: [{ id: 's', workerSessionId: owner, title: 'Before', projectId:'p' }] }
       if (path === 'sessions/logical%3Aowner/management') return { logicalSessionId: changed ? 'logical:other' : undefined,
