@@ -82,7 +82,8 @@ struct ConsoleWindowSplitViewTests {
         for width in [MainWindowMinimumSizePolicy.projectColumnMinimumWidth,
                       MainWindowMinimumSizePolicy.projectColumnDefaultWidth, 540] {
             window.setContentSize(.init(width: width, height: 480))
-            for page in [AppTab.console, .settings, .console] {
+            var initialFrames: [NSRect]?
+            for page in AppTab.allCases + AppTab.allCases.dropLast().reversed() {
                 host.rootView = sidebar(page)
                 host.layoutSubtreeIfNeeded()
                 _ = host.accessibilityChildrenInNavigationOrder()
@@ -94,14 +95,18 @@ struct ConsoleWindowSplitViewTests {
                 #expect(abs(device.minY - window.frame.minY - MainWindowNavigationRail.bottomInset) <= 1)
                 #expect(device.maxX <= window.frame.maxX)
                 var trailing = window.frame.minX
+                var frames = [device]
                 for tab in AppTab.allCases {
                     let button = try frame(tab.navigationAccessibilityIdentifier)
+                    frames.append(button)
                     #expect(button.minX >= trailing - 1)
                     #expect(button.width >= 32)
                     #expect(abs(button.midY - device.midY) <= 1)
                     trailing = button.maxX
                 }
                 #expect(trailing < device.minX)
+                if let initialFrames { #expect(frames == initialFrames) }
+                else { initialFrames = frames }
             }
         }
     }
