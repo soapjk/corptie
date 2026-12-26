@@ -4,7 +4,22 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildVendoredNative, vendorLinuxCrates } from "../package-backend-release.mjs";
+import { buildVendoredNative, linuxCacheArgs, vendorLinuxCrates } from "../package-backend-release.mjs";
+
+test("Linux reuses npm downloads and isolates compiled output by builder and native inputs", () => {
+  const image = "sha256:" + "a".repeat(64);
+  const tree = "b".repeat(40);
+  const args = linuxCacheArgs(image, tree);
+  assert.deepEqual(linuxCacheArgs(image, tree), args);
+  assert.match(args[1], /^type=volume,src=.+,dst=\/root\/\.npm\/_cacache$/);
+  assert.match(args[3], /^type=volume,src=.+,dst=\/cargo-target$/);
+  assert.match(args.at(-1), /^CARGO_TARGET_DIR=\/cargo-target\//);
+  for (const changed of [linuxCacheArgs(image, "c".repeat(40)), linuxCacheArgs("sha256:" + "d".repeat(64), tree)]) {
+    assert.deepEqual(changed.slice(0, -1), args.slice(0, -1));
+    assert.notEqual(changed.at(-1), args.at(-1));
+  }
+  assert.throws(() => linuxCacheArgs(image, "../bad"), /tree ID/);
+});
 
 test("Linux release sources build with the locked crate after the host mirror disappears", async t => {
   const dir = await mkdtemp(join(tmpdir(), "corptie-cargo-"));

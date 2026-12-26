@@ -281,7 +281,8 @@ BACKEND_SOURCE="${ROOT}/apps/backend"
 BACKEND_DEST="${APP_DIR}/Contents/Resources/backend"
 (
   cd "${BACKEND_SOURCE}"
-  npm ci --include=optional --no-audit --no-fund
+  export npm_config_update_notifier=false
+  npm ci --prefer-offline --include=optional --no-audit --no-fund
   npm run build:native
 )
 mkdir -p "${BACKEND_DEST}"

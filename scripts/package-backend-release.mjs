@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { copyBackendPayload } from "../apps/backend/scripts/backend-payload.mjs";
 import { copyFile, link, mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -73,9 +73,17 @@ export function vendorLinuxCrates(sources) {
 }
 
 export function buildVendoredNative(native) {
-  execFileSync("cargo", ["build", "--release", "--frozen",
+  const command = ["cargo", "build", "--release", "--frozen",
     "--config", 'source.crates-io.replace-with="vendored-sources"',
-    "--config", 'source.vendored-sources.directory="vendor"'], { cwd: native, stdio: "inherit" });
+    "--config", 'source.vendored-sources.directory="vendor"'];
+  // Under Colima's x64 emulation even a single Cargo job can stall during
+  // fork. Pin just this process tree to the first CPU allowed by Docker.
+  if (process.platform === "linux") {
+    const cpu = readFileSync("/proc/self/status", "utf8").match(/^Cpus_allowed_list:\s*(\d+)/m)?.[1];
+    if (!cpu) throw new Error("Cannot determine Linux builder CPU affinity");
+    command.unshift("taskset", "-c", cpu);
+  }
+  execFileSync(command[0], command.slice(1), { cwd: native, stdio: "inherit" });
 }
 
 async function buildLinuxArchive(output, build) {
@@ -87,10 +95,10 @@ async function buildLinuxArchive(output, build) {
   try {
     await mkdir(dest, { recursive: true });
     const source = join(root, "apps/backend");
-    run("npm", ["ci", "--include=optional", "--no-audit", "--no-fund"], source);
+    run("npm", ["ci", "--prefer-offline", "--include=optional", "--no-audit", "--no-fund", "--no-update-notifier"], source);
     const native = join(source, "native");
     buildVendoredNative(native);
-    await copyFile(join(native, "target/release/libcorptie_native.so"), join(native, "corptie_native.node"));
+    await copyFile(join(process.env.CARGO_TARGET_DIR, "release/libcorptie_native.so"), join(native, "corptie_native.node"));
     await verifyNativeDatabaseDependencies(native);
     await copyBackendPayload(source, dest);
     await copyFile(process.execPath, join(stage, "node"));
@@ -122,20 +130,33 @@ export function colimaProxyArgs(settings, run = execFileSync) {
   return ["-e", "HTTPS_PROXY=" + proxy, "-e", "https_proxy=" + proxy, "-e", "HTTP_PROXY=" + proxy, "-e", "http_proxy=" + proxy];
 }
 
-// Use stdin/stdout for the two archives. No host volumes, credentials, or
-// worktree-specific .git paths are exposed to the Linux build.
+// npm checks each tarball against package-lock.json. Cargo also uses mtimes,
+// so isolate its output by toolchain and source tree even on a Git rollback.
+export function linuxCacheArgs(image, nativeTree) {
+  if (!/^sha256:[0-9a-f]{64}$/u.test(image)) throw new Error("Missing Linux builder image ID");
+  if (!/^[0-9a-f]{40}$/u.test(nativeTree)) throw new Error("Missing native source tree ID");
+  return [
+    "--mount", "type=volume,src=corptie-backend-linux-x64-npm,dst=/root/.npm/_cacache",
+    "--mount", "type=volume,src=corptie-backend-linux-x64-cargo,dst=/cargo-target",
+    "-e", "CARGO_TARGET_DIR=/cargo-target/" + image.slice(7) + "/" + nativeTree
+  ];
+}
+
+// Only Docker-managed caches persist. Sources and archives use stdin/stdout.
 export async function buildLinuxInDocker(sources, archive, build) {
   const image = execFileSync("docker", ["build", "--platform", "linux/amd64", "--quiet", "-"], {
     input: await readFile(join(root, "scripts/backend-release.Dockerfile")), encoding: "utf8",
     stdio: ["pipe", "pipe", "inherit"]
   }).trim();
-  if (!/^sha256:[0-9a-f]{64}$/u.test(image)) throw new Error("Missing Linux builder image ID");
+  const nativeTree = execFileSync("git", ["rev-parse", build.commit + ":apps/backend/native"],
+    { cwd: root, encoding: "utf8" }).trim();
+  const caches = linuxCacheArgs(image, nativeTree);
   const input = await open(sources, "r");
   try {
     const wrapper = archive + ".tar";
     const output = await open(wrapper, "wx", 0o600);
     try {
-      execFileSync("docker", ["run", "--rm", "--platform", "linux/amd64", ...containerProxy(), "-i", image,
+      execFileSync("docker", ["run", "--rm", "--platform", "linux/amd64", ...caches, ...containerProxy(), "-i", image,
         build.version, build.commit], { stdio: [input.fd, output.fd, "inherit"] });
     } finally { await output.close(); }
     await mkdir(archive, { mode: 0o700 });
@@ -222,7 +243,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       try {
         const sources = join(folder, "sources.tar");
         const archive = join(folder, "components");
-        execFileSync("git", ["archive", "-o", sources, commit, ...inputs], { cwd: root });
+        // A backend-only JS commit must not make unchanged Rust inputs look newer than their outputs.
+        execFileSync("git", ["archive", "--mtime=2000-01-01T00:00:00Z", "-o", sources, commit, ...inputs], { cwd: root });
         vendorLinuxCrates(sources);
         await buildLinuxInDocker(sources, archive, metadata.build);
         if (action === "bundle") await bundleLinuxArchive(archive, resolve(directory), metadata.build);
