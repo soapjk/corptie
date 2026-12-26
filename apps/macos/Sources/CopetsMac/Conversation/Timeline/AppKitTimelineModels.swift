@@ -266,7 +266,7 @@ struct AppKitChatTimelineRow: Identifiable {
 
     var processPlanProgressLabel: String? {
         guard let processPlan, processPlan.completionFraction != nil else { return nil }
-        return "计划 \(processPlan.steps.filter { $0.status == "completed" }.count)/\(processPlan.steps.count)"
+        return processPlan.progressLabel(locale: Locale(identifier: processLanguageCode ?? "en"))
     }
 
     var processPlanProgress: Double? {

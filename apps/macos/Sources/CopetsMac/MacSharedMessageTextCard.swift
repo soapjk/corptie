@@ -367,6 +367,7 @@ struct MacSharedMessageTextCard: View {
                 else if let plan = row.executionPlan {
                     MacExecutionPlanCard(plan: plan, sessionID: row.sessionID, cardWidth: layout.cardWidth,
                         expanded: row.isExpanded, toggle: toggle, copy: copy)
+                        .environment(\.locale, AppLanguageController.shared.locale)
                 }
                 else if row.nativeStyle == .process {
                     MacProcessCardRegion(summary: row.processPrimarySummary, summaryOverride: processSummaryOverride,
@@ -376,6 +377,7 @@ struct MacSharedMessageTextCard: View {
                         rawStatusText: layout.rawStatusText,
                         cardWidth: layout.cardWidth,
                         baseDirectory: baseDirectory, toggle: row.expandableTurnId == nil ? nil : toggle, hasVirtualChildren: row.hasVirtualProcessChildren)
+                        .environment(\.locale, AppLanguageController.shared.locale)
                 }
                 else {
                     MacOrdinaryMessageCardRegion(messageID: row.id, sessionID: row.sessionID, style: row.nativeStyle,

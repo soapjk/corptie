@@ -7,6 +7,13 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct TaskExecutionChecklistTests {
+    @Test func planLabelFollowsTheSelectedLanguage() throws {
+        let value = try plan(count: 3)
+        #expect(value.progressLabel(locale: Locale(identifier: "en_US")) == "Plan 0/3")
+        #expect(value.progressLabel(locale: Locale(identifier: "zh-Hans")) == "计划 0/3")
+        #expect(try plan(count: 0).progressLabel(locale: Locale(identifier: "en")) == "No steps yet")
+    }
+
     private func plan(count: Int, blocked: Bool = false, assigned: Bool = false, closed: Bool = false) throws -> ConversationExecutionPlan {
         let steps: [[String: Any]] = (0..<count).map { index in
             var item: [String: Any] = ["stepId": "item:\(index)", "ordinal": index, "text": String(repeating: "长事项说明", count: 40), "status": "pending"]

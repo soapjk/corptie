@@ -14,49 +14,54 @@ public struct ClientSessionPreparation: Codable, Equatable, Sendable, Identifiab
         isActive || (state == "failed" && remoteDisposition == "unknown")
     }
     public var isReady: Bool { state == "ready" }
-    public var failureDetail: String? {
+    public func failureDetail(locale: Locale) -> String? {
         guard !isActive, !isReady, state != "cancelled", let reasonCode else { return nil }
-        return "\(Self.reasonDescription(reasonCode))（\(reasonCode)）"
+        let zh = locale.language.languageCode == "zh"
+        let detail = Self.reasonDescription(reasonCode, zh: zh)
+        return zh ? "\(detail)（\(reasonCode)）" : "\(detail) (\(reasonCode))"
     }
 
-    public static func requestFailureDetail(_ error: Error) -> String {
+    public static func requestFailureDetail(_ error: Error, locale: Locale) -> String {
+        let zh = locale.language.languageCode == "zh"
         if let failure = error as? ClientServiceFailure {
             let message = failure.message?.trimmingCharacters(in: .whitespacesAndNewlines)
             let detail = message.flatMap { $0.isEmpty || $0 == failure.code ? nil : $0 }
-                ?? reasonDescription(failure.code)
-            return "\(detail)（\(failure.code)，HTTP \(failure.statusCode)）"
+                ?? reasonDescription(failure.code, zh: zh)
+            return zh ? "\(detail)（\(failure.code)，HTTP \(failure.statusCode)）"
+                : "\(detail) (\(failure.code), HTTP \(failure.statusCode))"
         }
         if let failure = error as? URLError {
             let message: String
             switch failure.code {
-            case .timedOut: message = "核验请求超过 15 秒未收到响应"
-            case .cannotConnectToHost: message = "无法连接后端服务"
-            case .networkConnectionLost: message = "核验期间与后端的连接中断"
+            case .timedOut: message = zh ? "核验请求超过 15 秒未收到响应" : "No response to the session check after 15 seconds"
+            case .cannotConnectToHost: message = zh ? "无法连接后端服务" : "Could not connect to the backend"
+            case .networkConnectionLost: message = zh ? "核验期间与后端的连接中断" : "Connection lost during the session check"
             default: message = failure.localizedDescription
             }
-            return "\(message)（NSURLErrorDomain \(failure.code.rawValue)）"
+            return zh ? "\(message)（NSURLErrorDomain \(failure.code.rawValue)）" : "\(message) (NSURLErrorDomain \(failure.code.rawValue))"
         }
         if error is DecodingError || (error as? ClientConnectionError) == .invalidResponse {
-            return "后端返回的核验数据格式无效（INVALID_RESPONSE）"
+            return zh ? "后端返回的核验数据格式无效（INVALID_RESPONSE）" : "Invalid session check response (INVALID_RESPONSE)"
         }
         if case .httpStatus(let status) = error as? ClientConnectionError {
-            return "后端核验请求失败（HTTP \(status)）"
+            return zh ? "后端核验请求失败（HTTP \(status)）" : "Session check failed (HTTP \(status))"
         }
         let failure = error as NSError
-        return "\(failure.localizedDescription)（\(failure.domain) \(failure.code)）"
+        return zh ? "\(failure.localizedDescription)（\(failure.domain) \(failure.code)）"
+            : "\(failure.localizedDescription) (\(failure.domain) \(failure.code))"
     }
 
-    private static func reasonDescription(_ code: String) -> String {
+    private static func reasonDescription(_ code: String, zh: Bool) -> String {
         switch code {
-        case "PROVIDER_RPC_TIMEOUT": "Provider 会话核验超时"
-        case "PROVIDER_RESUME_OUTCOME_UNKNOWN": "无法确认 Provider 会话恢复结果"
-        case "SESSION_BINDING_CHANGED", "BINDING_VERIFICATION_SUPERSEDED": "核验期间会话绑定已改变"
-        case "SESSION_PREPARATION_DEADLINE": "后台会话核验超过 120 秒期限"
-        case "SESSION_PREPARATION_STORAGE_UNAVAILABLE": "无法保存会话核验状态"
-        case "SESSION_PREPARATION_BUSY": "会话核验队列或容量已满"
-        case "PROVIDER_SESSION_UNAVAILABLE": "Provider 会话不可用"
-        case "SESSION_PREPARATION_FAILED": "后台会话核验失败"
-        default: "会话核验失败"
+        case "PROVIDER_RPC_TIMEOUT": zh ? "Provider 会话核验超时" : "Provider session check timed out"
+        case "PROVIDER_RESUME_OUTCOME_UNKNOWN": zh ? "无法确认 Provider 会话恢复结果" : "Could not confirm provider session recovery"
+        case "SESSION_BINDING_CHANGED", "BINDING_VERIFICATION_SUPERSEDED": zh ? "核验期间会话绑定已改变" : "The session binding changed during verification"
+        case "SESSION_PREPARATION_DEADLINE": zh ? "后台会话核验超过 120 秒期限" : "Session verification exceeded 120 seconds"
+        case "SESSION_PREPARATION_STORAGE_UNAVAILABLE": zh ? "无法保存会话核验状态" : "Could not save session verification status"
+        case "SESSION_PREPARATION_BUSY": zh ? "会话核验队列或容量已满" : "The session verification queue is full"
+        case "PROVIDER_SESSION_UNAVAILABLE": zh ? "Provider 会话不可用" : "Provider session unavailable"
+        case "SESSION_PREPARATION_FAILED": zh ? "后台会话核验失败" : "Background session check failed"
+        default: zh ? "会话核验失败" : "Session verification failed"
         }
     }
     public var statusText: String {

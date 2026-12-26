@@ -1,3 +1,7 @@
+"计划 %lld/%lld" = "Plan %lld/%lld";
+"计划更新暂不可用" = "Plan updates unavailable";
+"暂无计划步骤" = "No steps yet";
+"%@，%@" = "%@, %@";
 "设备连接异常" = "Device connection issues";
 "双向访问" = "Two-way access";
 "单向访问" = "One-way access";

@@ -186,6 +186,7 @@ final class NativePlanChecklistHeightCache {
     private struct Key: Hashable {
         let widthBucket: Int
         let lifecycle: String
+        let locale: Locale
         let explanation: String?
         let totalCount: Int
         let visibleTexts: [String]
@@ -241,7 +242,8 @@ final class NativePlanChecklistHeightCache {
         if plan.isExecutionChecklist {
             return taskHeight(of: plan, columns: TaskExecutionChecklist.columns(for: width), expanded: expanded)
         }
-        let key = Key(widthBucket: Int((width * 2).rounded()), lifecycle: plan.lifecycle,
+        let locale = AppLanguageController.shared.locale
+        let key = Key(widthBucket: Int((width * 2).rounded()), lifecycle: plan.lifecycle, locale: locale,
             explanation: plan.explanation, totalCount: plan.steps.count,
             visibleTexts: plan.steps.map(\.text))
         sequence &+= 1
@@ -251,6 +253,7 @@ final class NativePlanChecklistHeightCache {
             return entry.height
         }
         let host = NSHostingView(rootView: ExecutionPlanChecklist(plan: plan)
+            .environment(\.locale, locale)
             .frame(width: width, alignment: .leading))
         host.frame = NSRect(x: 0, y: 0, width: width, height: 1)
         host.layoutSubtreeIfNeeded()

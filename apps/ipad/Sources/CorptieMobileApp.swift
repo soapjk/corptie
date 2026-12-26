@@ -1895,8 +1895,7 @@ private struct PadProcessCard: View {
     }
     private var progressLabel: String? {
         latestPlan.flatMap { plan in
-            plan.completionFraction == nil ? nil
-                : "计划 \(plan.steps.filter { $0.status == "completed" }.count)/\(plan.steps.count)"
+            plan.completionFraction == nil ? nil : plan.progressLabel(locale: locale)
         }
     }
     private var tint: Color {

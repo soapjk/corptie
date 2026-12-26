@@ -18,14 +18,17 @@ struct ClientSessionPreparationTests {
     }
     @Test func failedPreparationShowsReasonAndNetworkErrorsRemainDistinct() throws {
         let value = try JSONDecoder().decode(ClientSessionPreparation.self, from: Data(Self.state.utf8))
-        #expect(value.failureDetail?.contains("Provider 会话核验超时") == true)
-        #expect(value.failureDetail?.contains("PROVIDER_RPC_TIMEOUT") == true)
-        let timeout = ClientSessionPreparation.requestFailureDetail(URLError(.timedOut))
+        let zh = Locale(identifier: "zh-Hans")
+        let en = Locale(identifier: "en")
+        #expect(value.failureDetail(locale: zh)?.contains("Provider 会话核验超时") == true)
+        #expect(value.failureDetail(locale: zh)?.contains("PROVIDER_RPC_TIMEOUT") == true)
+        #expect(value.failureDetail(locale: en) == "Provider session check timed out (PROVIDER_RPC_TIMEOUT)")
+        let timeout = ClientSessionPreparation.requestFailureDetail(URLError(.timedOut), locale: zh)
         #expect(timeout.contains("15 秒") && timeout.contains("-1001"))
-        let disconnected = ClientSessionPreparation.requestFailureDetail(URLError(.networkConnectionLost))
+        let disconnected = ClientSessionPreparation.requestFailureDetail(URLError(.networkConnectionLost), locale: zh)
         #expect(disconnected.contains("连接中断") && disconnected.contains("-1005"))
-        #expect(ClientSessionPreparation.requestFailureDetail(ClientConnectionError.httpStatus(503)).contains("HTTP 503"))
-        #expect(ClientSessionPreparation.requestFailureDetail(ClientConnectionError.invalidResponse).contains("INVALID_RESPONSE"))
+        #expect(ClientSessionPreparation.requestFailureDetail(ClientConnectionError.httpStatus(503), locale: en).contains("HTTP 503"))
+        #expect(ClientSessionPreparation.requestFailureDetail(ClientConnectionError.invalidResponse, locale: zh).contains("INVALID_RESPONSE"))
     }
 
     @Test func serverFailureMessageSurvivesDesktopAndPairedTransport() async throws {
@@ -38,7 +41,7 @@ struct ClientSessionPreparationTests {
                 _ = try await ClientSessionPreparationAPI(transport: transport, route: route).start(sessionID: "session")
                 Issue.record("Expected preparation failure")
             } catch {
-                let detail = ClientSessionPreparation.requestFailureDetail(error)
+                let detail = ClientSessionPreparation.requestFailureDetail(error, locale: Locale(identifier: "en"))
                 #expect(detail.contains("Preparation storage is unavailable."))
                 #expect(detail.contains("SESSION_PREPARATION_STORAGE_UNAVAILABLE"))
                 #expect(detail.contains("HTTP 503"))

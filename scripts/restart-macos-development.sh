@@ -12,14 +12,23 @@ if [[ "${1:-}" == --reuse-build ]]; then
   shift
 fi
 SHOWCASE=""
-if [[ "${1:-}" == --showcase ]]; then
+SHOWCASE_LANGUAGE=""
+case "${1:-}" in
+  --showcase)    SHOWCASE_LANGUAGE=zh ;;
+  --showcase-en) SHOWCASE_LANGUAGE=en ;;
+esac
+if [[ -n "${SHOWCASE_LANGUAGE}" ]]; then
   shift
   REUSE_BUILD=true
-  SHOWCASE="${DEMO:-studio}"
+  # Keep the original history-only takes untouched.
+  SHOWCASE="${DEMO:-interactive}"
   if [[ ! "${SHOWCASE}" =~ ^[a-z0-9-]{1,32}$ ]]; then
     echo "Use 1–32 lowercase letters, digits or hyphens, such as DEMO=take2." >&2
     exit 64
   fi
+  # A dot cannot appear in a take name. Keep the original Chinese directory
+  # and defaults suite, including for takes already named "en" or "studio-en".
+  if [[ "${SHOWCASE_LANGUAGE}" == en ]]; then SHOWCASE+=".en"; fi
 fi
 DEVELOPMENT_LAUNCH_MODE="$(corptie_development_launch_mode foreground "$@")"
 MACOS_PACKAGE_DIR="${ROOT_DIR}/apps/macos"
@@ -279,7 +288,7 @@ export CORPTIE_USER_DEFAULTS_SUITE="${USER_DEFAULTS_SUITE}"
 export CORPTIE_PRESENTATION_DATA_DIR="${PRESENTATION_DATA_DIR}"
 WAIT_FOR_APP_EXIT="${REUSE_BUILD}"
 if [[ -n "${SHOWCASE}" ]]; then WAIT_FOR_APP_EXIT=false; fi
-corptie_launch_development_app "${APP_BIN}" "${APP_LOG}" "${DEVELOPMENT_LAUNCH_MODE}" "${WAIT_FOR_APP_EXIT}"
+corptie_launch_development_app "${APP_BIN}" "${APP_LOG}" "${DEVELOPMENT_LAUNCH_MODE}" "${WAIT_FOR_APP_EXIT}" "${SHOWCASE_LANGUAGE}"
 APP_PID="${DEVELOPMENT_APP_PID}"
 cleanup_failed_launch() {
   [[ "$(ps -ww -p "${APP_PID}" -o comm= 2>/dev/null || true)" == "${APP_BIN}" ]] || return 0

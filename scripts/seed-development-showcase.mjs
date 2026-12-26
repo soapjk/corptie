@@ -5,25 +5,29 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { BUILTIN_ROLE_AVATAR_PREFIX } from "../apps/backend/src/domain/builtinRoleAvatar.mjs";
+import { CollaborationCore } from "../apps/backend/src/collaboration/collaborationCore.mjs";
 import { ensureAgentWorkDir } from "../apps/backend/src/runtime/agentWorkDir.mjs";
 import { ensureDataRootLayout, resolveDataRootLayout } from "../apps/backend/src/runtime/dataRootLayout.mjs";
 import { ensureRepositoryLocalState } from "../apps/backend/src/runtime/repositoryLocalStateDirectory.mjs";
 import { CorptieStore } from "../apps/backend/src/store/corptieStore.mjs";
 import { projectGitHandlers } from "../apps/backend/src/store/projectGitDomain.mjs";
 import { createGitWorkspaceSnapshot } from "../apps/backend/src/utils/gitWorktreeInventory.mjs";
-import { bots, conversations, projects } from "./showcase-data.mjs";
+import { showcaseData } from "./showcase-data.mjs";
+import { createShowcaseThread, showcaseMarker, showcaseName } from "../apps/backend/src/agent-provider/providers/developmentShowcaseProvider.mjs";
 
 const sessionId = key => "session:showcase-" + key;
 const iso = ms => new Date(ms).toISOString();
 
 async function openNewRoot(dataRoot) {
-  if (process.env.CORPTIE_ENV !== "development" || !dataRoot || !isAbsolute(dataRoot)
-      || basename(dataRoot) !== "data" || !/^showcase-[a-z0-9-]{1,32}$/.test(basename(dirname(dataRoot)))
+  const take = dataRoot && /^showcase-[a-z0-9-]{1,32}(\.en)?$/.exec(basename(dirname(dataRoot)));
+  if (process.env.CORPTIE_ENV !== "development" || !take || !isAbsolute(dataRoot)
+      || basename(dataRoot) !== "data"
       || join(await realpath(dirname(dataRoot)), "data") !== dataRoot) {
-    throw new Error("Expected a dedicated Development showcase-<name>/data path.");
+    throw new Error("Expected a dedicated Development showcase-<name>[.en]/data path.");
   }
   const layout = resolveDataRootLayout(dataRoot, "development");
-  const marker = join(dataRoot, ".showcase-v1-ready");
+  const language = take[1] ? "en" : "zh";
+  const marker = join(dataRoot, showcaseMarker(language));
   try {
     await mkdir(dataRoot, { mode: 0o700 });
   } catch (error) {
@@ -31,12 +35,12 @@ async function openNewRoot(dataRoot) {
     if (!(await lstat(dataRoot)).isDirectory() || !existsSync(marker) || !(await lstat(marker)).isDirectory()
         || existsSync(join(dataRoot, ".preview-only")) || !existsSync(layout.databasePath)
         || await realpath(layout.databasePath) !== layout.databasePath || !(await lstat(layout.databasePath)).isFile()) {
-      throw new Error("Refusing to reuse an unknown or incomplete directory. Choose another DEMO name.");
+      throw new Error("Refusing to reuse an incomplete or mismatched showcase. Choose another DEMO name.");
     }
     return null;
   }
   await ensureDataRootLayout(layout);
-  return { layout, marker };
+  return { layout, marker, language };
 }
 
 async function createSampleRepository(root, spec) {
@@ -85,44 +89,53 @@ async function createProject(store, root, spec, roles) {
     store.createMemory({ ownerType: "project", ownerId: project.id, kind: "fact", content,
       tags: [spec.name], primaryTopic: "work_project", appliesTo: ["project"] });
   }
-  return { projectId: project.id, changes };
+  return { projectId: project.id, changes,
+    workspace: { repositoryId, worktreeId: tree.worktreeId, boundCwd: root },
+    test: spec.check + "\n\n`node --test " + spec.file + ".test.mjs`" };
 }
 
-function processItems(turnId, plan, changes, updatedAt) {
+function processItems(turnId, plan, changes, updatedAt, labels) {
   const steps = plan.map((text, ordinal) => ({
     stepId: turnId + "-step-" + ordinal, ordinal, text, status: "completed"
   }));
   return [
-    { type: "executionPlan", title: "Execution plan", text: "Plan " + steps.length + "/" + steps.length,
+    { type: "executionPlan", title: labels.plan, text: labels.progress + " " + steps.length + "/" + steps.length,
       rawMetadataJSON: JSON.stringify({ executionPlan: {
         schemaVersion: 1, planId: turnId + "-plan", revision: 1, lifecycle: "completed", updatedAt, steps
       } }) },
-    { type: "fileChange", title: "Changed files", text: changes.map(change => change.path).join(", "),
+    { type: "fileChange", title: labels.files, text: changes.map(change => change.path).join(", "),
       rawMetadataJSON: JSON.stringify({ changeSet: { schemaVersion: 1, truncated: false, changes } }) }
   ];
 }
 
-function createHistory(store, roles, spec, endedMs, sortOrder) {
+function createHistory(store, core, roles, spec, endedMs, sortOrder, labels, language) {
   const { key, title, bot, turns, sessionKind, projectId = null, parent, plan, changes } = spec;
   const role = roles[bot];
   const id = sessionId(key);
-  const providerId = { lin: "claude-sdk", yan: "openclacky", echo: "antigravity" }[bot] ?? "codex-app-server";
   const parentLogicalSessionId = parent ? sessionId(parent) : null;
   const scope = { sessionKind, title, agentId: role.roleId, projectId, parentLogicalSessionId };
+  const route = createShowcaseThread(store, { sessionId: id, language, replies: {
+    summary: spec.recap ?? turns.at(-1)[1],
+    plan: plan?.map((step, i) => (i + 1) + ". " + step).join("\n"),
+    test: spec.test
+  } });
+  const { providerId, bindingId, providerSessionId } = route;
+  const workspace = spec.workspace ?? { boundCwd: role.workDir };
   store.createOwnedSession({ logicalSessionId: id, ...scope, providerId });
+  // Message admission checks the same active Role binding as a new chat.
+  core.bindSession({ agentId: role.roleId, sessionId: id });
   store.upsertSession({ id, ...scope, agentName: role.name, provider: providerId, status: "complete",
+    cwd: workspace.boundCwd, currentModel: showcaseName(language), capabilities: { canSend: true },
+    external: { provider: providerId, sessionId: providerSessionId, threadId: providerSessionId },
     summary: turns.at(-1)[1].split("\n")[0], updatedAt: iso(endedMs), sortOrder });
-
-  // Historical turns have local keys only. Never create a live Provider route,
-  // request, approval or thread for a synthetic conversation.
-  const bindingId = "showcase-history-" + key;
+  store.createLogicalSessionRoute({ logicalSessionId: id, legacySessionId: id, ...scope, ...route, ...workspace });
   for (const [index, [question, answer]] of turns.entries()) {
     const turnId = "turn:showcase-" + key + "-" + index;
     const last = index === turns.length - 1;
     const end = endedMs - (turns.length - index - 1) * 90_000;
     const items = [
-      { type: "userMessage", title: "You", text: question },
-      ...(plan && last ? processItems(turnId, plan, changes, iso(end - 2000)) : []),
+      { type: "userMessage", title: labels.user, text: question },
+      ...(plan && last ? processItems(turnId, plan, changes, iso(end - 2000), labels) : []),
       { type: "agentMessage", title: role.name, text: answer, presentationRole: "final_answer" }
     ].map((item, i, all) => ({
       ...item, id: turnId + "-item-" + i, turnId, bindingId, status: "completed", turnStatus: "completed",
@@ -151,7 +164,8 @@ async function seed(dataRoot) {
     console.log("Reusing existing showcase:", dataRoot);
     return;
   }
-  const { layout, marker } = fresh;
+  const { layout, marker, language } = fresh;
+  const { bots, projects, conversations, labels } = showcaseData(language);
   // Do not allow a calling shell's Git index, object database or identity to
   // point the sample repositories at another checkout.
   for (const key of Object.keys(process.env)) {
@@ -176,20 +190,21 @@ async function seed(dataRoot) {
     const projectsRoot = join(dataRoot, "projects");
     await mkdir(projectsRoot);
     for (const spec of projects.toReversed()) {
-      const { projectId, changes } = await createProject(store, join(projectsRoot, spec.name), spec, roles);
+      const project = await createProject(store, join(projectsRoot, spec.name), spec, roles);
       const [title, question, answer] = spec.discussion;
       histories.push({ key: "discussion-" + spec.file, bot: spec.team[0], title, turns: [[question, answer]],
-        sessionKind: "projectChat", projectId });
-      for (const task of spec.tasks) histories.push({ ...task, projectId, changes, sessionKind: "worker" });
+        sessionKind: "projectChat", ...project });
+      for (const task of spec.tasks) histories.push({ ...task, ...project, sessionKind: "worker" });
     }
     const now = Date.now();
+    const core = new CollaborationCore(store);
     store.runInTransaction(() => {
       for (const [i, history] of histories.entries()) {
         const age = history.key === "favorites" ? 1 : history.parent ? 2 : (histories.length - i) * 480;
-        createHistory(store, roles, history, now - age * 60_000, age);
+        createHistory(store, core, roles, history, now - age * 60_000, age, labels, language);
       }
     });
-    console.log("Prepared", projects.length, "projects,", Object.keys(roles).length,
+    console.log("Prepared", language, "showcase with", projects.length, "projects,", Object.keys(roles).length,
       "roles and", histories.length, "sessions in", dataRoot);
   } finally {
     await store.close();

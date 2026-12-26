@@ -3,6 +3,7 @@ import { projectCoordinationAssignment, projectCoordinationProgress } from './co
 import { manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from './manualChildStop.mjs';
 import { repairDispatchResponse } from './coordinationDispatchResponse.mjs';
 import { redactInlineSecrets } from '../utils/providerRawMetadata.mjs';
+import { normalizedExecutionStatus } from '../store/storedSessionProjection.mjs';
 const instances=new WeakMap();
 function preparationFailureReason(row) {
   if (row.cleanup_state === "succeeded") return "创建失败，已清理。";
@@ -69,8 +70,8 @@ export class CoordinationProgressService {
         : !row.target_worker_session_id ? 'preparation' : !row.operation_id ? 'dispatch' : 'execution',
       previousExecutionStatus:row.latest_execution_status??null,
       deliveryOperationId:row.delivery_id,deliveryState:row.delivery_state,deliveryErrorCode:row.delivery_error_code,reclamationError:row.reclamation_error,
-      dispatchState:row.dispatch_state??(row.lifecycle_state==='done'?'completed':row.session_status),
-      executionState:row.adopted_status??row.session_status,operationStatus:row.adopted_status??row.operation_status,waitingInput:Boolean(row.pending_input),
+      dispatchState:row.dispatch_state??(row.lifecycle_state==='done'?'completed':normalizedExecutionStatus(row.session_status)),
+      executionState:row.adopted_status??normalizedExecutionStatus(row.session_status),operationStatus:row.adopted_status??row.operation_status,waitingInput:Boolean(row.pending_input),
       continuationState:row.error_code==='WAITING_CHILD_DELIVERY'?'waiting_dependency':row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_worker_session_id??row.worker_session_id)?'paused_user':null,
       inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.adopted_status??row.session_status),
       deliveryVerified:Boolean(row.reclaimed_at)||row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
@@ -232,7 +233,7 @@ export class CoordinationProgressService {
       else if (liveOperation) continuationState=childOperation.status;
       else if (step.status==='blocked') continuationState='needs_attention';
       const fallback={assignmentId:step.stepId,workerSessionId:resolved.workerSessionId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
-        dispatchState:step.status==='blocked'?'blocked':step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:step.reason??'',updatedAt:plan.updatedAt,
+        dispatchState:step.status==='blocked'?'blocked':step.status==='completed'?'completed':normalizedExecutionStatus(resolved.status)??'queued',summary:step.reason??'',reason:step.reason??'',updatedAt:plan.updatedAt,
         deliveryVerified:false,acceptanceVerified:false};
       const objective=objectives.get(step.assignment.dispatchId);
       assignments.set(id,{...fallback,...fact,...(objective ? {title:objective.slice(0,1000)} : {}),...(liveOperation?{dispatchState:childOperation.status,executionState:childOperation.status,operationStatus:childOperation.status,inconsistent:false,reason:''}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:!liveOperation && step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId});
