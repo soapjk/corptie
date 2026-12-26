@@ -672,7 +672,7 @@ private struct StandardTimelineMetrics: Equatable {
 }
 @MainActor @Observable final class StandardTimelineReader {
     @ObservationIgnored var draggingThumb = false
-    @ObservationIgnored lazy var worker = ConversationMessageRenderer(premeasureAgentText: false)
+    @ObservationIgnored lazy var worker = ConversationMessageRenderer(premeasureText: false)
     @ObservationIgnored var imageGeometryCommits: [@MainActor () -> Void] = []
     @ObservationIgnored var lastDiagnosticSample: TimeInterval = 0
     @ObservationIgnored var awaitingKeyboardLayout = false

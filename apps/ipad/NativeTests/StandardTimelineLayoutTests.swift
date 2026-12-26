@@ -180,7 +180,7 @@ import CorptieConversation
         try await start()
         window.frame.size.height = 568
         let scroll = try XCTUnwrap(scroll)
-        let worker = ConversationMessageRenderer(premeasureAgentText: false)
+        let worker = ConversationMessageRenderer(premeasureText: false)
         let request = ConversationMessageRenderer.Request(sessionID: "test", messageID: "row:179",
             text: LongReplySample.body(dividers: 1), style: .agent, typography: .chat(bodySize: 14))
         let width = scroll.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin - 24
@@ -284,7 +284,7 @@ import CorptieConversation
     func testLatestTextClearsShortcuts() async throws {
         try await start()
         let scroll = try XCTUnwrap(scroll)
-        let worker = ConversationMessageRenderer(premeasureAgentText: false)
+        let worker = ConversationMessageRenderer(premeasureText: false)
         let text = LongReplySample.body(dividers: 24)
         for (index, overlay) in [CGFloat(0), 34, 122, 34].enumerated() {
             let request = ConversationMessageRenderer.Request(sessionID: "test", messageID: "row:179",

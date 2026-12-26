@@ -105,6 +105,8 @@ private final class CardBridge: NSObject, WKScriptMessageHandler, WKNavigationDe
         view.underPageBackgroundColor = .clear
         #if !os(macOS)
         view.isOpaque = false
+        // The transcript owns the safe area. The embedded page fits its DOM height.
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         view.scrollView.isScrollEnabled = false
         view.scrollView.bounces = false
         #endif

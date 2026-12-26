@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import UIKit
+import WebKit
 import CorptieClientCore
 import CorptieConversation
 @testable import CorptieMobile
@@ -440,7 +441,7 @@ enum LongReplySample {
     private func settle() async {
         for _ in 0..<8 {
             window.layoutIfNeeded()
-            controller.view.layoutIfNeeded()
+            controller?.view.layoutIfNeeded()
             scroll?.layoutIfNeeded()
             try? await Task.sleep(for: .milliseconds(25))
         }
@@ -612,6 +613,100 @@ enum LongReplySample {
         handle.scrollbarInteraction?(false)
         await settle()
         XCTAssertEqual(commits, 1)
+    }
+
+    func testLatePreviewsAndWrappedUserTextStayInsideAdjacentRows() async throws {
+        // Deliver both previews only after ChatLayout has sized the placeholder row.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 420, height: 300), format: format)
+            .pngData { $0.fill(CGRect(x: 0, y: 0, width: 420, height: 300)) }
+        let gate = AsyncStream<Void>.makeStream()
+        let ready = Task { for await _ in gate.stream {} }
+        defer { gate.continuation.finish() }
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw CancellationError() }, bytes: { request in
+                await ready.value
+                let bytes = BackendByteStream(chunks: AsyncThrowingStream { stream in
+                    stream.yield(preview)
+                    stream.finish()
+                })
+                return (bytes, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                    headerFields: ["Content-Type": "image/png", "Content-Length": String(preview.count),
+                                   "X-Corptie-Image-Variant": "preview"])!)
+            })
+        let connection = PadConnection(transportOverride: transport)
+        let images = imageStore
+        let text = String(repeating: "请检查 iPad 和桌面端的导航位置，消息自动换行以后能否完整显示。", count: 6)
+        let fields: [[String: Any]] = [
+            ["id": "answer", "turnId": "a", "type": "agentMessage", "presentationRole": "final_answer",
+             "text": "两张预览图", "images": [["managedPath": "one.png"], ["managedPath": "two.png"]]],
+            ["id": "question", "turnId": "b", "type": "userMessage", "text": text]
+        ]
+        let messages = try JSONDecoder().decode([ClientMessage].self, from: JSONSerialization.data(withJSONObject: fields))
+        handle = PadNativeTimelineHandle()
+        let timeline = PadNativeTimeline<AnyView, AnyView>(ids: ["history", "answer", "question", "stopped"],
+            versions: ["answer": .init(messages: [messages[0]]), "question": .init(messages: [messages[1]])],
+            ready: true, savedPosition: nil, jumpRevision: 0, keyboard: .init(), handle: handle,
+            imageStore: images, resizeMode: .geometry, renderSessionID: "test", dynamicTypeSize: .large,
+            row: { id, width in
+                if id == "history" { return AnyView(Text(id).frame(height: 900)) }
+                if id == "stopped" {
+                    return AnyView(ProcessCardLayout(expanded: false, laneWidth: width) {
+                        ProcessCard(summary: "已停止处理", symbol: "stop.circle", tint: .gray,
+                                    expanded: false, toggle: nil) { EmptyView() }
+                    })
+                }
+                let message = messages[id == "answer" ? 0 : 1]
+                return AnyView(MobileMessageBubble(message: message, openHandlerSession: { _ in },
+                    timelineEntryID: id, canFork: false, laneWidth: width, connection: connection,
+                    sessionID: "test", resourceSessionID: "test", images: images, openAttachment: { _ in },
+                    canSendSuggestedReply: false, sendSuggestedReply: { _ in }).dynamicTypeSize(.large))
+            }, composer: AnyView(Color.clear.frame(height: 30)),
+            onScrollView: { [weak self] in self?.scroll = $0 as? UICollectionView },
+            onNearTop: { _, _, _ in }, onSave: { _ in }, onUserInteraction: {}, onVisibleFrames: { _, _ in })
+        controller = PadNativeTimelineController(input: timeline)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        await settle()
+
+        func cell(_ index: Int) throws -> UICollectionViewCell {
+            try XCTUnwrap(scroll.cellForItem(at: IndexPath(item: index, section: 0)))
+        }
+        func checkRows() throws -> CGFloat {
+            let answer = try cell(1), user = try cell(2), status = try cell(3)
+            let body = try XCTUnwrap(textView(in: user))
+            XCTAssertEqual(body.text, text)
+            let frame = body.convert(body.bounds, to: user)
+            XCTAssertGreaterThanOrEqual(frame.minY, MessageCardMetrics.contentInset - 1)
+            XCTAssertLessThanOrEqual(frame.maxY, user.bounds.height - MessageCardMetrics.contentInset + 1)
+            XCTAssertLessThanOrEqual(body.caretRect(for: body.endOfDocument).maxY, body.bounds.maxY + 1)
+            XCTAssertEqual(user.frame.minY - answer.frame.maxY, PadTimelineLayoutMetrics.rowSpacing, accuracy: 1)
+            XCTAssertEqual(status.frame.minY - user.frame.maxY, PadTimelineLayoutMetrics.rowSpacing, accuracy: 1)
+            assertBottom()
+            return user.bounds.height
+        }
+        let snapshots = controller.snapshotCount
+        let initialHeight = try checkRows()
+        let placeholder = try cell(1).bounds.height
+        gate.continuation.finish()
+        for _ in 0..<100 {
+            if messages[0].images.allSatisfy({ images.geometry(sessionID: "test", managedPath: $0.managedPath) != nil }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await settle()
+        XCTAssertGreaterThan(try cell(1).bounds.height, placeholder + 20)
+        XCTAssertEqual(try checkRows(), initialHeight, accuracy: 1)
+        await resizeWindow(335, height: 844)
+        XCTAssertGreaterThan(try checkRows(), initialHeight)
+        await resizeWindow(200, height: 844)
+        XCTAssertEqual(try cell(2).bounds.height, MessageCardMetrics.maximumUserCardHeight, accuracy: 1)
+        await resizeWindow(390, height: 844)
+        XCTAssertEqual(try checkRows(), initialHeight, accuracy: 1)
+        XCTAssertEqual(controller.snapshotCount, snapshots)
     }
 
     private var maximum: CGFloat {
@@ -1330,6 +1425,104 @@ enum LongReplySample {
             "Cells are realized underneath the glass input, not clipped at its top")
         handle.scrollbarInteraction?(false)
     }
+    func testProgressCardFooterClearsShortcutsAndSeparateEditor() async throws {
+        let message = try JSONDecoder().decode(ClientMessage.self, from: Data("""
+        {"id":"progress","turnId":"training","type":"agentMessage","presentationRole":"final_answer",
+         "turnStatus":"completed","text":"今天的训练记录。请填写后两组的次数，一次提交。",
+         "interaction":{"definitionKey":"test","spec":{"version":1,"type":"progress","presentation":"slider",
+         "title":"今天的健腹轮剩余训练","unit":"次","target":48,"items":[
+         {"id":"i0","name":"第2组","target":24},{"id":"i1","name":"第3组","target":24}],"extras":[]}}}
+        """.utf8))
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw CancellationError() }, bytes: { _ in throw CancellationError() })
+        let connection = PadConnection(transportOverride: transport)
+        let images = imageStore
+        handle = PadNativeTimelineHandle()
+        var actionsTop: CGFloat = 0
+        var editorTop: CGFloat = 0
+        func page(actions: CGFloat, editor: CGFloat) -> some View {
+            SessionConversationPage {
+                Text("训练").frame(height: 60)
+            } timeline: { [self] overlay in
+                PadNativeTimeline<AnyView, EmptyView>(ids: ["history", message.id],
+                    versions: [message.id: .init(messages: [message])], ready: true, savedPosition: nil,
+                    jumpRevision: 0, keyboard: .init(), handle: handle, bottomOverlayHeight: overlay,
+                    imageStore: images, tracksVisibleFrames: false, dynamicTypeSize: .large,
+                    row: { id, width in
+                        if id == "history" { return AnyView(Text(id).frame(height: 1100)) }
+                        return AnyView(MobileMessageBubble(message: message, openHandlerSession: { _ in },
+                            timelineEntryID: id, canFork: false, laneWidth: width, connection: connection,
+                            sessionID: "training", resourceSessionID: "training", images: images,
+                            openAttachment: { _ in }, canSendSuggestedReply: false, sendSuggestedReply: { _ in }))
+                    }, composer: EmptyView(), onScrollView: { [weak self] in self?.scroll = $0 as? UICollectionView },
+                    onNearTop: { _, _, _ in }, onSave: { _ in }, onUserInteraction: {}, onVisibleFrames: { _, _ in })
+            } jump: { EmptyView() } actions: {
+                Text("快捷消息").frame(height: actions)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { actionsTop = $0 }
+            } editor: {
+                TextField("输入", text: .constant("")).frame(height: editor)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { editorTop = $0 }
+            }
+        }
+        let host = UIHostingController(rootView: page(actions: 34, editor: 100))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        await settle()
+        func card(in parent: UIView) -> WKWebView? {
+            if let web = parent as? WKWebView { return web }
+            for child in parent.subviews { if let web = card(in: child) { return web } }
+            return nil
+        }
+        let list = try XCTUnwrap(scroll)
+        let web = try XCTUnwrap(card(in: list))
+        func checkFooter(after change: (CGFloat) -> Bool) async throws -> CGFloat {
+            for _ in 0..<200 {
+                if change(web.bounds.height) { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            await settle()
+            let cell = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 1, section: 0)))
+            XCTAssertTrue(web.isDescendant(of: cell))
+            XCTAssertTrue(change(web.bounds.height))
+            let y = try await web.evaluateJavaScript(
+                "document.querySelector('#card').shadowRoot.querySelector('footer .primary').getBoundingClientRect().bottom",
+                contentWorld: .page)
+            let footer = CGFloat(try XCTUnwrap(y as? NSNumber).doubleValue)
+            XCTAssertGreaterThan(footer, 160)
+            XCTAssertLessThanOrEqual(footer, web.bounds.height + 1)
+            XCTAssertLessThanOrEqual(web.convert(web.bounds, to: cell).maxY, cell.bounds.maxY + 1)
+            XCTAssertLessThanOrEqual(cell.convert(cell.bounds, to: host.view).maxY, actionsTop + 1)
+            XCTAssertEqual(list.convert(list.bounds, to: host.view).maxY, editorTop, accuracy: 1)
+            assertBottom()
+            return web.bounds.height
+        }
+        let initial = try await checkFooter { $0 > 160 }
+        let toggle = "document.querySelector('#card').shadowRoot.querySelector('.toolbar button').click()"
+        _ = try await web.evaluateJavaScript(toggle, contentWorld: .page)
+        let expanded = try await checkFooter { $0 > initial }
+        host.rootView = page(actions: 132, editor: 158)
+        _ = try await checkFooter { $0 == expanded }
+        XCTAssertEqual(editorTop - actionsTop, 132, accuracy: 1)
+        _ = try await web.evaluateJavaScript(toggle, contentWorld: .page)
+        _ = try await checkFooter { $0 < expanded }
+
+        handle.scrollbarInteraction?(true)
+        list.setContentOffset(CGPoint(x: 0, y: maximum - 100), animated: false)
+        handle.scrollbarInteraction?(false)
+        await settle()
+        let reading = list.contentOffset.y
+        _ = try await web.evaluateJavaScript(toggle, contentWorld: .page)
+        await settle()
+        XCTAssertEqual(web.bounds.height, expanded, accuracy: 1)
+        XCTAssertEqual(list.contentOffset.y, reading, accuracy: 1)
+        XCTAssertFalse(try XCTUnwrap(handle.currentPosition?()).followsLatest)
+        handle.jump?()
+        _ = try await checkFooter { $0 == expanded }
+    }
+
     func testFloatingShortcutsReserveOnlyTheirHeightAndKeepTheViewport() async throws {
         try await start()
         let viewport = scroll.frame

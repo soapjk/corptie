@@ -121,11 +121,11 @@ public actor ConversationMessageRenderer {
     private let formulas = NSCache<NSString, Text>()
     private var lines = MessageMarkdown.LineCache()
     private let prepareLinks: @Sendable (String) -> String
-    private let premeasureAgentText: Bool
+    private let premeasureText: Bool
 
-    public init(premeasureAgentText: Bool = true,
+    public init(premeasureText: Bool = true,
                 prepareLinks: @escaping @Sendable (String) -> String = { $0 }) {
-        self.premeasureAgentText = premeasureAgentText
+        self.premeasureText = premeasureText
         self.prepareLinks = prepareLinks
         formulas.countLimit = 64
         formulas.totalCostLimit = 4 * 1024 * 1024
@@ -218,7 +218,7 @@ public actor ConversationMessageRenderer {
             try Task.checkCancellation()
             switch fragments[index].block.content {
             case .markdown, .invalidChart:
-                if let text = fragments[index].text, premeasureAgentText || request.style != .agent {
+                if premeasureText, let text = fragments[index].text {
                     fragments[index].height = ConversationTextMeasurement.size(of: text.value, width: width).height
                 }
             case .table(let table):
