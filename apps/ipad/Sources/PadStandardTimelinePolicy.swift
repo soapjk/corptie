@@ -63,7 +63,7 @@ struct PadMessageRendering: Equatable, Sendable {
     let worker: ConversationMessageRenderer
     let motion: PadTimelineMotion?
     let willUpdate: @MainActor @Sendable () -> Void
-    static let fallback = Self(worker: ConversationMessageRenderer(), motion: nil, willUpdate: {})
+    static let fallback = Self(worker: ConversationMessageRenderer(premeasureText: false), motion: nil, willUpdate: {})
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.worker === rhs.worker }
 }

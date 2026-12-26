@@ -316,25 +316,18 @@ struct PadMessageText: UIViewRepresentable {
         let host = uiView as? PadProseResizeHost
         guard let textView = host?.textView ?? (uiView as? UITextView) else { return nil }
         let maxAllowedWidth = MessageBubbleWidthPolicy.maximumWidth - MessageBubbleWidthPolicy.horizontalPadding
-        let nativeProse = !fromUser && prepared?.text != nil
-        // SwiftUI may ask about the next revision before updateUIView installs it.
-        // Never cache the previous view's size under a new fragment.
-        if nativeProse {
-            guard let width = proposal.width, width.isFinite, width > 0,
-                  let current = prepared?.text,
-                  context.coordinator.layoutEntry?.attributed === current.value else { return nil }
-        }
+        let prose = prepared?.text
+        // SwiftUI can probe before updateUIView installs the new runs, or before
+        // it proposes the card width. Neither probe can size the visible prose.
+        if let prose, context.coordinator.layoutEntry?.attributed !== prose.value { return nil }
         let targetWidth: CGFloat
         if let width = proposal.width, width.isFinite, width > 0 {
             targetWidth = min(width, maxAllowedWidth)
         } else {
+            guard prose == nil else { return nil }
             targetWidth = maxAllowedWidth
         }
         if let entry = context.coordinator.layoutEntry {
-            if fromUser, let prepared, let value = prepared.text, entry.attributed === value.value,
-               preparedWidth == targetWidth, prepared.height.isFinite, prepared.height > 0 {
-                return CGSize(width: targetWidth, height: prepared.height)
-            }
             if completedProse, context.environment.padUsesTemporarySize, !isTextSelectionEnabled,
                let accepted = context.coordinator.acceptedSize(for: entry, width: targetWidth),
                context.coordinator.animatedMessageID == animatedMessageID, context.coordinator.boundary == boundary,
@@ -342,7 +335,7 @@ struct PadMessageText: UIViewRepresentable {
                 return accepted
             }
             let fitted = entry.size(width: targetWidth, view: textView)
-            return nativeProse ? CGSize(width: targetWidth, height: fitted.height) : fitted
+            return prose != nil ? CGSize(width: targetWidth, height: fitted.height) : fitted
         }
         let size = textView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
         return CGSize(width: min(targetWidth, ceil(size.width)), height: ceil(size.height))

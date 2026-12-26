@@ -140,7 +140,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     var presentationHandle: PadNativeTimelineHandle { input.handle }
     private var input: PadNativeTimeline<Row, Composer>
     private let owner = UUID()
-    private let messageRenderer = ConversationMessageRenderer(premeasureAgentText: false)
+    private let messageRenderer = ConversationMessageRenderer(premeasureText: false)
     private lazy var rendering = PadMessageRendering(worker: messageRenderer, motion: input.handle.motion) { [weak self] in
         guard let self, !self.detached, !self.suspended, self.placed,
               !self.userScrolling, self.pendingRestore == nil else { return }
@@ -223,6 +223,9 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         super.viewDidLoad()
         view.backgroundColor = .clear
         chatLayout.delegate = self
+        // Text, previews and interactive cards can resize without a data source update.
+        // ChatLayout's automatic initial sizing alone keeps the first height.
+        chatLayout.supportSelfSizingInvalidation = true
         chatLayout.settings.interItemSpacing = PadTimelineLayoutMetrics.rowSpacing
         chatLayout.settings.additionalInsets = UIEdgeInsets(top: PadTimelineLayoutMetrics.verticalPadding,
             left: PadTimelineLayoutMetrics.horizontalMargin, bottom: PadTimelineLayoutMetrics.bottomMessageGap,

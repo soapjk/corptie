@@ -2674,7 +2674,7 @@ struct MobileMessageBubble: View {
                                     completedProse: blocks.count == 1 && usesFullLane &&
                                         message.type == "agentMessage" && message.presentationRole == "final_answer" &&
                                         (message.turnStatus == "complete" || message.turnStatus == "completed") &&
-                                        message.audio == nil && message.replyAssociation == nil &&
+                                        message.audio == nil && message.replyAssociation == nil && message.interaction == nil &&
                                         message.messageHandlers?.isEmpty != false && message.options?.isEmpty != false &&
                                         resourceLinks.isEmpty && attachments.isEmpty && imageReferences.isEmpty,
                                     prepared: fragment, preparedWidth: ready?.width)
@@ -2709,7 +2709,8 @@ struct MobileMessageBubble: View {
                         }
                     }
                     if let card = message.interaction {
-                        ConversationInteractionCard(messageID:message.id, definition:card) {
+                        ConversationInteractionCard(messageID: message.id, definition: card,
+                            resized: { [rendering] in rendering.willUpdate() }) {
                             let scope = connection.automationNotificationScope
                             let client = await connection.sessionSyncClient()
                             guard scope == connection.automationNotificationScope else { throw CancellationError() }

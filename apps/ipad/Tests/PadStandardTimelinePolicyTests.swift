@@ -105,7 +105,7 @@ struct PadStandardTimelinePolicyTests {
     }
 
     @MainActor @Test func heldTailPublishesNewestRevisionOnly() async throws {
-        let worker = ConversationMessageRenderer(premeasureAgentText: false)
+        let worker = ConversationMessageRenderer(premeasureText: false)
         let row = PadMessageBody()
         let motion = PadTimelineMotion()
         var commits = 0
