@@ -281,6 +281,221 @@ extension ProjectPickerIntegrationTests {
         if let scroll = view as? NSScrollView { return [scroll] }
         return view.subviews.flatMap { scrolls($0) }
     }
+    private func frame(_ node: NSObject) throws -> CGRect {
+        try XCTUnwrap((attribute(node, "accessibilityFrame") as? NSValue)?.rectValue)
+    }
+
+    private func checkUnavailable(_ title: String, issue: String, in picker: NSWindow) throws {
+        let controls = conversationTestControls(picker)
+        XCTAssertFalse(controls.contains { $0.role == .button && $0.text.contains(title) })
+        let note = try XCTUnwrap(controls.first { $0.role == .staticText && $0.text.contains(title) },
+                                 "Missing \(title) in \(controls.map(\.text))")
+        XCTAssertTrue(note.text.contains(issue), note.text)
+        let bounds = picker.convertFromScreen(try frame(note.element))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let click = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .init(x: bounds.midX, y: bounds.midY),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: picker.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+            picker.sendEvent(click)
+        }
+    }
+
+    func testCreationDeviceButtonStaysIconOnlyAndNamesAppearInPicker() async throws {
+        _ = NSApplication.shared
+        let restore = enableAccessibility()
+        defer { restore() }
+        let local = CreationHostOption(id: "local", device: .init(id: "local", icon: .local, name: "本机"))
+        let remote = CreationHostOption(id: "remote", device: .init(id: "remote", icon: .mac,
+            name: String(repeating: "Development Mac ", count: 8)))
+        let offline = CreationHostOption(id: "offline", device: .init(id: "offline", icon: .mac, name: "Offline"),
+                                         issue: "Unavailable")
+        var selections: [String] = []
+        func destination(_ current: CreationHostOption, compact: Bool) -> some View {
+            ConversationCreationDestination(roles: ["Engineer"], id: \.self, name: \.self, selected: "Engineer",
+                hosts: [local, remote, offline], hostID: current.id, selectHost: { selections.append($0) },
+                select: { _ in XCTFail("Device selection changed the role") }) { _, size in
+                    Color.clear.frame(width: size, height: size)
+                } project: {
+                    CreationProjectButton(ClientProjectTitle("Corptie"), presented: .constant(false))
+                }
+                .environment(\.compactCreationControls, compact)
+        }
+        let owner = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 540, height: 44),
+                             styleMask: .borderless, backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: destination(local, compact: false))
+        host.sizingOptions = []
+        owner.contentView = host
+        defer { owner.close() }
+        owner.orderBack(nil)
+        for (device, compact) in [(local, false), (remote, true), (remote, false)] {
+            owner.setContentSize(CGSize(width: compact ? 288 : 540, height: 44))
+            owner.appearance = NSAppearance(named: device.id == local.id ? .aqua : .darkAqua)
+            host.rootView = destination(device, compact: compact)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            let controls = buttons(owner)
+            let button = try XCTUnwrap(controls.first { attribute($0, "accessibilityValue") as? String == device.device.name })
+            XCTAssertEqual(name(button), "选择设备")
+            XCTAssertNotEqual(attribute(button, "accessibilityHelp") as? String, device.device.name)
+            let rect = try frame(button)
+            let project = try frame(XCTUnwrap(controls.first { name($0) == "Corptie" }))
+            let bot = try frame(XCTUnwrap(controls.first { attribute($0, "accessibilityValue") as? String == "Engineer" }))
+            XCTAssertEqual(rect.width, compact ? 44 : 30, accuracy: 1)
+            XCTAssertEqual(rect.height, compact ? 44 : 28, accuracy: 1)
+            XCTAssertEqual(project.height, rect.height, accuracy: 1)
+            XCTAssertEqual(bot.height, rect.height, accuracy: 1)
+            XCTAssertEqual(project.minX - rect.maxX, compact ? 6 : 7, accuracy: 1)
+            XCTAssertEqual(bot.minX - project.maxX, compact ? 6 : 7, accuracy: 1)
+            XCTAssertLessThanOrEqual(bot.maxX, owner.frame.maxX + 1)
+            guard !compact else { continue }
+
+            try activate(button)
+            try await Task.sleep(for: .milliseconds(100))
+            let picker = try XCTUnwrap(owner.childWindows?.first { $0 is ConversationCardPanel })
+            let rows = buttons(picker)
+            XCTAssertTrue(rows.contains { name($0) == local.device.name })
+            XCTAssertTrue(rows.contains { name($0) == remote.device.name })
+            try checkUnavailable(offline.device.name, issue: "Unavailable", in: picker)
+            XCTAssertTrue(selections.isEmpty)
+            XCTAssertTrue(picker.parent === owner)
+            if device.id == local.id {
+                let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: picker.windowNumber,
+                    context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+                NSApp.sendEvent(escape)
+                XCTAssertTrue(selections.isEmpty)
+            } else { try press("本机", in: picker) }
+            try await Task.sleep(for: .milliseconds(60))
+            XCTAssertNil(picker.parent)
+        }
+        XCTAssertEqual(selections, [local.id])
+    }
+
+    func testCreationBotShowsTheSelectedRoleAndDisablesWhenEmpty() async throws {
+        _ = NSApplication.shared
+        let restore = enableAccessibility()
+        defer { restore() }
+        var selections: [String] = []
+        func destination(_ roles: [String]) -> some View {
+            ConversationCreationDestination(roles: roles, id: \.self, name: \.self, selected: roles.first,
+                roleIssue: { $0 == "Locked" ? "Unavailable" : nil },
+                select: { selections.append($0) }) { _, size in
+                    Color.gray.frame(width: size, height: size)
+                } project: {
+                    CreationProjectButton(ClientProjectTitle("Corptie"), presented: .constant(false))
+                }
+        }
+        let owner = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 340, height: 44),
+                             styleMask: .borderless, backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: destination(["Engineer", "Reviewer", "Locked"]))
+        host.sizingOptions = []
+        owner.contentView = host
+        defer { owner.close() }
+        owner.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(80))
+        let bot = try XCTUnwrap(buttons(owner).first { attribute($0, "accessibilityValue") as? String == "Engineer" })
+        let botLabel = name(bot)
+        try activate(bot)
+        try await Task.sleep(for: .milliseconds(100))
+        let picker = try XCTUnwrap(owner.childWindows?.first { $0 is ConversationCardPanel })
+        try checkUnavailable("Locked", issue: "Unavailable", in: picker)
+        XCTAssertTrue(selections.isEmpty)
+        XCTAssertTrue(picker.parent === owner)
+        try press("Reviewer", in: picker)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertNil(picker.parent)
+        XCTAssertEqual(selections, ["Reviewer"])
+        host.rootView = destination([])
+        try await Task.sleep(for: .milliseconds(80))
+        let empty = try XCTUnwrap(buttons(owner).first { name($0) == botLabel })
+        XCTAssertEqual(attribute(empty, "isAccessibilityEnabled") as? Bool, false)
+        XCTAssertTrue(owner.childWindows?.isEmpty != false)
+    }
+
+    private final class HoverWindow: NSWindow {
+        var pointer = NSPoint.zero
+        override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+        override var isKeyWindow: Bool { true }
+        override var canBecomeKey: Bool { true }
+    }
+
+    // NSEvent.enterExitEvent does not associate an NSTrackingArea with synthetic events.
+    private final class HoverEvent: NSEvent {
+        var area: NSTrackingArea?
+        var kind: NSEvent.EventType = .mouseEntered
+        var point = NSPoint.zero
+        var target: NSWindow?
+        var number = 0
+        override var trackingArea: NSTrackingArea? { area }
+        override var type: NSEvent.EventType { kind }
+        override var locationInWindow: NSPoint { point }
+        override var window: NSWindow? { target }
+        override var windowNumber: Int { number }
+        override var timestamp: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    }
+
+    func testCreationHoverOnlyFillsTheControlUnderThePointer() async throws {
+        _ = NSApplication.shared
+        let restore = enableAccessibility()
+        defer { restore() }
+        let devices = [
+            CreationHostOption(id: "a", device: .init(id: "a", icon: .local, name: "本机")),
+            CreationHostOption(id: "b", device: .init(id: "b", icon: .mac, name: "Remote"))
+        ]
+        let row = ConversationCreationDestination(roles: ["Engineer"], id: \.self, name: \.self, selected: "Engineer",
+            hosts: devices, hostID: "a", selectHost: { _ in XCTFail() }, select: { _ in XCTFail() }) { _, size in
+                Color.gray.frame(width: size, height: size)
+            } project: {
+                CreationProjectButton(ClientProjectTitle("Corptie"), presented: .constant(false))
+            }
+        for scheme in [ColorScheme.light, .dark] {
+            let owner = HoverWindow(contentRect: CGRect(x: 80, y: 80, width: 400, height: 54),
+                                    styleMask: .borderless, backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.acceptsMouseMovedEvents = true
+            owner.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
+            let host = NSHostingView(rootView: row.frame(height: 54)
+                .background(scheme == .light ? Color.white : Color.black).environment(\.colorScheme, scheme))
+            host.sizingOptions = []
+            owner.contentView = host
+            defer { owner.close() }
+            owner.orderBack(nil)
+            try await Task.sleep(for: .milliseconds(80))
+            let rects = try buttons(owner).map { owner.convertFromScreen(try frame($0)) }.sorted { $0.minX < $1.minX }
+            XCTAssertEqual(rects.count, 3)
+
+            // Feed the hosting view directly without moving the system cursor or activating the app.
+            let area = try XCTUnwrap(host.trackingAreas.first { $0.options.contains(.mouseMoved) })
+            for (step, target) in ([-1] + Array(rects.indices) + [-1]).enumerated() {
+                let x = target < 0 ? host.bounds.maxX - 5 : rects[target].midX
+                owner.pointer = NSPoint(x: x, y: host.bounds.midY)
+                let event = HoverEvent()
+                event.target = owner
+                event.number = owner.windowNumber
+                event.area = area
+                event.point = owner.pointer
+                event.kind = step == 0 ? .mouseEntered : .mouseMoved
+                if step == 0 { host.mouseEntered(with: event) } else { host.mouseMoved(with: event) }
+                try await Task.sleep(for: .milliseconds(80))
+                host.layoutSubtreeIfNeeded()
+                let frames = try buttons(owner).map { owner.convertFromScreen(try frame($0)) }.sorted { $0.minX < $1.minX }
+                XCTAssertEqual(frames, rects)
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+                for (index, rect) in rects.enumerated() {
+                    // Sample the padding, away from the glyphs and avatar.
+                    let pixel = try XCTUnwrap(bitmap.colorAt(x: Int((rect.minX + 3) * scale),
+                        y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                    let fill = scheme == .light ? 1 - pixel.redComponent : pixel.redComponent
+                    XCTAssertEqual(fill > 0.025, index == target, "\(scheme), hover \(target), item \(index), fill \(fill)")
+                }
+            }
+            XCTAssertTrue(owner.childWindows?.isEmpty != false)
+        }
+    }
 
     func testCompactCreationKeepsLongProjectAndRoleSeparatelyAccessible() async throws {
         _ = NSApplication.shared
@@ -307,9 +522,6 @@ extension ProjectPickerIntegrationTests {
         let controls = buttons(owner)
         let roleButton = try XCTUnwrap(controls.first { attribute($0, "accessibilityValue") as? String == role })
         let projectButton = try XCTUnwrap(controls.first { name($0) == project })
-        func frame(_ node: NSObject) throws -> CGRect {
-            try XCTUnwrap((attribute(node, "accessibilityFrame") as? NSValue)?.rectValue)
-        }
         let left = try frame(projectButton), right = try frame(roleButton)
         XCTAssertTrue(left.intersection(right).isEmpty)
         for rect in [left, right] {

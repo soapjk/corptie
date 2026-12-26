@@ -46,6 +46,30 @@ import Testing
         }
     }
 
+    @Test func attachedOutlineRestoresOverlayOutsideDisclosureLayout() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let scroll = NSScrollView()
+        scroll.documentView = NSOutlineView()
+        scroll.hasVerticalScroller = true
+        window.contentView = scroll
+        scroll.scrollerStyle = .legacy
+        MainTabScrollIndicators.configure(in: scroll, isSidebar: true)
+        let thumb = try #require(scroll.verticalScroller as? ProjectOutlineThinScroller)
+        #expect(scroll.scrollerStyle == .legacy)
+        thumb.controlSize = .regular
+        MainTabScrollIndicators.configure(in: scroll, isSidebar: true)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(scroll.scrollerStyle == .overlay)
+        #expect(thumb.controlSize == .small)
+        #expect(scroll.verticalScroller === thumb)
+    }
+
     @Test func swiftUIListAndScrollViewInstallTheSharedThumb() {
         let host = MainTabHostingView(rootView: HStack {
             List(0..<50, id: \.self) { Text(String($0)) }

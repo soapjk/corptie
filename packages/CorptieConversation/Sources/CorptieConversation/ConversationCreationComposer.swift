@@ -485,6 +485,15 @@ struct DraftModelPicker: View {
     #endif
 }
 
+private extension View {
+    func creationPickerLabel(compact: Bool, iconOnly: Bool = false) -> some View {
+        let height = compact ? creationTouchTarget : creationControlHeight
+        return padding(.horizontal, iconOnly ? 5 : (compact ? 6 : 9))
+            .frame(minWidth: height, minHeight: height)
+            .contentShape(Rectangle())
+    }
+}
+
 public struct CreationProjectButton: View {
     let title: ClientProjectTitle
     @Binding var presented: Bool
@@ -504,12 +513,9 @@ public struct CreationProjectButton: View {
                     Image(systemName: "folder")
                 }
                 .lineLimit(1).truncationMode(.middle)
-                .padding(.horizontal, compact ? 6 : 9)
-                .frame(minWidth: compact ? creationTouchTarget : nil,
-                       minHeight: compact ? creationTouchTarget : creationControlHeight)
-                .contentShape(Rectangle())
+                .creationPickerLabel(compact: compact)
             }
-            .buttonStyle(ProjectPickerButtonStyle(active: presented))
+            .buttonStyle(ProjectPickerButtonStyle())
             .accessibilityLabel(title.plainText)
             .help(title.plainText)
             .accessibilityIdentifier("creation-project-button")
@@ -549,6 +555,34 @@ public struct CreationBotOption: Identifiable {
     }
 }
 
+private struct CreationDeviceIcon: View {
+    let device: ProjectTitleDevice?
+
+    var body: some View {
+        let image = device.map { DeviceBadge.image(for: $0.icon) } ?? Image(systemName: "desktopcomputer")
+        image.resizable().scaledToFit().frame(width: 20, height: 20)
+    }
+}
+
+/// Unavailable entries explain the issue without exposing a selectable action in the card.
+private struct CreationChoiceRow<Label: View>: View {
+    let issue: String?
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        if issue == nil {
+            Button(action: action, label: label)
+                .buttonStyle(ProjectPickerButtonStyle())
+        } else {
+            label()
+                .opacity(0.45)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isStaticText)
+        }
+    }
+}
+
 private struct CreationHostButton: View {
     let hosts: [CreationHostOption]
     let current: CreationHostOption?
@@ -558,41 +592,36 @@ private struct CreationHostButton: View {
 
     var body: some View {
         Button { presented = true } label: {
-            HStack(spacing: 4) {
-                if let device = current?.device {
-                    DeviceBadge(id: device.id, icon: device.icon, side: 18)
-                    if !compact { Text(device.name).lineLimit(1).frame(maxWidth: 104) }
-                } else {
-                    Image(systemName: "desktopcomputer")
-                }
-                Image(systemName: "chevron.down").font(.caption2)
-            }
-            .frame(minHeight: compact ? 24 : creationControlHeight)
-            .contentShape(Rectangle())
+            CreationDeviceIcon(device: current?.device)
+                .creationPickerLabel(compact: compact, iconOnly: true)
         }
-        .buttonStyle(.corptieAttribute(minimumHitSize: compact ? creationTouchTarget : nil))
+        .buttonStyle(ProjectPickerButtonStyle())
         .accessibilityLabel("选择设备")
         .accessibilityValue(current?.device.name ?? "")
         .accessibilityIdentifier("creation-host-button")
-        .help(current?.device.name ?? "选择设备")
+        .help("选择设备")
         .conversationCard(isPresented: $presented, above: true, alignLeading: true) {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(hosts) { host in
-                        Button {
+                        CreationChoiceRow(issue: host.issue) {
                             presented = false
                             if current?.id != host.id { choose(host.id) }
                         } label: {
-                            HStack {
-                                DeviceBadge(id: host.device.id, icon: host.device.icon, side: 20)
+                            HStack(spacing: 9) {
+                                CreationDeviceIcon(device: host.device).accessibilityHidden(true)
                                 VStack(alignment: .leading) {
-                                    Text(host.device.name).lineLimit(1)
+                                    Text(host.device.name).lineLimit(1).truncationMode(.middle)
+                                        .help(host.device.name)
                                     if let issue = host.issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
                                 }
-                                Spacer()
-                                if current?.id == host.id { Image(systemName: "checkmark") }
-                            }.padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.corptieInline).disabled(host.issue != nil)
+                                Spacer(minLength: 3)
+                                if current?.id == host.id { Image(systemName: "checkmark").accessibilityHidden(true) }
+                            }.padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(host.device.name)
+                        .accessibilityValue(host.issue ?? "")
+                        .accessibilityAddTraits(current?.id == host.id ? .isSelected : [])
                     }
                 }
             }
@@ -618,7 +647,6 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
     @State private var choosingRole = false
     @State private var query = ""
     @Environment(\.compactCreationControls) private var compact
-    @Environment(\.controlSize) private var controlSize
 
     public init(roles: [Role], id: KeyPath<Role, String>, name: KeyPath<Role, String>, selected: String?,
                 hosts: [CreationHostOption] = [], hostID: String? = nil,
@@ -643,12 +671,16 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
 
     public var body: some View {
         let role = roles.first(where: { $0[keyPath: id] == selected })
-        HStack(spacing: compact ? 6 : 12) {
+        HStack(spacing: compact ? 6 : 7) {
             if let selectHost, hosts.count > 1 || (hostID != nil && hosts.first?.id != hostID) {
                 CreationHostButton(hosts: hosts, current: hosts.first { $0.id == hostID }, choose: selectHost)
                     .layoutPriority(1)
             } else if let host = hosts.first(where: { $0.id == hostID }), host.showSingleBadge {
+                #if os(iOS)
                 ProjectTitleDeviceBadge(host.device)
+                #else
+                CreationDeviceIcon(device: host.device).accessibilityLabel(host.device.name)
+                #endif
             }
             project
             Button { query = ""; choosingRole = true } label: {
@@ -661,10 +693,9 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
                         Text("BOT", bundle: .module).lineLimit(1)
                     }
                 }
-                .frame(minHeight: compact ? 24 : creationControlHeight).contentShape(Rectangle())
+                .creationPickerLabel(compact: compact)
             }
-            .buttonStyle(.corptieAttribute(minimumHitSize: compact ? creationTouchTarget : nil))
-            .controlSize(compact ? .small : controlSize)
+            .buttonStyle(ProjectPickerButtonStyle())
             .accessibilityLabel(Text("BOT", bundle: .module))
             .accessibilityValue(role?[keyPath: name] ?? "")
             .disabled(roles.isEmpty)
@@ -682,7 +713,7 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(matches, id: id) { role in
                                 let issue = roleIssue(role)
-                                Button {
+                                CreationChoiceRow(issue: issue) {
                                     select(role)
                                     choosingRole = false
                                 } label: {
@@ -700,7 +731,7 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
                                         }
                                     }
                                     .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
-                                }.buttonStyle(.corptieInline).disabled(issue != nil)
+                                }
                             }
                         }
                     }
@@ -711,7 +742,7 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
             }
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: hosts.count > 1 ? 600 : 412, alignment: .leading)
+        .frame(maxWidth: hosts.count > 1 ? 600 : 412, minHeight: 34, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
         .accessibilityIdentifier("creation-destination")

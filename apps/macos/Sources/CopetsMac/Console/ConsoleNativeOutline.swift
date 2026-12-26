@@ -565,11 +565,6 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         outline.delegate = context.coordinator
         outline.registerForDraggedTypes([NSPasteboard.PasteboardType(ConsoleProjectOrderDragItem.typeIdentifier)])
         let scroll = ProjectOutlineScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.verticalScroller = ProjectOutlineThinScroller()
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
         scroll.documentView = outline
         ProjectNavigationScrollStyle.configure(scroll)
         let inset = context.environment.sidebarScrollInset

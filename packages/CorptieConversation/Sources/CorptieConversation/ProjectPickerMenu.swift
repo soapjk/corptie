@@ -173,14 +173,15 @@ struct ProjectPickerMenu: View {
 }
 
 public struct ProjectPickerButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     @State private var hovering = false
     private let active: Bool
 
-    public init(active: Bool) { self.active = active }
+    public init(active: Bool = false) { self.active = active }
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .modifier(CorptieInlineFeedback(pressed: configuration.isPressed, selected: active || hovering,
+            .modifier(CorptieInlineFeedback(pressed: configuration.isPressed, selected: active || (enabled && hovering),
                                             cornerRadius: 11))
             .onHover { hovering = $0 }
     }

@@ -297,36 +297,40 @@ final class MainTabPageContainer: NSView {
 /// independent of transcript length, list rows, and nested editors.
 @MainActor
 enum MainTabScrollIndicators {
-    static func configure(in view: NSView) {
+    static func configure(in view: NSView, isSidebar: Bool = false) {
         guard !view.isHidden else { return }
         if let scroll = view as? NSScrollView {
             if scroll.hasVerticalScroller, !(scroll.documentView is NSTextView) {
-                // SwiftUI owns the scroller style of its outline lists. Changing
-                // their viewport width here can re-enter layout during disclosure.
-                ProjectNavigationScrollStyle.configureIndicator(scroll, forceOverlay: !(scroll.documentView is NSOutlineView))
+                if isSidebar {
+                    ProjectNavigationScrollStyle.configure(scroll)
+                } else {
+                    ProjectNavigationScrollStyle.configureIndicator(scroll)
+                }
             }
             return
         }
-        for child in view.subviews { configure(in: child) }
+        for child in view.subviews { configure(in: child, isSidebar: isSidebar) }
     }
 }
 
 final class MainTabHostingView<Content: View>: NSHostingView<Content> {
+    var isSidebar = false
+
     override func layout() {
         #if CORPTIE_RESIZE_PROFILE
         profileResize(.pageLayout) { super.layout() }
         if !inLiveResize {
-            profileResize(.indicators) { MainTabScrollIndicators.configure(in: self) }
+            profileResize(.indicators) { MainTabScrollIndicators.configure(in: self, isSidebar: isSidebar) }
         }
         #else
         super.layout()
-        if !inLiveResize { MainTabScrollIndicators.configure(in: self) }
+        if !inLiveResize { MainTabScrollIndicators.configure(in: self, isSidebar: isSidebar) }
         #endif
     }
 
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
-        MainTabScrollIndicators.configure(in: self)
+        MainTabScrollIndicators.configure(in: self, isSidebar: isSidebar)
     }
 }
 

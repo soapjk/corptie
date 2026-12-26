@@ -284,7 +284,6 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                 }
                                 if isLoading { ProgressView().controlSize(.small) }
                                }.padding(10)
-                                .background(ConsoleOverlayScroller(usesProjectStyle: true))
                               }
                             } else {
                               InfiniteProjectCanvasViewport(origin: canvasOrigin, isActive: isActive,

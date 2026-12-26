@@ -426,6 +426,85 @@ struct WorktreeManagementLoadingTests {
     }
 
     @MainActor
+    @Test func worktreeListsShareTheWorkbenchIndicatorAcrossSidebarRoundTrips() async throws {
+        _ = NSApplication.shared
+        let trees = [Self.worktree("wt:main", branch: "main", isMain: true)]
+            + (1...100).map { Self.worktree("wt:\($0)", branch: "branch-\($0)") }
+        let recorder = RequestRecorder(
+            repositoryIds: ["repository:one"] + (1...100).map { "repository:fixture-\($0)" },
+            details: ["repository:one": Self.detail(repositoryId: "repository:one", worktrees: trees)])
+        let client = makeClient(recorder: recorder)
+        await client.loadRepositories()
+        let sidebar = MainSidebarController()
+        let router = AppTabRouter()
+        // Exercise the real views without activating a live workspace or loading services.
+        router.selectTab(.settings)
+        let resize = MainWindowResizeState()
+        let pages = MainTabPageContainer(animationDuration: 0) { tab in
+            let page: AnyView
+            switch tab {
+            case .console: page = AnyView(UnifiedConsoleView())
+            case .automations: page = AnyView(AutomationsView())
+            case .worktrees: page = AnyView(WorktreeManagementView(client: client))
+            case .resources: page = AnyView(MacResourcePage(router: router))
+            case .settings: page = AnyView(SettingsView(loadsSettings: false))
+            }
+            let host = MainTabHostingView(rootView: page.environmentObject(router).environmentObject(resize)
+                .environmentObject(router.sidebarState(for: tab))
+                .environment(\.mainSidebarController, SidebarReference(sidebar)))
+            host.sizingOptions = []
+            return host
+        }
+        let window = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 1480, height: 680),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let root = try #require(window.contentView)
+        root.addSubview(sidebar.view)
+        root.addSubview(pages)
+        func panes(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView { return scroll.hasVerticalScroller ? [scroll] : [] }
+            return view.subviews.flatMap { panes($0) }
+        }
+        var thumbs: [AppTab: NSScroller] = [:]
+        for (index, tab) in (AppTab.allCases + AppTab.allCases.reversed()).enumerated() {
+            let firstPass = index < AppTab.allCases.count
+            let width: CGFloat = firstPass ? 284 : 400
+            window.appearance = NSAppearance(named: firstPass ? .aqua : .darkAqua)
+            sidebar.view.frame = NSRect(x: 0, y: 0, width: width, height: 680)
+            pages.frame = NSRect(x: width, y: 0, width: 1480 - width, height: 680)
+            sidebar.select(tab)
+            pages.select(tab, animated: false)
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            root.layoutSubtreeIfNeeded()
+            let scroll = try #require(panes(sidebar.slot).first, "No sidebar list for \(tab)")
+            let thumb = try #require(scroll.verticalScroller as? ProjectOutlineThinScroller, "\(tab)")
+            #expect(scroll.scrollerStyle == .overlay && scroll.autohidesScrollers)
+            #expect(thumb.controlSize == .small)
+            #expect(scroll.scrollerInsets.right == ProjectNavigationScrollStyle.trailingClearance)
+            if let previous = thumbs[tab] { #expect(thumb === previous) }
+            thumbs[tab] = thumb
+            if tab == .worktrees {
+                let page = try #require(pages.cachedPage(for: tab))
+                let branches = try #require(panes(page).first { (($0.documentView as? NSTableView)?.numberOfRows ?? 0) >= 100 })
+                for list in [scroll, branches] {
+                    let indicator = try #require(list.verticalScroller as? ProjectOutlineThinScroller)
+                    #expect(indicator.controlSize == .small && list.scrollerStyle == .overlay)
+                    #expect((list.documentView?.bounds.height ?? 0) > list.contentView.bounds.height)
+                    let origin = list.contentView.bounds.origin
+                    list.contentView.scroll(to: NSPoint(x: origin.x, y: origin.y + 120))
+                    list.reflectScrolledClipView(list.contentView)
+                    #expect(list.contentView.bounds.origin.y > origin.y)
+                    #expect(list.verticalScroller === indicator)
+                }
+            }
+        }
+        #expect(client.selection.repositoryId == "repository:one")
+        #expect(client.selection.worktreeId == "wt:main")
+    }
+
+    @MainActor
     @Test func fixturePageRendersAtWideMediumAndCompactWidthsWithoutMutation() async throws {
         let feature = Self.worktree("wt:feature", branch: "feature/a-long-branch-name-for-layout-validation", dirty: true)
             .replacingOccurrences(of: #""associations":[]"#, with: #""associations":[{"logicalSessionId":"logical:1","sessionId":"session:1","title":"双端工作台与账号界面改版","active":true}]"#)
