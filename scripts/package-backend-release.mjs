@@ -59,6 +59,24 @@ export async function packageLinuxComponents(stage, output) {
   }
 }
 
+// Resolve from the committed lockfile with the host's Cargo cache. Only the
+// vendored sources travel to Docker, never the host registry or credentials.
+export function vendorLinuxCrates(sources) {
+  const folder = dirname(sources);
+  const native = "apps/backend/native";
+  execFileSync("tar", ["-xf", sources, "-C", folder, native]);
+  execFileSync("cargo", ["vendor", "--locked", "--respect-source-config", "--quiet", "vendor"],
+    { cwd: join(folder, native), stdio: ["ignore", "ignore", "inherit"] });
+  execFileSync("tar", ["-rf", sources, "-C", folder, native + "/vendor"],
+    { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+}
+
+export function buildVendoredNative(native) {
+  execFileSync("cargo", ["build", "--release", "--frozen",
+    "--config", 'source.crates-io.replace-with="vendored-sources"',
+    "--config", 'source.vendored-sources.directory="vendor"'], { cwd: native, stdio: "inherit" });
+}
+
 async function buildLinuxArchive(output, build) {
   if (process.platform !== "linux" || process.arch !== "x64" ||
       !process.report.getReport().header.glibcVersionRuntime) throw new Error("Expected Linux x64 glibc");
@@ -70,7 +88,7 @@ async function buildLinuxArchive(output, build) {
     const source = join(root, "apps/backend");
     run("npm", ["ci", "--include=optional", "--no-audit", "--no-fund"], source);
     const native = join(source, "native");
-    run("cargo", ["build", "--release", "--locked"], native);
+    buildVendoredNative(native);
     await copyFile(join(native, "target/release/libcorptie_native.so"), join(native, "corptie_native.node"));
     await verifyNativeDatabaseDependencies(native);
     await copyBackendPayload(source, dest);
@@ -204,6 +222,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         const sources = join(folder, "sources.tar");
         const archive = join(folder, "components");
         execFileSync("git", ["archive", "-o", sources, commit, ...inputs], { cwd: root });
+        vendorLinuxCrates(sources);
         await buildLinuxInDocker(sources, archive, metadata.build);
         if (action === "bundle") await bundleLinuxArchive(archive, resolve(directory), metadata.build);
         else await signLinuxArchive(archive, resolve(directory), metadata, keyPath);
