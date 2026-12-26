@@ -71,6 +71,8 @@ struct MainTabNotificationIsolationTests {
         #expect(chrome.contains(#".environment(\.sidebarScrollInset, MainWindowNavigationRail.clearance)"#))
         #expect(!frame.contains("if tab != .console {"))
         #expect(!rail.contains("VStackLayout"))
+        #expect(chrome.contains(".contentMargins(.bottom, MainWindowNavigationRail.clearance, for: .scrollContent)"))
+        #expect(!rail.contains("var vertical"))
         #expect(rail.contains("main-window.tab-menu"))
         #expect(rail.components(separatedBy: "main-window.sidebar").count == 2)
         #expect(chrome.components(separatedBy: "ConsoleDeviceFilter(").count == 2)

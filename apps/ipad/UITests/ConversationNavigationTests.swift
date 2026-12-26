@@ -395,17 +395,16 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func assertTabletDeviceBesideTabs(_ app: XCUIApplication) {
-        let bar = app.tabBars["tablet-tab-bar"]
+    private func assertTabletDeviceButton(in app: XCUIApplication, beside bar: XCUIElement) {
         let devices = app.buttons["project-outline-devices"]
         XCTAssertTrue(devices.waitForExistence(timeout: 3) && devices.isHittable)
         XCTAssertEqual(app.buttons.matching(identifier: "project-outline-devices").count, 1)
         XCTAssertFalse(bar.descendants(matching: .any)["project-outline-devices"].firstMatch.exists)
-        XCTAssertGreaterThan(devices.frame.minX, bar.frame.maxX)
+        XCTAssertEqual(devices.frame.minX - bar.frame.maxX, 10, accuracy: 1)
         XCTAssertEqual(devices.frame.minY, bar.frame.minY, accuracy: 1)
         XCTAssertEqual(devices.frame.maxY, bar.frame.maxY, accuracy: 1)
-        XCTAssertEqual(devices.frame.width, devices.frame.height, accuracy: 1)
-        XCTAssertGreaterThanOrEqual(devices.frame.width, 44)
+        XCTAssertEqual(devices.frame.width, 48, accuracy: 1)
+        XCTAssertEqual(devices.frame.height, devices.frame.width, accuracy: 1)
         XCTAssertLessThanOrEqual(devices.frame.maxX, app.windows.firstMatch.frame.maxX)
     }
 
@@ -415,11 +414,12 @@ final class ConversationNavigationTests: XCTestCase {
         let app = launchOutline(workbench: true)
         let account = app.buttons["workbench-account"]
         let devices = app.buttons["project-outline-devices"]
+        let tabs = app.tabBars["tablet-tab-bar"]
         let search = app.buttons["project-outline-search"]
         let create = app.buttons["project-outline-create"]
         let bot = app.buttons["outline-chat-header"]
         XCTAssertTrue(account.waitForExistence(timeout: 3) && account.isHittable)
-        assertTabletDeviceBesideTabs(app)
+        assertTabletDeviceButton(in: app, beside: tabs)
         XCTAssertLessThanOrEqual(account.frame.maxY, create.frame.minY)
         XCTAssertLessThan(create.frame.maxY, devices.frame.minY)
         let start = bot.frame
@@ -428,9 +428,9 @@ final class ConversationNavigationTests: XCTestCase {
         search.tap()
         let field = app.textFields["搜索项目和会话"]
         XCTAssertTrue(field.waitForExistence(timeout: 3))
-        // The bottom safe area follows the keyboard while the search field has focus.
-        assertTabletDeviceBesideTabs(app)
-        XCTAssertEqual(devices.frame.midX, original.midX, accuracy: 1)
+        // A software keyboard can lift the whole bottom bar.
+        XCTAssertEqual(devices.frame.minX, original.minX, accuracy: 1)
+        assertTabletDeviceButton(in: app, beside: tabs)
         XCTAssertTrue(account.isHittable && devices.isHittable)
         XCTAssertEqual(bot.frame.minY, start.minY, accuracy: 1)
         field.typeText("fixture")
@@ -442,17 +442,18 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["全部设备"].isHittable)
         app.buttons["完成"].tap()
         XCTAssertTrue(app.staticTexts["筛选设备"].waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.tabBars["tablet-tab-bar"].buttons["tab-0"].isSelected)
+        XCTAssertTrue(tabs.buttons["tab-0"].isSelected)
         XCTAssertEqual(devices.frame, original)
         devices.tap()
         let manage = app.buttons["设备管理"]
         XCTAssertTrue(manage.waitForExistence(timeout: 3))
         manage.tap()
-        let settings = app.navigationBars["设备管理"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 3))
-        settings.buttons["完成"].tap()
-        XCTAssertTrue(settings.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.tabBars["tablet-tab-bar"].buttons["tab-0"].isSelected)
+        let management = app.navigationBars["设备管理"]
+        XCTAssertTrue(management.waitForExistence(timeout: 3))
+        management.buttons["完成"].tap()
+        XCTAssertTrue(management.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(tabs.buttons["tab-0"].isSelected)
+        assertTabletDeviceButton(in: app, beside: tabs)
         account.tap()
         XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 3))
         app.buttons["完成"].tap()
@@ -1107,7 +1108,7 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertFalse(app.otherElements["navigation-rail"].exists)
         XCTAssertFalse(app.buttons["navigation-rail-toggle"].exists)
         XCTAssertTrue(app.buttons["workbench-account"].isHittable)
-        assertTabletDeviceBesideTabs(app)
+        assertTabletDeviceButton(in: app, beside: bar)
         XCTAssertFalse(app.descendants(matching: .any)["phone-device-selector"].firstMatch.exists)
         let initial = bar.frame
         let devices = app.buttons["project-outline-devices"]
@@ -1151,7 +1152,7 @@ final class ConversationNavigationTests: XCTestCase {
         bar.buttons["navigation-settings"].tap()
         XCTAssertTrue(outline.waitForNonExistence(timeout: 3))
         XCTAssertTrue(bar.buttons["navigation-settings"].isSelected)
-        assertTabletDeviceBesideTabs(app)
+        assertTabletDeviceButton(in: app, beside: bar)
         bar.buttons["tab-0"].tap()
         XCTAssertTrue(outline.waitForExistence(timeout: 3))
         XCTAssertEqual(app.tabBars.matching(identifier: "tablet-tab-bar").count, 1)
@@ -1173,6 +1174,7 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertEqual(app.tabBars.matching(identifier: "tablet-tab-bar").count, 1)
         assertTabletDeviceBesideTabs(app)
         XCTAssertTrue(bar.buttons["navigation-settings"].isHittable)
+        assertTabletDeviceButton(in: app, beside: bar)
         app.buttons["返回"].tap()
         XCTAssertTrue(create.waitForExistence(timeout: 3))
         XCTAssertEqual(bar.frame, frame)

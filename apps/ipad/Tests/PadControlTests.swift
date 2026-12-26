@@ -179,6 +179,10 @@ struct PadControlTests {
         #expect(source.contains("if isSearching { searchEditor } else { tabletToolbar }"))
         #expect(!source.contains("PadWorkspaceDeviceButton("))
         #expect(!source.contains("PadTabletDeviceButton("))
+        let shell = try String(contentsOf: url.deletingLastPathComponent()
+            .appendingPathComponent("PadAppShell.swift"), encoding: .utf8)
+        #expect(shell.contains("PadBottomControls(tabs: tabs)"))
+        #expect(shell.contains("PadWorkspaceDeviceButton(connection: connection"))
         #expect(source.contains("style: .workbench"))
         #expect(!source.contains("PadOutlineToolbarControlStyle"))
     }
@@ -252,19 +256,19 @@ struct PadControlTests {
         _ = NSApplication.shared
         for scheme in [ColorScheme.light, .dark] {
             for tabs in [PadTab.allCases, [.workspace, .settings]] {
-                for width in [294, 320, 368] {
-                    let device = GlobalDeviceSelector(devices: [.init(id: "mac", name: String(repeating: "Mac", count: 50))],
-                                                      selection: .constant(nil), diameter: PadBottomTabBar.tabletHeight,
-                                                      manageDevices: {})
-                    let bar = PadTabletBottomBar(
-                        tabs: PadBottomTabBar(selection: .constant(.workspace), tabs: tabs, isPhone: false),
-                        device: device.padGlassSurface(in: Circle(), interactive: true))
+                for (phone, width, height) in [(false, 294, 64), (false, 320, 64), (false, 368, 64), (true, 375, 60)] {
+                    let tabsView = PadBottomTabBar(selection: .constant(.workspace), tabs: tabs, isPhone: phone)
+                    let bar = PadBottomControls(tabs: tabsView) {
+                        GlobalDeviceSelector(devices: [GlobalDeviceOption(id: "mac", name: String(repeating: "Mac", count: 50))],
+                                             selection: .constant(nil),
+                                             diameter: phone ? PadBottomTabBar.phoneHeight : PadBottomTabBar.tabletHeight,
+                                             manageDevices: {})
+                    }
                     let renderer = ImageRenderer(content: bar.environment(\.colorScheme, scheme))
                     renderer.proposedSize = .init(width: CGFloat(width), height: nil)
                     let image = try #require(renderer.cgImage)
-                    #expect(image.height == 64)
-                    #expect(image.width <= width)
-                    #expect(image.width >= tabs.count * 44 + 48 + 10)
+                    #expect(image.height == height)
+                    #expect(image.width == (phone ? width : min(width, tabs.count * 64 + 70)))
                 }
                 let phone = PadBottomTabBar(selection: .constant(.workspace), tabs: tabs, isPhone: true)
                 let renderer = ImageRenderer(content: phone.environment(\.colorScheme, scheme))
@@ -275,17 +279,33 @@ struct PadControlTests {
         }
     }
 
+    @Test func offlineTabletShowsOnlyTheDeviceButtonWithTheSameBottomInset() throws {
+        _ = NSApplication.shared
+        let bar = PadBottomControls(tabs: nil) {
+            GlobalDeviceSelector(devices: [], selection: .constant(nil),
+                                 diameter: PadBottomTabBar.tabletHeight, manageDevices: {})
+        }
+        let renderer = ImageRenderer(content: bar)
+        renderer.proposedSize = .init(width: PadWorkspaceLayoutPolicy.outlineWidth, height: nil)
+        let image = try #require(renderer.cgImage)
+        #expect(image.width == 60 && image.height == 64)
+    }
+
     @Test func bottomTabsRouteEveryVisibleButtonInTheNarrowestTabletList() throws {
         _ = NSApplication.shared
         let width = PadWorkspaceLayoutPolicy.outlineWidth
         var selection = PadTab.workspace
-        var openedDevices = 0
+        var deviceTaps = 0
         let tabs = PadBottomTabBar(selection: Binding(get: { selection }, set: { selection = $0 }),
                                    tabs: PadTab.allCases, isPhone: false)
-        let device = Button { openedDevices += 1 } label: {
-            Circle().frame(width: PadBottomTabBar.tabletHeight, height: PadBottomTabBar.tabletHeight)
-        }.buttonStyle(.corptieCircle)
-        let bar = PadTabletBottomBar(tabs: tabs, device: device)
+        let bar = PadBottomControls(tabs: tabs) {
+            Button { deviceTaps += 1 } label: {
+                Image(systemName: "desktopcomputer")
+                    .frame(width: PadBottomTabBar.tabletHeight, height: PadBottomTabBar.tabletHeight)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.corptieCircle)
+        }
         let host = NSHostingView(rootView: bar.environment(\.layoutDirection, .leftToRight))
         let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: width, height: 64),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -296,7 +316,7 @@ struct PadControlTests {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         func click(_ x: CGFloat) throws {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: x, y: 36),
+                let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: x, y: 32),
                     modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
                     pressure: type == .leftMouseUp ? 0 : 1))
@@ -307,10 +327,10 @@ struct PadControlTests {
         for index in [1, 2, 3, 4, 0] {
             try click(8 + (CGFloat(index) + 0.5) * 44)
             #expect(selection == PadTab.allCases[index])
-            #expect(openedDevices == 0)
         }
-        try click(width - 6 - 24)
-        #expect(openedDevices == 1)
+        #expect(deviceTaps == 0)
+        try click(width - 30)
+        #expect(deviceTaps == 1)
         #expect(selection == .workspace)
     }
 

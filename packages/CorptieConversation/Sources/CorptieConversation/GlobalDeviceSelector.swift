@@ -75,7 +75,7 @@ public struct GlobalDeviceSelector: View {
 
     private var trigger: some View {
         let (shown, remaining) = Self.preview(devices, selection: selection)
-        let summary = selectionSummary(total: shown.count + remaining, hasDevices: !shown.isEmpty)
+        let summary = selectionSummary(total: shown.count + remaining, first: shown.first)
         let hasIssue = Self.hasIssue(devices, selection: selection)
         return Button { presented.toggle() } label: {
             symbols(shown, remaining: remaining)
@@ -114,9 +114,10 @@ public struct GlobalDeviceSelector: View {
         #endif
     }
 
-    private func selectionSummary(total: Int, hasDevices: Bool) -> Text {
+    private func selectionSummary(total: Int, first: GlobalDeviceOption?) -> Text {
         if total == 0 { return Text("暂未发现设备", bundle: .module) }
-        if !hasDevices { return Text("已选择 \(total) 台设备，暂未列出") }
+        guard let first else { return Text("已选择 \(total) 台设备，暂未列出") }
+        if selection != nil, total == 1 { return Text(first.name) }
         return selection == nil ? Text("全部设备，共 \(total) 台") : Text("已选择 \(total) 台设备")
     }
 

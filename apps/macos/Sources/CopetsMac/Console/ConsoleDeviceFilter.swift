@@ -15,7 +15,7 @@ extension DesktopProjectDirectory {
     }
 }
 
-/// One selector owns discovery across all sidebar tabs.
+/// The persistent bottom bar owns device discovery across tab switches.
 struct ConsoleDeviceFilter: View {
     @ObservedObject var directory: DesktopProjectDirectory
     var loadProjects = true

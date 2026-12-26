@@ -2,30 +2,30 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-/// The device selector is a sibling of the capsule, outside its Tab Bar accessibility group.
-struct PadTabletBottomBar<Device: View>: View {
+/// Keep the device control outside the tab selection and its accessibility group.
+/// An offline iPad directory has a device selector but no application tabs.
+struct PadBottomControls<DeviceButton: View>: View {
     let tabs: PadBottomTabBar?
-    let device: Device?
+    @ViewBuilder let deviceButton: () -> DeviceButton
 
     var body: some View {
+        let phone = tabs?.isPhone == true
         PlatformNavigationGlassContainer {
             HStack(spacing: 10) {
                 tabs
-                device
+                deviceButton()
             }
         }
-        .frame(maxWidth: 320, alignment: tabs == nil ? .trailing : .center)
-        .padding(.horizontal, 6)
-        .padding(.top, 4)
-        .padding(.bottom, 12)
+        // At 294 pt this leaves five 44 pt targets plus the capsule's padding.
+        .padding(.horizontal, phone ? 16 : 6)
+        .padding(.vertical, phone ? 0 : PadBottomTabBar.tabletVerticalPadding)
     }
 }
 
 struct PadBottomTabBar: View {
     static let phoneHeight: CGFloat = 60
-    // At 294 pt, five 44 pt targets, 4 pt of capsule padding, a 10 pt gap
-    // and a 48 pt device button leave 6 pt on each edge.
     static let tabletHeight: CGFloat = 48
+    static let tabletVerticalPadding: CGFloat = 8
     @Binding var selection: PadTab
     let tabs: [PadTab]
     let isPhone: Bool
