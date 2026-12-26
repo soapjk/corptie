@@ -9,6 +9,18 @@
 </p>
 
 <p align="center">
+  <img src="apps/ipad/Sources/Assets.xcassets/ProviderCodex.imageset/icon.png" width="25" height="25" align="middle" alt="Codex" title="Codex">&nbsp;
+  <img src="apps/ipad/Sources/Assets.xcassets/ProviderClaudeCode.imageset/icon.png" width="21" height="21" align="middle" alt="Claude Code" title="Claude Code">&nbsp;
+  <img src="apps/ipad/Sources/Assets.xcassets/ProviderOpenClacky.imageset/icon.png" width="25" height="25" align="middle" alt="OpenClacky" title="OpenClacky">&nbsp;
+  <img src="apps/ipad/Sources/Assets.xcassets/ProviderAntigravity.imageset/icon.png" width="27" height="27" align="middle" alt="Google Antigravity" title="Google Antigravity">
+  &ensp;·&ensp;
+  <img src="packages/CorptieConversation/Sources/CorptieConversation/Resources/DeviceIcons.xcassets/device-imac.imageset/device-imac.png" width="25" height="25" align="middle" alt="macOS" title="macOS">&nbsp;
+  <img src="packages/CorptieConversation/Sources/CorptieConversation/Resources/DeviceIcons.xcassets/device-windows.imageset/device-windows.svg" width="18" height="18" align="middle" alt="Windows" title="Windows">&nbsp;
+  <img src="packages/CorptieConversation/Sources/CorptieConversation/Resources/DeviceIcons.xcassets/device-ipad.imageset/device-ipad.png" width="26" height="26" align="middle" alt="iPadOS" title="iPadOS">
+  <img src="packages/CorptieConversation/Sources/CorptieConversation/Resources/DeviceIcons.xcassets/device-iphone.imageset/device-iphone.png" width="26" height="26" align="middle" alt="iOS" title="iOS">
+</p>
+
+<p align="center">
   <a href="https://github.com/soapjk/corptie/releases"><strong>Download</strong></a> · <a href="#get-started">Install</a>
   ·
   <a href="README.md">简体中文</a>

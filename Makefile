@@ -8,7 +8,7 @@
 #   make package    — 打包正式版安装包（PKG + DMG）
 # 全部脚本在 scripts/ 下，详见 scripts/README.md。
 
-.PHONY: dev restart build test backend-dev backend-prod production package check-production help mobile
+.PHONY: dev demo restart build test backend-dev backend-prod production package check-production help mobile
 export DEVICE TEAM
 
 mobile: ## 检查真机、编译签名、安装启动（可选 DEVICE=设备名或UDID TEAM=团队ID）
@@ -16,6 +16,9 @@ mobile: ## 检查真机、编译签名、安装启动（可选 DEVICE=设备名�
 
 dev: ## 一键启动 Development（后端 + app）
 	./scripts/run-development.sh
+
+demo: ## 启动独立的截图演示环境（可指定 DEMO=take2 保留上一套数据）
+	./scripts/run-development.sh --showcase
 
 restart: ## 重新编译 + 重启 Development
 	./scripts/restart-macos-development.sh
