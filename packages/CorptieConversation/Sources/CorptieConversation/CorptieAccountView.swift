@@ -105,14 +105,14 @@ public struct AccountIdentityLabel: View {
             let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = displayName.isEmpty || Self.displayEmail(displayName) != nil ? "我的账号" : displayName
             ControlHover { hovered in
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     avatar.overlay {
                         Circle().fill(.black.opacity(hovered ? 0.12 : 0)).allowsHitTesting(false)
                     }
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
                             Text(title)
-                                .font(.system(size: email == nil ? 16 : 14.5, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                             Image(systemName: "chevron.forward")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
@@ -121,7 +121,7 @@ public struct AccountIdentityLabel: View {
                         }
                         if let email {
                             Text(verbatim: email)
-                                .font(.system(size: 12))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                                 .truncationMode(.middle)
                         }

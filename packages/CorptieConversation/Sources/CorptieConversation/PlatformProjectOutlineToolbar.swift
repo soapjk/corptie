@@ -159,7 +159,7 @@ public extension View {
     }
 }
 
-/// The workbench action row and its search editor occupy the same space.
+/// On iPad the workbench action row and its search editor occupy the same space.
 public struct WorkbenchActionRow<Notifications: View, Options: View, Creation: View>: View {
     private let openSearch: () -> Void
     private let notifications: Notifications
@@ -187,13 +187,7 @@ public struct WorkbenchActionRow<Notifications: View, Options: View, Creation: V
                 }
                 .buttonStyle(.corptieInline)
                 .accessibilityLabel(Text("搜索项目和会话", bundle: .module))
-                #if os(macOS)
-                .keyboardShortcut("f", modifiers: .command)
-                .help(Text("搜索项目和会话 (⌘F)", bundle: .module))
-                .accessibilityIdentifier("project-outline-search-toggle")
-                #else
                 .accessibilityIdentifier("project-outline-search")
-                #endif
                 options.frame(width: 44, height: 44)
             }
             .background {

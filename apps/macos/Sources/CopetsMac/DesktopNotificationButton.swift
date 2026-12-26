@@ -35,21 +35,23 @@ struct DesktopNotificationButton: View {
     var body: some View {
         let unread = sources.contains { $0.inbox.hasUnread }
         Button { showing.toggle() } label: {
-            Image(systemName: "bell").font(.system(size: 16, weight: .medium))
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+            ConsoleToolbarGlyph.bell
                 .overlay(alignment: .topTrailing) {
                     if unread {
                         UnreadSessionDot(label: L10n("有未读通知"), color: .red)
-                            .padding(6).allowsHitTesting(false).accessibilityHidden(true)
+                            .scaleEffect(0.75)
+                            .background(WorkbenchCanvasSurface.defaultColor, in: Circle())
+                            .padding(.top, 9).padding(.trailing, 8)
+                            .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieShaped)
         .help(L10n("通知"))
         .accessibilityLabel(L10n("通知"))
         .accessibilityValue(unread ? L10n("有未读通知") : "")
         .accessibilityIdentifier("outline-notifications")
-        .conversationCard(isPresented: $showing, alignLeading: true) { panel }
+        .conversationCard(isPresented: $showing) { panel }
     }
 
     private var panel: some View {

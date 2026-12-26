@@ -24,8 +24,8 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func sidebarHeaderFitsMinimumAndDefaultWidths() throws {
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 284, height: 96),
-            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: 0, width: 284, height: 96),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.titleVisibility = .hidden
@@ -41,9 +41,11 @@ struct ConsoleWindowSplitViewTests {
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
         for width in [MainWindowMinimumSizePolicy.projectColumnMinimumWidth, MainWindowMinimumSizePolicy.projectColumnDefaultWidth] {
+            window.appearance = NSAppearance(named: width == MainWindowMinimumSizePolicy.projectColumnMinimumWidth ? .darkAqua : .aqua)
             window.setContentSize(NSSize(width: width, height: 96))
             window.layoutIfNeeded()
             host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             #expect(abs(host.bounds.width - width) < 1)
             guard ProcessInfo.processInfo.environment["CORPTIE_HEADER_PREVIEW"] == "1",
                   let frame = host.superview,
@@ -82,7 +84,7 @@ struct ConsoleWindowSplitViewTests {
         for width in [MainWindowMinimumSizePolicy.projectColumnMinimumWidth,
                       MainWindowMinimumSizePolicy.projectColumnDefaultWidth, 540] {
             window.setContentSize(.init(width: width, height: 480))
-            for page in [AppTab.console, .settings, .console] {
+            for page in AppTab.allCases + [.console] {
                 host.rootView = sidebar(page)
                 host.layoutSubtreeIfNeeded()
                 _ = host.accessibilityChildrenInNavigationOrder()

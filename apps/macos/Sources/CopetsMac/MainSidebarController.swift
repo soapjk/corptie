@@ -188,9 +188,6 @@ struct MainSidebarFrame: View {
     var body: some View {
         let selection = Binding(get: { tab }, set: { AppTabRouter.shared.selectFromNavigationRail($0) })
         return VStack(spacing: 0) {
-            if tab == .console {
-                Color.clear.frame(height: MainWindowLayoutMetrics.titlebarHeight)
-            }
             MainSidebarHeader(tab: tab, configuration: configuration, search: search)
             SidebarContentSlot(slot: slot)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -210,7 +207,7 @@ private struct DesktopAccountButton: View {
 
     var body: some View {
         Button { AppTabRouter.shared.openAccount() } label: {
-            AccountIdentityLabel(signedIn: cloud.signedIn, style: .workbench, needsLogin: cloud.needsLogin,
+            AccountIdentityLabel(signedIn: cloud.signedIn, style: .desktopWorkbench, needsLogin: cloud.needsLogin,
                                  recovery: cloud.accountState.recovery)
                 .frame(minHeight: 44).contentShape(Rectangle())
         }
@@ -222,6 +219,10 @@ private struct DesktopAccountButton: View {
 }
 
 struct MainSidebarHeader: View {
+    // The compact titlebar controls share their column centres with the account actions.
+    private let actionColumn = PlatformProjectOutlineLayout.controlSize
+    private let trailingInset = PlatformProjectOutlineToolbarDensity.titlebar.horizontalInset
+
     @ObservedObject private var sidebar = MainSidebar.shared
     let tab: AppTab
     let configuration: MainSidebarConfiguration?
@@ -241,52 +242,87 @@ struct MainSidebarHeader: View {
     }
 
     var body: some View {
-        if tab == .console {
-            VStack(spacing: 2) {
-                DesktopAccountButton()
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(spacing: 0) {
+            titlebar
+            if tab == .console {
+                HStack(spacing: 0) {
+                    DesktopAccountButton()
+                        .padding(.trailing, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    DesktopNotificationButton()
+                        .frame(width: actionColumn)
+                    configuration?.primary
+                        .frame(width: actionColumn)
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, trailingInset)
+                .padding(.top, 5)
+                .padding(.bottom, 9)
+                .overlay(alignment: .bottom) { Divider().padding(.horizontal, 14) }
                 if showsSearch {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         toolbar
                         Button(L10n("取消"), action: closeSearch)
                             .buttonStyle(.corptieInline)
                             .accessibilityLabel(L10n("关闭搜索"))
                             .accessibilityIdentifier("project-outline-search-close")
                     }
-                    .frame(height: 44)
-                } else {
-                    WorkbenchActionRow(openSearch: { searching = true }) {
-                        DesktopNotificationButton()
-                    } options: {
-                        configuration?.tools
-                    } creation: {
-                        configuration?.primary
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+                    .transition(.opacity)
                 }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 5)
-            .overlay(alignment: .bottom) { Divider().padding(.horizontal, 14) }
-            .animation(reduceMotion ? nil : SidebarMotion.search, value: showsSearch)
-        } else {
-            VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
-                HStack(spacing: 3) {
-                    Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))
-                        .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    configuration?.primary
-                }
-                .padding(.leading, sidebar.controls.inset + MainSidebarHeading.toggleInset)
-                .padding(.trailing, 6)
-                .frame(height: MainWindowLayoutMetrics.titlebarHeight)
-                .offset(y: sidebar.controls.centerY - MainWindowLayoutMetrics.titlebarHeight / 2)
-                .opacity(sidebar.animationTarget == nil ? 1 : 0)
-                .allowsHitTesting(sidebar.animationTarget == nil)
-                .animation(reduceMotion || sidebar.animationTarget != nil ? nil : .easeOut(duration: 0.10),
-                           value: sidebar.animationTarget)
+            } else {
                 toolbar
+                    .padding(.top, MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing)
+                    .padding(.bottom, 6)
             }
-            .padding(.bottom, 6)
         }
+        .animation(reduceMotion || tab != .console ? nil : SidebarMotion.search, value: showsSearch)
+    }
+
+    private var titlebar: some View {
+        HStack(spacing: tab == .console ? 0 : 3) {
+            if tab == .console {
+                Spacer(minLength: 0)
+                searchToggle.frame(width: actionColumn)
+                configuration?.tools.frame(width: actionColumn)
+            } else {
+                Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))
+                    .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                configuration?.primary
+            }
+        }
+        .padding(.leading, sidebar.controls.inset + MainSidebarHeading.toggleInset)
+        .padding(.trailing, tab == .console ? trailingInset : 6)
+        .frame(height: MainWindowLayoutMetrics.titlebarHeight)
+        .offset(y: sidebar.controls.centerY - MainWindowLayoutMetrics.titlebarHeight / 2)
+        .opacity(sidebar.animationTarget == nil ? 1 : 0)
+        .allowsHitTesting(sidebar.animationTarget == nil)
+        .animation(reduceMotion || sidebar.animationTarget != nil ? nil : .easeOut(duration: 0.10),
+                   value: sidebar.animationTarget)
+    }
+
+    private var searchToggle: some View {
+        let label = configuration?.searchLabel ?? L10n("搜索项目和会话记录")
+        let action = showsSearch ? L10n("关闭搜索") : label
+        return Button {
+            if !showsSearch {
+                searching = true
+            } else if NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+                // Repeating ⌘F focuses the current query without clearing it.
+                search.selectText(nil)
+            } else {
+                closeSearch()
+            }
+        } label: {
+            ConsoleToolbarGlyph.search
+        }
+        .buttonStyle(CorptieInlineButtonStyle(selected: showsSearch))
+        .keyboardShortcut("f", modifiers: .command)
+        .help(showsSearch ? action : label + " (⌘F)")
+        .accessibilityLabel(action)
+        .accessibilityIdentifier("project-outline-search-toggle")
     }
 
     private var cancelSearchAction: (() -> Void)? {
