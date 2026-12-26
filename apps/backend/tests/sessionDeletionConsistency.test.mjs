@@ -384,6 +384,19 @@ test("process handling cannot bypass a code change at the final Git check",async
   assert.deepEqual(f.calls,[]);
 });
 
+test("reviewed deletion without explicit stop cannot signal a replacement process",async t=>{
+  const {id,service,actor,events}=await occupiedCheckout(t,"replaced");
+  const {selection}=await service.review(id,actor);
+  assert.deepEqual(selection.processKeys,["102@start@original"]);
+  service.handleArtifacts=async()=>({});
+  const {operation}=await service.request(id,{selection,mode:"safe",stopRunning:false},actor);
+  await service.inFlight.get(operation.operationId);
+  const result=await service.getOperation(operation.operationId);
+  assert.equal(result.state,"failed",JSON.stringify(result));
+  assert.equal(result.errorCode,"TASK_BACKGROUND_IDENTITY_UNPROVEN");
+  assert.deepEqual(events,["release"]);
+});
+
 test("confirming code loss can release occupants without requesting a session stop",async t=>{
   const {f,id,single,service,actor,events}=await occupiedCheckout(t,"dirty");
   assert.equal((await single.preview()).reason,"UNCOMMITTED_CHANGES");
