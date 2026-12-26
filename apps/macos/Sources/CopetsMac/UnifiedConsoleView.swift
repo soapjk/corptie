@@ -542,8 +542,9 @@ struct UnifiedConsoleView: View {
             }
             .accessibilityIdentifier("project-outline-archive")
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 15, weight: .medium))
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+            Image(systemName: "ellipsis").font(.system(size: 13, weight: .regular))
+                .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
+                .frame(width: 28, height: 28).contentShape(Rectangle())
         }
         .corptieIconMenuStyle()
         .menuIndicator(.hidden)
@@ -1100,7 +1101,7 @@ struct UnifiedConsoleView: View {
 
     var outlineCreationMenu: some View {
         Button(action: createFromOutline) {
-            WorkbenchCreateLabel(L10n("新建"))
+            ConsoleToolbarGlyph.plus
         }
         .buttonStyle(.corptieShaped)
         .help(L10n("新建会话"))

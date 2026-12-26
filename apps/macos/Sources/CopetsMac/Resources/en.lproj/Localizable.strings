@@ -2849,6 +2849,7 @@
 "无法确认启动结果，请刷新状态，不要重复创建会话。" = "Refresh to check the startup result before creating another Session.";
 "返回活动会话" = "Back to Active Sessions";
 "查看归档会话" = "View Archived Sessions";
+"搜索项目和会话" = "Search projects and conversations";
 "搜索项目和会话记录" = "Search projects and session history";
 "刷新会话" = "Refresh Sessions";
 

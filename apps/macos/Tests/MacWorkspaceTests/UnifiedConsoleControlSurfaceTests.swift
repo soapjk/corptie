@@ -632,19 +632,20 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!source.contains("consoleSidebarHeader"))
         #expect(source.contains("primary: AnyView(outlineCreationMenu)"))
         #expect(controls.contains("SidebarEditor(field: search"))
-        let shared = try sharedSource(named: "PlatformProjectOutlineToolbar.swift")
-        #expect(shared.contains("project-outline-search-toggle"))
-        #expect(shared.contains(".keyboardShortcut(\"f\", modifiers: .command)"))
+        #expect(controls.contains("project-outline-search-toggle"))
+        #expect(controls.contains(".keyboardShortcut(\"f\", modifiers: .command)"))
         #expect(controls.contains("project-outline-search-close"))
         #expect(controls.contains("configuration?.loadsDeviceProjects"))
         #expect(controls.contains("if showsSearch {"))
         #expect(controls.contains("DesktopNotificationButton()"))
-        #expect(controls.contains("WorkbenchActionRow(openSearch:"))
+        #expect(!controls.contains("WorkbenchActionRow(openSearch:"))
+        #expect(source.contains("ConsoleToolbarGlyph.plus"))
+        #expect(!source.contains("WorkbenchCreateLabel("))
         #expect(controls.contains("configuration?.primary"))
         #expect(!controls.contains("configuration?.primary?.padding"))
         #expect(controls.contains("sidebar.controls.inset"))
         #expect(controls.contains("sidebar.controls.centerY"))
-        #expect(controls.contains("style: .workbench"))
+        #expect(controls.contains("style: .desktopWorkbench"))
         #expect(controls.contains("if let cancel"))
         #expect(!source.contains("var taskArchiveToggle:"))
         #expect(controls.contains("ConsoleToolbarGlyph.search"))
@@ -702,9 +703,15 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func consoleHeaderKeepsIdentityAndReplacesOnlyTheActionRowDuringSearch() async throws {
+    func consoleHeaderKeepsIdentityAndActionsInPlaceDuringSearch() async throws {
         _ = NSApplication.shared
-        let configuration = UnifiedConsoleView().sidebarConfiguration
+        let console = UnifiedConsoleView().sidebarConfiguration
+        var query = ""
+        var submissions = 0
+        let configuration = MainSidebarConfiguration(
+            placeholder: console.placeholder, identifier: console.identifier,
+            text: Binding(get: { query }, set: { query = $0 }), submit: { submissions += 1 },
+            primary: console.primary, tools: console.tools, searchLabel: console.searchLabel)
         let slot = NSView()
         let host = NSHostingView(rootView: MainSidebarFrame(tab: .console,
             configuration: configuration, search: NSTextField(), slot: slot)
@@ -720,6 +727,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         var searchButton: NSObject?
+        var cancelButton: NSObject?
         let tabIDs = AppTab.allCases.map(\.navigationAccessibilityIdentifier)
         func collectSwiftUIFrames(_ node: NSObject, into frames: inout [String: NSRect]) {
             if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
@@ -727,6 +735,7 @@ struct UnifiedConsoleControlSurfaceTests {
                id.hasPrefix("project-outline-") || id == "outline-notifications" || tabIDs.contains(id),
                let frame = (node as AnyObject).accessibilityFrame?() {
                 if id == "project-outline-search-toggle" { searchButton = node }
+                if id == "project-outline-search-close" { cancelButton = node }
                 if id == "project-outline-devices" { #expect(frames[id] == nil) }
                 frames[id] = frame
                 return
@@ -742,7 +751,7 @@ struct UnifiedConsoleControlSurfaceTests {
             (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
             (540, .aqua)
         ]
-        var deviceFrame = NSRect.zero
+        var restingFrames: [String: NSRect] = [:]
         for (width, appearance) in cases {
             window.appearance = NSAppearance(named: appearance)
             window.setContentSize(.init(width: width, height: height))
@@ -768,9 +777,10 @@ struct UnifiedConsoleControlSurfaceTests {
             let options = try #require(frames["project-outline-view"])
             let create = try #require(frames["project-outline-create"])
             #expect(abs(slot.bounds.width - width) < 1)
-            #expect(height - slot.bounds.height > MainWindowLayoutMetrics.titlebarHeight + 50)
+            #expect(abs(height - slot.bounds.height - 90) < 1)
             #expect(abs(account.minX - row.minX - 14) < 1)
-            #expect(account.width >= 32 && account.maxX <= row.maxX - 13)
+            #expect(account.width >= 32 && account.maxX <= bell.minX)
+            #expect(abs(row.maxY - account.midY - 59) < 1)
             #expect(abs(devices.minY - row.minY - MainWindowNavigationRail.bottomInset) < 1)
             #expect(abs(devices.width - 46) < 1 && abs(devices.height - 46) < 1)
             #expect(devices.maxX <= row.maxX - 13)
@@ -782,14 +792,18 @@ struct UnifiedConsoleControlSurfaceTests {
                 trailing = tab.maxX
             }
             #expect(devices.minX - trailing >= 10)
-            deviceFrame = devices
-            #expect(abs(bell.minX - account.minX) < 1)
-            #expect(bell.maxX <= search.minX && search.maxX <= options.minX)
-            #expect(options.maxX <= create.minX && create.width >= 70 && create.height >= 44)
-            #expect(abs(create.maxX - row.maxX + 14) < 1)
-            for action in [bell, search, options, create] {
-                #expect(action.maxY <= account.minY)
-                #expect(abs(action.midY - search.midY) < 1)
+            restingFrames = frames
+            #expect(search.maxX <= options.minX && bell.maxX <= create.minX)
+            #expect(abs(search.midX - bell.midX) < 1)
+            #expect(abs(options.midX - create.midX) < 1)
+            #expect(abs(row.maxX - create.midX - 32) < 1)
+            for action in [search, options] {
+                #expect(abs(row.maxY - action.midY - MainSidebar.shared.controls.centerY) < 1)
+                #expect(action.minY >= account.maxY && action.height <= 28)
+            }
+            for action in [bell, create] {
+                #expect(abs(action.midY - account.midY) < 1)
+                #expect(action.width >= 40 && action.height >= 44)
             }
         }
 
@@ -801,18 +815,40 @@ struct UnifiedConsoleControlSurfaceTests {
         host.layoutSubtreeIfNeeded()
         let fields = descendants(host).compactMap { $0 as? NSTextField }
         let editor = try #require(fields.first { $0.isEditable })
-        #expect(slot.bounds.height == listHeight)
+        #expect(abs(listHeight - slot.bounds.height - 40) < 1)
         var expandedFrames: [String: NSRect] = [:]
         collectSwiftUIFrames(host, into: &expandedFrames)
-        #expect(expandedFrames["project-outline-account"] != nil)
-        #expect(expandedFrames["project-outline-devices"] == deviceFrame)
+        for (id, frame) in restingFrames {
+            #expect(expandedFrames[id] == frame, "Control moved or disappeared during search: \(id)")
+        }
         #expect(expandedFrames["project-outline-search-close"] != nil)
-        #expect(expandedFrames["project-outline-create"] == nil)
-        #expect(expandedFrames["project-outline-search-toggle"] == nil)
-        #expect(expandedFrames["outline-notifications"] == nil)
+        editor.stringValue = "侧栏"
+        editor.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: editor))
+        #expect(query == "侧栏")
+        let submitted = editor.delegate?.control?(editor, textView: NSTextView(),
+                                                  doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        #expect(submitted == true && submissions == 1)
         let handled = editor.delegate?.control?(editor, textView: NSTextView(),
                                                  doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         #expect(handled == true)
+        #expect(query.isEmpty)
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(!descendants(host).contains { $0 === editor })
+        #expect(slot.bounds.height == listHeight)
+
+        var restoredFrames: [String: NSRect] = [:]
+        collectSwiftUIFrames(host, into: &restoredFrames)
+        #expect(restoredFrames == restingFrames)
+        let toggle = try #require(searchButton)
+        let reopened = (toggle as AnyObject).accessibilityPerformPress?()
+        #expect(reopened == true)
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(descendants(host).contains { $0 === editor })
+        var reopenedFrames: [String: NSRect] = [:]
+        collectSwiftUIFrames(host, into: &reopenedFrames)
+        let cancel = try #require(cancelButton)
+        let cancelled = (cancel as AnyObject).accessibilityPerformPress?()
+        #expect(cancelled == true)
         try await Task.sleep(for: .milliseconds(220))
         #expect(!descendants(host).contains { $0 === editor })
         #expect(slot.bounds.height == listHeight)

@@ -28,7 +28,7 @@ enum MainWindowPageLayoutMetrics {
     /// The conversation accessory has its own height. The sidebar grows only during search.
     static let headerRowHeight: CGFloat = 52
     static let sidebarHeaderRowSpacing: CGFloat = 4
-    static let sidebarActionHeight: CGFloat = 34
+    static let sidebarActionHeight: CGFloat = 30
     static let cardCornerRadius: CGFloat = 10
     static let cardShadowOpacity = 0.09
     static let cardShadowRadius: CGFloat = 4
