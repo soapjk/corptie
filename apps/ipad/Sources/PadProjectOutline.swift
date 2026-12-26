@@ -53,6 +53,10 @@ final class PadOutlineDevice: Identifiable {
                                      directoryOnly: directoryOnly != nil, failure: failure)
     }
 
+    func relayStatus(for device: PadWorkspaceDevice, via gateway: PadConnection) -> PadDeviceStatus? {
+        connection.relayStatus(for: device, via: gateway, workspace: workspace)
+    }
+
     func retryRemote() {
         guard remoteIssue != nil else { return }
         if connection.connected {
@@ -70,17 +74,9 @@ final class PadOutlineDevice: Identifiable {
     }
     func key(_ id: String) -> String { PadProjectOrder.key(device.id, id) }
     var titleDevice: ProjectTitleDevice {
-        if !connection.supportsHostManagement {
-            let host: ClientSharedHost?
-            switch device.route {
-            case .relay(let relay): host = relay
-            case .paired(_, let fallback): host = fallback
-            case .current: host = nil
-            }
-            if let host {
-                let icon = host.deviceIcon ?? connection.currentHostIcon
-                return .init(id: device.id, icon: icon, name: PadManagedDevice.displayName(host.name, icon: icon))
-            }
+        if !connection.supportsHostManagement, let host = device.relayGrant {
+            let icon = host.deviceIcon ?? connection.currentHostIcon
+            return .init(id: device.id, icon: icon, name: PadManagedDevice.displayName(host.name, icon: icon))
         }
         return connection.projectTitleDevice
     }
@@ -132,6 +128,10 @@ final class PadWorkbench {
 
     func contains(_ source: PadOutlineDevice) -> Bool { devices.contains { $0 === source } }
 
+    var devicesByID: [String: PadOutlineDevice] {
+        Dictionary(uniqueKeysWithValues: devices.lazy.map { ($0.device.id, $0) })
+    }
+
     func update(_ visible: [PadWorkspaceDevice], gateway: PadConnection, primary: PadWorkspace,
                 controls: PadControlStore, avatars: PadProjectAvatarStore) {
         let scope = "corptie.mobile.projectOrder." + gateway.automationNotificationScope
@@ -139,7 +139,7 @@ final class PadWorkbench {
             orderKey = scope
             order = PadProjectOrder(UserDefaults.standard.stringArray(forKey: scope) ?? [])
         }
-        let current = Dictionary(uniqueKeysWithValues: devices.map { ($0.device.id, $0) })
+        let current = devicesByID
         let next = visible.map { device in
             if let old = current[device.id], old.matches(device, gateway: gateway) {
                 if device != old.device { old.device = device }

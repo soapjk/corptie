@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import CorptieClientCore
 import CorptieClientSecurity
+import CorptieConversation
 import OSLog
 
 enum PadConversationReadOperation: String {
@@ -43,6 +44,26 @@ struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
     var supportsManagement: Bool {
         if case .relay = route { return false }
         return true
+    }
+
+    var relayGrant: ClientSharedHost? {
+        switch route {
+        case .current: nil
+        case .paired(_, let fallback): fallback
+        case .relay(let host): host
+        }
+    }
+
+    @MainActor func routeIcons(using connection: PadConnection, hasCloud: Bool) -> [DeviceConnectionRoute] {
+        switch route {
+        case .current: return [connection.connectedCloudMacID == nil ? .lan : .cloud]
+        case .paired(_, let fallback):
+            var routes: [DeviceConnectionRoute] = [.lan]
+            if hasCloud { routes.append(.cloud) }
+            if fallback != nil { routes.append(.relay) }
+            return routes
+        case .relay: return [.relay]
+        }
     }
 
     /// A page cursor belongs to one host, route, grant and inventory.
@@ -93,13 +114,44 @@ struct PadManagedDevice: Identifiable {
     let name: String
     let isLocal: Bool
     private(set) var subtitle: String
+    private(set) var relayStatus: PadDeviceStatus?
 
     var isCurrent: Bool { host?.route == .current }
     var badgeID: String { host?.id ?? registration?.id.uuidString.lowercased() ?? "local" }
     var id: String { isLocal ? "local" : (host == nil ? "cloud:" : "host:") + badgeID }
 
+    @MainActor func selectorOption(connection: PadConnection, workspace: PadWorkspace,
+                                   loading: Bool, issue: String?) -> GlobalDeviceOption? {
+        guard let host else { return nil }
+        let status: PadDeviceStatus?
+        if let relayStatus {
+            status = (relayStatus.text + " · " + subtitle, relayStatus.state)
+        } else if loading {
+            status = (PadL10n("正在连接主机…"), nil)
+        } else if issue != nil {
+            status = nil
+        } else {
+            switch host.route {
+            case .current:
+                status = connection.deviceStatus(in: workspace)
+            case .paired(let id, let fallback):
+                if fallback == nil && PadPairedHosts.shared.isUnreachable(id: id, address: host.name) {
+                    status = (PadL10n("暂时无法连接"), nil)
+                } else {
+                    status = (PadL10n(fallback == nil ? "已配对" : "已配对 · 可转接"), nil)
+                }
+            case .relay(let grant):
+                status = (PadL10n(grant.canOperate ? "转接 · 工作区" : "转接 · 仅项目目录"), nil)
+            }
+        }
+        return GlobalDeviceOption(id: host.id, name: name, icon: icon, detail: status?.text,
+            routes: host.routeIcons(using: connection, hasCloud: registration != nil),
+            state: status?.state, issue: issue)
+    }
+
     static func directory(hosts: [PadWorkspaceDevice], registrations: [CloudDevice],
                           localID: UUID?, connectedMacID: UUID?, pairedMacIDs: [String: UUID],
+                          relayStatus: (PadWorkspaceDevice) -> PadDeviceStatus? = { _ in nil },
                           iconForHost: (PadWorkspaceDevice) -> DeviceIcon) -> [Self] {
         var active: [UUID: CloudDevice] = [:]
         for device in registrations where device.revokedAt == nil { active[device.id] = device }
@@ -122,20 +174,20 @@ struct PadManagedDevice: Identifiable {
             }
             let hostIcon = iconForHost(host)
             let icon = DeviceIcon.preferred(hostIcon, over: mac?.displayIcon) ?? hostIcon
+            let grant = host.relayGrant
+            let status = grant == nil ? nil : relayStatus(host)
             let route: String
-            var label = host.name
             switch host.route {
             case .current:
                 route = connectedMacID == nil ? "局域网" : "Cloud"
-            case .paired(_, let relay):
-                label = relay?.name ?? host.name
-                route = mac != nil ? "局域网 · Cloud" : (relay == nil ? "局域网" : "局域网 · 转接")
-            case .relay:
-                route = "经 \(gateway) 转接"
+            case .paired where status == nil:
+                route = mac != nil ? "局域网 · Cloud" : (grant == nil ? "局域网" : "局域网 · 转接")
+            case .relay, .paired:
+                route = String(format: PadL10n("经 %@ 转接"), gateway)
             }
-            let name = displayName(mac?.displayName ?? label, icon: icon)
+            let name = displayName(mac?.displayName ?? grant?.name ?? host.name, icon: icon)
             rows.append(Self(host: host, registration: mac, icon: icon, name: name,
-                             isLocal: false, subtitle: route))
+                             isLocal: false, subtitle: route, relayStatus: status))
             if current { gateway = name }
         }
         rows.insert(localRow, at: rows.first?.isCurrent == true ? 1 : 0)
@@ -541,7 +593,6 @@ enum PadConversationSwipePolicy {
         return horizontal > 0 ? .taskList : .detail
     }
 }
-import CorptieConversation
 
 enum PadServerConnectionStatus: Equatable {
     case connecting, connected, streamInterrupted, disconnected

@@ -408,6 +408,7 @@ private struct PadResidentTabPage: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(navigation.workbench)
             .environment(\.padKeyboardViewport, navigation.keyboardViewport)
             .environment(\.openProviderQuota, { destination in
                 navigation.quotaDestination = destination
@@ -485,20 +486,6 @@ struct PadPhoneDeviceEmptyState: View {
     }
 }
 
-private extension PadWorkspaceDevice {
-    @MainActor func routeIcons(using connection: PadConnection, hasCloud: Bool) -> [DeviceConnectionRoute] {
-        switch route {
-        case .current: return [connection.connectedCloudMacID == nil ? .lan : .cloud]
-        case .paired(_, let fallback):
-            var routes: [DeviceConnectionRoute] = [.lan]
-            if hasCloud { routes.append(.cloud) }
-            if fallback != nil { routes.append(.relay) }
-            return routes
-        case .relay: return [.relay]
-        }
-    }
-}
-
 struct PadWorkspaceDeviceButton: View {
     @ObservedObject private var profile = AccountProfileStore.shared
     let connection: PadConnection
@@ -509,29 +496,14 @@ struct PadWorkspaceDeviceButton: View {
 
     var body: some View {
         if let scope = connection.deviceScope {
-            let rows = connection.managedDevices(includeCloud: !profile.requiresProfileLogin)
-            let sources = Dictionary(uniqueKeysWithValues: workbench.devices.map { ($0.device.id, $0) })
-            let options = rows.compactMap { row -> GlobalDeviceOption? in
-                guard let device = row.host else { return nil }
-                let source = sources[device.id]
-                let status: (text: String, state: DeviceConnectionState?)
-                switch device.route {
-                case .current:
-                    status = workspace.deviceStatus(connection)
-                case .paired(let id, let fallback):
-                    if fallback == nil && PadPairedHosts.shared.isUnreachable(id: id, address: device.name) {
-                        status = (PadL10n("暂时无法连接"), nil)
-                    } else {
-                        status = (PadL10n(fallback == nil ? "已配对" : "已配对 · 可转接"), nil)
-                    }
-                case .relay(let host):
-                    status = (PadL10n(host.canOperate ? "转接 · 工作区" : "转接 · 仅项目目录"), nil)
-                }
-                let issue = source?.remoteIssue
-                return GlobalDeviceOption(id: device.id, name: row.name, icon: row.icon,
-                    detail: source?.loading == true ? PadL10n("正在连接主机…") : (issue == nil ? status.text : nil),
-                    routes: device.routeIcons(using: connection, hasCloud: row.registration != nil),
-                    state: status.state, issue: issue)
+            let sources = workbench.devicesByID
+            let rows = connection.managedDevices(includeCloud: !profile.requiresProfileLogin) { device in
+                sources[device.id]?.relayStatus(for: device, via: connection)
+            }
+            let options = rows.compactMap { row in
+                let source = row.host.flatMap { sources[$0.id] }
+                return row.selectorOption(connection: connection, workspace: workspace,
+                                          loading: source?.loading == true, issue: source?.remoteIssue)
             }
             let selector = GlobalDeviceSelector(devices: options, selection: Binding(
                 get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
@@ -1148,8 +1120,8 @@ struct PadDeviceSettingsView: View {
     private var showsDirectory: Bool { connection.cloudSignedIn && !profile.requiresProfileLogin }
 
     var body: some View {
-        let devices = connection.managedDevices(includeCloud: showsDirectory)
-        PadDeviceList(connection: connection, workspace: workspace, rows: devices, openCloudAccount: openCloudAccount, disconnected: disconnected)
+        PadDeviceList(connection: connection, workspace: workspace, includeCloud: showsDirectory,
+                      openCloudAccount: openCloudAccount, disconnected: disconnected)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -1288,7 +1260,8 @@ private struct PadCloudConnectionSheet: View {
 private struct PadDeviceList: View {
     let connection: PadConnection
     let workspace: PadWorkspace
-    let rows: [PadManagedDevice]
+    let includeCloud: Bool
+    @Environment(PadWorkbench.self) private var workbench: PadWorkbench?
     let openCloudAccount: () -> Void
     @ObservedObject private var profile = AccountProfileStore.shared
     let disconnected: () -> Void
@@ -1296,6 +1269,10 @@ private struct PadDeviceList: View {
     @State private var feedback = ""
 
     var body: some View {
+        let sources = workbench?.devicesByID ?? [:]
+        let rows = connection.managedDevices(includeCloud: includeCloud) { device in
+            sources[device.id]?.relayStatus(for: device, via: connection)
+        }
         List {
             Section {
                 if profile.requiresProfileLogin || connection.accountDirectory == .registrationRequiresLogin {
@@ -1355,10 +1332,9 @@ private struct PadDeviceList: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.name).font(.body.weight(.medium)).lineLimit(2)
                 HStack(spacing: 5) {
-                    if row.isCurrent {
-                        let status = workspace.deviceStatus(connection)
+                    if let status = row.isCurrent ? connection.deviceStatus(in: workspace) : row.relayStatus {
                         status.state?.indicator
-                        Text(status.text)
+                        Text(status.text).layoutPriority(1)
                         Text("·")
                     } else if let host = row.host, case .paired(let id, nil) = host.route,
                               PadPairedHosts.shared.isUnreachable(id: id, address: host.name) {
@@ -1374,21 +1350,6 @@ private struct PadDeviceList: View {
         }
         .frame(maxWidth: .infinity, minHeight: 67, alignment: .leading)
         .contentShape(Rectangle())
-    }
-}
-
-private extension PadWorkspace {
-    func deviceStatus(_ connection: PadConnection) -> (text: String, state: DeviceConnectionState?) {
-        let status = PadServerConnectionStatus.resolve(hasPairing: connection.connected,
-            realtimeConnected: realtimeConnected, hasInterrupted: realtimePausedAt != nil,
-            reconnectFailed: realtimeReconnectFailed)
-        switch status {
-        case .connected: return (PadL10n("已连接"), .online)
-        case .connecting: return (PadL10n("正在连接"), .connecting)
-        case .streamInterrupted:
-            return connection.networkAvailable ? (PadL10n("正在重连"), .connecting) : (PadL10n("已离线"), .offline)
-        case .disconnected: return (PadL10n("已断开"), nil)
-        }
     }
 }
 

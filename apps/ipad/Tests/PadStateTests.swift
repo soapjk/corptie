@@ -181,7 +181,7 @@ struct PadStateTests {
         #expect(relay.projectTitleDevice.id == host.id.uuidString.lowercased())
     }
 
-    @Test func managedDevicesPreserveRelayAccessAndHideAddressesInTheList() {
+    @Test func managedDevicesPreserveRelayAccessAndHideAddressesInTheList() throws {
         let relay = ClientSharedHost(hostId: UUID(), name: "Ubuntu Server")
         let paired = ClientSharedHost(hostId: UUID(), name: "Laptop")
         let address = "https://host.invalid:1234"
@@ -191,14 +191,131 @@ struct PadStateTests {
             connectedMacID: nil, pairedMacIDs: [:], iconForHost: { _ in .macMini })
         #expect(rows.first?.name == "Mac mini")
         #expect(rows.first?.host?.name == address)
-        #expect(rows.map(\.subtitle) == ["局域网", "本机", "经 Mac mini 转接", "局域网 · 转接"])
+        let viaMac = String(format: PadL10n("经 %@ 转接"), "Mac mini")
+        #expect(rows.map(\.subtitle) == ["局域网", "本机", viaMac, "局域网 · 转接"])
         #expect(rows.compactMap(\.host) == hosts)
         #expect(rows.last?.name == paired.name)
+        let directory = try #require(rows.first { $0.host?.route == .relay(relay) })
+        let limited = directory.selectorOption(connection: PadConnection(additionalHost: true), workspace: PadWorkspace(),
+                                               loading: false, issue: nil)
+        #expect(limited?.state == nil)
+        #expect(limited?.detail == PadL10n("转接 · 仅项目目录"))
 
         let onlyLocal = PadManagedDevice.directory(hosts: [], registrations: [], localID: nil,
             connectedMacID: nil, pairedMacIDs: [:], iconForHost: { _ in .computer })
         #expect(onlyLocal.count == 1)
         #expect(onlyLocal.first?.isLocal == true)
+    }
+
+    @Test func relayDeviceRowAndSelectorFollowTheTargetSubscription() throws {
+        let gateway = PadConnection(additionalHost: true)
+        gateway.serverID = "gateway"
+        gateway.connected = true
+        let primary = PadWorkspace(), remote = PadWorkspace()
+        primary.realtimeConnected = true
+        let host = ClientSharedHost(hostId: UUID(), name: "Linux", scope: "workspace", principalId: UUID())
+        let relay = PadConnection(gateway: gateway, host: host)
+        let hosts = PadWorkspaceDevice.directory(serverID: gateway.serverID, name: "Mac", paired: [:], shared: [host])
+        let viaMac = String(format: PadL10n("经 %@ 转接"), "Mac")
+        func snapshot() throws -> (row: PadManagedDevice, option: GlobalDeviceOption) {
+            let rows = PadManagedDevice.directory(hosts: hosts, registrations: [], localID: nil,
+                connectedMacID: nil, pairedMacIDs: [:],
+                relayStatus: { relay.relayStatus(for: $0, via: gateway, workspace: remote) }, iconForHost: { _ in .computer })
+            let row = try #require(rows.last)
+            let issue = relay.remoteDeviceIssue(reconnectFailed: remote.realtimeReconnectFailed,
+                                                loading: false, directoryOnly: false, failure: nil)
+            let option = try #require(row.selectorOption(connection: gateway, workspace: primary, loading: false, issue: issue))
+            return (row, option)
+        }
+
+        let initial = try snapshot()
+        #expect(initial.row.relayStatus?.state == .connecting)
+        #expect(initial.option.state == .connecting)
+        #expect(initial.option.routes == [.relay])
+        remote.realtimeConnected = true
+        let online = try snapshot()
+        #expect(online.row.relayStatus?.state == .online)
+        #expect(online.row.subtitle == viaMac)
+        #expect(online.option.state == .online)
+        #expect(online.option.detail == PadL10n("已连接") + " · " + viaMac)
+
+        remote.realtimeConnected = false
+        remote.realtimePausedAt = Date()
+        let recovering = try snapshot()
+        #expect(recovering.row.relayStatus?.text == PadL10n("正在重连"))
+        #expect(recovering.option.state == .connecting)
+        #expect(recovering.option.issue == nil)
+        remote.realtimeReconnectFailed = true
+        let failed = try snapshot()
+        #expect(failed.row.relayStatus?.state == .offline)
+        #expect(failed.option.state == .offline)
+        #expect(failed.option.issue != nil)
+        #expect(failed.option.detail?.contains(viaMac) == true)
+        #expect(gateway.deviceStatus(in: primary).state == .online)
+
+        remote.realtimeReconnectFailed = false
+        remote.realtimePausedAt = nil
+        remote.realtimeConnected = true
+        let recovered = try snapshot()
+        #expect(recovered.option == online.option)
+        gateway.networkAvailable = false
+        let offline = try snapshot()
+        #expect(offline.row.relayStatus?.state == .offline)
+        #expect(offline.option.state == .offline)
+    }
+
+    @Test func pairedDeviceUsesTheRelayOnlyWhenThatRouteIsActive() throws {
+        let gateway = PadConnection(additionalHost: true)
+        gateway.serverID = "gateway"
+        gateway.connected = true
+        let host = ClientSharedHost(hostId: UUID(), name: "Laptop", scope: "workspace", principalId: UUID())
+        let hosts = PadWorkspaceDevice.directory(serverID: gateway.serverID, name: "Mac",
+            paired: [host.id.uuidString: "https://host.invalid"], shared: [host])
+        let workspace = PadWorkspace()
+        workspace.realtimeConnected = true
+        func row(using connection: PadConnection?) throws -> PadManagedDevice {
+            let rows = PadManagedDevice.directory(hosts: hosts, registrations: [], localID: nil,
+                connectedMacID: nil, pairedMacIDs: [:],
+                relayStatus: { connection?.relayStatus(for: $0, via: gateway, workspace: workspace) },
+                iconForHost: { _ in .computer })
+            return try #require(rows.last)
+        }
+        let inactive = try row(using: nil)
+        let direct = try row(using: PadConnection(additionalHost: true))
+        #expect(inactive.relayStatus == nil)
+        let unselected = inactive.selectorOption(connection: gateway, workspace: workspace, loading: false, issue: nil)
+        #expect(unselected?.state == nil)
+        #expect(unselected?.detail == PadL10n("已配对 · 可转接"))
+        #expect(direct.relayStatus == nil)
+        #expect(direct.subtitle == "局域网 · 转接")
+        let relayed = try row(using: PadConnection(gateway: gateway, host: host))
+        #expect(relayed.id == direct.id)
+        #expect(relayed.relayStatus?.state == .online)
+        #expect(relayed.subtitle == String(format: PadL10n("经 %@ 转接"), "Mac"))
+    }
+
+    @Test func relayStatusCannotOutliveItsGrantOrGateway() {
+        let gateway = PadConnection(additionalHost: true)
+        gateway.serverID = "gateway"
+        gateway.connected = true
+        let workspace = PadWorkspace()
+        workspace.realtimeConnected = true
+        let host = ClientSharedHost(hostId: UUID(), name: "Linux", scope: "workspace", principalId: UUID())
+        let relay = PadConnection(gateway: gateway, host: host)
+        func device(_ grant: ClientSharedHost) -> PadWorkspaceDevice {
+            PadWorkspaceDevice(id: grant.id.uuidString.lowercased(), name: grant.name, route: .relay(grant))
+        }
+        let limited = ClientSharedHost(hostId: host.id, name: host.name)
+        let directory = PadConnection(gateway: gateway, host: limited)
+        #expect(directory.relayStatus(for: device(limited), via: gateway, workspace: workspace) == nil)
+        let changed = ClientSharedHost(hostId: host.id, name: host.name, scope: "workspace", principalId: UUID())
+        #expect(relay.relayStatus(for: device(changed), via: gateway, workspace: workspace) == nil)
+        relay.recoveryBlockedMessage = "Authorization expired"
+        let blocked = relay.relayStatus(for: device(host), via: gateway, workspace: workspace)
+        #expect(blocked?.state == .offline)
+        #expect(blocked?.text == PadL10n("授权已失效"))
+        gateway.serverID = "another"
+        #expect(relay.relayStatus(for: device(host), via: gateway, workspace: workspace) == nil)
     }
 
     @Test func phoneDirectoryDeduplicatesByServerAndRetainsOnlyAuthorizedPaths() throws {

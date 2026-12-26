@@ -13,6 +13,8 @@
 "已配对 · 可转接" = "Paired · Relay available";
 "转接 · 工作区" = "Relay · Workspace";
 "转接 · 仅项目目录" = "Relay · Project list only";
+"经 %@ 转接" = "Via %@";
+"授权已失效" = "Authorization expired";
 "已连接" = "Connected";
 "正在连接" = "Connecting";
 "正在重连" = "Reconnecting";
