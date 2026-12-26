@@ -623,9 +623,14 @@ final class PadNotificationManager {
 
     func clearOperation(_ id: String) {
         PadOperationNotifications.shared.resolve(id)
-        let ids = ["operation:\(PadNotificationIdentity.stableDigest(scope)):\(id)"]
-        center.removePendingNotificationRequests(withIdentifiers:ids)
-        center.removeDeliveredNotifications(withIdentifiers:ids)
+        removeSystemNotifications([id], scope: scope)
+    }
+
+    fileprivate func removeSystemNotifications(_ eventIDs: [String], scope: String) {
+        let prefix = "operation:\(PadNotificationIdentity.stableDigest(scope)):"
+        let ids = eventIDs.map { prefix + $0 }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
     private func enqueueOperation(_ event: OperationNotificationEvent) {
@@ -761,6 +766,17 @@ final class PadOperationNotifications {
 
     var hasUnread: Bool { inbox?.hasUnread == true }
     func markRead(_ id: String? = nil) { inbox?.markRead(id) }
+
+    func clearHistory(_ displayed: [OperationNotificationEvent], expectedScope: String) {
+        guard scope == expectedScope, let inbox, !displayed.isEmpty else { return }
+        inbox.clearHistory(displayed)
+        if let banner, displayed.contains(banner) { self.banner = nil }
+        #if canImport(UIKit)
+        if !isSecondary {
+            PadNotificationManager.shared.removeSystemNotifications(displayed.map(\.id), scope: scope)
+        }
+        #endif
+    }
 
     func resolve(_ id: String) {
         if banner?.id == id { banner = nil }

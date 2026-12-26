@@ -291,6 +291,18 @@ public final class OperationNotificationInbox {
         defaults.set(unreadByID, forKey: key)
     }
 
+    /// Dismiss the displayed snapshot for this principal only. Keep the ledger
+    /// for job recovery, replay suppression and independent session notices.
+    public func clearHistory(_ displayed: [OperationNotificationEvent]) {
+        guard !displayed.isEmpty else { return }
+        var remaining = unreadByID
+        for event in displayed { remaining.removeValue(forKey: event.id) }
+        guard remaining.count != unreadByID.count else { return }
+        unreadByID = remaining
+        refresh()
+        defaults.set(remaining, forKey: key)
+    }
+
     public func resolve(_ id: String) {
         guard unreadByID.removeValue(forKey: id) != nil else { return }
         history.removeAll { $0.id == id }

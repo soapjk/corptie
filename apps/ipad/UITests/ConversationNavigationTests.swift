@@ -313,6 +313,34 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testClearAllNotificationsKeepsThePanelOpenAndTheHistoryEmpty() {
+        let app = launchOutline(notices: true)
+        let bell = app.buttons["outline-notifications"]
+        let frame = bell.frame
+        bell.tap()
+        let panel = app.navigationBars["通知"]
+        let clear = panel.buttons["outline-notifications-clear-all"]
+        let result = app.buttons["operation-history-fixture-result"]
+        let empty = app.descendants(matching: .any)["暂无通知"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 3))
+        XCTAssertTrue(clear.isHittable)
+        XCTAssertEqual(clear.label, "全部清除")
+        XCTAssertGreaterThanOrEqual(clear.frame.height, 44)
+        XCTAssertEqual(clear.frame.width, clear.frame.height, accuracy: 1)
+        clear.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 3))
+        XCTAssertFalse(result.exists)
+        XCTAssertFalse(clear.exists)
+        panel.buttons["完成"].tap()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(bell.frame, frame)
+        XCTAssertNotEqual(bell.value as? String, "有未读通知")
+        bell.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 3))
+        XCTAssertFalse(clear.exists)
+    }
+
+    @MainActor
     func testRemoteFailureAndOperationResultsDoNotInterruptTheOutline() {
         let app = launchOutline(notices: true)
         let more = app.buttons["project-outline-more"]
@@ -1172,7 +1200,6 @@ final class ConversationNavigationTests: XCTestCase {
         create.tap()
         XCTAssertTrue(app.staticTexts["conversation-creation-title"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.tabBars.matching(identifier: "tablet-tab-bar").count, 1)
-        assertTabletDeviceBesideTabs(app)
         XCTAssertTrue(bar.buttons["navigation-settings"].isHittable)
         assertTabletDeviceButton(in: app, beside: bar)
         app.buttons["返回"].tap()

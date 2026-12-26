@@ -103,6 +103,22 @@ struct PadNotificationTests {
         #expect(inbox.history.isEmpty && inbox.banner == nil)
         inbox.setScope(first)
         #expect(inbox.history.count == 64)
+        let firstHistory = inbox.history
+        inbox.setScope(next)
+        let fresh = OperationNotificationEvent(category: .worktree, outcome: .failed, name: "Sync")
+        inbox.complete(fresh)
+        inbox.clearHistory(inbox.history, expectedScope: first.operationScope)
+        #expect(inbox.history == [fresh] && inbox.banner == fresh && inbox.hasUnread)
+        inbox.setScope(first)
+        inbox.clearHistory(firstHistory, expectedScope: first.operationScope)
+        #expect(inbox.history.isEmpty)
+        inbox.setScope(next)
+        #expect(inbox.history == [fresh])
+        inbox.banner = fresh
+        inbox.clearHistory(inbox.history, expectedScope: next.operationScope)
+        #expect(inbox.history.isEmpty && inbox.banner == nil && !inbox.hasUnread)
+        inbox.setScope(first)
+        #expect(inbox.history.isEmpty)
     }
 
     @Test func startupAndHistoricalPaginationNeverNotify() throws {

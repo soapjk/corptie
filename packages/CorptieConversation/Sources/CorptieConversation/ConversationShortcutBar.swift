@@ -246,9 +246,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                     Text(verbatim: strings(tool.rawValue)).font(.headline)
                     Spacer()
                     if tool == .errors, records.count > 1 {
-                        Button { clear(records) } label: { Text("全部清除", bundle: .module) }
-                            .buttonStyle(.corptieInline)
-                            .font(.callout)
+                        ClearAllButton { clear(records) }
                             .accessibilityIdentifier("conversation-errors-clear-all")
                     }
                     if tool == .children, let childProgress {

@@ -85,6 +85,22 @@ struct CorptieControlStyleTests {
         #expect(actions == ["retry", "delete", "delete"])
     }
 
+    @Test func clearAllHasACircularSurfaceAndVisibleBroomInBothAppearances() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let renderer = ImageRenderer(content: ClearAllButton {}.environment(\.colorScheme, scheme))
+            renderer.scale = 2
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            try #require(bitmap.pixelsWide == 56 && bitmap.pixelsHigh == 56)
+            #expect(bitmap.colorAt(x: 4, y: 4)?.alphaComponent == 0)
+            let surface = try #require(bitmap.colorAt(x: 4, y: 28))
+            #expect(surface.alphaComponent > 0 && surface.alphaComponent < 0.3)
+            // The diagonal handle is above the centre, to the right.
+            let handle = try #require(bitmap.colorAt(x: 36, y: 19)?.usingColorSpace(.sRGB))
+            #expect(handle.alphaComponent > 0.75)
+            #expect(scheme == .light ? handle.redComponent < 0.3 : handle.redComponent > 0.7)
+        }
+    }
+
     @Test func smallAttributeKeepsItsFillInsideTheLargerTouchTarget() throws {
         let button = Button {} label: { Color.clear.frame(width: 60, height: 24) }
             .buttonStyle(.corptieAttribute(minimumHitSize: 44))
