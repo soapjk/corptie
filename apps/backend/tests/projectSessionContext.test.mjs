@@ -401,16 +401,20 @@ test("unchanged workflow, coordination and preferences are omitted on the next a
 });
 
 
-test("child context leaves outcomes locally and never requires an upward completion handoff", () => {
-  const context=buildTaskCoordinationContext({parent_logical_session_id:"session:parent"},null);
-  assert.match(context,/final response, then stop/);
-  assert.match(context,/host detects stopped execution/);
-  assert.match(context,/Do not send completion or status messages upward/);
-  assert.match(context,/Only an essential unresolved question/);
-  assert.doesNotMatch(context,/Deliver workspace.*once|briefly acknowledge|Send.*summary/);
+test("children self-check in the current turn without an upward completion handoff in either mode", () => {
   for(const coordination_enabled of [0,1]) {
+    const context=buildTaskCoordinationContext({parent_logical_session_id:"session:parent",coordination_enabled},null);
+    assert.match(context,/Self-check .*assigned criteria in this turn/);
+    assert.match(context,/record unresolved blockers on the existing checklist/);
+    assert.match(context,/integrated checks to the assigned verifier/);
+    assert.match(context,/final response, then stop/);
+    assert.match(context,/host detects stopped execution/);
+    assert.match(context,/Do not send completion or status messages upward/);
+    assert.match(context,/Only an essential unresolved question/);
+    assert.doesNotMatch(context,/Deliver workspace.*once|briefly acknowledge|Send.*summary/);
     const parent=buildTaskCoordinationContext({coordination_enabled},{ children: [{ id: "child" }] });
-    assert.match(parent,/shadow owns child questions, review, integration, verification and automatic reclamation/);
+    assert.match(parent,/host records routine results and handles authorized automatic reclamation/);
+    assert.match(parent,/shadow handles child questions, explicitly requested reviews, integration and verification/);
     assert.match(parent,/do not discover a Session by a generic summary name/);
     assert.match(parent,/execution completion is not acceptance/);
     assert.doesNotMatch(parent,/briefly acknowledge/);
