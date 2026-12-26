@@ -383,7 +383,8 @@ export const projectWorkspaceDataHandlers={
   const old = pending[0];
   if (old && pending.length === 1 && operation.state === "running" && operation.input.quickCleanup
       && task?.deletion_status === "deleting" && cleanupPrimarySessionId(operation.input)
-      && (!operation.input.deleteWorktree || task.deletion_worktree_removed_at)) {
+      && (!operation.input.deleteWorktree || task.deletion_worktree_removed_at ||
+          (operation.input.cleanupIntent === "single" && operation.result?.cleanup?.retainedForProcess === true))) {
     // Resume only this operation's exact job or its committed handoff. Neither
     // an absent session nor a temporary erasure fence proves completion.
     const sessionId = cleanupPrimarySessionId(operation.input);

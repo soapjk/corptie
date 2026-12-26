@@ -192,8 +192,7 @@
 "修改文件（%lld）" = "Changed files (%lld)";
 "偏好" = "Preference";
 "停止" = "Stop";
-"停止关联会话和后台工作后删除" = "Stop linked sessions and background work, then delete";
-"停止后台进程并删除" = "Stop Background Processes and Delete";
+"停止正在运行的会话后删除" = "Stop the running session before deleting";
 "停用" = "Disable";
 "允许通知" = "Allow notifications";
 "先同步，再合并" = "Sync before merging";

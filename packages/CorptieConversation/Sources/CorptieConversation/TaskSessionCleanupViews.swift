@@ -10,7 +10,7 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     case "ARTIFACT_ATTACHED": "有关联文档，请查看删除影响"
     case "RELATED_SESSIONS", "SHARED_WITH_ACTIVE_TASK": "有关联会话或子任务"
     case "CHECKLIST_ACTIVE": "清单仍在执行或等待自动继续"
-    case "TASK_BACKGROUND_WORK_RUNNING": "后台进程仍在使用工作区"
+    case "TASK_BACKGROUND_WORK_RUNNING", "TASK_BACKGROUND_STOP_INCOMPLETE": "后台进程仍在使用工作区"
     case "TASK_BACKGROUND_IDENTITY_UNPROVEN", "TASK_BACKGROUND_INSPECTION_FAILED": "无法核实工作区的后台进程"
     case "RESOURCE_BUSY": "资源正在使用"
     case "CLEANUP_SCOPE_CHANGED", "WORKSPACE_CHANGED": "会话或工作区已变化，请重新检查"
@@ -256,6 +256,12 @@ public struct TaskSessionCleanupSheet: View {
     }
 }
 
+public extension TaskSessionCleanup.Notice {
+    var occupiedWorktreeMessage: String? {
+        keptOccupiedWorktree ? "已删除会话。无法安全停止占用进程，已保留工作区和分支。" : nil
+    }
+}
+
 public struct TaskSessionCleanupNotices: View {
     let cleanup: TaskSessionCleanup
     @State private var expandedID: String?
@@ -305,6 +311,7 @@ public struct TaskSessionCleanupNotices: View {
         case .reversible, .processing: return "正在后台清理 · 已处理 \(notice.deleted + notice.retained + notice.attention) / \(count)"
         case .reconciling: return "提交结果待确认，正在查询回执"
         case .finished:
+            if let message = notice.occupiedWorktreeMessage { return message }
             return "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个" +
                 (notice.attention == 0 ? "" : "，需核对 \(notice.attention) 个")
         }

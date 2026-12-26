@@ -125,7 +125,7 @@ function conflictCleanupReason(code) {
   }
 }
 
-/** Deletion confirmation: process paths are explicitly disclosed for an informed stop decision. */
+/** Show process details when reviewing what will happen to the selected checkout. */
 export async function clientWorkerSessionDeletionPlan(api, identity, workerSessionId) {
   const commands = requireSupport(api);
   const task = await requireWorkerSession(api, workerSessionId);

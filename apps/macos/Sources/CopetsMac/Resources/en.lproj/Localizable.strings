@@ -1065,7 +1065,6 @@
 "将停止后台进程，未保存的内容可能丢失。" = "Stopping background processes may discard unsaved changes.";
 "当前有 %d 个进程占用工作区。删除时将停止所有占用进程，未保存内容可能丢失。" = "%d processes currently use the workspace. Deletion stops all processes still using it. Unsaved changes may be lost.";
 "查看占用工作区的进程" = "View processes using the workspace";
-"停止进程并删除" = "Stop processes and delete";
 "，" = ", ";
 "、" = ", ";
 "Artifact 处理" = "Artifact handling";
@@ -2557,7 +2556,6 @@
 "Backend upgrades" = "Backend upgrades";
 "验证预算耗尽" = "Verification budget exhausted";
 
-"停止后台进程并删除" = "Stop Background Processes and Delete";
 
 "分支合并" = "Branch integration";
 
@@ -2928,7 +2926,6 @@
 "信箱有待处理消息" = "Inbox has pending messages";
 "修复历史数据" = "Repair historical data";
 "停止共享 %@" = "Stop sharing %@";
-"停止关联会话和后台工作后删除" = "Stop linked sessions and background work, then delete";
 "停止等待失败" = "Could not stop waiting";
 "停止等待并切换模型" = "Stop waiting and switch models";
 "允许此设备在目标主机浏览目录、创建项目、操作会话及发送消息。使用已保存的 SSH 身份授权。" = "Allow this device to browse directories, create projects, manage sessions and send messages on the target host using the saved SSH identity.";

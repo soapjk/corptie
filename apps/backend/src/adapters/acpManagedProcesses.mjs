@@ -7,7 +7,7 @@ const exec = promisify(execFile);
 const collaborationCommand = process.execPath + " " + fileURLToPath(new URL("../mcp/collaborationMcpServer.mjs", import.meta.url));
 
 // Closing an ACP attachment reaps its entire process group. A shell, build,
-// or custom MCP in that group must keep the ordinary deletion confirmation.
+// or custom MCP must never be silently classified as a managed helper.
 export async function managedAcpProcesses({ child, cwd, providerId, executable }, path, execute = exec) {
   const live = () => child.pid && child.exitCode === null && child.signalCode === null && !child.killed;
   if (cwd !== path || !live() || process.platform === "win32") return [];

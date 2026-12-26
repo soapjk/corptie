@@ -192,7 +192,8 @@ public struct ClientWorkerSessionDeletionOptions: Codable, Sendable, Equatable {
     public init() {}
     public func resolves(_ code: String) -> Bool {
         switch code {
-        case "SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING": return stopRunning
+        case "SESSION_BUSY": return stopRunning
+        case "TASK_BACKGROUND_WORK_RUNNING": return true
         case "START_IN_PROGRESS": return cancelStartup
         case "ACTIVE_WORKTREE_INTEGRATION_JOB": return cancelIntegration
         case "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED": return true

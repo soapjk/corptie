@@ -31,10 +31,10 @@ export function safePlanReason(plan, item) {
 
 function receipt(requestId, rows) {
   if (!rows.length) fail("CLEANUP_NOT_FOUND",404);
-  const items = rows.map(({logicalSessionId,workerSessionId,reason,operationState,operationId,errorCode,stage}) => {
+  const items = rows.map(({logicalSessionId,workerSessionId,reason,operationState,operationId,errorCode,stage,retainedForProcess}) => {
     const state = reason || stage === "retained" ? "retained" : operationState === "succeeded" ? "deleted"
       : operationState === "failed" || errorCode || (operationId && !operationState) ? "attention" : "pending";
-    return {logicalSessionId,workerSessionId,state,reason:reason || errorCode || null};
+    return {logicalSessionId,workerSessionId,state,reason:reason || errorCode || (retainedForProcess ? "WORKTREE_RETAINED_FOR_PROCESS" : null)};
   });
   return { schemaVersion:1, requestId, items, finished: items.every(item => item.state !== "pending") };
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTaskDeletionBackgroundWork } from '../src/application/taskDeletionBackgroundWork.mjs';
+import { createTaskDeletionBackgroundWork, deletionProcessKey } from '../src/application/taskDeletionBackgroundWork.mjs';
 import { ProcessSupervisor } from '../src/runIsolation/processSupervisor.mjs';
 
 function fixture({ known = true, reused = false, foreign = false } = {}) {
@@ -53,12 +53,21 @@ function orphanFixture({ orphan = true, moved = false, result = 'matchedExited' 
 test('legacy orphan in dedicated worktree is stoppable without signalling its foreign process group', async () => {
   const f = orphanFixture();
   assert.equal((await f.service.inspect('task', '/work')).canStop, true);
-  await assert.rejects(f.service.stop('task','/work',['200@previous']),{code:'TASK_BACKGROUND_IDENTITY_UNPROVEN'});
+  await assert.rejects(f.service.stop('task','/work',['200@previous@hash']),{code:'TASK_BACKGROUND_IDENTITY_UNPROVEN'});
   assert.deepEqual(f.signals, []);
-  await f.service.stop('task', '/work', ['200@start']);
+  await f.service.stop('task', '/work', ['200@start@hash']);
   assert.equal(f.signals.length, 1);
   assert.equal(f.signals[0].pgid, null);
   assert.equal(f.signals[0].kernelStartTime, 'start');
+});
+test('automatic stop requires the same PID, start and executable and never signals a process group', async () => {
+  const f = orphanFixture();
+  for (const keys of [undefined, [], ['200@start@other'], ['200@earlier@hash'], ['201@start@hash']]) {
+    await assert.rejects(f.service.stop('task', '/work', keys, { individual: true }), {code:'TASK_BACKGROUND_IDENTITY_UNPROVEN'});
+  }
+  assert.deepEqual(f.signals, []);
+  await f.service.stop('task', '/work', ['200@start@hash'], { individual: true });
+  assert.deepEqual(f.signals.map(owner => [owner.pid,owner.pgid]), [[200,null]]);
 });
 for (const input of [{ orphan: false }, { moved: true }]) test('unowned or moved legacy process is not stoppable ' + JSON.stringify(input), async () => {
   const f = orphanFixture(input);
@@ -99,7 +108,7 @@ test('real detached legacy backend in an isolated directory can stop and release
   }
 });
 
-test('explicit stop can include an unregistered live same-user process, not just orphans', { skip: process.platform !== 'darwin', timeout: 15000 }, async () => {
+test('automatic stop revalidates a live same-user child in the isolated worktree', { skip: process.platform !== 'darwin', timeout: 15000 }, async () => {
   const { mkdtemp, rm, realpath } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -109,12 +118,12 @@ test('explicit stop can include an unregistered live same-user process, not just
   try {
     await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
     const service = createTaskDeletionBackgroundWork({ store: { readWorkerSessionDeletionAutomations: async () => [] } });
-    const state = await service.inspect('isolated-task', root);
+    const state = await service.inspect('isolated-task', root, { individual: true });
     assert.equal(state.canStop, true);
     assert.equal(state.processDetails[0].orphaned, false);
     assert.equal(state.processDetails[0].parentPid, process.pid);
     assert.equal(state.processDetails[0].purpose, null);
-    await service.stop('isolated-task', root);
+    await service.stop('isolated-task', root, state.owners.map(deletionProcessKey), { individual: true });
     assert.equal((await service.inspect('isolated-task', root)).processes.length, 0);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');

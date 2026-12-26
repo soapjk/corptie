@@ -58,9 +58,9 @@ enum DesktopTaskSessionDeletion {
             }
             if notice.deleted > 0 { deleted() }
             let result = OperationNotificationEvent(id: notice.id, category: .worktree,
-                outcome: notice.attention > 0 ? .attention : (notice.retained > 0 ? .partial : .succeeded),
+                outcome: notice.attention > 0 ? .attention : (notice.retained > 0 || notice.keptOccupiedWorktree ? .partial : .succeeded),
                 name: L10n("清理任务会话"),
-                summary: "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个，需核对 \(notice.attention) 个")
+                summary: notice.occupiedWorktreeMessage ?? "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个，需核对 \(notice.attention) 个")
             if ClientWorkspaceScope.isScoped(projectId) {
                 let deviceProjects = AppStateStore.shared.deviceProjects
                 if let target = deviceProjects.target(projectId) { deviceProjects.complete(result, on: target.host) }

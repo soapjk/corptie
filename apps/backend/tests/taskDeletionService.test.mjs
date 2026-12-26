@@ -450,7 +450,7 @@ test("confirmed user cleanup uses the live dedicated directory even with an empt
     const begin = store.beginAuthorizedWorkerSessionDeletion;
     store.beginAuthorizedWorkerSessionDeletion = (worker, input) => begin(worker, { ...input,
       target: { workerSessionId:id, worktreeId:"tree", sessionIds:[], artifactIds:[], path,
-        directory:scenario === "replaced" ? "other" : directory, processKeys:scenario === "empty" ? [] : ["42@old"] }
+        directory:scenario === "replaced" ? "other" : directory, processKeys:scenario === "empty" || scenario === "no-stop" ? [] : ["42@old@hash"] }
     });
     store.readWorkerSessionDeletionRecoveryScope = async () => {
       if (scenario === "shared") throw Object.assign(new Error("shared"), {code:"SHARED_WITH_ACTIVE_TASK"});
