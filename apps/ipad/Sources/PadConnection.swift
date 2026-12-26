@@ -9,6 +9,8 @@ import CorptieClientCore
 import CorptieClientSecurity
 import CorptieConversation
 
+typealias PadDeviceStatus = (text: String, state: DeviceConnectionState?)
+
 @MainActor @Observable
 final class PadPairedHosts {
     static let shared = PadPairedHosts()
@@ -295,12 +297,12 @@ final class PadConnection {
     // An authenticated LAN hint or Cloud grant associates a registration with a host.
     private var pairedMacIDs: [String: UUID] = [:]
 
-    func managedDevices(includeCloud: Bool) -> [PadManagedDevice] {
+    func managedDevices(includeCloud: Bool, relayStatus: (PadWorkspaceDevice) -> PadDeviceStatus?) -> [PadManagedDevice] {
         let hosts = connected ? workspaceDevices : PadWorkspaceDevice.directory(
             serverID: "", name: "", paired: additionalHost ? [:] : pairedHosts.addresses, shared: [])
         return PadManagedDevice.directory(hosts: hosts, registrations: includeCloud && cloudSignedIn ? cloudDevices : [],
             localID: cloudCurrentDeviceID, connectedMacID: connectedCloudMacID,
-            pairedMacIDs: pairedMacIDs, iconForHost: icon(for:))
+            pairedMacIDs: pairedMacIDs, relayStatus: relayStatus, iconForHost: icon(for:))
     }
 
     var visibleWorkspaceDevices: [PadWorkspaceDevice] {
@@ -969,6 +971,37 @@ final class PadConnection {
         guard reconnectFailed else { return nil }
         if let alternateRouteIssue { return alternateRouteIssue }
         return "主机连接失败，正在自动重试。"
+    }
+
+    // The directory lists available routes. Only the selected workspace has a live subscription.
+    func relayStatus(for device: PadWorkspaceDevice, via gateway: PadConnection,
+                     workspace: PadWorkspace) -> PadDeviceStatus? {
+        guard let host = relayHost, host.canOperate, let grant = device.relayGrant,
+              host.sameRoute(as: grant), relayGateway === gateway,
+              relayScope == gateway.automationNotificationScope else { return nil }
+        guard gateway.connected, gateway.networkAvailable, networkAvailable else {
+            return (PadL10n("已离线"), .offline)
+        }
+        if gateway.recoveryBlockedMessage != nil || recoveryBlockedMessage != nil {
+            return (PadL10n("授权已失效"), .offline)
+        }
+        if workspace.realtimeReconnectFailed {
+            return (PadL10n("暂时无法连接"), .offline)
+        }
+        return deviceStatus(in: workspace)
+    }
+
+    func deviceStatus(in workspace: PadWorkspace) -> PadDeviceStatus {
+        let status = PadServerConnectionStatus.resolve(hasPairing: connected,
+            realtimeConnected: workspace.realtimeConnected, hasInterrupted: workspace.realtimePausedAt != nil,
+            reconnectFailed: workspace.realtimeReconnectFailed)
+        switch status {
+        case .connected: return (PadL10n("已连接"), .online)
+        case .connecting: return (PadL10n("正在连接"), .connecting)
+        case .streamInterrupted:
+            return networkAvailable ? (PadL10n("正在重连"), .connecting) : (PadL10n("已离线"), .offline)
+        case .disconnected: return (PadL10n("已断开"), nil)
+        }
     }
 
     func remoteDeviceIssue(reconnectFailed: Bool, loading: Bool, directoryOnly: Bool, failure: String?) -> String? {
