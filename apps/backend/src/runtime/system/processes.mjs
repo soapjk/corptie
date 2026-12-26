@@ -143,18 +143,35 @@ export function signalProcess(pid, signal) {
   return process.kill(pid, signal);
 }
 
-export async function observeProcess(pid, run = exec){
+// Deleting a dedicated workspace requires a live PID and start time, even
+// when the executable was removed or the process has changed its title.
+export async function workspaceProcessStart(pid) {
+  return (await observeProcess(pid, exec, { startOnly: true }))?.kernelStartTime ?? null;
+}
+
+export async function observeProcess(pid, run = exec, { startOnly = false } = {}){
   try{
     if (windows) {
-      const process = observeWindows(pid, true);
+      const process = observeWindows(pid, !startOnly);
       if (!process) return null;
       return { kernelStartTime: new Date(process.startedAt).toISOString(),
-        executableRealpath: await realpath(process.executable) };
+        executableRealpath: startOnly ? undefined : await realpath(process.executable) };
     }
-    const {stdout}=await run("/bin/ps",["-p",String(pid),"-o","lstart=","-o","state=","-o","comm="], { timeout: 3000 });
-    const row=stdout.trim();if(row.length<27)throw new Error("incomplete process identity");
-    const kernelStartTime=row.slice(0,24).trim();const remainder=row.slice(24).trim();const separator=remainder.search(/\s/u);if(separator<1)throw new Error("incomplete process state");
-    const state=remainder.slice(0,separator);const command=remainder.slice(separator).trim();if(state.startsWith("Z"))return null;if(!kernelStartTime||!command)throw new Error("incomplete process identity");
+    const fields = ["-p", String(pid), "-o", "lstart=", "-o", "state="];
+    if (!startOnly) fields.push("-o", "comm=");
+    const { stdout } = await run("/bin/ps", fields, { timeout: 3000 });
+    const row = stdout.trim();
+    const kernelStartTime = row.slice(0, 24).trim();
+    const remainder = row.slice(24).trim();
+    if (!kernelStartTime || !remainder) throw new Error("incomplete process identity");
+    if (remainder.startsWith("Z")) return null;
+    if (startOnly) {
+      if (!Number.isFinite(Date.parse(kernelStartTime))) throw new Error("invalid process start time");
+      return { kernelStartTime };
+    }
+    const separator = remainder.search(/\s/u);
+    if (separator < 1) throw new Error("incomplete process state");
+    const command = remainder.slice(separator).trim();
     let executable = command;
     if (!isAbsolute(executable)) {
       // ps may expose a mutable process title ("node") instead of its path.

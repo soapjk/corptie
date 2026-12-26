@@ -416,7 +416,7 @@ export class TaskDeletionService {
         this.#assertDeletionAllowed(plan, operation.input);
         if (!target.worktreeId || plan.worktree?.worktreeId !== target.worktreeId) throw scopeChanged();
       }
-      const result = await this.#execute(operation, resumeStage);
+      const result = await this.#execute(operation, resumeStage, { recovering: Boolean(startup) });
       operation = (await this.store.settleWorkerSessionDeletionPass(effect, {
         state: "succeeded",
         stage: "completed",
@@ -538,10 +538,11 @@ export class TaskDeletionService {
     }
     if (this.backgroundProject && inspection?.worktree?.path) {
       try {
-        const background = await this.backgroundProject.inspect(workerSessionId, inspection.worktree.path, {preview});
+        const background = await this.backgroundProject.inspect(workerSessionId, inspection.worktree.path,
+          { preview, byDirectory: isTaskDeletionUser(actor) && !shared && !inspection.worktree.isMain });
         if (background.owners?.length) inspection.processKeys = background.owners.map(owner => [owner.pid, owner.kernelStartTime].join("@"));
         if (background.processes.length) blockers.push({ processes: background.processDetails ?? [], code: background.canStop ? "TASK_BACKGROUND_WORK_RUNNING" : "TASK_BACKGROUND_IDENTITY_UNPROVEN",
-          message: `后台进程 ${background.processes.map(p => p.pid).join("、")} 仍使用工作区，${background.canStop ? "可选择停止后删除。" : "无法安全核验部分进程，请查看进程详情后重试。"}`,
+          message: `后台进程 ${background.processes.map(p => p.pid).join("、")} 仍使用工作区，${background.canStop ? "可选择停止后删除。" : "无法核对部分进程的启动时间或停止权限。"}`,
           ...(background.canStop ? { action: "stopRunning", canResolve: true } : { canResolve: false }) });
       } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error; blockers.push({ code: error.code ?? "TASK_BACKGROUND_INSPECTION_FAILED", message: error.message }); }
@@ -594,7 +595,7 @@ export class TaskDeletionService {
       artifactIds: plan.artifacts.map(a => a.artifactId).sort() };
   }
 
-  async #execute({workerSessionId, input, operationId, result}, resumeStage) {
+  async #execute({workerSessionId, input, operationId, result}, resumeStage, { recovering }) {
     const {target, actor, quickCleanup, artifactDisposition} = input;
     if (target?.workerSessionId !== workerSessionId) throw scopeChanged();
     if (actor?.type === "parent_session" && input.mode === "force")
@@ -633,9 +634,18 @@ export class TaskDeletionService {
     let cleanup = result?.cleanup ?? input.resumeCleanup;
     if (remove && !cleanup?.worktreeRemoved) {
       if (!quickCleanup && target.path) await this.backgroundProject?.releaseManaged?.(workerSessionId, target.path);
-      if (target.path && actor?.type !== "conflict_cleanup" && input.stopRunning && target.processKeys?.length) {
-        if (target.directory && directoryKey(await deletionDirectoryIdentity(target.path)) !== target.directory) throw scopeChanged();
-        await this.backgroundProject?.stop(workerSessionId, target.path, target.processKeys);
+      if (!quickCleanup && target.path && actor?.type !== "conflict_cleanup" && input.stopRunning && this.backgroundProject) {
+        // Recovery at backend startup cannot extend an old confirmation to
+        // processes that appeared while the host was offline.
+        if (!recovering && isTaskDeletionUser(actor) && target.directory) {
+          await this.backgroundProject.stopOccupants(target.path, async () => {
+            const { source } = await this.store.readWorkerSessionDeletionRecoveryScope(target);
+            if (!source || directoryKey(await deletionDirectoryIdentity(target.path)) !== target.directory) throw scopeChanged();
+          });
+        } else if (target.processKeys?.length) {
+          if (target.directory && directoryKey(await deletionDirectoryIdentity(target.path)) !== target.directory) throw scopeChanged();
+          await this.backgroundProject.stop(workerSessionId, target.path, target.processKeys);
+        }
       }
     }
     if (remove) {

@@ -37,7 +37,7 @@ public struct TaskDeletionProcessDetails: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("进程正在使用工作区；停止可能中断任务并丢失未保存的数据。", bundle: .module)
+            Text("删除时将停止以此工作区或其子目录为当前工作目录的进程，包括确认后新进入的进程。未保存的内容可能丢失。", bundle: .module)
                 .font(.callout).foregroundStyle(.orange)
             ForEach(processes) { process in
                 VStack(alignment: .leading, spacing: 4) {
@@ -57,7 +57,7 @@ public struct TaskDeletionProcessDetails: View {
                                 Text("部分详情无法读取，进程可能已退出或权限不足；请重新检查。", bundle: .module)
                             }
                             if process.canStop == false {
-                                Text("当前无法安全核验此进程的停止权限或身份。", bundle: .module)
+                                Text("无法核对进程的启动时间或停止权限。", bundle: .module)
                             }
                         }
                         .font(.caption).textSelection(.enabled)
@@ -66,7 +66,7 @@ public struct TaskDeletionProcessDetails: View {
                     .font(.caption)
                 }
             }
-            Text("选择停止后，将先请求退出；未退出时强制终止。确认进程停止后才继续删除。", bundle: .module)
+            Text("先请求进程退出。仍占用工作区的进程将被强制终止。", bundle: .module)
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

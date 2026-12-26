@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTaskDeletionBackgroundWork } from '../src/application/taskDeletionBackgroundWork.mjs';
+import { ProcessSupervisor } from '../src/runIsolation/processSupervisor.mjs';
 
 function fixture({ known = true, reused = false, foreign = false } = {}) {
   let processes = [{ pid: 100, path: '/work' }, { pid: 101, path: '/work' }];
@@ -121,6 +122,37 @@ test('explicit stop can include an unregistered live same-user process, not just
   }
 });
 
+test('directory stop releases a real worker with a custom title and leaves its sibling alone',
+  { skip:process.platform !== 'darwin', timeout:15000 }, async t => {
+    const { mkdtemp, mkdir, rm, realpath } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { spawn } = await import('node:child_process');
+    const { once } = await import('node:events');
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'corptie-cwd-stop-')));
+    const target = join(root, '7151');
+    const children = [];
+    t.after(async () => {
+      for (const child of children) if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
+      await rm(root, {recursive:true,force:true});
+    });
+    for (const cwd of [join(target,'sub'), join(root,'71510')]) {
+      await mkdir(cwd,{recursive:true});
+      const child = spawn(process.execPath, ['-e','process.title="custom-test-worker";console.log("ready");setInterval(()=>{},1000)'],
+        { cwd, stdio:['ignore','pipe','ignore'] });
+      children.push(child);
+      await once(child.stdout,'data');
+    }
+    const service = createTaskDeletionBackgroundWork({store:{readWorkerSessionDeletionAutomations:async()=>[]}});
+    const plan = await service.inspect('test',target,{byDirectory:true});
+    assert.deepEqual(plan.owners.map(p=>p.pid),[children[0].pid]);
+    const exit = once(children[0],'exit');
+    await service.stopOccupants(target, async () => assert.equal(await realpath(target),target));
+    await exit;
+    assert.equal(children[1].exitCode,null);
+    assert.equal(children[1].signalCode,null);
+  });
+
 test('unobservable identity keeps process details visible without granting stop permission', async () => {
   const service = createTaskDeletionBackgroundWork({
     store: { readWorkerSessionDeletionAutomations: async () => [] },
@@ -169,4 +201,57 @@ test('preview omits only managed Session PIDs and never releases a connection', 
   assert.deepEqual(releases, []);
   await service.releaseManaged('target', '/work');
   assert.deepEqual(releases, ['target']);
+});
+
+test('explicit directory stop covers changed occupants and late helpers without group or executable ownership', async () => {
+  const signals = [];
+  const live = new Map([[81001, "before"]]);
+  const service = createTaskDeletionBackgroundWork({
+    store: { readWorkerSessionDeletionAutomations: async () => [] },
+    probe: async (_path, id) => [...live.keys()].filter(pid => !id || id === pid).map(pid => ({pid,path:"/work/sub"})),
+    groups: assert.fail, describe: async rows => rows, processOwner: async () => true, readStart: async pid => live.get(pid),
+    supervisor: new ProcessSupervisor({observe:assert.fail, signal(pid, signal) {
+      signals.push([pid, signal]);
+      live.delete(pid);
+      if (pid === 81002) live.set(81003, "late");
+    }})
+  });
+  const review = await service.inspect("worker", "/work", {byDirectory:true});
+  assert.equal(review.canStop, true);
+  assert.equal(review.processDetails[0].canStop, true);
+  live.delete(81001);
+  live.set(81002, "after");
+  let checks = 0;
+  await service.stopOccupants("/work", async () => { checks++; });
+  assert.deepEqual(signals, [[81002,"SIGTERM"],[81003,"SIGTERM"]]);
+  assert.ok(checks >= 2);
+});
+
+test('directory stop rechecks PID and cwd before each signal and never escalates after movement', async () => {
+  for (const scenario of ["moved", "reused", "leftAfterTerm", "ignoresTerm"]) {
+    const signals = [];
+    const supervisor = new ProcessSupervisor({ signal: (pid, signal) => signals.push([pid,signal]) });
+    const result = await supervisor.terminateOccupant({pid:81004,kernelStartTime:"original"}, {
+      graceMilliseconds:0,
+      inScope: async () => scenario !== "moved" && !(scenario === "leftAfterTerm" && signals.length),
+      readStart: async () => scenario === "reused" ? "new" : signals.length === 2 ? null : "original"
+    });
+    assert.equal(result.status, scenario === "reused" ? "pidReused" : scenario === "ignoresTerm" ? "matchedExited" : "leftWorkspace");
+    assert.deepEqual(signals, scenario === "ignoresTerm" ? [[81004,"SIGTERM"],[81004,"SIGKILL"]]
+      : scenario === "leftAfterTerm" ? [[81004,"SIGTERM"]] : []);
+  }
+});
+
+test('an unverified start time, protected PID or replaced worktree never allows an occupant signal', async () => {
+  for (const mode of ["unobserved","protected","replaced"]) {
+    let checks=0;
+    const service = createTaskDeletionBackgroundWork({
+      store:{}, probe: async () => [{pid:81005, path:"/work"}],
+      processOwner: async () => mode !== "protected", readStart: async () => mode === "unobserved" ? null : "start",
+      supervisor: new ProcessSupervisor({ signal:assert.fail })
+    });
+    await assert.rejects(service.stopOccupants("/work", async () => {
+      if (++checks > 1) throw Object.assign(new Error("changed"), {code:"TASK_DELETE_SCOPE_INVALID"});
+    }), {code:mode === "replaced" ? "TASK_DELETE_SCOPE_INVALID" : "TASK_BACKGROUND_IDENTITY_UNPROVEN"});
+  }
 });

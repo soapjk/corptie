@@ -1,21 +1,50 @@
-import { processGroups, workspaceProcessOwner } from "../runtime/system/processes.mjs";
+import { processGroups, workspaceProcessOwner, workspaceProcessStart } from "../runtime/system/processes.mjs";
 import { worktreeProcesses } from '../utils/worktreeProcesses.mjs';
 import { ProcessSupervisor } from '../runIsolation/processSupervisor.mjs';
 import { worktreeProcessDetails } from '../runtime/system/processDetails.mjs';
 const error = (code, message) => Object.assign(new Error(message), { code, statusCode: 409 });
 
-export function createTaskDeletionBackgroundWork({ store, managedProcesses = async () => [], probe = worktreeProcesses, supervisor = new ProcessSupervisor(), processOwner = workspaceProcessOwner, describe = worktreeProcessDetails, groups = processGroups }) {
+export function createTaskDeletionBackgroundWork({ store, managedProcesses = async () => [], probe = worktreeProcesses,
+  supervisor = new ProcessSupervisor(), processOwner = workspaceProcessOwner, readStart = workspaceProcessStart,
+  describe = worktreeProcessDetails, groups = processGroups }) {
   async function identity(pid, runToken) {
     try { return await supervisor.identity(pid, { runToken }); }
     catch { return null; } // Keep details visible, but never authorize a signal.
   }
-  async function inspect(workerSessionId, path, { details = true, preview } = {}) {
+  async function occupant(pid) {
+    if (!await processOwner(pid)) return null;
+    const kernelStartTime = await readStart(pid);
+    return kernelStartTime ? { pid, kernelStartTime } : null;
+  }
+  async function inspect(workerSessionId, path, { details = true, preview, byDirectory = false } = {}) {
     let processes = await (preview ?? probe)(path);
     if (!processes.length) return { processes: [], owners: [], canStop: false };
     const managed = new Set(await managedProcesses(workerSessionId, path, false));
     processes = processes.filter(p => !managed.has(p.pid));
     if (!processes.length) return { processes, owners: [], canStop: false };
     if (preview) return { processes, owners: [], canStop: false };
+    if (byDirectory) {
+      const owners = [];
+      for (const { pid } of processes) {
+        const owner = await occupant(pid).catch(() => null);
+        if (owner) owners.push(owner);
+      }
+      const ids = new Set(owners.map(owner => owner.pid));
+      if (processes.some(p => !ids.has(p.pid))) {
+        processes = (await probe(path)).filter(p => !managed.has(p.pid));
+      }
+      const processDetails = details ? await describe(processes) : [];
+      const automations = details ? await store.readWorkerSessionDeletionAutomations(workerSessionId) : [];
+      for (const detail of processDetails) {
+        detail.canStop = ids.has(detail.pid);
+        const owner = owners.find(row => row.pid === detail.pid);
+        detail.purpose = automations.find(job => {
+          const expected = job.processSpec?.expectedStartTime ?? job.processState?.lastObservation?.startedAt;
+          return job.processSpec?.pid === detail.pid && owner && Math.abs(Date.parse(expected) - Date.parse(owner.kernelStartTime)) <= 1000;
+        })?.name ?? null;
+      }
+      return { processes, processDetails, owners, canStop: processes.every(p => ids.has(p.pid)) };
+    }
     const processGroups = await groups();
     const owners = [];
     for (const automation of await store.readWorkerSessionDeletionAutomations(workerSessionId)) {
@@ -55,10 +84,37 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
   return {
     inspect,
     releaseManaged: (workerSessionId, path) => managedProcesses(workerSessionId, path, true),
+    // Explicit user consent covers current occupants of this exact dedicated
+    // directory. A preview or an earlier failed pass can have a stale PID set.
+    async stopOccupants(path, assertScope) {
+      const present = async pid => (await probe(path, pid)).some(p => p.pid === pid);
+      const inScope = async pid => {
+        await assertScope();
+        return await processOwner(pid) && await present(pid);
+      };
+      for (let pass = 0; pass < 3; pass++) {
+        await assertScope();
+        const processes = await probe(path);
+        if (!processes.length) return;
+        for (const { pid } of processes) {
+          const current = await occupant(pid).catch(() => null);
+          if (!current) {
+            if (!await present(pid)) continue;
+            throw error("TASK_BACKGROUND_IDENTITY_UNPROVEN", `无法核对进程 ${pid} 的启动时间或停止权限，已保留工作区。`);
+          }
+          const result = await supervisor.terminateOccupant(current, { inScope, readStart });
+          if (!["esrch", "matchedExited", "leftWorkspace"].includes(result.status) && await present(pid))
+            throw error("TASK_BACKGROUND_STOP_INCOMPLETE", `进程 ${pid} 已变化或未能退出，已保留工作区。`);
+        }
+      }
+      if ((await probe(path)).length) throw error("TASK_BACKGROUND_STOP_INCOMPLETE", "仍有进程进入工作区，已保留目录。");
+    },
     async stop(workerSessionId, path, selected) {
       const state = await inspect(workerSessionId, path, { details: false });
       if (!state.processes.length) return;
-      if (!state.canStop || selected && state.owners.some(o => !selected.includes([o.pid,o.kernelStartTime].join('@')))) throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '后台进程归属尚未确认，请等待退出后继续清理。');
+      if (!state.canStop) throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '无法核对后台进程的身份或停止权限，已保留工作区。');
+      if (selected && state.owners.some(o => !selected.includes([o.pid,o.kernelStartTime].join('@'))))
+        throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '确认后有其他进程进入工作区，请重新检查后再删除。');
       for (const owner of state.owners) {
         if (owner.ownership === "user-worktree") {
           const present = (await probe(path, owner.pid)).some(p => p.pid === owner.pid);

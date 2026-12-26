@@ -51,6 +51,12 @@ Permissions selected when creating a chat or task apply from the first message. 
 
 Project execution and artifacts stay on your Mac by default. Model requests and enabled external tools use the network according to their configuration.
 
+### Deleting a task session
+
+Once Corptie accepts a deletion request, the session disappears from lists and search. Open windows can no longer send messages. If cleanup fails, the session stays closed and you can retry the deletion.
+
+Save your work before choosing **Stop processes and delete**. Corptie checks which processes under your account use the dedicated worktree or a subfolder as their current working directory. This includes processes started by other apps and those that enter after confirmation. Corptie requests a normal exit first, then forces remaining occupants to stop. It keeps the worktree if it cannot verify the directory, process start time, or permission to stop the process.
+
 ## iPhone and iPad
 
 **Run on your Mac. Continue on mobile.** Connect to your Mac to:

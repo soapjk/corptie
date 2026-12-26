@@ -2,6 +2,10 @@ import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
+import { deletionDirectoryIdentity, directoryKey } from "../src/runtime/taskDeletionRecovery.mjs";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { taskLifecycleDispatchBlocker } from "../src/application/taskLifecycleDispatchBlocker.mjs";
 
 test("deletion freezes only the target Session even without a repository route", () => {
@@ -432,6 +436,41 @@ test("detached background work blocks even when the Session turn is complete", a
   assert.equal((await f.service.inspect("session:worker-one")).blockers[0].code, "TASK_BACKGROUND_WORK_RUNNING");
   await assert.rejects(remove(f.service,"session:worker-one"), { code: "TASK_BACKGROUND_WORK_RUNNING" });
   assert.equal((await remove(f.service,"session:worker-one", { stopRunning: true })).ok, true);
+});
+
+test("confirmed user cleanup uses the live dedicated directory even with an empty or stale process list", async t => {
+  const path = await realpath(await mkdtemp(join(tmpdir(), "corptie-user-delete-")));
+  t.after(() => rm(path, {recursive:true, force:true}));
+  const directory = directoryKey(await deletionDirectoryIdentity(path));
+  const id = "session:worker-one";
+  for (const scenario of ["empty","stale","replaced","shared","no-stop"]) {
+    const f = fixture();
+    const events = [];
+    const store = f.service.store;
+    const begin = store.beginAuthorizedWorkerSessionDeletion;
+    store.beginAuthorizedWorkerSessionDeletion = (worker, input) => begin(worker, { ...input,
+      target: { workerSessionId:id, worktreeId:"tree", sessionIds:[], artifactIds:[], path,
+        directory:scenario === "replaced" ? "other" : directory, processKeys:scenario === "empty" ? [] : ["42@old"] }
+    });
+    store.readWorkerSessionDeletionRecoveryScope = async () => {
+      if (scenario === "shared") throw Object.assign(new Error("shared"), {code:"SHARED_WITH_ACTIVE_TASK"});
+      return {source:{path}};
+    };
+    f.service.backgroundProject = {
+      cancelWakeups() {}, releaseManaged() { events.push("release"); }, stop:assert.fail,
+      async stopOccupants(targetPath, check) { assert.equal(targetPath,path); await check(); events.push("stop"); }
+    };
+    const result = remove(f.service, id, {selection:{}, stopRunning:scenario !== "no-stop"},
+      {type:"user",id:scenario === "empty" ? "user:paired-device:phone" : "user:local-macos"});
+    if (scenario === "replaced" || scenario === "shared") {
+      await assert.rejects(result, {code:scenario === "shared" ? "SHARED_WITH_ACTIVE_TASK" : "TASK_DELETE_SCOPE_INVALID"});
+      assert.deepEqual(events, ["release"]);
+      assert.ok(!f.calls.some(([name]) => name === "remove"));
+    } else {
+      assert.equal((await result).ok,true);
+      assert.deepEqual(events, scenario === "no-stop" ? ["release"] : ["release","stop"]);
+    }
+  }
 });
 
 test("conflict cleanup uses the live destination even when recovery recorded no resolution head", async () => {

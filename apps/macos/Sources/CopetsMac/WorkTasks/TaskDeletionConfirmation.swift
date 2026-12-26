@@ -266,7 +266,7 @@ struct CorptieTaskDeletionConfirmationView: View {
 
     @ViewBuilder private func resolutionOptions(_ review: TaskDeletionReview) -> some View {
         if review.requiresSessionStop {
-            Toggle(L10n("停止正在运行的会话后删除"), isOn: $options.stopRunning)
+            Toggle(deleteWorktree ? L10n("停止会话和占用工作区的进程后删除") : L10n("停止正在运行的会话后删除"), isOn: $options.stopRunning)
                 .padding(.vertical, 6)
         }
         if review.controls.cancelStartup {
@@ -289,7 +289,7 @@ struct CorptieTaskDeletionConfirmationView: View {
                 .foregroundStyle(.secondary)
         } else {
             let title = review.controls.stopBackground
-                ? L10nFormat("将停止 %d 个后台进程，未保存的内容可能丢失。", review.processes.count)
+                ? L10nFormat("当前有 %d 个进程占用工作区。删除时将停止所有占用进程，未保存内容可能丢失。", review.processes.count)
                 : L10n("查看占用工作区的进程")
             DeletionDetailsButton(title: title, isProcess: true) {
                 TaskDeletionProcessDetails(processes: review.processes)

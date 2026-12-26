@@ -655,7 +655,7 @@
 "当前" = "Current";
 "当前使用默认背景" = "Using default background";
 "当前摘要未提供分类统计" = "No category breakdown in this summary";
-"当前无法安全核验此进程的停止权限或身份。" = "Unable to verify the process identity or authorization to stop it.";
+"无法核对进程的启动时间或停止权限。" = "The process start time or permission to stop it could not be verified.";
 "当前生效" = "Active now";
 "当前界面尚未提供资源管理入口" = "Resources are unavailable in this view";
 "当前绑定暂不可操作，请打开管理查看原因" = "Open management to see why the current binding is unavailable.";
@@ -909,7 +909,7 @@
 "返回首页并刷新" = "Return to first page and refresh";
 "这台设备还没有已启用的 Provider" = "No providers enabled on this device";
 "这台设备还没有已接入的 Provider" = "No providers connected on this device";
-"进程正在使用工作区；停止可能中断任务并丢失未保存的数据。" = "Processes are using the workspace. Stopping them may interrupt tasks and discard unsaved data.";
+"删除时将停止以此工作区或其子目录为当前工作目录的进程，包括确认后新进入的进程。未保存的内容可能丢失。" = "Deletion stops processes whose working directory is this workspace or a subfolder, including processes that enter after confirmation. Unsaved changes may be lost.";
 "进行中" = "In progress";
 "连接" = "Connect";
 "连接 %@" = "Connect to %@";
@@ -918,7 +918,7 @@
 "退出当前 Corptie 账号？" = "Sign out of your Corptie account?";
 "退出账号" = "Sign out";
 "选择会话" = "Select session";
-"选择停止后，将先请求退出；未退出时强制终止。确认进程停止后才继续删除。" = "Corptie first requests a normal exit, then forces termination if needed. Deletion continues only after the process stops.";
+"先请求进程退出。仍占用工作区的进程将被强制终止。" = "Corptie requests a normal exit first, then forces any process still using the workspace to stop.";
 "选择合入版本" = "Choose version to merge";
 "选择图片…" = "Choose image…";
 "选择文本" = "Select text";
