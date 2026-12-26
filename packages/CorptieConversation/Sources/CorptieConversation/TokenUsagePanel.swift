@@ -1,275 +1,337 @@
-import Charts
 import CorptieClientCore
 import SwiftUI
 
-public struct TokenUsagePanel: View {
+struct TokenUsagePanel<Brand: View>: View {
     @Environment(\.conversationStrings) private var strings
-    private let hosts: [ProviderSettingsHost]
-    private let active: Bool
-    private let connectionID: UUID?
-    @State private var selectedID: String?
-    @State private var period = TokenUsagePeriod.week
-    @State private var refresh = 0
-    @State private var loading = false
-
-    public init(hosts: [ProviderSettingsHost], active: Bool, connectionID: UUID? = nil) {
-        self.hosts = hosts
-        self.active = active
-        self.connectionID = connectionID
-    }
-
-    private struct Request: Hashable {
-        let device: String
-        let access: UUID?
-        let connection: UUID?
-        let period: TokenUsagePeriod
-        let refresh: Int
-    }
-
-    private var host: ProviderSettingsHost? {
-        guard let selectedID else { return hosts.first }
-        return hosts.first { $0.id == selectedID }
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(strings("用量统计")).font(.headline)
-                Spacer()
-                ProviderSettingsHostPicker(hosts: hosts, host: host) { selectedID = $0.id }
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack { periods.fixedSize(); Spacer(); refreshButton }
-                VStack(alignment: .leading) { periods; refreshButton }
-            }
-            Divider()
-            if active, let host {
-                TokenUsageContent(host: host, period: period, loading: $loading)
-                    .id(Request(device: host.id, access: host.principalID, connection: connectionID,
-                                 period: period, refresh: refresh))
-            } else {
-                Text(strings("设备未连接，连接恢复后将自动更新")).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onChange(of: hosts.first?.id, initial: true) { _, first in
-            if selectedID == nil { selectedID = first }
-        }
-    }
-
-    private var periods: some View {
-        Picker(strings("统计范围"), selection: $period) {
-            Text(strings("今天")).tag(TokenUsagePeriod.today)
-            Text(strings("近 7 天")).tag(TokenUsagePeriod.week)
-            Text(strings("近 30 天")).tag(TokenUsagePeriod.month)
-        }.labelsHidden().pickerStyle(.segmented)
-    }
-
-    private var refreshButton: some View {
-        Button { refresh += 1 } label: { Label(strings("刷新"), systemImage: "arrow.clockwise") }
-            .buttonStyle(.corptieAction).disabled(!active || host == nil || loading)
-    }
-}
-
-// A new view identity owns each request. An old transport can finish after a
-// device switch, but it cannot install results in the replacement view.
-private struct TokenUsageContent: View {
-    @Environment(\.conversationStrings) private var strings
-    let host: ProviderSettingsHost
-    let period: TokenUsagePeriod
-    @Binding var loading: Bool
-    @State private var report: TokenUsageReport?
-    @State private var failure: String?
+    @Environment(\.locale) private var locale
+    let result: TokenUsageResult
+    let compact: Bool
+    let brand: (String, String) -> Brand
 
     var body: some View {
-        Group {
-            if let report {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(strings("更新于") + " " + date(report.asOfMs) + " · " + report.timeZone)
-                            .font(.caption).foregroundStyle(.secondary)
-                        if report.status == .rangeTooLarge {
-                            Text(strings(period == .today ? "今天的轮次过多，无法完整统计" : "轮次过多，请缩短统计范围"))
-                        } else if report.buckets.allSatisfy({ $0.engines.isEmpty }) {
-                            Text(strings("此时段没有记录到已结束的轮次"))
-                        } else {
-                            TokenUsageBreakdown(report: report)
-                        }
-                        Divider()
-                        Text(strings("开始记录") + " " + date(report.sinceMs) + " · " + strings("仅含当前可见的保留记录"))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 12)
-                }
-            } else if let failure {
-                Text(strings(failure)).foregroundStyle(.secondary)
-            } else {
-                ProgressView().controlSize(.small).accessibilityLabel(strings("正在加载用量"))
-            }
-        }
-        .task {
-            loading = true
-            defer { if !Task.isCancelled { loading = false } }
-            do {
-                let result = try await host.tokenUsage(period)
-                try Task.checkCancellation()
-                report = result
-            } catch {
-                guard !Task.isCancelled else { return }
-                if let service = error as? ClientServiceFailure, [401, 403].contains(service.statusCode) {
-                    failure = "没有权限读取此设备的用量"
-                } else if let error = error as? ClientConnectionError, case .outsideEndpoint = error {
-                    failure = "设备身份已改变，请重新连接"
-                } else {
-                    failure = "无法读取用量，请检查设备连接后刷新"
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                switch result.content {
+                case .failed(let reason):
+                    Text(strings(reason)).foregroundStyle(.secondary)
+                case .loaded(let data):
+                    let report = data.report
+                    if report.status == .rangeTooLarge {
+                        Text(strings(report.days == 1 ? "今天的轮次过多，无法完整统计" : "轮次过多，请缩短统计范围"))
+                    } else if data.range.summary.turns == 0 {
+                        Text(strings("此时段没有记录到已结束的轮次")).foregroundStyle(.secondary)
+                    } else {
+                        TokenUsageBreakdown(data: data, compact: compact, brand: brand)
+                    }
+                    let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                         : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+                    layout {
+                        Label(strings("仅统计可见的已结束轮次，未回报的轮次不计入用量和均值。"), systemImage: "info.circle")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(strings("开始记录") + " " + report.localDate(report.sinceMs, locale: locale))
+                    }.font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 12)
         }
-    }
-
-    private func date(_ ms: Int) -> String {
-        var style = Date.FormatStyle(date: .numeric, time: .shortened)
-        if let identifier = report?.timeZone, let zone = TimeZone(identifier: identifier) { style.timeZone = zone }
-        return Date(timeIntervalSince1970: Double(ms) / 1000).formatted(style)
     }
 }
 
-private struct TokenUsageBreakdown: View {
+private struct TokenUsageBreakdown<Brand: View>: View {
     typealias Summary = TokenUsageReport.Summary
     @Environment(\.conversationStrings) private var strings
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var metric = UsageMetric.total
+    @State private var expanded: UsageMetric?
     @State private var selected: Int?
     @State private var table = false
-    @State private var expanded = false
-    let report: TokenUsageReport
-    let totals: [Summary]
+    let data: TokenUsageData
+    let compact: Bool
+    let brand: (String, String) -> Brand
 
-    init(report: TokenUsageReport) {
-        self.report = report
-        totals = report.buckets.map { Summary($0.engines) }
-    }
-
-    private func value(_ count: Int?) -> String { count?.formatted() ?? "—" }
+    private var slice: TokenUsageData.Slice { selected.map { data.slots[$0] } ?? data.range }
+    private var inset: CGFloat { compact ? 13 : 24 }
+    private var surface: Color { Color.primary.opacity(0.025) }
 
     var body: some View {
-        let slot = selected.flatMap { totals.indices.contains($0) ? $0 : nil }
-        let rows = slot.map { report.buckets[$0].engines } ?? report.buckets.flatMap(\.engines)
-        let summary = Summary(rows)
-        let byEngine = Dictionary(grouping: rows, by: \.providerId).mapValues(Summary.init)
-        let hasTrend = totals.contains { $0.total != nil }
-        HStack {
-            Text(slot.map { report.buckets[$0].label } ?? strings("所选时段")).font(.subheadline)
-            if slot != nil {
-                Button(strings("全部时段")) { selected = nil }.buttonStyle(.corptieInline)
-            }
-            Spacer()
-            if hasTrend {
-                Picker(strings("展示方式"), selection: $table) {
-                    Text(strings("趋势")).tag(false)
-                    Text(strings("明细")).tag(true)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-            }
-        }
-        Text(value(summary.total) + " Token").font(.title.weight(.medium)).monospacedDigit()
-        Text(coverage(summary)).font(.callout).foregroundStyle(.secondary)
-        if summary.measured > 0 && summary.measured < summary.turns {
-            Text(strings("部分轮次未提供用量")).font(.caption).foregroundStyle(.secondary)
-        }
-        if summary.measured > 0 {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), alignment: .leading)], alignment: .leading, spacing: 10) {
-                metric("输入（含缓存）", summary.input)
-                metric("输出（含推理）", summary.output)
-                if expanded {
-                    if let read = summary.cacheRead { metric("缓存读取", read) }
-                    if let write = summary.cacheWrite { metric("缓存写入", write) }
-                    if let thought = summary.thought { metric("推理", thought) }
+        VStack(spacing: 0) {
+            overview
+            if let expanded {
+                HStack(spacing: 16) {
+                    ForEach(expanded.components(slice.summary), id: \.0) { name, count in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(strings(name)).font(.caption).foregroundStyle(.secondary)
+                            Text(value(count)).font(.callout.weight(.medium)).minimumScaleFactor(0.7)
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, inset).padding(.vertical, 12).background(surface)
+                Divider()
             }
-            if summary.cacheRead != nil || summary.cacheWrite != nil || summary.thought != nil {
-                Button { expanded.toggle() } label: {
-                    Label(strings("缓存与推理"), systemImage: expanded ? "chevron.up" : "chevron.down")
-                }.buttonStyle(.corptieInline)
+            VStack(alignment: .leading, spacing: 16) {
+                chartHeader
+                if table {
+                    details
+                } else {
+                    TokenUsageTrend(data: data, metric: metric, compact: compact, selected: selected,
+                                    select: select)
+                }
+            }.padding(inset)
+            if !slice.engines.isEmpty {
+                Divider()
+                engineList
             }
         }
-        if table || !hasTrend { details } else { chart }
-        Text(strings("仅统计引擎回报的逐轮用量，未回报的部分不计入总数。缓存和推理已包含在输入和输出中。"))
-            .font(.caption).foregroundStyle(.secondary)
-        if !byEngine.isEmpty {
-            Divider()
-            Text(strings("执行引擎")).font(.headline)
-            ForEach(byEngine.sorted { ($0.value.total ?? -1, $0.key) > ($1.value.total ?? -1, $1.key) }, id: \.key) { provider, engine in
-                HStack {
-                    Text(providerName(provider))
-                    Spacer()
-                    VStack(alignment: .trailing) {
-                        HStack {
-                            if let total = summary.total, total > 0, let part = engine.total {
-                                Text((Double(part) / Double(total)).formatted(.percent.precision(.fractionLength(0...1))))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text(value(engine.total))
-                        }.monospacedDigit()
-                        Text(coverage(engine)).font(.caption).foregroundStyle(.secondary)
+        .monospacedDigit()
+        .clipShape(RoundedRectangle(cornerRadius: 13))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.13))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var overview: some View {
+        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return VStack(spacing: 0) {
+            if compact { tile(.total) }
+            row {
+                if !compact {
+                    tile(.total)
+                    Divider()
+                }
+                tile(.input)
+                Divider()
+                tile(.output)
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func tile(_ item: UsageMetric) -> some View {
+        let total = item == .total
+        let summary = slice.summary
+        let count = item.value(summary)
+        let active = metric == item
+        let size: CGFloat = total ? (compact ? 30 : 37) : (compact ? 21 : 30)
+        return VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            Button {
+                metric = item
+                expanded = nil
+            } label: {
+                VStack(alignment: .leading, spacing: compact ? 5 : 9) {
+                    HStack(spacing: 6) {
+                        Image(systemName: item.icon)
+                        Text(strings(item.title)).fontWeight(.medium)
+                        if !total {
+                            Text(strings(item == .input ? "含缓存" : "含推理"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.callout)
+                    .foregroundStyle(active ? Color.primary : .secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(value(count)).font(.system(size: size, weight: .semibold))
+                        if total && count != nil { Text(verbatim: "Token").font(.body).foregroundStyle(.secondary) }
+                    }
+                    .lineLimit(1).minimumScaleFactor(0.52)
+                    .frame(minHeight: compact ? size + 4 : 44, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityAddTraits(active ? .isSelected : [])
+
+            let narrow = compact && !total
+            let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                if total {
+                    Text(coverage(summary))
+                    if summary.measured < summary.turns {
+                        let missing = summary.turns - summary.measured
+                        HStack(spacing: 4) {
+                            Circle().fill(.orange).frame(width: 6, height: 6)
+                            Text(strings.format("%lld 轮未回报", missing))
+                        }
+                        .padding(.vertical, 3).padding(.horizontal, 6)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                } else {
+                    if let count, let sum = summary.total, sum > 0 {
+                        Text(strings.format("占总量 %@", percent(count, sum, digits: 2)))
+                    } else if count == nil {
+                        Text(strings(summary.measured == 0 ? (summary.turns == 0 ? "无记录" : "未回报") : "分项不全"))
+                    }
+                    if !item.components(summary).isEmpty {
+                        if !narrow { Divider().frame(height: 12) }
+                        Button {
+                            metric = item
+                            expanded = expanded == item ? nil : item
+                            table = false
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(strings(item == .input ? "缓存明细" : "推理明细"))
+                                Image(systemName: expanded == item ? "chevron.up" : "chevron.down")
+                            }.foregroundStyle(.primary).frame(minHeight: compact ? 30 : 22)
+                        }
+                        .buttonStyle(.corptieInline)
+                        .accessibilityAddTraits(expanded == item ? .isSelected : [])
                     }
                 }
             }
+            .font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .frame(minHeight: narrow ? 51 : 22, alignment: .topLeading)
         }
+        .padding(.horizontal, inset).padding(.vertical, compact ? 13 : 23)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(active ? Color.clear : surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.primary.opacity(active ? 0.9 : 0.1)).frame(height: active ? 2 : 1)
+        }
+    }
+
+    private var chartHeader: some View {
+        let interval = data.report.days == 1 ? "每小时%@" : "每日%@"
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        return HStack {
+            layout {
+                Text(strings.format(interval, strings(metric == .total ? "用量" : metric.title))).font(.headline)
+                if let selected {
+                    Button { select(selected) } label: {
+                        HStack(spacing: 6) {
+                            Text(verbatim: data.report.buckets[selected].label)
+                            Image(systemName: "xmark")
+                        }.padding(.horizontal, 6).frame(minHeight: 24)
+                    }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityLabel(strings("全部时段")).help(strings("全部时段"))
+                } else {
+                    Text(verbatim: data.report.timeZone).font(.caption).foregroundStyle(.secondary)
+                        .frame(minHeight: 24)
+                }
+            }
+            Spacer(minLength: 4)
+            ProviderSegments(title: strings("展示方式")) {
+                ProviderSegment(title: strings("趋势"), icon: "chart.bar", selected: !table) { table = false }
+                ProviderSegment(title: strings("明细"), icon: "list.bullet", selected: table) { table = true }
+            }
+        }
+    }
+
+    private func select(_ index: Int) {
+        selected = selected == index ? nil : index
+        expanded = nil
+    }
+
+    private var details: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(strings("时段"))
+                Spacer()
+                if !compact { Text(strings("已统计轮次")) }
+                ForEach(UsageMetric.allCases, id: \.self) { item in
+                    Text(strings(item == .total ? "总量" : item.title)).frame(width: compact ? 65 : 105, alignment: .trailing)
+                }
+            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+            ForEach(data.slots.indices, id: \.self) { index in
+                let point = data.slots[index].summary
+                Divider()
+                Button { select(index) } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: data.report.buckets[index].label)
+                            if compact { Text(coverage(point)).font(.caption2).foregroundStyle(.secondary) }
+                        }
+                        Spacer(minLength: 0)
+                        if !compact { Text(coverage(point)).font(.caption).foregroundStyle(.secondary) }
+                        ForEach(UsageMetric.allCases, id: \.self) { item in
+                            Text(value(item.value(point))).fontWeight(metric == item ? .semibold : .regular)
+                                .lineLimit(1).minimumScaleFactor(0.6)
+                                .frame(width: compact ? 65 : 105, alignment: .trailing)
+                        }
+                    }
+                    .font(.callout).padding(.horizontal, 4).frame(minHeight: compact ? 50 : 36)
+                }
+                .buttonStyle(.corptieRow(selected: selected == index))
+                .accessibilityAddTraits(selected == index ? .isSelected : [])
+            }
+        }
+    }
+
+    @ViewBuilder private var engineList: some View {
+        if slice.engines.count == 1, let only = slice.engines.first {
+            let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
+            layout {
+                HStack {
+                    Text(strings("执行引擎")).foregroundStyle(.secondary)
+                    brand(only.id, providerName(only.id))
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if let average = slice.average {
+                    HStack {
+                        Text(strings("每轮平均")).foregroundStyle(.secondary)
+                        Text(verbatim: "≈ " + value(average) + " Token").fontWeight(.medium)
+                    }
+                } else { Text(strings("未回报")).foregroundStyle(.secondary) }
+            }
+            .font(.callout).padding(.vertical, 16).padding(.horizontal, inset).background(surface)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(strings("执行引擎")).font(.headline)
+                HStack {
+                    Text(strings("名称"))
+                    Spacer()
+                    if !compact { Text(strings("已统计轮次")) }
+                    Text(strings("总量")).frame(width: compact ? 90 : 120, alignment: .trailing)
+                    Text(strings("占比")).frame(width: compact ? 54 : 154, alignment: .trailing)
+                }.font(.caption).foregroundStyle(.secondary)
+                ForEach(slice.engines, id: \.id) { engine in
+                    Divider()
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            brand(engine.id, providerName(engine.id))
+                            if compact { Text(coverage(engine.summary)).font(.caption2).foregroundStyle(.secondary) }
+                        }
+                        Spacer(minLength: 0)
+                        if !compact { Text(coverage(engine.summary)).font(.caption).foregroundStyle(.secondary) }
+                        Text(value(engine.summary.total)).fontWeight(.medium)
+                            .lineLimit(1).minimumScaleFactor(0.65)
+                            .frame(width: compact ? 90 : 120, alignment: .trailing)
+                        share(engine.summary.total).frame(width: compact ? 54 : 154, alignment: .trailing)
+                    }.font(.callout)
+                }
+            }.padding(inset)
+        }
+    }
+
+    @ViewBuilder private func share(_ count: Int?) -> some View {
+        if let count, let total = slice.summary.total, total > 0 {
+            HStack {
+                if !compact {
+                    GeometryReader { bounds in
+                        Capsule().fill(Color.primary.opacity(0.08))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(0.76))
+                                    .frame(width: bounds.size.width * CGFloat(count) / CGFloat(total))
+                            }
+                    }.frame(height: 6).padding(.leading, 15)
+                }
+                Text(percent(count, total, digits: 1)).frame(width: 50, alignment: .trailing)
+            }
+        } else {
+            Text(count == nil ? strings("未回报") : "—").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func value(_ n: Int?) -> String { n?.formatted() ?? "—" }
+    private func percent(_ count: Int, _ total: Int, digits: Int) -> String {
+        (Double(count) / Double(total)).formatted(.percent.precision(.fractionLength(0...digits)))
     }
 
     private func coverage(_ summary: Summary) -> String {
         if summary.turns == 0 { return strings("无记录") }
-        if summary.measured == 0 { return strings("未回报逐轮用量") + " · " + strings.format("%lld 轮", summary.turns) }
         return strings.format("已统计 %lld / %lld 轮", summary.measured, summary.turns)
-    }
-
-    private func metric(_ label: String, _ count: Int?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(strings(label)).font(.caption).foregroundStyle(.secondary)
-            Text(value(count)).monospacedDigit()
-        }
-    }
-
-    private var chart: some View {
-        Chart {
-            ForEach(totals.indices, id: \.self) { index in
-                if let count = totals[index].total {
-                    BarMark(x: .value("Slot", index), y: .value("Token", count))
-                        .foregroundStyle(Color.primary.opacity(selected == nil || selected == index ? 0.78 : 0.28))
-                        .accessibilityLabel(report.buckets[index].label)
-                        .accessibilityValue(value(count))
-                }
-            }
-            if let selected {
-                RuleMark(x: .value("Slot", selected)).foregroundStyle(.secondary)
-            }
-        }
-        .chartXScale(domain: -0.5...(Double(totals.count) - 0.5))
-        .chartXAxis {
-            AxisMarks(values: Array(stride(from: 0, to: totals.count, by: max(1, (totals.count + 4) / 5)))) { tick in
-                if let index = tick.as(Int.self), totals.indices.contains(index) {
-                    AxisValueLabel { Text(report.buckets[index].label) }
-                }
-            }
-        }
-        .chartGesture { proxy in
-            SpatialTapGesture().onEnded { tap in
-                guard let slot: Int = proxy.value(atX: tap.location.x), totals.indices.contains(slot) else { return }
-                selected = selected == slot ? nil : slot
-            }
-        }
-        .frame(height: 170)
-    }
-
-    private var details: some View {
-        ForEach(totals.indices, id: \.self) { index in
-            Button { selected = selected == index ? nil : index } label: {
-                HStack {
-                    Text(report.buckets[index].label)
-                    if selected == index { Image(systemName: "checkmark") }
-                    Spacer()
-                    Text(coverage(totals[index])).font(.caption).foregroundStyle(.secondary)
-                    Text(value(totals[index].total))
-                }.monospacedDigit().frame(minHeight: 32).contentShape(Rectangle())
-            }.buttonStyle(.corptieContainer)
-        }
     }
 
     private func providerName(_ id: String) -> String {

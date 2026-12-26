@@ -53,7 +53,7 @@ public final class ProviderSettingsState {
     public var showsShortWindow: Bool { groups.contains { (filter == nil || $0.id == filter) && $0.hasShortWindow } }
     public var focusEngine: String?
     public var message: String?
-    private var installed = false
+    private var disconnectedID: String?
     private var serverID: String?
     private var pendingDestination: ProviderQuotaDestination?
     private var refreshRequested = false
@@ -100,12 +100,14 @@ public final class ProviderSettingsState {
                 } else { host = updated }
             } else {
                 // Revoking a route must never silently retarget a draft or a late reply.
+                disconnectedID = current.id
                 activate(nil)
                 message = "所选设备已断开，请重新选择设备"
             }
-        } else if !installed && !hosts.isEmpty {
-            installed = true
-            activate(hosts.first)
+        } else if let disconnectedID {
+            if let restored = hosts.first(where: { $0.id == disconnectedID }) { activate(restored) }
+        } else if let first = hosts.first {
+            activate(first)
         }
     }
 
@@ -152,6 +154,7 @@ public final class ProviderSettingsState {
         common?.revoke()
         common = nil
         host = next
+        if next != nil { disconnectedID = nil }
         filter = nil
         serverID = next?.expectedServer
         catalog = nil

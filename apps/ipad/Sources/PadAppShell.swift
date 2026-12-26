@@ -887,7 +887,7 @@ private struct PadSettingsView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { doneToolbar }
             }
-            .id(selectedTab)
+            .id(selectedTab == .tokenUsage ? PadSettingsTab.provider : selectedTab)
         }
     }
 
@@ -948,8 +948,11 @@ private struct PadSettingsView: View {
         switch tab {
         case .general:
             PadGeneralSettingsView(connection: connection, workspace: workspace, tabPreferences: tabPreferences)
-        case .provider:
-            ProviderSettingsPanel(model: providerPage, active: visibleSettings == .provider, brand: { _, name in
+        case .provider, .tokenUsage:
+            let online = connection.connected && connection.networkAvailable && !connection.streamInterrupted
+            ProviderSettingsPanel(model: providerPage, active: visibleSettings == tab && online,
+                                  showsUsage: tab == .tokenUsage, connectionID: connection.deliveryTransportGeneration,
+                                  brand: { _, name in
                 Text(verbatim: name).font(.callout.weight(.semibold))
             }) { common in
                 ProviderCommonSettingsView(state: common) { scene, selection, settings in
@@ -962,11 +965,7 @@ private struct PadSettingsView: View {
             .onChange(of: connection.sharedHosts) { _, _ in installProviderDevices() }
             .onChange(of: connection.serverID) { _, _ in installProviderDevices() }
             .onChange(of: PadPairedHosts.shared.addresses) { _, _ in installProviderDevices() }
-        case .tokenUsage:
-            TokenUsagePanel(hosts: providerDevices(),
-                            active: visibleSettings == .tokenUsage && connection.connected && connection.networkAvailable && !connection.streamInterrupted,
-                            connectionID: connection.deliveryTransportGeneration)
-                .padding(.horizontal, 14).padding(.top, 8)
+            .onChange(of: connection.deviceID) { _, _ in installProviderDevices() }
         case .appearance:
             PadAppearanceSettings()
         case .notifications:

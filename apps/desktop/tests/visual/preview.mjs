@@ -25,7 +25,7 @@ export async function renderer() {
     files.set(file.type === 'chunk' ? '/ui.js' : '/ui.css', contents)
     hash.update(contents)
   }
-  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, archive = false, issue, login = false } = {}) {
+  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, archive = false, issue, login = false, tokenUsage } = {}) {
     const p = await browser.newPage({viewport:{width,height}, locale:'zh-CN', timezoneId:'Asia/Shanghai',
       colorScheme:dark ? 'dark' : 'light', reducedMotion:'reduce', serviceWorkers:'block'})
     p.setDefaultTimeout(3500)
@@ -53,8 +53,8 @@ export async function renderer() {
     if (archive) await source.changeSession('corptie-3',{action:'archive',archived:true})
     const hub = new Hub(source, () => {})
     p.on('close', () => hub.close())
-    const { host } = source
-    const devices = [{ ...host, id: 'preview', kind: 'demo' }]
+    const host = tokenUsage ? { ...source.host, name:'示例设备', demo:false } : source.host
+    const devices = [{ ...host, id: 'preview', kind: tokenUsage ? 'direct' : 'demo' }]
     if (multi) devices.push(
       { name:'测试共享设备', id:'shared', scope:'shared', kind:'projects', online:true, readOnly:true, search:false },
       { name:'测试离线设备', id:'offline', scope:'offline', kind:'workspace', online:false })
@@ -78,6 +78,11 @@ export async function renderer() {
       unsubscribe: id => hub.unwatch(1,rawID(id)),
       composer: id => hub.channel(1,rawID(id)).composer(rawID(id),null),
       theme: () => {}, acknowledge: () => {}
+    }
+    if (tokenUsage) {
+      view.tokenUsage = tokenUsage
+      view.floatingState = () => false
+      view.preferences = () => ({})
     }
     for (const name of ['search','catalog','control']) view[name] = source[name].bind(source)
     for (const name of ['quick','usage','inspect','history','abilities','files']) view[name] = (id,...args) => source[name](rawID(id),...args)

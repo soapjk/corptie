@@ -158,7 +158,11 @@ struct SettingsWindowLayoutTests {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("ipad/Sources/PadAppShell.swift")
         let mobile = try String(contentsOf: mobileSource, encoding: .utf8)
-        #expect(mobile.contains("case .provider:"))
+        #expect(mobile.contains("case .provider, .tokenUsage:"))
+        #expect(mobile.contains("showsUsage: tab == .tokenUsage"))
+        #expect(mobile.contains(".id(selectedTab == .tokenUsage ? PadSettingsTab.provider : selectedTab)"))
+        #expect(contents.contains("case .provider, .tokenUsage:"))
+        #expect(contents.contains("showsUsage: selectedTab == .tokenUsage"))
         #expect(mobile.contains("ProviderCommonSettingsView(state: common"))
         #expect(mobile.contains("load: common.models"))
     }

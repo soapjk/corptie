@@ -23,10 +23,59 @@ struct ProviderSettingsHostPicker: View {
     }
 }
 
+struct ProviderSegments<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 2) { content }
+            .padding(3)
+            .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.065), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityElement(children: .contain).accessibilityLabel(title)
+    }
+}
+
+struct ProviderSegment: View {
+    @Environment(\.colorScheme) private var scheme
+    let title: String
+    var icon: String? = nil
+    let selected: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            Group {
+                if let icon { Image(systemName: icon) }
+                else { Text(title).lineLimit(1).minimumScaleFactor(0.8) }
+            }
+            .font(.callout.weight(selected ? .semibold : .medium))
+            .foregroundStyle(selected ? Color.primary : Color.secondary)
+            .padding(.horizontal, icon == nil ? 13 : 11)
+            #if os(iOS)
+            .frame(minWidth: 44, minHeight: 38)
+            #else
+            .frame(minHeight: 27)
+            #endif
+            .background(selected ? Color(white: scheme == .dark ? 0.28 : 1) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.corptieInline)
+        .accessibilityLabel(title).help(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     @Environment(\.conversationStrings) private var strings
     @Bindable private var model: ProviderSettingsState
     private let active: Bool
+    private let showsUsage: Bool
+    private let connectionID: UUID?
+    @State private var period = TokenUsagePeriod.today
+    @State private var revision = 0
+    @State private var usage: TokenUsageResult?
     private let brand: (String, String) -> Brand
     private let addPath: ((ProviderEngine) -> Void)?
     private let manage: ((ProviderEngine) -> Void)?
@@ -34,14 +83,17 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     private let common: (ProviderCommonSettings) -> Common
     @State private var filterMenu = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.locale) private var locale
 
-    public init(model: ProviderSettingsState, active: Bool = true,
+    public init(model: ProviderSettingsState, active: Bool, showsUsage: Bool, connectionID: UUID? = nil,
                 addPath: ((ProviderEngine) -> Void)? = nil, manage: ((ProviderEngine) -> Void)? = nil,
                 localAccountPicker: ((ProviderEngine) -> AnyView)? = nil,
                 @ViewBuilder brand: @escaping (String, String) -> Brand,
                 @ViewBuilder common: @escaping (ProviderCommonSettings) -> Common) {
         self.model = model
         self.active = active
+        self.showsUsage = showsUsage
+        self.connectionID = connectionID
         self.addPath = addPath
         self.manage = manage
         self.localAccountPicker = localAccountPicker
@@ -50,25 +102,97 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    segments.fixedSize()
-                    Spacer(minLength: 6)
-                    devices.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text("执行引擎", bundle: .module).font(.headline); Spacer(); devices }
-                    segments
+        let target = model.host
+        let request = active && showsUsage ? target.map {
+            TokenUsageRequest(host: $0, connectionID: connectionID, period: period, revision: revision)
+        } : nil
+        let current = usage?.request == request ? usage : nil
+        GeometryReader { bounds in
+            let compact = bounds.size.width < 560 || typeSize.isAccessibilitySize
+            VStack(alignment: .leading, spacing: showsUsage && !compact ? 20 : 8) {
+                toolbar(compact: compact, current: current)
+                if model.pendingHost != nil { pendingSwitch }
+                if showsUsage {
+                    if request == nil {
+                        Text(strings("设备未连接，连接恢复后将自动更新")).foregroundStyle(.secondary)
+                    } else if let current {
+                        TokenUsagePanel(result: current, compact: compact, brand: brand)
+                            .id(current.request)
+                    } else {
+                        ProgressView().controlSize(.small).accessibilityLabel(strings("正在加载用量"))
+                    }
+                } else {
+                    configuration
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .task(id: request) {
+            guard !Task.isCancelled else { return }
+            usage = nil
+            guard let request, let host = target else { return }
+            let result = await TokenUsageResult.load(request, host: host)
+            if !Task.isCancelled { usage = result }
+        }
+    }
+
+    // Both pages keep the same picker and host, including the pending-draft guard.
+    private func toolbar(compact: Bool, current: TokenUsageResult?) -> some View {
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6))
+                             : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            HStack(spacing: 0) {
+                if showsUsage {
+                    ProviderSegments(title: strings("统计范围")) {
+                        ForEach(TokenUsagePeriod.allCases, id: \.self) { item in
+                            ProviderSegment(title: strings(item.title), selected: item == period) { period = item }
+                        }
+                    }
+                } else {
+                    ProviderSegments(title: strings("执行引擎")) {
+                        ForEach([ProviderSettingsState.Section.engines, .quotas], id: \.self) { section in
+                            ProviderSegment(title: strings(section == .engines ? "引擎配置" : "用量与额度"),
+                                            selected: section == model.section) {
+                                if section != model.section { model.show(section) }
+                            }
+                        }
+                    }.disabled(model.saving)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 10) {
+                if showsUsage {
+                    if case let .loaded(data) = current?.content {
+                        let report = data.report
+                        Text(strings("更新于") + " " + report.localDate(report.asOfMs, locale: locale, timeOnly: compact))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    Button { revision += 1 } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 16, height: 22)
+                    }
+                    .buttonStyle(.corptieAction)
+                    .accessibilityLabel(strings("刷新")).help(strings("刷新"))
+                    .disabled(!active || current == nil)
+                }
+                ProviderSettingsHostPicker(hosts: model.hosts, host: model.host, select: model.select)
+                    .frame(maxWidth: compact ? 172 : 220, alignment: .trailing)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(model.saving || model.hosts.isEmpty)
+                    .accessibilityIdentifier("settings.provider.host")
+            }
+        }
+    }
+
+    private var configuration: some View {
+        VStack(alignment: .leading, spacing: 8) {
             if model.section == .quotas {
                 HStack {
                     filter
                     Spacer()
                     if model.loading { ProgressView().controlSize(.small) }
-                    Button { model.reload(refresh: true) } label: { Label(strings("刷新"), systemImage: "arrow.clockwise") }
-                        .buttonStyle(.corptieAction).disabled(model.host == nil || model.loading || model.saving)
+                    Button { model.reload(refresh: true) } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.corptieAction).accessibilityLabel(strings("刷新")).help(strings("刷新"))
+                        .disabled(model.host == nil || model.loading || model.saving)
                 }
             }
             if let message = model.message {
@@ -80,7 +204,6 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                     }
                 }
             }
-            if model.pendingHost != nil { pendingSwitch }
             Divider()
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
@@ -118,19 +241,6 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
         .task(id: active ? model.requestID : -1) {
             if active { await model.load() }
         }
-    }
-
-    private var segments: some View {
-        Picker(strings("执行引擎"), selection: Binding(get: { model.section }, set: { model.show($0) })) {
-            Text("引擎配置", bundle: .module).tag(ProviderSettingsState.Section.engines)
-            Text("用量与额度", bundle: .module).tag(ProviderSettingsState.Section.quotas)
-        }
-        .labelsHidden().pickerStyle(.segmented).fixedSize().disabled(model.saving)
-    }
-
-    private var devices: some View {
-        ProviderSettingsHostPicker(hosts: model.hosts, host: model.host, select: model.select)
-            .disabled(model.saving)
     }
 
     private var filter: some View {
