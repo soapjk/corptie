@@ -94,3 +94,21 @@ test("SSH workspace browsing starts at home and follows accessible directories u
     } finally { await chmod(other, 0o700); }
   }
 });
+
+test("Windows Cloud directory decisions never inherit SSH, desktop or an expired grant", async () => {
+  const cloud = {cloudWorkspace:true, pairedDevice:true};
+  const store = {hostDirectories:{
+    roots:["D:/ssh"], resolve:async () => ({path:"D:/ssh"}),
+    cloud:{roots:["F:/shared"], resolve:async path => {
+      if (path !== "F:/shared") throw Object.assign(Error("denied"), {code:"DIRECTORY_OUTSIDE_ROOT"});
+      return {path};
+    }}
+  }};
+  assert.deepEqual(await projectDirectoryRoots(store, cloud), ["F:/shared"]);
+  assert.deepEqual(await resolveProjectDirectory("F:/shared", store, cloud), {path:"F:/shared"});
+  assert.deepEqual(await projectDirectoryRoots(store, {sshWorkspace:true}), ["D:/ssh"]);
+  await assert.rejects(resolveProjectDirectory("D:/ssh", store, cloud), {code:"DIRECTORY_OUTSIDE_ROOT"});
+  store.hostDirectories.cloud = undefined;
+  assert.deepEqual(await projectDirectoryRoots(store, cloud), []);
+  await assert.rejects(resolveProjectDirectory("F:/shared", store, cloud), {code:"DIRECTORY_ACCESS_DENIED"});
+});

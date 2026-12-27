@@ -26,7 +26,7 @@ struct PairingView: View {
 
     private var directory: PadPairingDirectory {
         PadPairingDirectory(signedIn: connection.cloudSignedIn && !profile.requiresProfileLogin,
-                            macs: connection.availableCloudMacs, hosts: hosts, last: connection.disconnectedHost)
+                            macs: connection.availableCloudHosts, hosts: hosts, last: connection.disconnectedHost)
     }
 
     private var canRecover: Bool {
@@ -157,7 +157,7 @@ struct PairingView: View {
                         .font(.title.weight(.semibold)).tracking(-0.75)
                         .accessibilityAddTraits(.isHeader)
                         .padding(.top, compact ? 18 : 40)
-                    Text("随时查看和处理 Mac 上的任务")
+                    Text("随时查看和处理电脑上的任务")
                         .font(.subheadline).foregroundStyle(.secondary).padding(.top, 10)
                     let layout = wide ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 14))
                     layout {
@@ -165,7 +165,7 @@ struct PairingView: View {
                             choice("重试读取账号凭据", subtitle: "请解锁设备后重试", icon: "arrow.clockwise",
                                    primary: true, id: "pairing.retry", action: refresh)
                         } else {
-                            choice("登录 Corptie", subtitle: "远程连接同一账号下的 Mac", icon: "icloud",
+                            choice("登录 Corptie", subtitle: "远程连接同一账号下的 Mac 或 Windows", icon: "icloud",
                                    primary: true, id: "pairing.login") { showLogin = true }
                         }
                         choice("扫码配对", subtitle: "同一局域网内，无需登录", icon: "qrcode.viewfinder",
@@ -221,7 +221,7 @@ struct PairingView: View {
                 VStack(spacing: 0) {
                     let resume = host?.id == connection.disconnectedHost
                     PairingArtwork(icon: host?.icon ?? .macBookPro, wide: wide, compact: compact)
-                    Text(host?.name ?? PadL10n("还没有可连接的 Mac"))
+                    Text(host?.name ?? PadL10n("还没有可连接的主机"))
                         .font(.title.weight(.semibold)).tracking(-0.55)
                         .accessibilityAddTraits(.isHeader)
                         .padding(.horizontal, 20).padding(.top, compact ? 16 : 34)
@@ -235,14 +235,14 @@ struct PairingView: View {
                         if resume {
                             Text(host.detail).font(.footnote).foregroundStyle(.secondary).padding(.top, 5)
                         }
-                    } else if connection.canSelectCloudMac {
-                        Text("请在 Mac 上登录同一账号并开启远程连接。")
+                    } else if connection.canSelectCloudHost {
+                        Text("请在 Mac 或 Windows 上登录同一账号并开启远程连接。")
                             .font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: 220).padding(.top, 12)
                     }
                     VStack(spacing: 14) {
                         if let host {
                             PairingAction(title: resume ? "重新连接" : "连接主机", primary: true) { connect(host) }
-                                .disabled(host.isCloud && !connection.canSelectCloudMac)
+                                .disabled(host.isCloud && !connection.canSelectCloudHost)
                                 .accessibilityIdentifier("pairing.connect")
                             if !wide {
                                 PairingAction(title: "选择其他主机", icon: "arrow.left.arrow.right") { showList = true }
@@ -380,7 +380,7 @@ struct PairingView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.corptieRow)
-        .disabled(!sidebar && host.isCloud && !connection.canSelectCloudMac)
+        .disabled(!sidebar && host.isCloud && !connection.canSelectCloudHost)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier(host.accessibilityID)
         .accessibilityHint(sidebar ? "查看主机详情" : "连接主机")

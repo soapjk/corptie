@@ -7,12 +7,13 @@ import type { PrincipalResolver } from "./auth.js";
 import type { CloudConfig } from "./config.js";
 import type { CloudDevice, CloudDeviceService } from "./devices.js";
 
-const RELAY_PROTOCOL_VERSION = 1;
+const RELAY_PROTOCOL_VERSION = 2;
 const ROUTING_HEADER_BYTES = 17;
 const CLOSED_CONNECTION_TTL_MS = 60_000;
 const MAX_CLOSED_CONNECTIONS_PER_PEER = 256;
 
 interface RelayPeer {
+  role: "host" | "client";
   socket: WebSocket;
   accountId: string;
   device: CloudDevice;
@@ -24,8 +25,8 @@ interface RelayPeer {
 interface RelayConnection {
   id: string;
   accountId: string;
-  mobile: RelayPeer;
-  mac: RelayPeer;
+  client: RelayPeer;
+  host: RelayPeer;
 }
 
 interface RelayHubOptions {
@@ -113,6 +114,16 @@ export class RelayHub {
         rejectUpgrade(socket, 400, "deviceId is required");
         return;
       }
+      const role = url.searchParams.get("role");
+      if (role !== "host" && role !== "client") {
+        rejectUpgrade(socket, 400, "A relay role is required");
+        return;
+      }
+      if (request.headers.cookie && (request.headers.authorization ||
+          request.headers.origin !== this.options.config.publicBaseUrl)) {
+        rejectUpgrade(socket, 403, "Invalid relay origin");
+        return;
+      }
       const webRequest = new Request(url, { method: "GET", headers: request.headers as HeadersInit });
       const principal = await this.options.resolvePrincipal(webRequest, ["connections:write"]);
       const device = this.options.devices.getAuthorizedForAccount(
@@ -120,12 +131,13 @@ export class RelayHub {
         deviceId,
         principal.authorizationSessionId
       );
-      if (!device || device.revokedAt) {
+      if (!device || device.revokedAt || (role === "host" && device.kind === "mobile") ||
+          (role === "client" && device.kind === "windows")) {
         rejectUpgrade(socket, 403, "Device is not active for this account");
         return;
       }
       this.webSockets.handleUpgrade(request, socket, head, (webSocket) => {
-        this.acceptPeer(webSocket, principal.accountId, device);
+        this.acceptPeer(webSocket, principal.accountId, device, role);
       });
     } catch (error) {
       logCloudError("cloud.relay-upgrade", error);
@@ -133,8 +145,8 @@ export class RelayHub {
     }
   }
 
-  private acceptPeer(socket: WebSocket, accountId: string, device: CloudDevice): void {
-    const peer: RelayPeer = { socket, accountId, device, alive: true,
+  private acceptPeer(socket: WebSocket, accountId: string, device: CloudDevice, role: RelayPeer["role"]): void {
+    const peer: RelayPeer = { socket, role, accountId, device, alive: true,
       connectionIds: new Set(), closedConnectionIds: new Map() };
     this.peers.add(peer);
     socket.on("pong", () => { peer.alive = true; });
@@ -155,30 +167,43 @@ export class RelayHub {
 
   private handleControlMessage(peer: RelayPeer, serialized: string): void {
     if (Buffer.byteLength(serialized) > 4_096) throw new Error("control message too large");
-    const message = JSON.parse(serialized) as { type?: unknown; targetDeviceId?: unknown; requestId?: unknown };
+    const message = JSON.parse(serialized) as { connectionId?: string; type?: unknown; targetDeviceId?: unknown; requestId?: unknown };
+    if (message.type === "disconnect" && typeof message.connectionId === "string") {
+      if (peer.connectionIds.has(message.connectionId)) this.closeConnection(message.connectionId, "peer disconnected");
+      return;
+    }
     if (message.type !== "connect" || typeof message.targetDeviceId !== "string") {
       throw new Error("unsupported control message");
     }
-    if (peer.device.kind !== "mobile") throw new Error("only mobile devices initiate relay connections");
+    if (peer.role !== "client") throw new Error("host cannot initiate connections");
     const target = this.options.devices.getForAccount(peer.accountId, message.targetDeviceId);
-    if (!target || target.kind !== "mac" || target.revokedAt) throw new Error("target Mac is unavailable");
-    const macPeer = [...this.peers].find((candidate) =>
-      candidate.accountId === peer.accountId && candidate.device.id === target.id && candidate.socket.readyState === WebSocket.OPEN
+    const requestId = typeof message.requestId === "string" ? message.requestId : null;
+    if (!target || target.revokedAt || target.id === peer.device.id ||
+        !(target.kind === "windows" || (target.kind === "mac" && peer.device.kind === "mobile"))) {
+      this.sendControl(peer, { type: "rejected", requestId, reason: "HOST_UNAVAILABLE" });
+      return;
+    }
+    // A Mac can independently expose its backend and connect to Windows.
+    const host = [...this.peers].find((candidate) =>
+      candidate.role === "host" && candidate.accountId === peer.accountId &&
+      candidate.device.id === target.id && candidate.socket.readyState === WebSocket.OPEN
     );
-    if (!macPeer) throw new Error("target Mac is offline");
+    if (!host) {
+      this.sendControl(peer, { type: "rejected", requestId, reason: "HOST_OFFLINE" });
+      return;
+    }
     const connectionId = randomUUID();
-    const connection: RelayConnection = { id: connectionId, accountId: peer.accountId, mobile: peer, mac: macPeer };
+    const connection: RelayConnection = { id: connectionId, accountId: peer.accountId, client: peer, host };
     this.connections.set(connectionId, connection);
     peer.connectionIds.add(connectionId);
-    macPeer.connectionIds.add(connectionId);
-    const requestId = typeof message.requestId === "string" ? message.requestId : null;
+    host.connectionIds.add(connectionId);
     this.sendControl(peer, {
       type: "connected",
       requestId,
       connectionId,
-      peer: publicPeer(macPeer.device)
+      peer: publicPeer(host.device)
     });
-    this.sendControl(macPeer, {
+    this.sendControl(host, {
       type: "incoming",
       connectionId,
       peer: publicPeer(peer.device)
@@ -201,7 +226,7 @@ export class RelayHub {
       sender.closedConnectionIds.delete(connectionId);
     }
     if (!connection || connection.accountId !== sender.accountId) throw new Error("unknown relay connection");
-    const recipient = sender === connection.mobile ? connection.mac : sender === connection.mac ? connection.mobile : null;
+    const recipient = sender === connection.client ? connection.host : sender === connection.host ? connection.client : null;
     if (!recipient) throw new Error("sender is not part of relay connection");
     if (recipient.socket.readyState !== WebSocket.OPEN) {
       this.closeConnection(connectionId, "relay peer is offline");
@@ -223,10 +248,10 @@ export class RelayHub {
     const connection = this.connections.get(connectionId);
     if (!connection) return;
     this.connections.delete(connectionId);
-    connection.mobile.connectionIds.delete(connectionId);
-    connection.mac.connectionIds.delete(connectionId);
+    connection.client.connectionIds.delete(connectionId);
+    connection.host.connectionIds.delete(connectionId);
     const now = Date.now();
-    for (const peer of [connection.mobile, connection.mac]) {
+    for (const peer of [connection.client, connection.host]) {
       for (const [id, expiresAt] of peer.closedConnectionIds) {
         if (expiresAt <= now) peer.closedConnectionIds.delete(id);
       }
@@ -235,8 +260,8 @@ export class RelayHub {
         peer.closedConnectionIds.delete(peer.closedConnectionIds.keys().next().value!);
       }
     }
-    this.sendControl(connection.mobile, { type: "disconnected", connectionId, reason });
-    this.sendControl(connection.mac, { type: "disconnected", connectionId, reason });
+    this.sendControl(connection.client, { type: "disconnected", connectionId, reason });
+    this.sendControl(connection.host, { type: "disconnected", connectionId, reason });
   }
 
   private sendControl(peer: RelayPeer, value: unknown): void {

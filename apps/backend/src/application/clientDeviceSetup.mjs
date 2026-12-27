@@ -136,7 +136,7 @@ export class ClientDeviceSetup extends ClientDeviceGateway {
             !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(registrationId))) {
           throw deviceError("INVALID_CLOUD_DEVICE", 400);
         }
-        this.cloudMacID = registrationId?.toLowerCase() ?? null;
+        this.cloudHostID = registrationId?.toLowerCase() ?? null;
         return reply(response, 200, { updated: true });
       }
       if (request.method === "POST" && request.url === "/internal/client-devices/cloud-grant") {

@@ -14,8 +14,9 @@ const home = userInfo().homedir;
 const directory = join(home, "AppData", "Local", "Corptie", "SSHHost");
 await prepareWindowsWorkspace(directory, [{ path: home }]);
 
-let policy, listener;
+let policy, listener, cloudPolicy;
 const directories = {
+  get cloud() { return cloudPolicy; },
   get roots() { return policy?.roots ?? []; },
   display: hostDisplayPath,
   async resolve(value) {
@@ -29,6 +30,39 @@ configureWorkspaceHost({
     const { gateway, shutdown, port, firstRunSetup } = ports;
     const { authority } = gateway;
     const provider = desktopProviderSetup(firstRunSetup);
+    // Only the trusted desktop IPC can change this set. It is never populated by
+    // an incoming relay message or by registering a device with Cloud.
+    gateway.windowsCloudPeers = new Set();
+    async function manageCloud(input) {
+      if (input.action === "capture") return captureHostRoots([input.path]);
+      if (input.action === "remove") {
+        gateway.windowsCloudPeers.delete(input.deviceId);
+        return authority.revokeCloudDevice(input.deviceId);
+      }
+      gateway.windowsCloudPeers.clear();
+      gateway.cloudHostID = null;
+      cloudPolicy = undefined;
+      if (input.action === "stop") return authority.revokeCloudDevice();
+      if (input.action !== "start") throw Error("INVALID_INPUT");
+      const next = hostDirectoryPolicy(input.roots);
+      for (const root of input.roots) await next.resolve(root.path);
+      if (input.confirmed) await authority.syncCloudDevices(input.peers.map(({id}) => ({id})));
+      const trusted = new Set();
+      for (const peer of input.peers) {
+        if (input.confirmed) {
+          await authority.registerCloudRelayPeer({cloudDeviceId: peer.id, name: peer.displayName});
+        } else {
+          // Revoked or deleted grants require fresh local consent.
+          try { authority.authenticateCloudRelayPeer(peer.id); }
+          catch { continue; }
+        }
+        trusted.add(peer.id);
+      }
+      cloudPolicy = next;
+      gateway.cloudHostID = input.hostId;
+      gateway.windowsCloudPeers = trusted;
+      return [...trusted];
+    }
     let stopped = false;
     const close = () => { listener?.close(); listener = policy = undefined; };
     async function share(roots) {
@@ -48,6 +82,7 @@ configureWorkspaceHost({
     }
 
     async function manage(input) {
+      if (input.scope === "cloud") return manageCloud(input);
       if (input.scope === "provider") return provider(input);
       const { action, path } = input;
       if (input.scope === "directory") {

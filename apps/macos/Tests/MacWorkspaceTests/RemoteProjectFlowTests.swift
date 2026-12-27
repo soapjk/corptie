@@ -205,6 +205,23 @@ private func inventoryDelta(_ frame: String) throws -> ClientInventoryDelta {
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
+    @MainActor func testCloudWindowsUsesDeviceIdentityAndKeepsMacSharingSeparate() throws {
+        let id = UUID()
+        func entry(_ name: String, _ epoch: Int) throws -> CloudDevice {
+            try JSONDecoder().decode(CloudDevice.self, from: Data("""
+            {"id":"\(id)","kind":"windows","displayName":"\(name)","publicKeyAlgorithm":"X25519",
+             "publicKey":"fixture","authEpoch":\(epoch),"createdAt":0,"updatedAt":0,"lastSeenAt":0}
+            """.utf8))
+        }
+        let pc = try entry("PC", 1)
+        let device = ProjectDevice.cloud(pc)
+        XCTAssertEqual(device.deviceIcon, .windows)
+        XCTAssertFalse(device.requiresExplicitConnection)
+        XCTAssertTrue(device.hasSameAccess(as: .cloud(try entry("renamed", 1))))
+        XCTAssertFalse(device.hasSameAccess(as: .cloud(try entry("PC", 2))))
+        XCTAssertTrue(CloudRemoteAccessController.mobileDirectory([pc]).isEmpty)
+    }
+
     @MainActor func testManualDisconnectPersistsOnlyForTheConfiguredSSHIdentity() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

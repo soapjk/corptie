@@ -95,7 +95,10 @@ final class PadOutlineDevice: Identifiable {
         }
         workspace = PadWorkspace()
         self.avatars = PadProjectAvatarStore()
-        if case .paired(let id, _) = device.route, viaRelay == nil {
+        if case .cloud(let registration) = device.route {
+            connection = gateway.cloudHosts[registration] ?? PadConnection(additionalHost: true)
+            directoryOnly = nil
+        } else if case .paired(let id, _) = device.route, viaRelay == nil {
             connection = PadPairedHosts.shared.session(id: id, address: device.name)
             directoryOnly = nil
         } else {
@@ -110,7 +113,8 @@ final class PadOutlineDevice: Identifiable {
     }
 
     func matches(_ device: PadWorkspaceDevice, gateway: PadConnection) -> Bool {
-        gatewayScope == gateway.automationNotificationScope &&
+        if case .cloud(let registration) = device.route, gateway.cloudHosts[registration] !== connection { return false }
+        return gatewayScope == gateway.automationNotificationScope &&
         self.device.sessionPageKey(gateway: gatewayScope, archived: false) ==
             device.sessionPageKey(gateway: gatewayScope, archived: false)
     }

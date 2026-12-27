@@ -7,7 +7,7 @@ if (!process.contextIsolated || !process.sandboxed) throw new Error('DESKTOP_ISO
 const invoke = (op: keyof Desktop, ...args: unknown[]) => ipcRenderer.invoke('desktop:' + op, ...args)
 const api: Desktop = {
   codex: (action, id) => invoke('codex', action, id),
-  sharing: (scope, action) => invoke('sharing', scope, action),
+  sharing: (scope, action, peerIDs) => invoke('sharing', scope, action, peerIDs),
   invitation: scope => invoke('invitation', scope),
   preferences: (scope, input) => invoke('preferences', scope, input),
   changeAbility: (key, input) => invoke('changeAbility', key, input),

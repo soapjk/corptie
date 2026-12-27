@@ -59,6 +59,8 @@ export function explain(error: unknown) {
     MODEL_CATALOG_UNAVAILABLE: '设备上的模型目录暂不可用。',
     CODEX_LOGIN_FAILED: 'Codex 登录未完成，请确认浏览器授权结果。', CODEX_LOGIN_PENDING: '已有登录在进行中。',
     CODEX_ACCOUNT_BUSY: '请先结束此账号正在执行的任务。', INVALID_LOGIN_URL: '登录地址未通过验证。',
+    CLOUD_SIGN_IN: '请先登录 Corptie Cloud 账号。', CLOUD_STORAGE: '无法使用 Windows 凭据保护，请检查系统账号。',
+    CLOUD_NO_PEERS: '请先在 Mac、iPhone 或 iPad 登录同一 Corptie 账号，再授权访问。',
     SSH_SETUP_FAILED: '请确认 Windows OpenSSH Server 已运行，选择本地 NTFS 目录，并允许首次注册。',
     INVALID_DIRECTORY: '请选择有效的本机目录。', DIRECTORY_ACCESS_DENIED: '无法访问该目录，请检查权限和链接。',
     SETUP_FAILED: '本机配置未能完成，请检查程序或目录权限。', PROJECT_INCOMPLETE: '项目创建结果尚未确认，请查看项目列表。',

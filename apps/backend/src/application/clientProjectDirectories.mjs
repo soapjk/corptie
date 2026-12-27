@@ -7,6 +7,7 @@ import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 const settingsKey = "client-project-directory-roots";
 
 export async function projectDirectoryRoots(store, identity) {
+  if (identity?.cloudWorkspace) return store?.hostDirectories?.cloud?.roots ?? [];
   if (store?.hostDirectories && identity?.desktopOwner) return [homedir()];
   if (store?.hostDirectories) return store.hostDirectories.roots;
   if (identity?.sshWorkspace) return [parse(homedir()).root];
@@ -44,6 +45,11 @@ function contains(root, canonical) {
 }
 
 export async function resolveProjectDirectory(path, store, identity) {
+  if (identity?.cloudWorkspace) {
+    const cloud = store?.hostDirectories?.cloud;
+    if (!cloud) throw deviceError("DIRECTORY_ACCESS_DENIED", 403);
+    return cloud.resolve(path).catch(directoryError);
+  }
   if (store?.hostDirectories && !identity?.desktopOwner) return store.hostDirectories.resolve(path).catch(directoryError);
   // Start at the SSH account's home and allow navigation up to the filesystem root.
   if (identity?.sshWorkspace || (store?.hostDirectories && identity?.desktopOwner)) {

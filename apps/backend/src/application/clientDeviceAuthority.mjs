@@ -311,7 +311,7 @@ export class ClientDeviceAuthority {
     });
   }
 
-  // Only the local authenticated Mac relay may register an E2E-verified peer.
+  // Only a trusted local relay or the desktop approval flow may register a Cloud peer.
   // Keep its identity shared with LAN grants without rotating their credentials.
   registerCloudRelayPeer({ cloudDeviceId, name, deviceIcon: icon }) {
     if (!validCloudId(cloudDeviceId)

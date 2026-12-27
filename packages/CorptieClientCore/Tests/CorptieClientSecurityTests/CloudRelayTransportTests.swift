@@ -4,6 +4,48 @@ import CorptieClientCore
 @testable import CorptieClientSecurity
 
 struct CloudRelayTransportTests {
+    #if os(macOS)
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CORPTIE_RELAY_DESKTOP"] != nil),
+          .timeLimit(.minutes(1)), arguments: ["mac", "mobile"])
+    func windowsInterop(kind: String) async throws {
+        struct Fixture: Decodable { let port: Int; let target: CloudDevice; let serverId: UUID; let deviceId: UUID }
+        let desktop = try #require(ProcessInfo.processInfo.environment["CORPTIE_RELAY_DESKTOP"])
+        let key = CloudRelayDeviceKey(), device = UUID()
+        let peer = Process(), input = Pipe(), output = Pipe()
+        peer.currentDirectoryURL = URL(fileURLWithPath: desktop)
+        peer.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        peer.arguments = ["node", "--import", "tsx", "tests/windowsRelayFixture.mjs",
+                          device.uuidString.lowercased(), key.publicKeyBase64, kind]
+        peer.standardInput = input
+        peer.standardOutput = output
+        try peer.run()
+        defer {
+            try? input.fileHandleForWriting.close()
+            peer.waitUntilExit()
+            #expect(peer.terminationStatus == 0)
+        }
+        let fixture = try JSONDecoder().decode(Fixture.self, from: output.fileHandleForReading.availableData)
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:\(fixture.port)")!)
+        let channel = try await CloudRelayClientChannel.connect(cloudEndpoint: endpoint, accessToken: "apple-fixture",
+            deviceID: device, target: fixture.target, deviceKey: key)
+        let client = CloudRelayHTTPClient(endpoint: endpoint, channel: channel)
+        do {
+            let scope = try await client.workspaceIdentity(for: fixture.target)
+            #expect(scope.hostID == fixture.serverId && scope.principalID == fixture.deviceId)
+            let socket = try await client.transport().openSessionSyncSocket()
+            let message = String(repeating: "同步", count: 6000)
+            try await socket.send(message)
+            let reply = try await socket.receive()
+            #expect(reply == Data(message.utf8))
+            socket.close()
+            await client.close()
+        } catch {
+            await client.close()
+            throw error
+        }
+    }
+    #endif
+
     @Test func mediaAllowanceOnlyAppliesToCreationRequests() {
         let normal = CloudRelayHTTPClient.maximumRequestBytes
         for path in ["/client/v1/chats/create", "/client/v1/hosts/h/api/client/v1/projects/p/worker-sessions"] {
@@ -238,17 +280,17 @@ private actor SilentRelayChannel: CloudRelaySecureChannel {
     private var closed = false
     init(sendHead: Bool, chunk: Data? = nil) { self.sendHead = sendHead; self.chunk = chunk }
     func send(_ plaintext: Data) async throws {
-        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
+        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         if message.kind == .cancel { cancelCount += 1; return }
         guard message.kind == .request else { return }
         requestCount += 1
         if sendHead {
-            let head = try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(
+            let head = try JSONEncoder().encode(CloudRelayApplicationMessage.response(
                 id: message.id, status: 200, headers: ["Content-Type": "text/event-stream"]))
             if let waiter { self.waiter = nil; waiter.resume(returning: head) }
             else { responses.append(head) }
             if let chunk {
-                responses.append(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(
+                responses.append(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(
                     id: message.id, body: chunk, final: false)))
             }
         }
@@ -271,7 +313,7 @@ private actor RelayLoopbackChannel: CloudRelaySecureChannel {
     private var uploads: [UUID: (CloudRelayApplicationMessage, Data)] = [:]
 
     func send(_ plaintext: Data) async throws {
-        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
+        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         if message.kind == .chunk, var upload = uploads[message.id], let body = message.body {
             upload.1.append(body)
             if message.final == true {
@@ -299,24 +341,24 @@ private actor RelayLoopbackChannel: CloudRelaySecureChannel {
     private func respond(to message: CloudRelayApplicationMessage) throws {
         requests.append(message)
         if message.path?.contains("/events/large") == true {
-            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(
+            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.response(
                 id: message.id, status: 200, headers: ["Content-Type": "text/event-stream"]
             )))
             for index in 0..<16 {
-                enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(
+                enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(
                     id: message.id, body: Data(repeating: 65, count: 16 * 1_024), final: index == 15
                 )))
             }
         } else if message.path?.contains("/events") == true {
-            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(
+            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.response(
                 id: message.id, status: 200, headers: ["Content-Type": "text/event-stream"]
             )))
-            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(
+            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(
                 id: message.id, body: Data("event: heartbeat\ndata: {}\n\n".utf8), final: true
             )))
         } else {
-            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: 201, headers: [:])))
-            enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id, body: Data("accepted".utf8), final: true)))
+            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: 201, headers: [:])))
+            enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id, body: Data("accepted".utf8), final: true)))
         }
     }
 

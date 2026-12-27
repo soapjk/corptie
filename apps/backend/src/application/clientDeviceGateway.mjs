@@ -169,7 +169,15 @@ export class ClientDeviceGateway {
     const value = bearer(request);
     if (isLocalAdmin(request, this.authority, value)) {
       const peer = request.headers["x-corptie-relay-cloud-device-id"];
-      if (peer !== undefined) return { ...this.authority.authenticateCloudRelayPeer(peer), pairedDevice: true };
+      if (peer !== undefined) {
+        if (this.windowsCloudPeers) {
+          if (!this.windowsCloudPeers.has(peer) ||
+              (request.url !== sessionSyncPath && !workspacePath(request.method, request.url)))
+            throw deviceError("HOST_ACCESS_DENIED", 403);
+          return { ...this.authority.authenticateCloudRelayPeer(peer), pairedDevice: true, cloudWorkspace: true };
+        }
+        return { ...this.authority.authenticateCloudRelayPeer(peer), pairedDevice: true };
+      }
       if (isDesktopRequest(request)) {
         const hostRoute = request.url === "/client/v1/hosts" || request.url?.startsWith("/client/v1/hosts/");
         return { deviceId: hostRoute ? this.authority.state.serverId : "desktop-session-sync", name: "Corptie Desktop", serverId: this.authority.state.serverId, desktopOwner: true };
@@ -246,6 +254,8 @@ export class ClientDeviceGateway {
       if (request.headers.origin || hasSessionRequestHeaders(request)) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
+      if (this.windowsCloudPeers && request.headers["x-corptie-relay-cloud-device-id"] !== undefined)
+        this.authenticateRequest(request);
       const url = new URL(request.url, "https://client.invalid");
       const ownerResourceRoute = /^\/client\/v1\/sessions\/([^/]+)\/(integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies)|child-acceptance-intents|child-acceptance-confirmations|execution-checklist|verification-budgets(?:\/[^/]+\/(?:extend|stop))?)$/.exec(url.pathname);
       if (ownerResourceRoute) {
@@ -1167,12 +1177,12 @@ export class ClientDeviceGateway {
         if (request.headers["x-corptie-route-info"] !== "1" || identity.sshWorkspace) {
           return reply(response, 200, identity);
         }
-        return reply(response, 200, { ...identity, cloudMacID: this.cloudMacID ?? null,
+        return reply(response, 200, { ...identity, cloudHostID: this.cloudHostID ?? null,
           hostCertificate: this.certificate ?? null });
       }
       // Pairing readiness is deliberately distinct from business API readiness.
       if (request.method === "GET" && path === "/client/v1/capabilities") {
-        const management = !identity.sshWorkspace || identity.workspaceOwner;
+        const management = !identity.cloudWorkspace && (!identity.sshWorkspace || identity.workspaceOwner);
         return reply(response, 200, { schemaVersion: 1, service: "corptie", deviceAuthentication: true,
           deviceIcon: await localDeviceIcon,
           businessAPI: Boolean(this.readAPI), readOnly: !this.sessionAPI && !this.worktreeAPI,
@@ -1185,11 +1195,11 @@ export class ClientDeviceGateway {
           inventoryLists: Boolean(this.readAPI), messages: Boolean(this.sessionAPI),
           projectDeletion: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.entityCommands?.deleteProject),
           sessionCleanup: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.entityCommands?.sessionCleanup),
-          controlRead: Boolean(management && this.controlAPI), controlWrite: Boolean(!identity.sshWorkspace && this.worktreeAPI),
+          controlRead: Boolean(management && this.controlAPI), controlWrite: Boolean(!identity.sshWorkspace && !identity.cloudWorkspace && this.worktreeAPI),
           automationDetails: Boolean(management && this.controlAPI && this.sessionAPI?.inspector?.schedules),
           automationCreation: Boolean(management && this.controlAPI && this.sessionAPI?.schedule && this.resourceWritesAllowed),
-          resourceLibrary: Boolean(!identity.sshWorkspace && this.resourceAPI),
-          worktreeSync: Boolean(!identity.sshWorkspace && this.worktreeAPI && this.resourceWritesAllowed),
+          resourceLibrary: Boolean(!identity.sshWorkspace && !identity.cloudWorkspace && this.resourceAPI),
+          worktreeSync: Boolean(!identity.sshWorkspace && !identity.cloudWorkspace && this.worktreeAPI && this.resourceWritesAllowed),
           eventStream: true, eventRecovery: "snapshot-on-connect",
           realtime: { protocol: "sse-v2", pushPayloads: true, serverSnapshots: true, operationNotifications: { schemaVersion: 1 } }, remoteFileAccess: false });
       }

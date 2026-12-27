@@ -5,11 +5,11 @@ import { z } from "zod";
 const publicKey = z.string().min(40).max(256).regex(/^[A-Za-z0-9+/]+={0,2}$/);
 const macIcons = ["mac", "mac-mini", "mac-studio", "mac-pro", "imac", "macbook", "macbook-air", "macbook-pro", "macbook-neo"] as const;
 const mobileIcons = ["iphone", "ipad"] as const;
-const deviceIcon = z.enum([...macIcons, ...mobileIcons]);
+const deviceIcon = z.enum([...macIcons, ...mobileIcons, "windows"]);
 
 export const registerDeviceInputSchema = z.object({
   id: z.uuid(),
-  kind: z.enum(["mac", "mobile"]),
+  kind: z.enum(["mac", "mobile", "windows"]),
   formFactor: z.enum(["phone", "tablet"]).optional(),
   deviceIcon: deviceIcon.optional().catch(undefined),
   displayName: z.string().trim().min(1).max(80),
@@ -20,7 +20,7 @@ export const registerDeviceInputSchema = z.object({
 export interface CloudDevice {
   id: string;
   accountId: string;
-  kind: "mac" | "mobile";
+  kind: RegisterDeviceInput["kind"];
   formFactor?: "phone" | "tablet";
   deviceIcon?: z.infer<typeof deviceIcon>;
   displayName: string;
@@ -56,7 +56,7 @@ interface PendingRenewal {
 interface DeviceRow {
   id: string;
   account_id: string;
-  kind: "mac" | "mobile";
+  kind: RegisterDeviceInput["kind"];
   form_factor: "phone" | "tablet" | null;
   mac_icon: (typeof macIcons)[number] | null;
   display_name: string;
@@ -72,7 +72,7 @@ interface DeviceRow {
 }
 
 function mapDevice(row: DeviceRow): CloudDevice {
-  const icon = row.kind === "mac" ? row.mac_icon :
+  const icon = row.kind === "windows" ? "windows" : row.kind === "mac" ? row.mac_icon :
     row.form_factor === "phone" ? "iphone" : row.form_factor === "tablet" ? "ipad" : null;
   return {
     id: row.id,

@@ -30,12 +30,12 @@ test("application schema migrates existing v1 device stores exactly once", () =>
     assert.deepEqual(
       (migrated.prepare(`SELECT version FROM cloud_schema_migrations ORDER BY version`).all() as unknown as Array<{ version: number }>)
         .map((row) => row.version),
-      [1, 2, 3, 4]
+      [1, 2, 3, 4, 5]
     );
     migrated.close();
 
     const reopened = openCloudDatabase(path);
-    assert.equal(reopened.prepare(`SELECT COUNT(*) AS count FROM cloud_schema_migrations`).get()!.count, 4);
+    assert.equal(reopened.prepare(`SELECT COUNT(*) AS count FROM cloud_schema_migrations`).get()!.count, 5);
     const existing = reopened.prepare("SELECT auth_epoch, form_factor, mac_icon FROM cloud_devices WHERE id = 'legacy'").get()!;
     assert.equal(existing.auth_epoch, 5);
     assert.equal(existing.form_factor, null);

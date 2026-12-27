@@ -65,10 +65,10 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
   try {
     const address = await application.listen();
     const relayUrl = `ws://127.0.0.1:${address.port}/v1/relay`;
-    macSocket = new WebSocket(`${relayUrl}?deviceId=${mac.id.toLowerCase()}`, {
+    macSocket = new WebSocket(`${relayUrl}?role=host&deviceId=${mac.id.toLowerCase()}`, {
       headers: { "x-test-account": accountId, "x-test-session": "session:mac" }
     });
-    mobileSocket = new WebSocket(`${relayUrl}?deviceId=${mobile.id.toLowerCase()}`, {
+    mobileSocket = new WebSocket(`${relayUrl}?role=client&deviceId=${mobile.id.toLowerCase()}`, {
       headers: { "x-test-account": accountId, "x-test-session": "session:mobile" }
     });
     const macReady = nextJson(macSocket);
@@ -91,12 +91,12 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
 
     const connectionId = mobileControl.connectionId as string;
     const opaqueCiphertext = Buffer.from("this-is-test-ciphertext-not-business-plaintext");
-    const frame = Buffer.concat([Buffer.from([1]), uuidToBytes(connectionId), opaqueCiphertext]);
+    const frame = Buffer.concat([Buffer.from([2]), uuidToBytes(connectionId), opaqueCiphertext]);
     const received = nextBinary(macSocket);
     mobileSocket.send(frame, { binary: true });
     assert.deepEqual(await received, frame);
 
-    tabletSocket = new WebSocket(`${relayUrl}?deviceId=${tablet.id.toLowerCase()}`, {
+    tabletSocket = new WebSocket(`${relayUrl}?role=client&deviceId=${tablet.id.toLowerCase()}`, {
       headers: { "x-test-account": accountId, "x-test-session": "session:tablet" }
     });
     const tabletReady = nextJson(tabletSocket);
@@ -131,7 +131,7 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
 
     // A late Mac frame for the revoked phone must not tear down the Mac socket
     // or the unrelated tablet connection. Ordering is verified by the next frame.
-    const tabletFrame = Buffer.concat([Buffer.from([1]), uuidToBytes(tabletConnectionId), opaqueCiphertext]);
+    const tabletFrame = Buffer.concat([Buffer.from([2]), uuidToBytes(tabletConnectionId), opaqueCiphertext]);
     const tabletReceived = nextBinary(tabletSocket);
     macSocket.send(frame, { binary: true });
     macSocket.send(tabletFrame, { binary: true });
@@ -143,12 +143,76 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
     tabletSocket.send(frame, { binary: true });
     assert.equal((await tabletClosed).code, 4002);
     const macClosed = nextClose(macSocket);
-    macSocket.send(Buffer.concat([Buffer.from([1]), uuidToBytes(randomUUID()), opaqueCiphertext]), { binary: true });
+    macSocket.send(Buffer.concat([Buffer.from([2]), uuidToBytes(randomUUID()), opaqueCiphertext]), { binary: true });
     assert.equal((await macClosed).code, 4002);
   } finally {
     macSocket?.terminate();
     mobileSocket?.terminate();
     tabletSocket?.terminate();
+    await application.close();
+    database.close();
+  }
+});
+
+test("Windows hosts accept same-account Mac and mobile clients without confusing a Mac client with a host", {timeout: 10000}, async () => {
+  const database = openCloudDatabase(":memory:");
+  const devices = new CloudDeviceService(database);
+  const make = (kind: "mac" | "mobile" | "windows", key: number, account = "a") =>
+    devices.register(account, String(key), createTestDeviceInput({kind, publicKey: Buffer.alloc(32, key).toString("base64")}));
+  const pc = make("windows", 1), mac = make("mac", 2), phone = make("mobile", 3), other = make("windows", 4, "b");
+  assert.equal(pc.deviceIcon, "windows");
+  const application = createCloudApplication({
+    config, database, auth: { handler: async () => new Response(null, { status: 404 }) },
+    resolvePrincipal: async (request, scopes): Promise<CloudPrincipal> => ({
+      accountId: "a", authorizationSessionId: request.headers.get("x-test-session")!, scopes: new Set(scopes)
+    }),
+    provisionInvitedUser: async () => { throw new Error("unused"); }
+  });
+  const sockets: WebSocket[] = [];
+  try {
+    const address = await application.listen();
+    async function join(id: string, key: number, role: "host" | "client") {
+      const ws = new WebSocket("ws://127.0.0.1:" + address.port + "/v1/relay?role=" + role + "&deviceId=" + id,
+        { headers: { "x-test-session": String(key) } });
+      sockets.push(ws);
+      assert.equal((await nextJson(ws)).protocolVersion, 2);
+      return ws;
+    }
+    const connect = async (ws: WebSocket, id: string) => {
+      const response = nextJson(ws);
+      ws.send(JSON.stringify({type:"connect", targetDeviceId:id, requestId:"open"}));
+      return response;
+    };
+    for (const origin of ["https://unrelated.invalid", undefined]) {
+      const untrusted = new WebSocket("ws://127.0.0.1:" + address.port + "/v1/relay?role=host&deviceId=" + pc.id,
+        { origin, headers: { Cookie: "fixture=1", "x-test-session": "1" } });
+      sockets.push(untrusted);
+      await new Promise<void>((resolve, reject) => {
+        untrusted.once("open", () => reject(Error("accepted untrusted origin")));
+        untrusted.once("error", error => {
+          if (!error.message.includes("403")) reject(error);
+          else resolve();
+        });
+      });
+    }
+    const desktop = await join(mac.id, 2, "client");
+    const mobile = await join(phone.id, 3, "client");
+    assert.equal((await connect(mobile, mac.id)).reason, "HOST_OFFLINE");
+    assert.equal((await connect(desktop, mac.id)).reason, "HOST_UNAVAILABLE");
+    assert.equal((await connect(desktop, other.id)).reason, "HOST_UNAVAILABLE");
+    const host = await join(pc.id, 1, "host");
+    for (const origin of [desktop, mobile]) {
+      const incoming = nextJson(host);
+      const reply = await connect(origin, pc.id);
+      assert.equal(reply.type, "connected");
+      assert.equal((await incoming).connectionId, reply.connectionId);
+      const frame = Buffer.concat([Buffer.from([2]), uuidToBytes(reply.connectionId as string), Buffer.from("opaque")]);
+      const received = nextBinary(origin);
+      host.send(frame);
+      assert.deepEqual(await received, frame);
+    }
+  } finally {
+    for (const ws of sockets) ws.terminate();
     await application.close();
     database.close();
   }

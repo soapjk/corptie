@@ -28,7 +28,7 @@ export const accountAction = z.discriminatedUnion('op', [
 const user = z.object({ id: z.string().trim().min(1), name: z.string().nullish(), email: z.string(),
   emailVerified: z.boolean().optional(), createdAt: z.string().optional(), image: z.string().nullish() })
 const session = z.object({ user }).nullable()
-const device = z.object({ id: z.uuid(), kind: z.enum(['mac','mobile']), displayName: z.string(),
+const device = z.object({ id: z.uuid(), kind: z.enum(['mac','mobile','windows']), displayName: z.string(),
   deviceIcon: z.string().max(24).optional().catch(undefined),
   formFactor: z.string().optional(), createdAt: z.string().optional(), lastSeenAt: z.string(), revokedAt: z.string().nullable() })
 const directory = z.object({ devices: z.array(device) })
@@ -36,6 +36,19 @@ type User = z.infer<typeof user>
 function profile(value: User) {
   return { name: value.name ?? '', email: value.email, verified: value.emailVerified, createdAt: value.createdAt,
     picture: value.image && (publicPicture(value.image) || thumbnail(value.image)) ? value.image : '' }
+}
+
+// Resolve explicit selections against the fresh directory in the main process.
+// Neither names nor key material supplied by the renderer can authorize a device.
+export function selectedCloudDevices<T extends {id: string; kind: string; accountId: string; revokedAt: string | null}>(
+  devices: T[], owner: string, ids: string[]
+): T[] {
+  const chosen = new Set(ids)
+  if (!chosen.size) throw Error('CLOUD_NO_PEERS')
+  const approved = devices.filter(d => d.accountId === owner && d.revokedAt === null &&
+    (d.kind === 'mac' || d.kind === 'mobile') && chosen.has(d.id))
+  if (chosen.size !== ids.length || approved.length !== ids.length) throw Error('DEVICE_CHANGED')
+  return approved
 }
 
 // Only the trusted main process supplies this transport. The web session is
@@ -58,6 +71,7 @@ export class AccountStore {
   private busy = false
   constructor(private transport: AccountTransport) {}
 
+  get accountID() { return this.subject }
   picture(owner: string) {
     return owner === this.state.revision ? this.state.profile?.picture : undefined
   }

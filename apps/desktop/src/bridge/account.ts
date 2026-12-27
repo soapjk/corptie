@@ -2,7 +2,7 @@ export type AccountDevice = {
   id: string
   deviceIcon?: string
   displayName: string
-  kind: 'mac' | 'mobile'
+  kind: 'mac' | 'mobile' | 'windows'
   formFactor?: string
   createdAt?: string
   lastSeenAt: string

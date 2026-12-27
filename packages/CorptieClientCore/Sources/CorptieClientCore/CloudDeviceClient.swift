@@ -55,7 +55,9 @@ public struct CloudAccountProfile: Decodable, Equatable, Sendable, Identifiable 
 }
 
 public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
-    public enum Kind: String, Codable, Sendable { case mac, mobile }
+    public enum Kind: String, Codable, Sendable { case mac, mobile, windows }
+
+    public var isDesktopHost: Bool { kind == .mac || kind == .windows }
 
     public let id: UUID
     public let kind: Kind

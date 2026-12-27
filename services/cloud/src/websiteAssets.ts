@@ -178,7 +178,7 @@ export const ACCOUNT_JS = String.raw`
       title.textContent = device.displayName + (duplicates.has(device.displayName) ? " · " + device.id.slice(0,8) : "");
       const detail = document.createElement("p");
       detail.textContent = date(device.createdAt) ? date(device.createdAt) + "登记" : "已登记";
-      const kind = device.kind === "mac" ? "mac" :
+      const kind = device.kind === "windows" ? "windows" : device.kind === "mac" ? "mac" :
         device.formFactor === "tablet" || device.formFactor === "phone" ? device.formFactor : "mobile";
       row.append(el("icon-" + kind).content.cloneNode(true), title, detail);
       if (managing) {
