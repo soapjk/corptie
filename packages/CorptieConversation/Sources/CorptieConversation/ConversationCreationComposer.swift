@@ -27,6 +27,54 @@ public struct ConversationProviderIcon {
     }
 }
 
+extension ComposerPermissionChoice {
+    var titleKey: String {
+        switch sandbox {
+        case "read-only": "只读"
+        case "workspace-write": "工作区可写"
+        case "danger-full-access": "完全访问"
+        default: "权限"
+        }
+    }
+
+    // Device settings may combine a sandbox and approval policy outside the presets.
+    func displayName(_ strings: ConversationStrings) -> String {
+        let name = strings(titleKey)
+        guard !Self.choices.contains(self) else { return name }
+        let policy = switch approval {
+        case "on-request": strings("请求时询问")
+        case "ask-risky": strings("风险操作时询问")
+        case "on-failure": strings("失败时询问")
+        case "never": strings("从不询问")
+        default: approval
+        }
+        return name + " · " + policy
+    }
+}
+
+struct ComposerPermissionOptions: View {
+    @Environment(\.conversationStrings) private var strings
+    let selection: ComposerPermissionChoice?
+    var unavailableReason: String?
+    var note: String?
+    let select: (ComposerPermissionChoice) -> Void
+
+    var body: some View {
+        if let selection, !ComposerPermissionChoice.choices.contains(selection) {
+            Text(selection.displayName(strings))
+        }
+        if let message = unavailableReason ?? note { Text(verbatim: message) }
+        ForEach(ComposerPermissionChoice.choices, id: \.sandbox) { choice in
+            Button { select(choice) } label: {
+                HStack {
+                    Text(strings(choice.titleKey))
+                    if choice == selection { Image(systemName: "checkmark") }
+                }
+            }.disabled(unavailableReason != nil)
+        }
+    }
+}
+
 public struct ComposerPermissionMenu: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.compactCreationControls) private var compactCreation
@@ -48,29 +96,6 @@ public struct ComposerPermissionMenu: View {
         self.select = select
     }
 
-    private func title(_ choice: ComposerPermissionChoice?) -> Text {
-        switch choice?.sandbox {
-        case "read-only": Text("只读", bundle: .module)
-        case "workspace-write": Text("工作区可写", bundle: .module)
-        case "danger-full-access": Text("完全访问", bundle: .module)
-        default: Text("权限", bundle: .module)
-        }
-    }
-
-    // Mac Session settings can combine a sandbox and approval policy outside
-    // the three presets. Do not mark one of the presets as selected in that case.
-    private var customSelection: Text? {
-        guard let selection, !ComposerPermissionChoice.choices.contains(selection) else { return nil }
-        let policy = switch selection.approval {
-        case "on-request": strings("请求时询问")
-        case "ask-risky": strings("风险操作时询问")
-        case "on-failure": strings("失败时询问")
-        case "never": strings("从不询问")
-        default: selection.approval
-        }
-        return Text("\(title(selection)) · \(policy)", bundle: .module)
-    }
-
     private var minimumHitSize: CGFloat? {
         #if os(iOS)
         creationTouchTarget
@@ -80,20 +105,11 @@ public struct ComposerPermissionMenu: View {
     }
 
     public var body: some View {
-        let label = title(selection)
-        let value = customSelection ?? label
+        let label = Text(strings(selection?.titleKey ?? "权限"))
+        let value = selection.map { Text($0.displayName(strings)) } ?? label
         let description = (unavailableReason ?? note).map { Text(verbatim: $0) } ?? value
         Menu {
-            if let customSelection { customSelection }
-            if let message = unavailableReason ?? note { Text(verbatim: message) }
-            ForEach(ComposerPermissionChoice.choices, id: \.sandbox) { choice in
-                Button { select(choice) } label: {
-                    HStack {
-                        title(choice)
-                        if choice == selection { Image(systemName: "checkmark") }
-                    }
-                }.disabled(unavailableReason != nil)
-            }
+            ComposerPermissionOptions(selection: selection, unavailableReason: unavailableReason, note: note, select: select)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: unavailableReason == nil ? "shield" : "lock.shield")

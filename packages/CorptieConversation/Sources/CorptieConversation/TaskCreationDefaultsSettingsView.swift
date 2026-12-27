@@ -27,6 +27,7 @@ extension TaskCreationSettings {
 /// All three sections belong to the active device. Only an opened model selector loads its catalog.
 public struct ProviderCommonSettingsView<Selector: View>: View {
     @Environment(\.conversationStrings) private var strings
+    @Environment(\.phoneProviderSettings) private var phone
     @Bindable private var state: ProviderCommonSettings
     private let selector: (SessionCreationScene, Binding<SessionModelSelection>, TaskCreationSettings) -> Selector
     @ScaledMetric(relativeTo: .body) private var fieldWidth: CGFloat = 225
@@ -37,8 +38,13 @@ public struct ProviderCommonSettingsView<Selector: View>: View {
         self.selector = selector
     }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+    @ViewBuilder private var creationSection: some View {
+        if phone {
+            PhoneCreationSettings(state: state, selector: selector) {
+                sectionStatus(.creation)
+            }
+            .task(id: state.generation) { await state.load(.creation) }
+        } else {
             Text("共用配置", bundle: .module).font(WorkbenchTypography.font(for: .sectionTitle))
                 .accessibilityAddTraits(.isHeader)
             section(.creation, strings("新会话默认模型与权限")) {
@@ -46,6 +52,12 @@ public struct ProviderCommonSettingsView<Selector: View>: View {
                     creationFields(draft, settings)
                 }
             }
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            creationSection
             Divider()
             section(.budget, strings("指令验证预算")) {
                 if let budget = Binding($state.budget) {
@@ -66,25 +78,35 @@ public struct ProviderCommonSettingsView<Selector: View>: View {
                 if state.loaded(section) {
                     fields().disabled(state.readOnly(section) || state.busy(section))
                 }
-                if state.busy(section) {
-                    ProgressView().controlSize(.small)
-                } else if state.loaded(section) && state.readOnly(section) {
-                    Label(strings("当前设备配置只读"), systemImage: "lock").font(.caption)
-                } else if state.changed(section) {
-                    HStack {
-                        Button(strings.format("保存到 %@", state.name)) { Task { await state.save(section) } }
-                            .buttonStyle(.corptiePrimary)
-                            .disabled(section == .foundation && state.validationError != nil)
-                        Button(strings("放弃并重新读取")) { Task { await state.load(section, discarding: true) } }
-                            .buttonStyle(.corptieAction)
-                    }
-                }
-                if let text = state.notices[section], !state.changed(section) || !text.hasPrefix("已保存到 ") {
-                    Text(text).font(.caption).foregroundStyle(.secondary)
-                }
+                sectionStatus(section)
             }
         }
         .task(id: state.generation) { await state.load(section) }
+    }
+
+    @ViewBuilder private func sectionStatus(_ section: ProviderCommonSettings.Section) -> some View {
+        if state.busy(section) {
+            ProgressView().controlSize(.small)
+        } else if state.loaded(section) && state.readOnly(section) {
+            Label(strings("当前设备配置只读"), systemImage: "lock").font(.caption)
+        } else if state.changed(section) {
+            HStack {
+                Button(strings.format("保存到 %@", state.name)) { Task { await state.save(section) } }
+                    .buttonStyle(.corptiePrimary)
+                    .disabled(section == .foundation && state.validationError != nil)
+                Button(strings("放弃并重新读取")) { Task { await state.load(section, discarding: true) } }
+                    .buttonStyle(.corptieAction)
+            }
+        }
+        if let text = state.notices[section], !state.changed(section) || !text.hasPrefix("已保存到 ") {
+            Text(text == "已保存到 " + state.name ? strings.format("已保存到 %@", state.name) : strings(text))
+                .font(.caption).foregroundStyle(.secondary)
+            if phone, section == .creation, state.loaded(section), !state.changed(section),
+               !state.busy(section), !text.hasPrefix("已保存到 ") {
+                Button(strings("重新载入")) { Task { await state.load(section, discarding: true) } }
+                    .buttonStyle(.corptieAction)
+            }
+        }
     }
 
     private func creationFields(_ draft: Binding<CreationSettingsDraft>, _ settings: TaskCreationSettings) -> some View {
@@ -100,7 +122,7 @@ public struct ProviderCommonSettingsView<Selector: View>: View {
                         draft.wrappedValue.value[scene] = value
                     })
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(scene.title).font(.callout.weight(.medium))
+                        Text(strings(scene.title)).font(.callout.weight(.medium))
                         selector(scene, selection, settings)
                         if scene == .shadow {
                             Text("权限跟随主会话", bundle: .module).font(.caption).foregroundStyle(.secondary)
@@ -116,8 +138,7 @@ public struct ProviderCommonSettingsView<Selector: View>: View {
     private func permission(_ scene: SessionCreationScene, _ draft: Binding<CreationSettingsDraft>,
                             _ settings: TaskCreationSettings) -> some View {
         let custom = draft.wrappedValue.permissionOverrides[scene.rawValue]
-        let id = draft.wrappedValue.value[scene].providerId ?? settings.defaultProviderId
-        let supported = settings.providers.first { $0.id == id }?.supportsPermissions == true
+        let supported = settings.allowsPermission(scene, selection: draft.wrappedValue.value[scene])
         return HStack(spacing: 4) {
             if supported {
                 ComposerPermissionMenu(selection: custom ?? draft.wrappedValue.permissions, disabled: false) {
@@ -138,6 +159,8 @@ public struct ProviderCommonSettingsView<Selector: View>: View {
 /// Paired settings share the mobile composer's card and controls. Model lists
 /// are requested only for the open card, never once per grid item.
 public struct PairedDefaultsModelButton: View {
+    @Environment(\.conversationStrings) private var strings
+    @Environment(\.phoneProviderSettings) private var phone
     let scene: SessionCreationScene
     @Binding var selection: SessionModelSelection
     let settings: TaskCreationSettings
@@ -153,16 +176,21 @@ public struct PairedDefaultsModelButton: View {
     }
 
     public var body: some View {
-        let label = settings.title(for: selection, scene: scene)
+        let label = selection.providerId == nil && phone
+            ? strings(scene.phoneFallback) : settings.title(for: selection, scene: scene)
         let fast = ComposerServiceTier.isFast(selection.serviceTier)
         Button { presented = true } label: {
-            ComposerModelMenuLabel(modelLabel: label,
-                reasoningShortLabel: selection.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? "",
-                isBusy: false, maxWidth: 128, showsSurface: false, isFast: fast)
-                .frame(minHeight: 44).contentShape(Rectangle())
+            if phone {
+                PhoneDefaultsModelRow(title: strings("模型与推理"), scene: scene, selection: selection, settings: settings)
+            } else {
+                ComposerModelMenuLabel(modelLabel: label,
+                    reasoningShortLabel: selection.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? "",
+                    isBusy: false, maxWidth: 128, showsSurface: false, isFast: fast)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
         }
         .buttonStyle(CorptieInlineButtonStyle(selected: presented))
-        .accessibilityLabel([scene.title, selection.providerId, label, selection.reasoningLevel, fast ? "Fast" : nil]
+        .accessibilityLabel([strings(scene.title), selection.providerId, label, selection.reasoningLevel, fast ? strings("Fast") : nil]
             .compactMap { $0 }.joined(separator: " · "))
         .accessibilityHint(Text("打开模型与推理设置", bundle: .module))
         .conversationCard(isPresented: $presented, mobileAlignment: .bottom, surface: .modelPicker) {
@@ -175,7 +203,8 @@ public struct PairedDefaultsModelButton: View {
                     let value = !refresh && settings.selectedProviderId == id ? settings : try await load(id)
                     guard value.selectedProviderId == id, value.modelError == nil else { throw ClientConnectionError.invalidResponse }
                     return ClientProviderModels(settings: value, scene: scene)
-                }, select: { value, _ in selection = value }, resetTitle: scene.fallbackTitle,
+                }, select: { value, _ in selection = value },
+                resetTitle: strings(phone ? scene.phoneFallback : scene.fallbackTitle),
                 fallbackProvider: settings.defaultProviderId)
         }
     }

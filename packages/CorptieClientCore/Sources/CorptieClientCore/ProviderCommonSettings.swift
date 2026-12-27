@@ -163,15 +163,28 @@ public final class ProviderCommonSettings {
     }
 
     public func save(_ section: Section) async {
-        guard !revoked, saving == nil, changed(section), !busy(section), !readOnly(section),
-              section != .foundation || validationError == nil else { return }
+        guard changed(section) else { return }
+        _ = await persist(section, creation: creation)
+    }
+
+    /// A modal edits a private copy. Never submit a second, unsaved change or
+    /// publish the proposal to the page before the device acknowledges it.
+    public func saveCreation(_ proposal: CreationSettingsDraft) async -> Bool {
+        guard let creation, !changed(.creation), proposal != creation,
+              proposal.serverId == serverID, proposal.revision == creation.revision else { return false }
+        return await persist(.creation, creation: proposal)
+    }
+
+    private func persist(_ section: Section, creation: CreationSettingsDraft?) async -> Bool {
+        guard !revoked, saving == nil, !busy(section), !readOnly(section),
+              section != .foundation || validationError == nil else { return false }
         let ticket = generation
         saving = section
         defer { saving = nil }
         do {
             switch section {
             case .creation:
-                guard let creation else { return }
+                guard let creation else { return false }
                 let result = try await ClientTaskDefaultsAPI(transport: transport).saveTaskDefaults(creation)
                 try check(result.serverId, ticket)
                 catalog = result
@@ -182,7 +195,7 @@ public final class ProviderCommonSettings {
                 savedBudget = result
                 budget = BudgetSettingsDraft(result)
             case .foundation:
-                guard let savedModel else { return }
+                guard let savedModel else { return false }
                 let result = try await ClientFoundationModelAPI(transport: transport).save(model, before: savedModel,
                     apiKey: clearKey ? "" : (apiKey.isEmpty ? nil : apiKey))
                 try check(result.serverId, ticket)
@@ -192,22 +205,30 @@ public final class ProviderCommonSettings {
                 clearKey = false
                 if result.refreshFailed == true {
                     notices[section] = "已保存到 \(name)，部分后台任务未能刷新"
-                    return
+                    return true
                 }
             }
             notices[section] = "已保存到 " + name
+            return true
         } catch {
             if generation == ticket { failed(section, error, writing: true) }
+            return false
         }
     }
 
     private func failed(_ section: Section, _ error: Error, writing: Bool) {
         if let failure = error as? ClientServiceFailure {
+            // Only an inline draft survives dismissal of a scene editor.
+            let noCreationDraft = section == .creation && !changed(section)
             switch failure.statusCode {
             case 401, 403: invalidateAccess(error)
-            case 409: notices[section] = "设备上的配置已变化，已保留修改。请核对后放弃修改并重新读取。"
+            case 409:
+                notices[section] = noCreationDraft ? "设备上的配置已变化，请重新载入。"
+                    : "设备上的配置已变化，已保留修改。请核对后放弃修改并重新读取。"
             case 400: notices[section] = "设备拒绝了配置，请核对模型、权限或输入内容。"
-            default: notices[section] = "设备暂时无法处理请求，已保留修改。"
+            default:
+                notices[section] = noCreationDraft ? "设备暂时无法处理请求，请稍后重试。"
+                    : "设备暂时无法处理请求，已保留修改。"
             }
         } else if let reason = error as? ClientConnectionError {
             switch reason {
