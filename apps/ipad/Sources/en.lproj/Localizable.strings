@@ -175,7 +175,6 @@
 "会话模式尚未同步" = "Session mode has not synced yet";
 "会话正在执行，请结束后再操作" = "A Session is busy. Finish it before proceeding.";
 "会话配置已锁定，暂时无法切换推理强度。" = "Session settings are locked. Reasoning effort cannot be changed yet.";
-"使用工作区的进程" = "Processes using this workspace";
 "使用此 Provider" = "Use this provider";
 "使用默认模型" = "Use default model";
 "使用默认设置" = "Use default settings";

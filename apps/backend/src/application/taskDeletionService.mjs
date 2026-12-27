@@ -1,5 +1,4 @@
 import { SessionCleanup } from "./sessionCleanup.mjs";
-import { deletionProcessKey } from "./taskDeletionBackgroundWork.mjs";
 import { deletionDirectoryIdentity, directoryKey } from "../runtime/taskDeletionRecovery.mjs";
 import {redactInlineSecrets} from "../utils/providerRawMetadata.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
@@ -183,7 +182,7 @@ export class TaskDeletionService {
     plan.preservedArtifactCount = total - plan.artifacts.length;
     const identity = worktree?.path && await deletionDirectoryIdentity(worktree.path);
     plan.selection = {workerSessionId, projectId, sessionIds, childIds, artifactIds:plan.artifacts.map(a=>a.artifactId),
-      jobIds:plan.blockers.filter(b => b.jobId).map(b => b.jobId), processKeys:inspection.processKeys ?? [],
+      jobIds:plan.blockers.filter(b => b.jobId).map(b => b.jobId),
       worktreeId:worktree?.worktreeId, branchName:worktree?.branchName, headOid:inspection.worktree?.headOid,
       directory:directoryKey(identity)};
     return plan;
@@ -272,7 +271,8 @@ export class TaskDeletionService {
     const startupPlan = actor?.type === "startup_cleanup" && input.deleteWorktree ? plan : null;
     if (plan && !startupPlan) this.#assertDeletionAllowed(plan, { ...input, actor });
     const target = plan && await this.#target(workerSessionId, plan);
-    if (actor?.type === "conflict_cleanup" && target?.worktreeId && !plan.inspection.pendingCleanup) {
+    if (target?.worktreeId && input.deleteWorktree !== false && !plan.inspection.pendingCleanup
+        && this.backgroundProject && actor?.type !== "startup_cleanup") {
       target.directory = directoryKey(await deletionDirectoryIdentity(target.path));
       if (!target.directory) throw scopeChanged();
     }
@@ -347,7 +347,7 @@ export class TaskDeletionService {
     if (operation.input.quickCleanup) target.directoryIdentity = await deletionDirectoryIdentity(target.path);
     if (operation.input.target.directory) {
       target.directory = directoryKey(await deletionDirectoryIdentity(target.path));
-      target.projectGitBinding ??= null;
+      if (operation.input.target.projectGitBinding === null) target.projectGitBinding ??= null;
     }
     return target;
   }
@@ -413,7 +413,7 @@ export class TaskDeletionService {
         if (retryConflict && (plan.worktree.path !== target.path || plan.worktree.branchName !== target.branchName
             || plan.inspection.worktree.headOid !== target.headOid)) throw scopeChanged();
       }
-      const result = await this.#execute(operation, resumeStage, { recovering: Boolean(startup) });
+      const result = await this.#execute(operation, resumeStage);
       operation = (await this.store.settleWorkerSessionDeletionPass(effect, {
         state: "succeeded",
         stage: "completed",
@@ -526,7 +526,7 @@ export class TaskDeletionService {
     const [activeStart, sandboxStart, inspection] = await Promise.all([
       this.store.readWorkerSessionActiveStartup(workerSessionId),
       this.store.readWorkerSessionActiveExecutionSpace(workerSessionId),
-      preserve ? {status:"none",worktree:null} : this.inspectWorktree(workerSessionId, cleanupOperation, { task: item, sessions, failedStartupOnly: startupCleanup, conflictJob, checkIgnoredFiles: !!preview && !single })
+      preserve ? {status:"none",worktree:null} : this.inspectWorktree(workerSessionId, cleanupOperation, { task: item, sessions, failedStartupOnly: startupCleanup, conflictJob })
     ]);
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });
@@ -537,31 +537,6 @@ export class TaskDeletionService {
     if (isTaskDeletionUser(actor) && shared) {
       return { ...deletionPlan(item, {status:"none",worktree:null}, [], blockers, sessionIds, associations, childIds),
         sharedWorktree: true };
-    }
-    // Conflict cleanup stops live occupants only after the deletion is claimed.
-    // A provider-specific PID list here would miss helpers and late arrivals.
-    if (this.backgroundProject && inspection?.worktree?.path && actor?.type !== "conflict_cleanup" && !(single && preview)) {
-      try {
-        const individual = isTaskDeletionUser(actor);
-        const background = await this.backgroundProject.inspect(workerSessionId, inspection.worktree.canonicalPath || inspection.worktree.path,
-          {preview, details: !single, individual});
-        if (background.owners?.length) inspection.processKeys = background.owners.map(deletionProcessKey);
-        if (single) {
-          if (background.processes.length && (!background.canStop || !inspection.processKeys?.length)) {
-            inspection.retainForProcess = true;
-          }
-        } else if (background.processes.length) {
-          const detail = !background.canStop ? "无法安全核验部分进程，请查看进程详情后重试。"
-            : individual ? "删除工作区时将自动停止。" : "需要先停止后台进程。";
-          blockers.push({ processes: background.processDetails ?? [], code: background.canStop ? "TASK_BACKGROUND_WORK_RUNNING" : "TASK_BACKGROUND_IDENTITY_UNPROVEN",
-            message: `后台进程 ${background.processes.map(p => p.pid).join("、")} 仍使用工作区，${detail}`,
-            canResolve:background.canStop, ...(!individual && background.canStop && {action:"stopRunning"}) });
-        }
-      } catch (error) {
-        if (isWorkspaceOutcomeUnknown(error)) throw error;
-        if (single && PROCESS_BLOCKERS.has(error.code)) inspection.retainForProcess = true;
-        else blockers.push({ code: error.code ?? "TASK_BACKGROUND_INSPECTION_FAILED", message: error.message });
-      }
     }
     const risks = contentRisks(inspection?.worktree);
     const job = inspection.integrationJob;
@@ -604,8 +579,6 @@ export class TaskDeletionService {
       branchName: plan.worktree?.branchName ?? null, headOid: plan.inspection?.startupHeadOid ?? plan.inspection?.worktree?.headOid ?? null,
       childIds: plan.childWorkerSessionIds ?? [],
       jobIds: plan.blockers.filter(b => b.jobId).map(b => b.jobId),
-      processKeys: plan.inspection?.processKeys ?? [],
-      ...(plan.inspection?.retainForProcess && {retainForProcess:true}),
       bindingRevision: binding?.binding_revision ?? null,
       ...(plan.inspection?.worktree?.projectGitBinding ? { projectGitBinding: plan.inspection.worktree.projectGitBinding } : {}),
       sessionIds: [...new Set([...plan.sessionIds,
@@ -613,7 +586,7 @@ export class TaskDeletionService {
       artifactIds: plan.artifacts.map(a => a.artifactId).sort() };
   }
 
-  async #execute({workerSessionId, input, operationId, result}, resumeStage, { recovering }) {
+  async #execute({workerSessionId, input, operationId, result}, resumeStage) {
     const {target, actor, quickCleanup, artifactDisposition} = input;
     if (target?.workerSessionId !== workerSessionId) throw scopeChanged();
     if (actor?.type === "parent_session" && input.mode === "force")
@@ -652,23 +625,20 @@ export class TaskDeletionService {
     let cleanup = result?.cleanup ?? input.resumeCleanup;
     if (remove) {
       const single = quickCleanup && input.cleanupIntent === "single" && isTaskDeletionUser(actor);
-      const retained = { worktreeRemoved:false, retainedForProcess:true };
       try {
-        if (single && target.retainForProcess) {
-          cleanup = retained;
-        } else {
-          if (!cleanup?.worktreeRemoved && target.path && (!quickCleanup || single)) {
-            await this.#releaseWorktreeProcesses(input, single, recovering);
-          }
-          cleanup = await this.removeWorktree({workerSessionId, force:mayDiscard(input,actor), operationId, target});
+        // Only a claimed, original checkout can release live occupants. Startup
+        // compensation and partial removals do not authorize stopping processes.
+        if (!cleanup?.worktreeRemoved && !cleanup?.recoveryRequired && !cleanup?.removalStarted
+            && actor?.type !== "startup_cleanup" && this.backgroundProject) {
+          await this.#releaseWorktreeProcesses(target);
         }
+        cleanup = await this.removeWorktree({workerSessionId, force:mayDiscard(input,actor), operationId, target});
       } catch (error) {
         if (actor?.type === "parent_session" && FORCEABLE_RISKS.has(error.code))
           throw coded("TASK_DELETE_USER_CONFIRMATION_REQUIRED",error.message,409);
-        // A new occupant or changed PID can race the final Git probe. Never
-        // widen the selected PID set or force removal of the directory.
+        // An unverified occupant must never cause a forced directory removal.
         if (!single || !PROCESS_BLOCKERS.has(error.code) || isWorkspaceOutcomeUnknown(error)) throw error;
-        cleanup = retained;
+        cleanup = { worktreeRemoved:false, retainedForProcess:true };
       }
       if (!cleanup?.retainedForProcess) await this.store.markWorkerSessionWorktreeRemoved(workerSessionId);
     }
@@ -701,29 +671,16 @@ export class TaskDeletionService {
     return {ok:true,workerSessionId,cleanup,resources};
   }
 
-  async #releaseWorktreeProcesses(input, single, recovering) {
-    if (!this.backgroundProject) return;
-    const {actor, target} = input;
-    const {workerSessionId, path, processKeys} = target;
-    const conflict = actor?.type === "conflict_cleanup";
-    const direct = single || (isTaskDeletionUser(actor) && Boolean(target.directory));
-    if (conflict || (direct && !single && input.stopRunning && !recovering)) {
-      if (!conflict) await this.backgroundProject.releaseManaged?.(workerSessionId, path);
-      return this.backgroundProject.stopOccupants(path, async () => {
-        const { source } = await this.store.readWorkerSessionDeletionRecoveryScope(target);
-        if (!source || !target.directory || directoryKey(await deletionDirectoryIdentity(path)) !== target.directory) throw scopeChanged();
-      });
-    }
-    if (direct) {
-      const expected = single ? directoryKey(target.directoryIdentity) : target.directory;
-      if (!expected || directoryKey(await deletionDirectoryIdentity(path)) !== expected ||
-          await this.store.readSharedDeletionWorktree(target.worktreeId,workerSessionId,target.sessionIds)) throw scopeChanged();
-    }
-    await this.backgroundProject.releaseManaged?.(workerSessionId, path);
-    if ((direct || input.stopRunning) && processKeys?.length) {
-      if (direct) await assertTaskWorktree(this.store, target.repositoryId, target, target.projectId);
-      await this.backgroundProject.stop(workerSessionId, path, processKeys, {individual:isTaskDeletionUser(actor)});
-    }
+  async #releaseWorktreeProcesses(target) {
+    const { path, sessionIds } = target;
+    const expected = target.directory ?? directoryKey(target.directoryIdentity);
+    if (!path || !expected) throw scopeChanged();
+    await assertTaskWorktree(this.store, target.repositoryId, target, target.projectId);
+    await assertGitBindingCurrent(this.store, target.projectGitBinding);
+    await this.backgroundProject.stopOccupants(path, async () => {
+      const { source } = await this.store.readWorkerSessionDeletionRecoveryScope(target);
+      if (!source || directoryKey(await deletionDirectoryIdentity(path)) !== expected) throw scopeChanged();
+    }, sessionIds);
   }
 
   #assertDeletionAllowed(plan, input) {
@@ -733,11 +690,9 @@ export class TaskDeletionService {
       throw coded("STARTUP_WORKTREE_CHANGED", "创建失败的工作树含有修改或新增提交，已保留现场。", 409);
     }
     const blockers = plan.blockers.filter(blocker => {
-      if (input.deleteWorktree === false && (WORKTREE_ONLY_BLOCKERS.has(blocker.code)
-          || blocker.code === "TASK_BACKGROUND_WORK_RUNNING" || blocker.code === "TASK_BACKGROUND_IDENTITY_UNPROVEN")) return false;
+      if (input.deleteWorktree === false && WORKTREE_ONLY_BLOCKERS.has(blocker.code)) return false;
       if (mayDiscard(input, input.actor) && ["GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED"].includes(blocker.code)) return false;
       if (input.cancelStartup && this.cancelStartup && plan.blockers.some(b => b.code === "START_IN_PROGRESS") && ["WORKTREE_UNAVAILABLE", "NO_WORKSPACE_ROUTE"].includes(blocker.code)) return false;
-      if (blocker.code === "TASK_BACKGROUND_WORK_RUNNING" && blocker.canResolve && input.stopRunning && this.backgroundProject) return false;
       if (blocker.code === "SESSION_BUSY" && input.stopRunning && this.stopSession) return false;
       if (blocker.code === "START_IN_PROGRESS" && input.cancelStartup && this.cancelStartup) return false;
       if (blocker.code === "ACTIVE_WORKTREE_INTEGRATION_JOB" && input.cancelIntegration && this.cancelIntegration && blocker.jobId) return false;

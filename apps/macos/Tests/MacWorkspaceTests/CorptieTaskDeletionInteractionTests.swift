@@ -41,6 +41,7 @@ struct CorptieTaskDeletionInteractionTests {
         let mobile = try String(contentsOf: package.appendingPathComponent("../ipad/Sources/PadEntityMenus.swift"), encoding: .utf8)
         for source in [desktop, mobile] {
             #expect(source.contains("TaskDeletionConfirmationPolicy.isTaskLevelBlocker"))
+            #expect(!source.contains("TaskDeletionProcessDetails"))
             #expect(!source.contains("停止进程并删除"))
             #expect(!source.contains("停止后台进程并删除"))
             #expect(source.contains("删除此会话及其子会话；已合入父分支的代码不受影响。"))
@@ -143,7 +144,7 @@ struct CorptieTaskDeletionInteractionTests {
         let api = try ClientDesktopWorkerSessionAPI(transport: transport)
         var options = ClientWorkerSessionDeletionOptions()
         options.selection = try JSONDecoder().decode(ClientDeletionSelection.self, from:
-            Data(#"{"workerSessionId":"session:a","projectId":"p","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[],"processKeys":[]}"#.utf8))
+            Data(#"{"workerSessionId":"session:a","projectId":"p","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[]}"#.utf8))
         for inspect in [true, false] {
             do {
                 if inspect {
@@ -229,15 +230,15 @@ struct CorptieTaskDeletionInteractionTests {
         plan.sharedWorktree = true
         let shared = TaskDeletionReview(plan: plan, deleteWorktree: false, selection: .init())
         #expect(!shared.options.stopRunning && shared.blockers.isEmpty)
-        let exclusive = deletionPlan(blockers: [risk("TASK_BACKGROUND_WORK_RUNNING")])
+        let exclusive = deletionPlan()
         let deleting = TaskDeletionReview(plan: exclusive, deleteWorktree: true, selection: .init())
         #expect(!deleting.options.stopRunning && !deleting.requiresSessionStop && deleting.blockers.isEmpty)
         let keeping = TaskDeletionReview(plan: exclusive, deleteWorktree: false, selection: .init())
-        #expect(!keeping.controls.stopBackground && !keeping.options.stopRunning && keeping.blockers.isEmpty)
+        #expect(!keeping.controls.stopRunning && !keeping.options.stopRunning && keeping.blockers.isEmpty)
     }
 
-    @Test func stoppingBackgroundWorkDoesNotOverrideOtherDeletionConditions() {
-        let plan = deletionPlan(blockers: ["TASK_BACKGROUND_WORK_RUNNING", "SESSION_BUSY", "START_IN_PROGRESS",
+    @Test func stoppingSessionDoesNotOverrideOtherDeletionConditions() {
+        let plan = deletionPlan(blockers: ["SESSION_BUSY", "START_IN_PROGRESS",
                                             "ACTIVE_WORKTREE_INTEGRATION_JOB", "TASK_DELETE_SCOPE_INVALID"].map { risk($0) })
         let initial = TaskDeletionReview(plan: plan, deleteWorktree: true, selection: .init())
         #expect(initial.requiresSessionStop && !initial.options.stopRunning)
@@ -253,14 +254,12 @@ struct CorptieTaskDeletionInteractionTests {
         }
         let denied = deletionPlan(blockers: [risk("TASK_BACKGROUND_IDENTITY_UNPROVEN")])
         let review = TaskDeletionReview(plan: denied, deleteWorktree: true, selection: accepted)
-        #expect(!review.controls.stopBackground && !review.options.stopRunning)
+        #expect(!review.controls.stopRunning && !review.options.stopRunning)
         #expect(review.blockingMessages == ["TASK_BACKGROUND_IDENTITY_UNPROVEN"])
     }
 
     @MainActor @Test func deletionSheetKeepsLargeActionsAndSubmitsOnlyTheVisibleChoices() async throws {
         _ = NSApplication.shared
-        let process = try JSONDecoder().decode(CorptieWorkerSessionDeletionRisk.self, from: Data(
-            #"{"code":"TASK_BACKGROUND_WORK_RUNNING","message":"running","processes":[{"pid":123,"applicationName":"Example","state":"waiting","canStop":true}]}"#.utf8))
         let cases: [CorptieWorkerSessionArtifactDisposition?] = [.delete, .project, .retain, nil]
         for disposition in cases {
             let long = disposition == .retain
@@ -270,7 +269,7 @@ struct CorptieTaskDeletionInteractionTests {
             if long { task.title = String(repeating: task.title, count: 20) }
             let inaccessible = CorptieWorkerSessionDeletionRisk(code: "WORKTREE_UNAVAILABLE",
                 message: String(repeating: "Cannot access the working directory. ", count: 80), files: nil, commitCount: nil)
-            let plan = deletionPlan(risks: changes, blockers: disposition == nil ? [inaccessible] : [process],
+            let plan = deletionPlan(risks: changes, blockers: disposition == nil ? [inaccessible] : [],
                                     branch: long ? String(repeating: "task/branch-", count: 50) : "task/c1e4",
                                     artifactCount: long ? 1000 : 8)
             var cancelled = false

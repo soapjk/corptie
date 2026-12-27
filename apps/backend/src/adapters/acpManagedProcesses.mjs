@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
+import { environmentForCommand } from "../utils/externalCommand.mjs";
 
 const exec = promisify(execFile);
 const collaborationCommand = process.execPath + " " + fileURLToPath(new URL("../mcp/collaborationMcpServer.mjs", import.meta.url));
@@ -14,8 +15,8 @@ export async function managedAcpProcesses({ child, cwd, providerId, executable }
   const selector = process.platform === "darwin" ? ["-g", String(child.pid)] : ["-ax"];
   let stdout;
   try {
-    ({ stdout } = await execute("/bin/ps", [...selector, "-ww", "-o", "pid=,ppid=,pgid=,command="],
-      { timeout: 3000, maxBuffer: 4 * 1024 * 1024 }));
+    ({ stdout } = await execute("ps", [...selector, "-ww", "-o", "pid=,ppid=,pgid=,command="],
+      { timeout: 3000, maxBuffer: 4 * 1024 * 1024, env: environmentForCommand("ps") }));
   } catch {
     // Without a complete group snapshot, keep all candidates visible.
     return [];

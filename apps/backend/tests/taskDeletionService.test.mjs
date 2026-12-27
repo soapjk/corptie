@@ -59,7 +59,7 @@ test("the user preview never offers a shared Worktree for deletion", async () =>
     worktreeId:"tree:shared", path:"/shared", mergedIntoMain:true
   }}});
   f.service.store.readSharedDeletionWorktree = () => true;
-  f.service.backgroundProject = {inspect:assert.fail, stop:assert.fail, releaseManaged:assert.fail, cancelWakeups() {}};
+  f.service.backgroundProject = {stopOccupants:assert.fail, cancelWakeups() {}};
   const actor = {type:"user",id:"user:local-macos"};
   const plan = await f.service.review("session:worker-one",actor);
   assert.equal(plan.sharedWorktree,true);
@@ -426,49 +426,37 @@ test("failed deletion retains the dispatch fence", () => {
   assert.equal(taskLifecycleDispatchBlocker(store, { logicalSession: { workerSessionId: "session:worker-one" } }).reason, "TASK_DELETION_IN_PROGRESS");
 });
 
-test("detached background work blocks even when the Session turn is complete", async () => {
-  const f = fixture({ inspection: { status: "available", worktree: { path: "/project", worktreeId: "tree", mergedIntoMain: true } } });
-  let stopped = false;
-  f.service.backgroundProject = {
-    inspect: async () => ({ processes: stopped ? [] : [{ pid: 123 }], owners:[{pid:123,kernelStartTime:"start"}],canStop:true }),
-    stop: async () => { stopped = true; }, cancelWakeups: () => {}
-  };
-  assert.equal((await f.service.inspect("session:worker-one")).blockers[0].code, "TASK_BACKGROUND_WORK_RUNNING");
-  await assert.rejects(remove(f.service,"session:worker-one"), { code: "TASK_BACKGROUND_WORK_RUNNING" });
-  assert.equal((await remove(f.service,"session:worker-one", { stopRunning: true })).ok, true);
-});
-
-test("confirmed user cleanup uses the live dedicated directory even with an empty or stale process list", async t => {
+test("confirmed deletion uses the live exclusive directory without a process confirmation", async t => {
   const path = await realpath(await mkdtemp(join(tmpdir(), "corptie-user-delete-")));
   t.after(() => rm(path, {recursive:true, force:true}));
   const directory = directoryKey(await deletionDirectoryIdentity(path));
   const id = "session:worker-one";
-  for (const scenario of ["empty","stale","replaced","shared","no-stop"]) {
+  for (const scenario of ["paired","replaced","shared","no-stop"]) {
     const f = fixture();
     const events = [];
     const store = f.service.store;
     const begin = store.beginAuthorizedWorkerSessionDeletion;
     store.beginAuthorizedWorkerSessionDeletion = (worker, input) => begin(worker, { ...input,
       target: { workerSessionId:id, worktreeId:"tree", sessionIds:[], artifactIds:[], path,
-        directory:scenario === "replaced" ? "other" : directory, processKeys:scenario === "empty" || scenario === "no-stop" ? [] : ["42@old@hash"] }
+        directory:scenario === "replaced" ? "other" : directory }
     });
     store.readWorkerSessionDeletionRecoveryScope = async () => {
       if (scenario === "shared") throw Object.assign(new Error("shared"), {code:"SHARED_WITH_ACTIVE_TASK"});
       return {source:{path}};
     };
     f.service.backgroundProject = {
-      cancelWakeups() {}, releaseManaged() { events.push("release"); }, stop:assert.fail,
+      cancelWakeups() {},
       async stopOccupants(targetPath, check) { assert.equal(targetPath,path); await check(); events.push("stop"); }
     };
     const result = remove(f.service, id, {selection:{}, stopRunning:scenario !== "no-stop"},
-      {type:"user",id:scenario === "empty" ? "user:paired-device:phone" : "user:local-macos"});
+      {type:"user",id:scenario === "paired" ? "user:paired-device:phone" : "user:local-macos"});
     if (scenario === "replaced" || scenario === "shared") {
       await assert.rejects(result, {code:scenario === "shared" ? "SHARED_WITH_ACTIVE_TASK" : "TASK_DELETE_SCOPE_INVALID"});
-      assert.deepEqual(events, ["release"]);
+      assert.deepEqual(events, []);
       assert.ok(!f.calls.some(([name]) => name === "remove"));
     } else {
       assert.equal((await result).ok,true);
-      assert.deepEqual(events, scenario === "no-stop" ? ["release"] : ["release","stop"]);
+      assert.deepEqual(events, ["stop"]);
     }
   }
 });
@@ -540,20 +528,27 @@ test("replaying queued cleanup resumes the same claim after write admission time
   assert.equal(claims, 2);
 });
 
-test("only confirmed deletion releases managed processes before removing the Worktree", async () => {
-  const f = fixture({ inspection: { status: "available", worktree: {
-    worktreeId: "w", path: "/repo-one", mergedIntoMain: true
-  } } });
-  f.service.backgroundProject = {
-    inspect: async () => ({ processes: [] }),
-    cancelWakeups: async () => {},
-    releaseManaged: async (workerSessionId, path) => f.calls.push(["release", workerSessionId, path])
-  };
-  await f.service.inspect("session:worker-one");
-  assert.deepEqual(f.calls, []);
-  await remove(f.service,"session:worker-one");
-  assert.deepEqual(f.calls.find(([name]) => name === "release"), ["release", "session:worker-one", "/repo-one"]);
-  assert.ok(f.calls.findIndex(([name]) => name === "release") < f.calls.findIndex(([name]) => name === "remove"));
+test("an idle checkout is released only after authorization, before Git, including child delivery", async t => {
+  const path = await realpath(await mkdtemp(join(tmpdir(), "corptie-idle-delete-")));
+  t.after(() => rm(path, {recursive:true, force:true}));
+  for (const actor of [{type:"user", id:"user:local-macos"}, {type:"child_delivery", id:"delivery"}]) {
+    const worktree = {worktreeId:"w",path,mergedIntoMain:true};
+    const f = fixture({inspection:{status:"available",worktree},sessions:[{id:"session:bound",status:"complete"}]});
+    f.service.store.readWorkerSessionDeletionRecoveryScope = () => ({source:worktree});
+    f.service.stopSession = assert.fail;
+    f.service.backgroundProject = {
+      cancelWakeups() {},
+      async stopOccupants(root, check, ids) {
+        await check();
+        f.calls.push(["release",root,ids]);
+      }
+    };
+    assert.equal((await f.service.inspect("session:worker-one")).status,"safe");
+    assert.deepEqual(f.calls, []);
+    await remove(f.service,"session:worker-one",{stopRunning:false},actor);
+    assert.deepEqual(f.calls.find(([name]) => name === "release"), ["release",path,["session:bound"]]);
+    assert.ok(f.calls.findIndex(([name]) => name === "release") < f.calls.findIndex(([name]) => name === "remove"));
+  }
 });
 
 test("unattended cleanup preserves dirty files without explicit user consent",async()=>{
@@ -584,18 +579,19 @@ test("stopping a child checks parent and projection ownership before any effect"
 test("keeping a shared checkout leaves its background processes running", async () => {
   const f = fixture({inspection:{status:"available",blocker:"SHARED_WITH_ACTIVE_TASK",
     worktree:{worktreeId:"tree",path:"/shared",mergedIntoMain:true}}});
-  f.service.backgroundProject = {inspect:async () => ({processes:[{pid:1}],canStop:true}),
-    cancelWakeups:async () => {}, releaseManaged:assert.fail, stop:assert.fail};
+  f.service.backgroundProject = {cancelWakeups() {}, stopOccupants:assert.fail};
   await remove(f.service,"session:worker-one", {deleteWorktree:false,stopRunning:true});
   assert.deepEqual(f.calls.map(([name])=>name), ["mark","finalize"]);
 });
 
-test("confirmed discard does not re-evaluate file changes after releasing the same workspace", async () => {
-  const worktree = {worktreeId:"tree", path:"/worker", branchName:"work", headOid:"first", mergedIntoMain:true};
+test("confirmed discard does not re-evaluate file changes after releasing the same workspace", async t => {
+  const path = await realpath(await mkdtemp(join(tmpdir(), "corptie-discard-")));
+  t.after(() => rm(path, {recursive:true, force:true}));
+  const worktree = {worktreeId:"tree", path, branchName:"work", headOid:"first", mergedIntoMain:true};
   const f = fixture({inspection:{status:"available",worktree}});
   f.service.backgroundProject = {
-    inspect: async () => ({processes:[]}), cancelWakeups: async () => {},
-    releaseManaged: async () => { worktree.dirty = true; worktree.statusSummary = "?? new-draft"; }
+    cancelWakeups() {},
+    stopOccupants: async () => { worktree.dirty = true; worktree.statusSummary = "?? new-draft"; }
   };
   let inspections = 0;
   f.service.inspectWorktree = async () => {
@@ -644,7 +640,7 @@ test("only a claimed conflict checkout can stop current occupants, with the same
     };
     f.service.stopSession = assert.fail;
     f.service.backgroundProject = {
-      inspect:assert.fail, releaseManaged:assert.fail, stop:assert.fail, cancelWakeups() {},
+      cancelWakeups() {},
       async stopOccupants(directory, check) {
         assert.equal(directory,path);
         assert.equal(store.getWorkerSessionDeletionOperation().state,"running");

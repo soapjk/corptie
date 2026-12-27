@@ -370,7 +370,7 @@ test("Task Worktree endpoints inspect and reclaim through the project service", 
 });
 
 const selectionFor = (workerSessionId,projectId="p",sessionIds=[workerSessionId]) => ({
-  workerSessionId,projectId,sessionIds,childIds:[],artifactIds:[],jobIds:[],processKeys:[]
+  workerSessionId,projectId,sessionIds,childIds:[],artifactIds:[],jobIds:[]
 });
 
 test("desktop deletion keeps the selected logical and historical IDs and rejects a changed target", async () => {

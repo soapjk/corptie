@@ -100,7 +100,7 @@ export function createRepositoryActionHandlers({
     }
     if (action === "delete") {
       return gitWorkspaces.removeWorktreeForRepository({
-        repositoryId: repository.id,
+        repositoryId: repository.id, releaseOccupants: true,
         workingDirectory: status.mainPath ?? repository.mainPath,
         sourceWorktreeId: workspaceId,
         ...scope,

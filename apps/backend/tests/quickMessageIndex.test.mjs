@@ -28,11 +28,12 @@ async function fixture() {
   await store.quickMessageBuild;
   const agent = store.createAgent({ name: "Test" });
   store.createProject({ id: "project", name: "Project", contributorAgentIds: [agent.agentId] });
-  for (const id of ["one", "two", "other"]) {
-    store.createWorkerSession({ id, projectId: "project", title: id, mainAgentId: agent.agentId });
-    store.createSession({ id, workerSessionId: id, agentId: agent.agentId, projectId: "project", title: id, sessionKind: "worker" });
+  for (const title of ["one", "two", "other"]) {
+    const id = "session:" + title;
+    store.createWorkerSession({ id, projectId: "project", title, mainAgentId: agent.agentId });
+    store.createSession({ id, workerSessionId: id, agentId: agent.agentId, projectId: "project", title, sessionKind: "worker" });
   }
-  const write = (id, text = "检查布局", extra = {}, session = "one") => store.upsertTimelineItemProjection(session,
+  const write = (id, text = "检查布局", extra = {}, session = "session:one") => store.upsertTimelineItemProjection(session,
     { id, text, type: "userMessage", createdAt: "2026-01-01T00:00:00Z", ...extra });
   const revisions = () => store.selectAll("SELECT * FROM quick_message_revisions_v1 ORDER BY session_id");
   return { directory, options, store, write, revisions, close: async () => {
@@ -45,7 +46,7 @@ test("incremental statistics follow eligibility, replay, rollback, edits, clears
   try {
     const { store, write } = f;
     write("1"); write("2"); write("2");
-    assert.equal(readQuickMessages(store, "one").items[0].count, 2);
+    assert.equal(readQuickMessages(store, "session:one").items[0].count, 2);
     const before = f.revisions();
     write("2", "检查布局", { status: "completed" });
     for (let i = 0; i < 10; i++) write("stream", `token ${i}`, { type: "agentMessage", status: "streaming" });
@@ -55,13 +56,13 @@ test("incremental statistics follow eligibility, replay, rollback, edits, clears
     assert.throws(() => store.runInTransaction(() => { write("rollback"); throw new Error("rollback"); }));
     assert.deepEqual(f.revisions(), before);
     write("2", "检查布局", { status: "failed" });
-    assert.ok(!readQuickMessages(store, "one").items.some(item => item.text === "检查布局"));
+    assert.ok(!readQuickMessages(store, "session:one").items.some(item => item.text === "检查布局"));
     write("2"); write("1", "检查接口");
-    assert.ok(!readQuickMessages(store, "one").items.some(item => item.text === "检查布局"));
+    assert.ok(!readQuickMessages(store, "session:one").items.some(item => item.text === "检查布局"));
     write("1");
-    store.db.run("DELETE FROM session_items WHERE session_id='one' AND id='2'");
+    store.db.run("DELETE FROM session_items WHERE session_id='session:one' AND id='2'");
     assert.equal(store.selectOne("SELECT SUM(count) AS n FROM quick_message_stats_v1").n, 1);
-    store.clearItems("one");
+    store.clearItems("session:one");
     assert.equal(store.selectOne("SELECT COUNT(*) AS n FROM quick_message_stats_v1").n, 0);
   } finally { await f.close(); }
 });
@@ -70,20 +71,20 @@ test("scope membership, common last-use removal and Session deletion invalidate 
   const f = await fixture();
   try {
     const { store, write } = f;
-    write("1", "总结一下"); write("2", "总结一下"); write("3", "总结一下", {}, "two");
-    assert.equal(readQuickMessages(store, "one").items.find(i => i.text === "总结一下").count, 2);
-    assert.equal(readQuickMessages(store, "other").items.find(i => i.text === "总结一下").scope, "common");
-    assert.equal(readQuickMessages(store, "two").items.find(i => i.text === "总结一下").scope, "common");
-    const cached = readQuickMessages(store, "one");
-    write("unrelated", "别的任务内容", {}, "two");
-    assert.equal(readQuickMessages(store, "one"), cached, "unrelated non-common writes retain the cached result");
-    write("3", "总结一下", { status: "cancelled" }, "two");
-    assert.ok(!readQuickMessages(store, "two").items.some(i => i.text === "总结一下"));
-    assert.ok(!readQuickMessages(store, "other").items.some(i => i.text === "总结一下"));
-    write("3", "总结一下", { status: "completed" }, "two");
-    assert.equal(readQuickMessages(store, "two").items.find(i => i.text === "总结一下").scope, "common");
-    store.deleteSession("one");
-    assert.ok(!readQuickMessages(store, "two").items.some(i => i.text === "总结一下"));
+    write("1", "总结一下"); write("2", "总结一下"); write("3", "总结一下", {}, "session:two");
+    assert.equal(readQuickMessages(store, "session:one").items.find(i => i.text === "总结一下").count, 2);
+    assert.equal(readQuickMessages(store, "session:other").items.find(i => i.text === "总结一下").scope, "common");
+    assert.equal(readQuickMessages(store, "session:two").items.find(i => i.text === "总结一下").scope, "common");
+    const cached = readQuickMessages(store, "session:one");
+    write("unrelated", "别的任务内容", {}, "session:two");
+    assert.equal(readQuickMessages(store, "session:one"), cached, "unrelated non-common writes retain the cached result");
+    write("3", "总结一下", { status: "cancelled" }, "session:two");
+    assert.ok(!readQuickMessages(store, "session:two").items.some(i => i.text === "总结一下"));
+    assert.ok(!readQuickMessages(store, "session:other").items.some(i => i.text === "总结一下"));
+    write("3", "总结一下", { status: "completed" }, "session:two");
+    assert.equal(readQuickMessages(store, "session:two").items.find(i => i.text === "总结一下").scope, "common");
+    store.deleteSession("session:one");
+    assert.ok(!readQuickMessages(store, "session:two").items.some(i => i.text === "总结一下"));
   } finally { await f.close(); }
 });
 
@@ -96,9 +97,9 @@ test("history build is bounded, resumable and idempotent with concurrent live ed
     store.db.run("DELETE FROM quick_message_contributions_v1");
     store.db.run("UPDATE quick_message_build_v1 SET last_row=0,high_row=(SELECT MAX(rowid) FROM session_items),ready=0");
     initializeQuickMessageIndex(store, { schedule: false });
-    assert.equal(readQuickMessages(store, "one").preparationStatus, "building");
+    assert.equal(readQuickMessages(store, "session:one").preparationStatus, "building");
     const api = new ClientSessionAPI({ store, quickMessages: id => readQuickMessages(store, id) });
-    await assert.rejects(api.quickMessages({ deviceId: "test" }, "one"),
+    await assert.rejects(api.quickMessages({ deviceId: "test" }, "session:one"),
       { code: "QUICK_MESSAGE_STATISTICS_PREPARING", status: 503 });
     assert.equal(buildQuickMessageBatch(store, 5), false);
     write("old-10", "历史指令", { status: "cancelled" });
@@ -111,7 +112,7 @@ test("history build is bounded, resumable and idempotent with concurrent live ed
     await reopened.initialize({ performMigrations: false });
     assert.ok(reopened.selectOne("SELECT last_row FROM quick_message_build_v1").last_row >= checkpoint);
     await reopened.quickMessageBuild;
-    const result = readQuickMessages(reopened, "one");
+    const result = readQuickMessages(reopened, "session:one");
     assert.equal(result.items.find(i => i.text === "历史指令").count, 24);
     assert.equal(reopened.selectOne("SELECT SUM(count) AS n FROM quick_message_stats_v1").n, 25);
     assert.equal(buildQuickMessageBatch(reopened), true);
@@ -125,7 +126,7 @@ test("recommendation reads use indexed statistics, independent of large tool his
     write("1"); write("2");
     store.db.run(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<100000)
       INSERT INTO session_items(id,session_id,turn_id,turn_status,title,type,text,created_at)
-      SELECT 'tool-'||v,'one','tools','completed','','commandExecution',printf('%.*c',512,120),'2026-01-01' FROM n`);
+      SELECT 'tool-'||v,'session:one','tools','completed','','commandExecution',printf('%.*c',512,120),'2026-01-01' FROM n`);
     const queries = [];
     const all = store.selectAll.bind(store), one = store.selectOne.bind(store);
     store.selectAll = (sql, args) => { queries.push(sql); return all(sql, args); };
@@ -135,7 +136,7 @@ test("recommendation reads use indexed statistics, independent of large tool his
       write(`fresh-${i}`);
       queries.length = 0;
       const start = performance.now();
-      assert.equal(readQuickMessages(store, "one").items[0].count, i + 3);
+      assert.equal(readQuickMessages(store, "session:one").items[0].count, i + 3);
       elapsed.push(performance.now() - start);
       assert.ok(queries.every(sql => !/session_items/.test(sql)));
     }
@@ -156,11 +157,14 @@ test("upgrading a version 32 database removes callback triggers before the first
       DELETE FROM data_migrations WHERE migration_id IN ('legacy-mailbox-visibility-index-v1','preference-selection-explicit-writes-v2');
       CREATE TRIGGER quick_message_item_insert_v1 AFTER INSERT ON session_items
         BEGIN SELECT corptie_quick_message_eligible_v1(new.text); END;`);
-    assert.throws(() => f.write("before"), /no such function/);
+    // The current projection writer requires columns introduced after v32.
+    assert.throws(() => f.store.db.run(`INSERT INTO session_items(id,session_id,turn_id,turn_status,type,title,text,created_at)
+      VALUES('before','session:one','turn','completed','userMessage','','检查布局','2026-01-01')`),
+      /no such function: corptie_quick_message_eligible_v1/);
     assert.equal(f.store.migrate(), true);
     assert.equal(f.store.migrate(), false);
     f.write("after"); f.write("after-again");
-    assert.equal(readQuickMessages(f.store, "one").items[0].count, 2);
+    assert.equal(readQuickMessages(f.store, "session:one").items[0].count, 2);
     assert.ok(f.store.selectOne("SELECT 1 FROM sqlite_schema WHERE name='legacy_mailbox_items'"));
   } finally { await f.close(); }
 });

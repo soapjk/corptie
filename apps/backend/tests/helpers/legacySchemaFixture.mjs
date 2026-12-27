@@ -60,7 +60,10 @@ export function prepareLegacySchemaFixture(db) {
   if (raw.isTransaction && fk) throw new Error("Cannot prepare a legacy fixture inside an FK-enabled transaction");
   raw.exec("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; SAVEPOINT legacy_fixture");
   try {
-    raw.exec(`DROP TABLE IF EXISTS message_interaction_states;
+    raw.exec(`ALTER TABLE projects DROP COLUMN auto_cleanup_sessions;
+      ALTER TABLE projects DROP COLUMN auto_advance_sessions;
+      ALTER TABLE projects DROP COLUMN automation_revision;
+      DROP TABLE IF EXISTS message_interaction_states;
       DROP TABLE IF EXISTS turn_token_usage;
       DELETE FROM data_migrations WHERE migration_id='turn-token-usage';
       DROP INDEX IF EXISTS coordination_pending_refresh_input;

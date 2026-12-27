@@ -354,7 +354,6 @@ struct CorptieWorkerSessionWorktreeStatus: Decodable, Equatable {
 }
 
 struct CorptieWorkerSessionDeletionRisk: Codable, Equatable, Identifiable {
-    var processes: [ClientDeletionProcess]? = nil
     var id: String { code }
     let code: String
     let message: String

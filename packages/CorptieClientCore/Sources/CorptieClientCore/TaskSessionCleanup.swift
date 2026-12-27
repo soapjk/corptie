@@ -171,7 +171,8 @@ public final class TaskSessionCleanup {
     public private(set) var notices: [Notice] = []
     public private(set) var revision: UInt64 = 0
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var owners: [String: String] = [:]
+    // Ownership lasts through submission, including single rows that stay visible during review.
+    private var owners: [String: String] = [:]
     private let grace: Duration
 
     public init() { grace = .seconds(5) }
@@ -183,7 +184,7 @@ public final class TaskSessionCleanup {
     }
 
     public func isPending(_ workerSessionID: String) -> Bool {
-        windows[workerSessionID] != nil || hiddenWorkerSessionIDs.contains(workerSessionID)
+        owners[workerSessionID] != nil
     }
 
     private func hide(_ ids: Set<String>) {
@@ -198,11 +199,13 @@ public final class TaskSessionCleanup {
         guard !items.isEmpty else { return }
         var hidden = hiddenWorkerSessionIDs
         var pending = windows
-        for item in items where owners[item.id] == id {
-            owners[item.id] = nil
+        var active = owners
+        for item in items where active[item.id] == id {
+            active[item.id] = nil
             pending[item.id] = nil
             hidden.remove(item.id)
         }
+        if active.count != owners.count { owners = active }
         if pending.count != windows.count { windows = pending }
         hide(hidden)
     }
@@ -283,12 +286,14 @@ public final class TaskSessionCleanup {
         let id = UUID().uuidString
         let deadline = ContinuousClock.now.advanced(by: grace)
         var pending = windows
+        var active = owners
         for item in items {
             guard let sessionID = item.sessionId else { continue }
-            owners[item.id] = id
+            active[item.id] = id
             pending[item.id] = UndoWindow(requestID: id, workerSessionID: item.id, sessionID: sessionID,
                                           deadline: deadline, duration: grace)
         }
+        owners = active
         windows = pending
         notices.insert(.init(id: id, items: items, phase: .reversible), at: 0)
         // Only an explicit single-row action can open a destructive confirmation.
@@ -302,6 +307,11 @@ public final class TaskSessionCleanup {
                 self?.dismiss(notice.id)
                 return
             }
+            // Keep the current row selected while a single deletion can still require code review.
+            if intent == .single, notice.deleted == 1, let self {
+                self.hide(self.hiddenWorkerSessionIDs.union(items.map(\.id)))
+                submitting(items)
+            }
             await completed(notice)
         }
         jobs[id] = Task { @MainActor in
@@ -309,9 +319,9 @@ public final class TaskSessionCleanup {
             do {
                 let client = try await open()
                 try Task.checkCancellation()
-                // Single-row deletion can use the undo interval for the Git inspection.
+                // Bind the selection now. Submission checks Git before releasing any processes.
                 let checked = intent == .batch && items.allSatisfy { $0.stamp != nil } ? items
-                    : try await preview(projectId, items: items, client: client, verify: intent == .single, intent: intent)
+                    : try await preview(projectId, items: items, client: client, verify: false, intent: intent)
                 try Task.checkCancellation()
                 if checked.contains(where: { $0.state == .eligible }) {
                     try await Task.sleep(until: deadline, clock: .continuous)
@@ -347,8 +357,10 @@ public final class TaskSessionCleanup {
                 notices[index].items = ready
                 windows = windows.filter { $0.value.requestID != id }
                 restore(ready.filter { $0.state == .retained }, ownedBy: id)
-                hide(hiddenWorkerSessionIDs.union(sending.map(\.id)))
-                submitting(sending)
+                if intent == .batch {
+                    hide(hiddenWorkerSessionIDs.union(sending.map(\.id)))
+                    submitting(sending)
+                }
                 let body = CleanupRequest(projectId: projectId, targets: targets, intent: intent, requestId: id)
                 await follow(id, body: body, items: ready, client: client, completed: publish)
             } catch {

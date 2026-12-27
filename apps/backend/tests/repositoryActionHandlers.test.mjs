@@ -84,7 +84,7 @@ test("deletion forwards explicit irreversible-operation acknowledgements", async
     deleteBranch: false, forceDeleteUnmerged: true, acknowledgeIrrecoverable: true
   });
   assert.deepEqual(f.calls[1], ["remove", {
-    repositoryId: "repository", workingDirectory: "/main", sourceWorktreeId: "tree",
+    releaseOccupants: true, repositoryId: "repository", workingDirectory: "/main", sourceWorktreeId: "tree",
     deleteBranch: false, forceDeleteUnmerged: true, acknowledgeIrrecoverable: true
   }]);
 });

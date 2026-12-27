@@ -196,8 +196,7 @@ export const sessionCleanupHandlers = {
       const live=automaticCandidate(store,actor.projectId,actor.workerSessionId);
       if (!live || actor.id!=="project-cleanup:"+live.projectId || live.workerSessionId!==item.workerSessionId
           || actor.proof!==live.proof || live.head!==target.headOid || live.branch!==target.branchName
-          || target.projectId!==live.projectId || live.repositoryId!==target.repositoryId || target.parentWorkerSessionId
-          || target.processKeys?.length || target.retainForProcess) reject("CLEANUP_SCOPE_CHANGED");
+          || target.projectId!==live.projectId || live.repositoryId!==target.repositoryId || target.parentWorkerSessionId) reject("CLEANUP_SCOPE_CHANGED");
       store.db.run(`INSERT INTO session_cleanup_items(actor_id,request_id,project_id,intent,worker_session_id,logical_id,stamp)
         VALUES(?,?,?,'batch',?,?,?)`,[actor.id,requestId,live.projectId,live.workerSessionId,live.logicalSessionId,live.stamp]);
     } else if (!isTaskDeletionUser(actor)) reject("TASK_DELETE_FORBIDDEN");

@@ -35,16 +35,44 @@ test("relative process title resolves its loaded executable and stops only the o
   } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
 });
 
-test("failed executable lookup distinguishes an exited PID from a live PID", async () => {
+test("failed executable lookup distinguishes an exited PID from a live PID", { skip: process.platform === "win32" }, async t => {
   const child = spawn(process.execPath, ["-e", ""], {stdio:"ignore"});
   await new Promise((resolve, reject) => { child.once("exit", resolve); child.once("error", reject); });
-  const lookup = async file => {
-    if (file === "/bin/ps") return {stdout:"Fri Nov 13 14:00:00 2026 S node"};
+  const calls = [];
+  if (process.platform === "linux") {
+    const { default: fs } = await import("node:fs/promises");
+    t.mock.method(fs, "readlink", async path => {
+      calls.push(path);
+      throw Object.assign(new Error("exe missing"), { code: "ENOENT" });
+    });
+  }
+  const lookup = async (file, args, options) => {
+    calls.push(file);
+    assert.ok(options.env.PATH.split(":").includes("/usr/sbin"));
+    if (file === "ps") return {stdout:"Fri Nov 13 14:00:00 2026 S node"};
     throw Object.assign(new Error("lsof no match"), {code:1});
   };
   assert.equal(await observeProcess(child.pid, lookup), null);
   await assert.rejects(observeProcess(process.pid, lookup), {code:"RUN_PROCESS_IDENTITY_INDETERMINATE"});
+  assert.deepEqual(calls, [child.pid, process.pid].flatMap(pid => [
+    "ps", process.platform === "linux" ? "/proc/" + pid + "/exe" : "lsof"
+  ]));
 });
+
+test("Linux uses the kernel executable path without reopening it in a different mount namespace",
+  { skip: process.platform !== "linux" }, async t => {
+    const { default: fs } = await import("node:fs/promises");
+    const lookup = async () => ({ stdout: "Fri Nov 13 14:00:00 2026 S" });
+    let image = "/other-namespace/bin/node";
+    t.mock.method(fs, "readlink", async path => {
+      assert.equal(path, "/proc/" + process.pid + "/exe");
+      return image;
+    });
+    assert.equal((await observeProcess(process.pid, lookup)).executableRealpath, image);
+    for (image of ["node", "/bin/node (deleted)"]) {
+      await assert.rejects(observeProcess(process.pid, lookup), { code: "RUN_PROCESS_IDENTITY_INDETERMINATE" });
+    }
+  });
 
 test("Windows process inspection uses the same kernel start time for scheduler and supervisor", {
   skip: process.platform !== "win32"

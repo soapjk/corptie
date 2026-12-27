@@ -19,7 +19,7 @@ private actor CleanupHost {
     func handle(_ body: CleanupRequest?, _ requestID: String?) async throws -> CleanupResponse {
         if let body { intents.append(body.intent.rawValue) }
         if let body, body.requestId == nil {
-            if body.intent == .single { #expect(body.verify == true) }
+            if body.intent == .single { #expect(body.verify == false) }
             previews += 1
             let items = try (body.targets ?? []).map { target in
                 try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
@@ -183,7 +183,7 @@ struct TaskSessionCleanupTests {
         let cleanup = TaskSessionCleanup()
         var review: String?
         let client = TaskSessionCleanupClient { body, _ in
-            #expect(body?.verify == true)
+            #expect(body?.verify == false)
             #expect(body?.requestId == nil)
             let retained = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
                 {"workerSessionId":"one","logicalSessionId":"logical:one","sessionId":"session:one",
@@ -203,7 +203,8 @@ struct TaskSessionCleanupTests {
         #expect(cleanup.notices.isEmpty && cleanup.revision == 0)
     }
 
-    @Test func riskAtCommitRequiresReviewButAChangedTargetCannotOpenAnotherDeletion() async throws {
+    @Test(arguments: ["UNCOMMITTED_CHANGES", "UNTRACKED_FILES", "NOT_MERGED_INTO_MAIN", "NOT_DELIVERED_TO_PARENT"])
+    func riskAtCommitRequiresReviewButAChangedTargetCannotOpenAnotherDeletion(_ risk: String) async throws {
         for changed in [false, true] {
             let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
             let host = CleanupHost()
@@ -212,24 +213,56 @@ struct TaskSessionCleanupTests {
                 if body?.requestId == nil, !changed { return try await host.handle(body, id) }
                 let result = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
                     {"workerSessionId":"one","logicalSessionId":"logical:one","sessionId":"\(changed ? "session:replacement" : "session:one")",
-                     "state":"retained","reason":"UNCOMMITTED_CHANGES"}
+                     "state":"retained","reason":"\(risk)"}
                     """.utf8))
                 return .init(requestId: body?.requestId, items: [result], next: nil, finished: true)
             }
             cleanup.begin(projectId: "p", selected: [item("one")], open: { client }, protected: { _ in [] },
-                          review: { reviews.append($0); return true }, completed: { _ in })
+                          review: { reviews.append($0); return true },
+                          submitting: { _ in Issue.record("Code review must not move the selection") },
+                          completed: { _ in })
             for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
-            #expect(reviews == (changed ? [] : ["UNCOMMITTED_CHANGES"]))
+            #expect(cleanup.revision == 0)
+            #expect(reviews == (changed ? [] : [risk]))
             #expect(cleanup.notices.first?.items.first?.reason == (changed ? "CLEANUP_SCOPE_CHANGED" : nil))
             #expect(cleanup.hiddenWorkerSessionIDs.isEmpty)
         }
+    }
+
+    @Test func singleSelectionStaysPendingUntilItsReceiptArrives() async throws {
+        let cleanup = TaskSessionCleanup(grace: .milliseconds(1))
+        let host = CleanupHost()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let client = TaskSessionCleanupClient { body, id in
+            if body?.requestId != nil {
+                for await _ in gate { break }
+            }
+            return try await host.handle(body, id)
+        }
+        var moved = false
+        cleanup.begin(projectId: "p", selected: [item("one")], open: { client }, protected: { _ in [] },
+                      review: { _ in false }, submitting: { _ in moved = true }, completed: { _ in })
+        for _ in 0..<100 where cleanup.notices.first?.phase != .processing {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(cleanup.notices.first?.phase == .processing)
+        #expect(cleanup.undoWindow(workerSessionID: "one", sessionID: "session:one") == nil)
+        #expect(cleanup.isPending("one") && cleanup.hiddenWorkerSessionIDs.isEmpty && !moved)
+        let duplicate = cleanup.begin(projectId: "p", selected: [item("one")], open: { client },
+                                      protected: { _ in [] }, completed: { _ in Issue.record("duplicate delete") })
+        #expect(!duplicate)
+        release.yield(())
+        for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!cleanup.isPending("one") && moved)
+        #expect(await host.submits.count == 1)
     }
 
     @Test func nonCodeResultsUseTheNoticeWithoutOpeningADeletionSheet() async throws {
         for (state, reason) in [("deleted", "WORKTREE_RETAINED_FOR_PROCESS"), ("retained", "TASK_BACKGROUND_STOP_INCOMPLETE"),
                                 ("retained", "RESOURCE_BUSY"), ("retained", "WORKTREE_UNAVAILABLE"),
                                 ("retained", "PROVIDER_UNAVAILABLE"), ("retained", "RELATED_SESSIONS"),
-                                ("retained", "IGNORED_FILES_PRESENT"), ("retained", "GIT_OPERATION_IN_PROGRESS")] {
+                                ("retained", "GIT_OPERATION_IN_PROGRESS")] {
             let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
             let host = CleanupHost()
             let client = TaskSessionCleanupClient { body, id in

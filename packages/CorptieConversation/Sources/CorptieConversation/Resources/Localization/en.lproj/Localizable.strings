@@ -659,7 +659,6 @@
 "当前" = "Current";
 "当前使用默认背景" = "Using default background";
 "当前摘要未提供分类统计" = "No category breakdown in this summary";
-"无法核对进程的启动时间或停止权限。" = "The process start time or permission to stop it could not be verified.";
 "当前生效" = "Active now";
 "当前界面尚未提供资源管理入口" = "Resources are unavailable in this view";
 "当前绑定暂不可操作，请打开管理查看原因" = "Open management to see why the current binding is unavailable.";
@@ -775,7 +774,6 @@
 "查看执行详情" = "View execution details";
 "查看数据" = "Show data";
 "查看这条消息的处理方" = "See who handled this message";
-"查看进程路径与详情" = "View process paths and details";
 "标记完成：%@" = "Mark complete — %@";
 "标题" = "Title";
 "核对回执（不重发）" = "Check receipt without resending";
@@ -913,7 +911,6 @@
 "返回首页并刷新" = "Return to first page and refresh";
 "这台设备还没有已启用的 Provider" = "No providers enabled on this device";
 "这台设备还没有已接入的 Provider" = "No providers connected on this device";
-"删除时将停止以此工作区或其子目录为当前工作目录的进程，包括确认后新进入的进程。未保存的内容可能丢失。" = "Deletion stops processes whose working directory is this workspace or a subfolder, including processes that enter after confirmation. Unsaved changes may be lost.";
 "进行中" = "In progress";
 "连接" = "Connect";
 "连接 %@" = "Connect to %@";
@@ -922,7 +919,6 @@
 "退出当前 Corptie 账号？" = "Sign out of your Corptie account?";
 "退出账号" = "Sign out";
 "选择会话" = "Select session";
-"先请求进程退出。仍占用工作区的进程将被强制终止。" = "Corptie requests a normal exit first, then forces any process still using the workspace to stop.";
 "选择合入版本" = "Choose version to merge";
 "选择图片…" = "Choose image…";
 "选择文本" = "Select text";
@@ -931,7 +927,6 @@
 "选择资源查看内容" = "Select a resource to view its content";
 "逐文件选择版本" = "Choose a version for each file";
 "部分执行数据" = "Partial execution data";
-"部分详情无法读取，进程可能已退出或权限不足；请重新检查。" = "Some details are unavailable. The process may have exited or you may lack permission. Check again.";
 "配置" = "Configure";
 "配置 %@" = "Configure %@";
 "采用来源版本" = "Use source version";

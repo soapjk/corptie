@@ -866,12 +866,6 @@ struct PadDeleteTaskSheet: View {
             }
         }
 
-        let processes = plan.blockers.flatMap { $0.processes ?? [] }
-        if deleteWorktree && !processes.isEmpty {
-            Section("使用工作区的进程") {
-                TaskDeletionProcessDetails(processes: processes)
-            }
-        }
         if !blockers.isEmpty {
             Section("阻止删除的原因") {
                 ForEach(blockers, id: \.code) { blocker in

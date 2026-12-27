@@ -38,8 +38,27 @@ test("single deletion never expands to a different checkout, projection or child
   assert.equal(safePlanReason({...plan,sessionIds:[row(1).sessionId,row(3).sessionId]},single),"CLEANUP_SCOPE_CHANGED");
   assert.equal(safePlanReason({...plan,worktree:{path:"/shared"}},single),"CLEANUP_SCOPE_CHANGED");
   assert.equal(safePlanReason({...plan,childWorkerSessionIds:["session:child"]},single),"RELATED_SESSIONS");
-  for (const code of ["UNCOMMITTED_CHANGES","NOT_MERGED_INTO_MAIN","TASK_BACKGROUND_WORK_RUNNING"])
+  for (const code of ["UNCOMMITTED_CHANGES","NOT_MERGED_INTO_MAIN","UNTRACKED_FILES"])
     assert.equal(safePlanReason({...plan,risks:[{code}]},single),code);
+});
+
+test("single selection during undo skips Git but submission always checks for code loss",async()=>{
+  const item={...row(1),intent:"single",shadows:[]};
+  const scope={intent:"single",projectId};
+  let inspections=0;
+  const api=new SessionCleanup({store:{
+    readSessionCleanupCandidates:()=>[item],enqueueSessionCleanup:()=>[item],readSessionCleanupBatch:()=>[item],
+    retainSessionCleanupItem:(_,__,id,reason)=>{assert.equal(id,item.workerSessionId);item.reason=reason;}
+  },inspect:async()=>{inspections++;return {...safe,risks:[{code:"UNCOMMITTED_CHANGES"}]};},startCleanSession:assert.fail});
+  const {workerSessionId,logicalSessionId}=item;
+  const {items}=await api.handle("preview",{...scope,verify:false,targets:[{workerSessionId,logicalSessionId}]},actor);
+  assert.equal(inspections,0);
+  assert.equal(items[0].state,"eligible");
+  await api.handle("submit",{...scope,requestId,targets:[target(items[0])]},actor);
+  for(let n=0;n<100 && api.pending.size;n++) await delay(5);
+  const result=await api.handle("status",requestId,actor);
+  assert.equal(result.items[0].reason,"UNCOMMITTED_CHANGES");
+  assert.equal(inspections,1);
 });
 
 test("mixed batch is fixed, bounded and independent; a changing task is retained", async () => {

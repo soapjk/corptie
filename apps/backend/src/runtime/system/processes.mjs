@@ -2,8 +2,9 @@ import { createRequire } from "node:module";
 import { logError } from "../../utils/errorDiagnostics.mjs";
 import { execFile } from "node:child_process";
 import { basename, isAbsolute, join } from "node:path";
-import { realpath } from "node:fs/promises";
+import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { environmentForCommand } from "../../utils/externalCommand.mjs";
 import { isWindowsLocalPath } from "../../utils/workspacePaths.mjs";
 import { promisify } from "node:util";
 
@@ -41,18 +42,19 @@ export function stopOwnedTree(child, signal = "SIGKILL") {
   catch (error) { if (error.code !== "ESRCH") throw error; }
 }
 
-export async function processGroups() {
-  // Windows task-tree membership never grants permission to signal a POSIX group.
-  if (windows) return new Map();
-  const { stdout } = await exec("/bin/ps", ["-axo", "pid=,pgid="], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 });
-  return new Map(stdout.trim().split("\n").map(line => line.trim().split(/\s+/).map(Number)));
-}
-
 export async function workspaceProcessOwner(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false;
   if (windows) return (await windowsWorkingDirectories(pid)).some(row => row.pid === pid && row.sameUser === true);
+  if (process.platform === "linux") {
+    const status = await linuxProcessFile(pid, "status");
+    if (status === null) return false;
+    // Uid lists real, effective, saved and filesystem IDs, in that order.
+    const uid = /^Uid:[ \t]+\d+[ \t]+(\d+)\b/m.exec(status);
+    return !!uid && Number(uid[1]) === process.getuid();
+  }
   try {
-    const { stdout } = await exec("/bin/ps", ["-p", String(pid), "-o", "ppid=", "-o", "uid="], { timeout: 3000 });
+    const { stdout } = await exec("ps", ["-p", String(pid), "-o", "ppid=", "-o", "uid="],
+      { timeout: 3000, env: environmentForCommand("ps") });
     const [parent, uid] = stdout.trim().split(/\s+/).map(Number);
     return Number.isSafeInteger(parent) && uid === process.getuid?.();
   } catch (cause) { if (cause.code === 1 || cause.code === "ESRCH") return false; throw cause; }
@@ -146,6 +148,18 @@ export function signalProcess(pid, signal) {
 // Deleting a dedicated workspace requires a live PID and start time, even
 // when the executable was removed or the process has changed its title.
 export async function workspaceProcessStart(pid) {
+  if (process.platform === "linux") {
+    const stat = await linuxProcessFile(pid, "stat");
+    if (stat === null) return null;
+    // comm (field 2) can itself contain spaces, newlines and parentheses.
+    // Compare starttime (field 22) in kernel ticks, without rounding to seconds.
+    const end = stat.lastIndexOf(")");
+    if (end < 0 || !stat.startsWith(pid + " (")) throw inspectionError();
+    const fields = stat.slice(end + 2).split(" ", 20);
+    if (fields[0] === "Z" || fields[0] === "X") return null;
+    if (!/^\d+$/.test(fields[19])) throw inspectionError();
+    return fields[19];
+  }
   return (await observeProcess(pid, exec, { startOnly: true }))?.kernelStartTime ?? null;
 }
 
@@ -155,11 +169,11 @@ export async function observeProcess(pid, run = exec, { startOnly = false } = {}
       const process = observeWindows(pid, !startOnly);
       if (!process) return null;
       return { kernelStartTime: new Date(process.startedAt).toISOString(),
-        executableRealpath: startOnly ? undefined : await realpath(process.executable) };
+        executableRealpath: startOnly ? undefined : await fs.realpath(process.executable) };
     }
     const fields = ["-p", String(pid), "-o", "lstart=", "-o", "state="];
-    if (!startOnly) fields.push("-o", "comm=");
-    const { stdout } = await run("/bin/ps", fields, { timeout: 3000 });
+    if (!startOnly && process.platform !== "linux") fields.push("-o", "comm=");
+    const { stdout } = await run("ps", fields, { timeout: 3000, env: environmentForCommand("ps") });
     const row = stdout.trim();
     const kernelStartTime = row.slice(0, 24).trim();
     const remainder = row.slice(24).trim();
@@ -169,6 +183,15 @@ export async function observeProcess(pid, run = exec, { startOnly = false } = {}
       if (!Number.isFinite(Date.parse(kernelStartTime))) throw new Error("invalid process start time");
       return { kernelStartTime };
     }
+    if (process.platform === "linux") {
+      // The kernel reports the loaded image directly. Resolving that path again
+      // in our mount namespace can fail or identify a different file.
+      const executableRealpath = await fs.readlink(`/proc/${pid}/exe`);
+      if (!isAbsolute(executableRealpath) || executableRealpath.endsWith(" (deleted)")) {
+        throw new Error("executable mapping unavailable");
+      }
+      return { kernelStartTime, executableRealpath };
+    }
     const separator = remainder.search(/\s/u);
     if (separator < 1) throw new Error("incomplete process state");
     const command = remainder.slice(separator).trim();
@@ -176,13 +199,14 @@ export async function observeProcess(pid, run = exec, { startOnly = false } = {}
     if (!isAbsolute(executable)) {
       // ps may expose a mutable process title ("node") instead of its path.
       // Resolve the loaded executable, never a same-named file in our cwd/PATH.
-      const { stdout: mappings } = await run("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fn"],
-        { timeout: 3000, maxBuffer: 1024 * 1024 });
+      const { stdout: mappings } = await run("lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fn"],
+        { timeout: 3000, maxBuffer: 1024 * 1024, env: environmentForCommand("lsof") });
       executable = mappings.split("\n").filter(line => line.startsWith("n")).map(line => line.slice(1))
         .find(path => isAbsolute(path) && basename(path) === basename(command));
       if (!executable) throw new Error("executable mapping unavailable");
     }
-    const executableRealpath=await realpath(executable); return {kernelStartTime,executableRealpath};
+    const executableRealpath = await fs.realpath(executable);
+    return { kernelStartTime, executableRealpath };
   }catch(error){
     // The process can exit between ps, lsof and realpath. Signal 0 only probes existence.
     try {
@@ -197,12 +221,55 @@ export async function observeProcess(pid, run = exec, { startOnly = false } = {}
 }
 
 function inspectionError(cause) {
-  return Object.assign(new Error("无法核对后台进程的工作目录，已停止清理。", { cause }),
+  const source = process.platform === "linux" ? `（/proc${cause?.code ? " " + cause.code : ""}）` : "";
+  return Object.assign(new Error(`无法核对后台进程的工作目录${source}，已停止清理。`, { cause }),
     { code: "TASK_BACKGROUND_INSPECTION_FAILED", statusCode: 409 });
 }
 
+const gone = error => error.code === "ENOENT" || error.code === "ESRCH";
+
+async function linuxProcessFile(pid, name) {
+  if (!Number.isSafeInteger(pid) || pid < 1) throw inspectionError();
+  try { return await fs.readFile(`/proc/${pid}/${name}`, "utf8"); }
+  catch (error) {
+    if (gone(error)) return null;
+    throw inspectionError(error);
+  }
+}
+
+async function linuxWorkingDirectories(pidFilter) {
+  async function directory(pid) {
+    try {
+      const path = await fs.readlink(`/proc/${pid}/cwd`);
+      if (!isAbsolute(path)) throw new Error("Invalid process working directory.");
+      return { pid, path };
+    } catch (error) {
+      if (gone(error)) return null;
+      // Other users' processes can be hidden. Losing access to a previously
+      // selected PID during a signal check must stop the removal.
+      if (pidFilter === null && (error.code === "EACCES" || error.code === "EPERM")) return null;
+      throw error;
+    }
+  }
+  try {
+    if (pidFilter !== null) {
+      const row = await directory(pidFilter);
+      return row ? [row] : [];
+    }
+    const pids = (await fs.readdir("/proc")).filter(name => /^[1-9]\d*$/.test(name)).map(Number);
+    const rows = [];
+    for (let i = 0; i < pids.length; i += 32) {
+      const batch = await Promise.all(pids.slice(i, i + 32).map(directory));
+      rows.push(...batch.filter(Boolean));
+    }
+    // An empty or unusable procfs must never count as an empty checkout.
+    if (!rows.some(row => row.pid === process.pid)) throw new Error("Cannot inspect own cwd in /proc.");
+    return rows;
+  } catch (error) { throw inspectionError(error); }
+}
+
 // CWD is not available through a Win32 image-name query. Only the explicit
-// cleanup/preview probe needs psutil, never startup, login or scheduler ticks.
+// cleanup probe needs psutil, never startup, login or scheduler ticks.
 async function windowsWorkingDirectories(pidFilter) {
   const python = process.env.CORPTIE_PROCESS_PYTHON;
   if (!isWindowsLocalPath(python)) {
@@ -220,15 +287,23 @@ async function windowsWorkingDirectories(pidFilter) {
   } catch (error) { throw inspectionError(error); }
 }
 
-export async function processDirectories(pidFilter) {
+export async function processDirectories(pidFilter = null) {
+  if (pidFilter !== null && (!Number.isSafeInteger(pidFilter) || pidFilter < 1)) throw inspectionError();
+  if (process.platform === "linux") return linuxWorkingDirectories(pidFilter);
   if (windows) return (await windowsWorkingDirectories(pidFilter)).map(({ pid, path }) => ({ pid, path }));
   let output;
-  try { output = (await exec('/usr/sbin/lsof', ['-nPl', '-a', ...(pidFilter === null ? [] : ['-p', String(pidFilter)]), '-d', 'cwd', '-Fpn'], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 })).stdout; }
-  catch (cause) { if (cause.code === 1 && !cause.stderr?.trim()) return []; throw inspectionError(cause); }
+  try {
+    output = (await exec("lsof", ["-nPl", "-a", ...(pidFilter === null ? [] : ["-p", String(pidFilter)]), "-d", "cwd", "-Fpn"],
+      { timeout: 5000, maxBuffer: 4 * 1024 * 1024, env: environmentForCommand("lsof") })).stdout;
+  } catch (cause) {
+    if (pidFilter !== null && cause.code === 1 && !cause.stderr?.trim()) return [];
+    throw inspectionError(cause);
+  }
   let pid; const result = [];
   for (const line of output.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
     if (line.startsWith('n') && pid && isAbsolute(line.slice(1))) result.push({ pid, path: line.slice(1) });
   }
+  if (pidFilter === null && !result.length) throw inspectionError();
   return result;
 }

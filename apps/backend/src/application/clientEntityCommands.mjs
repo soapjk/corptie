@@ -126,7 +126,6 @@ function conflictCleanupReason(code) {
   }
 }
 
-/** Show process details when reviewing what will happen to the selected checkout. */
 export async function clientWorkerSessionDeletionPlan(api, identity, workerSessionId) {
   const commands = requireSupport(api);
   const task = await requireWorkerSession(api, workerSessionId);
@@ -138,9 +137,6 @@ export async function clientWorkerSessionDeletionPlan(api, identity, workerSessi
   }
   const risk = row => ({ code: String(row.code), message: typeof row.message === "string" ? row.message.slice(0, 512) : "",
     ...(Array.isArray(row.files) ? { files: row.files.filter(file => typeof file === "string").slice(0, 8).map(file => file.slice(0, 256)) } : {}),
-    ...(Array.isArray(row.processes) ? { processes: row.processes.map(process => Object.fromEntries(
-      ["pid", "workingDirectory", "parentPid", "state", "elapsed", "processName", "orphaned", "executablePath", "applicationPath", "applicationName", "detailError", "canStop", "purpose"]
-        .filter(key => process[key] !== undefined).map(key => [key, process[key]]))) } : {}),
     ...(Number.isFinite(row.commitCount) ? { commitCount: row.commitCount } : {}),
     ...(row.jobId ? { jobId: row.jobId, status: row.status, phase: row.phase, canResolve: row.canResolve === true, action: row.action } : {}) });
   return { schemaVersion: 1, workerSessionId: task.id, parentWorkerSessionId: plan?.parentWorkerSessionId ?? null,

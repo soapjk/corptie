@@ -489,7 +489,7 @@ struct SessionAPITests {
             bearerToken: "test-only", configuration: config)
         var deletion = ClientWorkerSessionDeletion(requestId: "delete_12345")
         deletion.selection = try JSONDecoder().decode(ClientDeletionSelection.self, from:
-            Data(#"{"workerSessionId":"logical:one","projectId":"project:one","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[],"processKeys":[]}"#.utf8))
+            Data(#"{"workerSessionId":"logical:one","projectId":"project:one","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[]}"#.utf8))
         deletion.mode = "force"
         deletion.acknowledgeDataLoss = true
         let receipt = try await ClientSessionAPI(transport: transport).workerSessionCommand(
@@ -534,7 +534,7 @@ struct SessionAPITests {
         #expect(renamed.taskResult == nil && renamed.commandResult == nil)
         var deletion = ClientWorkerSessionDeletion(requestId: "delete_12345")
         deletion.selection = try JSONDecoder().decode(ClientDeletionSelection.self, from:
-            Data(#"{"workerSessionId":"logical:one","projectId":"project:one","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[],"processKeys":[]}"#.utf8))
+            Data(#"{"workerSessionId":"logical:one","projectId":"project:one","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[]}"#.utf8))
         deletion.mode = "force"; deletion.acknowledgeDataLoss = true
         let deleted = try await api.workerSessionCommand(logicalSessionID: "logical:one", command: .delete, body: deletion)
         #expect(deleted.entityResult?.operationId == "op:1")
@@ -812,7 +812,7 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
             case ("/client/v1/sessions/logical:one/deletion", _, "GET"):
                 json = #"{"schemaVersion":1,"workerSessionId":"logical:one","status":"risky","associatedSessionCount":1,"artifacts":[{"id":"artifact:a","title":"Plan"}],"worktree":{"branchName":"task/abc","dirty":true,"mergedIntoMain":false,"aheadOfMain":2},"risks":[{"code":"DIRTY_WORKTREE","message":"uncommitted","files":["a.swift"],"commitCount":2}],"blockers":[]}"#
             case ("/client/v1/projects/project:one/management", _, "GET"):
-                json = #"{"schemaVersion":1,"project":{"id":"project:one","name":"Project","description":"","status":"active"},"actions":{"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"PROJECT_TASK_DELETING"}}}"#
+                json = #"{"schemaVersion":1,"project":{"id":"project:one","name":"Project","description":"","status":"active","sessionAutomation":{"autoCleanupSessions":false,"autoAdvanceSessions":false,"revision":0}},"actions":{"manageAutomation":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"PROJECT_TASK_DELETING"}}}"#
             case ("/client/v1/sessions/logical:one/update", _, "POST"):
                 #expect(body?["title"] as? String == "Renamed")
                 #expect(body?["priority"] == nil)
@@ -827,6 +827,7 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                 let selection = body?["selection"] as? [String: Any]
                 #expect(selection?["workerSessionId"] as? String == "logical:one")
                 #expect(selection?["sessionIds"] as? [String] == ["session:a"])
+                #expect(selection?["processKeys"] == nil)
                 for flag in ["stopRunning", "cancelStartup", "cancelIntegration"] {
                     #expect(body?[flag] as? Bool == false)
                 }

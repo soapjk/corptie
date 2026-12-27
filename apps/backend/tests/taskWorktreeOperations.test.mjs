@@ -71,7 +71,7 @@ test("reclamation removes before retiring routes and emits the completed operati
   assert.deepEqual(f.calls.map((call) => call[0]), ["removeMerged", "retire", "event"]);
   assert.deepEqual(f.calls[0][1], {
     logicalSessionId: "logical:one", sourceWorktreeId: "tree:one",
-    ignoreLogicalSessionIds: ["logical:one"], deleteBranch: true
+    ignoreLogicalSessionIds: ["logical:one"], safeOnly: true, deleteBranch: true
   });
   assert.equal(f.calls[2][1], "TaskWorktreeReclaimed");
   assert.equal(result.canReclaim, false);

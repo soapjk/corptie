@@ -1,6 +1,30 @@
 import CorptieClientCore
 import SwiftUI
 
+/// Derive controls from the original plan so users can undo a toggle that resolved a blocker.
+public struct TaskDeletionOptionVisibility {
+    public private(set) var stopRunning = false
+    public private(set) var cancelStartup = false
+    public private(set) var cancelIntegration = false
+    public let childCount: Int
+
+    public init(blockerCodes: some Sequence<String>, childCount: Int) {
+        self.childCount = childCount
+        for code in blockerCodes {
+            switch code {
+            case "SESSION_BUSY": stopRunning = true
+            case "START_IN_PROGRESS": cancelStartup = true
+            case "ACTIVE_WORKTREE_INTEGRATION_JOB": cancelIntegration = true
+            default: break
+            }
+        }
+    }
+
+    public var hasContent: Bool {
+        stopRunning || cancelStartup || cancelIntegration || childCount > 0
+    }
+}
+
 public func taskSessionCleanupReason(_ code: String?) -> String {
     switch code {
     case "LOCAL_DRAFT": "有草稿或待发送的内容"
@@ -16,7 +40,6 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     case "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS": "请先完成工作区中的 Git 操作或解决冲突"
     case "INSPECTION_FAILED": "无法核实工作区状态"
     case "CLEANUP_SCOPE_CHANGED", "WORKSPACE_CHANGED": "会话或工作区已变化，请重新检查"
-    case "IGNORED_FILES_PRESENT": "工作区有被 Git 忽略的文件"
     case "MANAGED_SANDBOX": "包含托管沙箱，请查看删除影响"
     case "NOT_MERGED_INTO_MAIN": "提交尚未合入维护分支"
     case "NOT_DELIVERED_TO_PARENT": "提交尚未交付到父分支"
