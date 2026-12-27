@@ -73,6 +73,25 @@ async function fixture() {
     close: async () => { await store.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 
+test("automation is owner-scoped and included in command replay identity",async t=>{
+  const f=await fixture();
+  t.after(f.close);
+  const calls=[];
+  const api=f.make({ entityCommands: { updateProject:async (...args)=>{calls.push(args);return f.store.getProject(args[0]);} } });
+  const settings={autoCleanupSessions:true,autoAdvanceSessions:false,revision:0};
+  const request={requestId:"settings_request_1",sessionAutomation:settings};
+  for (const denied of [{...projects,sshWorkspace:true},{...projects,resourceWritesAllowed:false},{deviceId:"cloud-relay-connector"}]) {
+    assert.equal((await api.projectManagement(denied,"work:test")).actions.manageAutomation.available,false);
+    await assert.rejects(api.projectCommand(denied,"work:test","update",request),{code:"HOST_OPERATION_UNAVAILABLE"});
+  }
+  for(const invalid of [null,{}, {...settings,extra:true},{...settings,autoCleanupSessions:"true"},{...settings,revision:-1}])
+    await assert.rejects(api.projectCommand(projects,"work:test","update",{...request,sessionAutomation:invalid}),{code:"INVALID_SESSION_AUTOMATION"});
+  await api.projectCommand(projects,"work:test","update",request);
+  await api.projectCommand(projects,"work:test","update",request);
+  assert.deepEqual(calls,[["work:test",{},settings]]);
+  await assert.rejects(api.projectCommand(projects,"work:test","update",{...request,sessionAutomation:{...settings,autoAdvanceSessions:true}}));
+});
+
 test("Project creation shares services, validates contributors and returns replay-safe receipts", async () => {
   const f = await fixture();
   try {
@@ -140,9 +159,10 @@ test("management projections are available to every paired device and mirror the
     const deleting = await api.workerSessionManagement(workerSessions, f.task.id);
     assert.equal(deleting.workerSession.deletionStatus, "deleting");
     assert.ok(Object.values(deleting.actions).every(a => a.available === false && a.reason === "TASK_DELETING"));
-    assert.deepEqual((await api.projectManagement(projects, "work:test")).actions, { edit: { available: true, reason: null }, delete: { available: false, reason: "PROJECT_TASK_DELETING" } });
+    assert.deepEqual((await api.projectManagement(projects, "work:test")).actions, { edit: { available: true, reason: null }, manageAutomation: { available:true, reason:null }, delete: { available: false, reason: "PROJECT_TASK_DELETING" } });
     f.store.db.run("UPDATE logical_sessions SET deletion_status=NULL WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);
-    assert.deepEqual((await api.projectManagement(projects, "work:test")).project, { id: "work:test", name: "Project", description: "", tags: [], status: "active" });
+    assert.deepEqual((await api.projectManagement(projects, "work:test")).project, { id: "work:test", name: "Project", description: "", tags: [], status: "active",
+      sessionAutomation: {autoCleanupSessions:false, autoAdvanceSessions:false, revision:0} });
   } finally { await f.close(); }
 });
 

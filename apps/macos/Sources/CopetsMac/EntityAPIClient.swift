@@ -1146,7 +1146,7 @@ final class EntityAPIClient: ObservableObject {
     @discardableResult
     func updateProject(projectId: String, name: String? = nil, description: String? = nil,
                          profile: String? = nil, tags: [String]? = nil, workspaceId: String? = nil,
-                         contributorRoleIds: [String]? = nil) async -> Project? {
+                         contributorRoleIds: [String]? = nil, sessionAutomation: ProjectSessionAutomation? = nil) async -> Project? {
         if ClientWorkspaceScope.isScoped(projectId) {
             do {
                 let target = try remoteProject(projectId)
@@ -1155,6 +1155,7 @@ final class EntityAPIClient: ObservableObject {
                 let key = UUID().uuidString
                 var body = ClientProjectUpdate(requestId: key, name: name, description: description)
                 body.tags = tags
+                body.sessionAutomation = sessionAutomation
                 let receipt = try await ClientSessionAPI(transport: target.transport).projectCommand(
                     projectId: target.id, command: .update, body: body)
                 try receipt.requireCompletion(key, kind: ClientProjectCommand.update.kind)
@@ -1171,6 +1172,7 @@ final class EntityAPIClient: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body = ClientProjectUpdate(name: name, description: description)
         body.profile = profile
+        body.sessionAutomation = sessionAutomation
         body.workspaceId = workspaceId
         body.tags = tags
         body.contributorRoleIds = contributorRoleIds

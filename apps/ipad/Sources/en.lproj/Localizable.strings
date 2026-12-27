@@ -1080,3 +1080,8 @@
 "用量统计" = "Token usage";
 "清空搜索" = "Clear search";
 "%@，父会话 %@，第 %lld 层" = "%@, parent session %@, level %lld";
+"Task session automation" = "Task session automation";
+"已自动清理任务会话" = "Task sessions automatically deleted";
+"已安排自动推进" = "Automatic continuation queued";
+"自动清理未完成" = "Automatic cleanup incomplete";
+"自动推进失败" = "Automatic continuation failed";

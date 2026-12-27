@@ -40,7 +40,7 @@ export function migrateTaskSummary(store) {
 }
 
 export function retainUnresolvedAttention(previous, next, basis) {
-  if (next.intervention !== "unknown" || previous?.basis?.workerSessionId !== basis.workerSessionId
+  if (next.intervention !== "insufficient_evidence" || previous?.basis?.workerSessionId !== basis.workerSessionId
     || previous?.basis?.sessionID !== basis.sessionID
     || previous?.basis?.taskRevision !== basis.taskRevision) return null;
   const positive = ["required", "attention"].includes(previous.intervention) ? previous : previous.retainedAttention;

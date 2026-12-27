@@ -5,6 +5,7 @@ import CorptieClientCore
 // 统一控制台数据模型，对齐后端 entityHttpApi 的 canonical camelCase DTO。
 
 struct Project: Identifiable, Codable, Hashable, Sendable, ClientProjectNaming {
+    var sessionAutomation: ProjectSessionAutomation? = nil
     var maintenanceBranch: String? = nil
     var maintenanceBranchIsMain: Bool? = nil
     let id: String
@@ -23,6 +24,7 @@ struct Project: Identifiable, Codable, Hashable, Sendable, ClientProjectNaming {
     enum CodingKeys: String, CodingKey {
         case id
         case workspaceId
+        case sessionAutomation
         case maintenanceBranch
         case maintenanceBranchIsMain
         case name

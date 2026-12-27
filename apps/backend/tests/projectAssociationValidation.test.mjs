@@ -61,14 +61,14 @@ test("Git repository is an optional capability of a Workspace", async () => {
       name: "Software_Project", profile: "software", workspaceId: repository.workspaceId,
       contributorAgentIds: [f.contributor.agentId]
     });
-    const task = await f.service.createTask({
+    const task = await f.service.createWorkerSession({
       projectId: project.id, title: "Valid_task",
       mainAgentId: f.contributor.agentId
     });
     assert.equal("main_workspace_id" in task, false);
-    assert.equal(f.store.getTaskWorkspaceContext(task).repository.id, repository.id);
+    assert.equal(f.store.getWorkerSessionWorkspaceContext(task).repository.id, repository.id);
     await assert.rejects(
-      () => f.service.createTask({ projectId: project.id, title: "Foreign_repository", mainWorkspaceId: "repository:other" }),
+      () => f.service.createWorkerSession({ projectId: project.id, title: "Foreign_repository", mainWorkspaceId: "repository:other" }),
       { code: "UNKNOWN_FIELD", field: "mainWorkspaceId" }
     );
   } finally {
@@ -86,11 +86,13 @@ test("Project contributor associations remain available and in scope", async () 
     });
     assert.deepEqual(legacyRoleProject.contributorAgentIds, [assistant.agentId]);
     const project = await f.service.createProject({ name: "Scoped", contributorAgentIds: [f.contributor.agentId] });
-    await f.service.createTask({ projectId: project.id, title: "Owned_task", mainAgentId: f.contributor.agentId });
+    await f.service.createWorkerSession({ projectId: project.id, title: "Owned_task", mainAgentId: f.contributor.agentId });
     await assert.rejects(
-      () => f.service.updateProject(project.id, { contributorAgentIds: [] }),
+      () => f.service.updateProject(project.id, { contributorAgentIds: [] },
+        { autoAdvanceSessions:true, autoCleanupSessions:true, revision:0 }),
       { code: "PROJECT_SCOPE_CONFLICT", field: "contributorAgentIds" }
     );
+    assert.deepEqual((await f.service.getProject(project.id)).sessionAutomation, project.sessionAutomation);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });

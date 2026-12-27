@@ -2,6 +2,7 @@ import { cleanupSessionBlocker } from "./taskWorktreeInspectionDomain.mjs";
 import { emptyFailedStartup } from "./startupSessionIdentity.mjs";
 import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
+import { readProjectAutomationPage } from "./projectSessionAutomation.mjs";
 import { sessionCleanupHandlers } from "./sessionCleanupDomain.mjs";
 import { sessionArchiveBusyReason } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
@@ -40,6 +41,7 @@ function mergeJobDetails(previous, proposed, current) {
 export const projectWorkspaceDataHandlers={
  ...projectGitHandlers,
  ...sessionCleanupHandlers,
+ readProjectAutomationPage,
  ...queries,
  claimWorkspacePathEffect(store,scope,phase){
   if(!['settings','resume'].includes(phase))fail('WORKSPACE_EFFECT_KIND_INVALID');

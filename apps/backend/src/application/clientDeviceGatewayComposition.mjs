@@ -285,7 +285,7 @@ export function startClientDeviceGateway({
         sessionCleanup: taskDeletionService?.quick,
         inspectWorkerSessionDeletion: (workerSessionId, actor) => taskDeletionService.review(workerSessionId, actor),
         deleteWorkerSession: (workerSessionId, input, actor) => taskDeletionService.request(workerSessionId, input, actor),
-        updateProject: (projectId, patch) => projectService.updateProject(projectId, patch),
+        updateProject: (projectId, patch, automation) => projectService.updateProject(projectId, patch, automation),
         deleteProject: async projectId => {
           await clearProjectAvatarFile(projectId, { environmentName });
           return projectService.deleteProject(projectId);

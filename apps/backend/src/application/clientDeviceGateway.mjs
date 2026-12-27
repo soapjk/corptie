@@ -402,7 +402,7 @@ export class ClientDeviceGateway {
         if (!this.resourceWritesAllowed || !cleanup || (identity.sshWorkspace && !identity.workspaceOwner) || identity.deviceId === "cloud-relay-connector")
           throw deviceError("CAPABILITY_UNAVAILABLE",403);
         const id = cleanupRoute[1];
-        const action = id === "preview" ? "preview" : id ? "status" : "submit";
+        const action = ["preview","protection"].includes(id) ? id : id ? "status" : "submit";
         if (request.method !== (action === "status" ? "GET" : "POST")) throw deviceError("REQUEST_NOT_ALLOWED",405);
         const authenticate = () => {
           if (!this.resourceWritesAllowed || this.authenticateRequest(request).deviceId !== identity.deviceId)
@@ -832,15 +832,15 @@ export class ClientDeviceGateway {
         if (request.method === "GET" && isRead) {
           const result = route === "local-state" ? await this.sessionAPI.projectLocalState(identity, entityId)
             : route === "deletion" ? await this.sessionAPI.workerSessionDeletionPlan(identity, entityId)
-            : workerSessionEntity ? await this.sessionAPI.workerSessionManagement(identity, entityId) : await this.sessionAPI.projectManagement(identity, entityId);
+            : workerSessionEntity ? await this.sessionAPI.workerSessionManagement(identity, entityId) : await this.sessionAPI.projectManagement({ ...identity, resourceWritesAllowed:this.resourceWritesAllowed }, entityId);
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }
         if (request.method === "POST" && !isRead) {
           if (identity.sshWorkspace && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           const input = await body(request, 64 * 1024);
-          const current = this.authenticateRequest(request);
-          const revalidate = () => this.authenticateRequest(request);
+          const revalidate = () => ({...this.authenticateRequest(request), resourceWritesAllowed:this.resourceWritesAllowed});
+          const current = revalidate();
           return reply(response, 202, await (workerSessionEntity
             ? this.sessionAPI.workerSessionCommand(current, entityId, route, input, revalidate)
             : this.sessionAPI.projectCommand(current, entityId, route, input, revalidate)));

@@ -1,3 +1,4 @@
+import { canManageSessionAutomation, validateSessionAutomation } from "../domain/projectSessionAutomation.mjs";
 import { validDeletionSelection } from "../domain/taskDeletionUser.mjs";
 import { projectDirectoryRoots, resolveProjectDirectory } from "./clientProjectDirectories.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
@@ -163,8 +164,10 @@ export async function clientProjectManagement(api, identity, projectId) {
   const canManage = !identity.sshWorkspace || identity.workspaceOwner === true;
   const deleting = canManage && (await api.store.listWorkerSessionsByProject(project.id)).some(task => task.deletion_status === "deleting");
   return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", tags: project.tags ?? [], status: project.status,
+      sessionAutomation: project.sessionAutomation,
       ...(project.maintenanceBranch && { maintenanceBranch: project.maintenanceBranch, maintenanceBranchIsMain: project.maintenanceBranchIsMain }) },
-    actions: { edit: action(true), delete: action(canManage && !deleting, canManage ? "PROJECT_TASK_DELETING" : "HOST_OPERATION_UNAVAILABLE"),
+    actions: { edit: action(true), manageAutomation: action(canManageSessionAutomation(identity), "HOST_OPERATION_UNAVAILABLE"),
+      delete: action(canManage && !deleting, canManage ? "PROJECT_TASK_DELETING" : "HOST_OPERATION_UNAVAILABLE"),
       ...(canManage && typeof commands.repairProjectLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
 }
 
@@ -265,6 +268,7 @@ export async function clientProjectCommand(api, identity, projectId, command, in
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
   const fields = validateProjectCommand(command, input, project);
+  if (fields.sessionAutomation && !canManageSessionAutomation(identity)) throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
   return execute(api, identity, revalidateIdentity, { kind: `project_${command}`,
     entityId: project.id, requestId: input.requestId, fields, uncertainCode: `PROJECT_${command.toUpperCase().replaceAll("-", "_")}_OUTCOME_UNCERTAIN`,
     run: async () => {
@@ -275,9 +279,12 @@ export async function clientProjectCommand(api, identity, projectId, command, in
         return { projectId: current.id, state: localState.state };
       }
       if (command === "update") {
-        const patch = {...fields};
+        const { sessionAutomation, ...patch } = fields;
+        if (sessionAutomation && !canManageSessionAutomation(revalidateIdentity ? await revalidateIdentity() : identity)) {
+          throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
+        }
         if (patch.name === current.name) delete patch.name;
-        const updated = await commands.updateProject(current.id, patch);
+        const updated = await commands.updateProject(current.id, patch, sessionAutomation);
         return { projectId: current.id, name: updated?.name ?? fields.name ?? current.name };
       }
       if ((await api.store.listWorkerSessionsByProject(current.id)).some(task => task.deletion_status === "deleting")) {
@@ -351,8 +358,9 @@ function validateProjectCommand(command, input, project) {
     knownFields(input, ["requestId"], code);
     return {};
   }
-  knownFields(input, ["requestId", "name", "description", "tags"], code);
+  knownFields(input, ["requestId", "name", "description", "tags", "sessionAutomation"], code);
   const fields = {};
+  if ("sessionAutomation" in input) fields.sessionAutomation = validateSessionAutomation(input.sessionAutomation);
   if ("name" in input) fields.name = input.name === project.name ? project.name : name(input.name, "name", "Project", code);
   if ("description" in input) fields.description = text(input.description, code);
   if ("tags" in input) {

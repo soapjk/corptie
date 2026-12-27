@@ -1137,3 +1137,14 @@
 "搜索项目和会话 (⌘F)" = "Search projects and conversations (⌘F)";
 "全部收起" = "Collapse all";
 "新建 BOT" = "New BOT";
+"会话自动化" = "Task session automation";
+"离线期间仅可查看，重新连接后可编辑。" = "Read only while offline. Reconnect to edit these settings.";
+"当前连接无法修改自动化设置。" = "Automation settings are read only for this connection.";
+"自动清理会话" = "Automatically clean up sessions";
+"清单全部完成、没有待办，且工作树已合并、无本地改动。保持 30 分钟后，永久删除任务会话历史、专属工作树和本地分支。" = "After 30 minutes with all checklists complete, no pending work, and a clean, merged worktree, permanently delete the task session history, dedicated worktree, and local branch.";
+"开启自动清理会话？" = "Enable automatic session cleanup?";
+"保存后，符合条件的任务会话会保留 30 分钟。期间收到新消息或检测到工作树有改动，就会取消本次清理。" = "Once saved, eligible task sessions are kept for 30 minutes. A new message or a detected worktree change cancels cleanup.";
+"到期后将永久删除会话历史、专属工作树和本地分支，无法恢复。" = "The session history, dedicated worktree, and local branch will then be permanently deleted. This cannot be undone.";
+"确认开启" = "Enable cleanup";
+"自动推进" = "Automatically continue";
+"模型提前停下且下一步明确时，继续执行已授权的工作。需要你确认、已手动暂停或验证预算用尽时，不会自动推进。" = "Continue authorized work when the model stops early and the next step is clear. Wait for required decisions, manual pauses, or an exhausted verification budget.";

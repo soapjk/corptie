@@ -64,7 +64,7 @@ const ownerReads = [
 ];
 const ownerWrites = [
   /^\/client\/v1\/projects\/[^/]+\/(?:delete|repair-local-state)$/,
-  /^\/client\/v1\/session-cleanups(?:\/preview)?$/,
+  /^\/client\/v1\/session-cleanups(?:\/(?:preview|protection))?$/,
   /^\/client\/v1\/worktrees\/jobs\/[^/]+\/actions\/retry$/,
   /^\/client\/v1\/control\/automations(?:\/[^/]+)?$/,
   /^\/client\/v1\/sessions\/[^/]+\/(?:verification-budgets\/[^/]+\/(?:extend|stop)|integration-acceptance-(?:intents|confirmations)|integration-snapshots|child-acceptance-(?:intents|confirmations)|child-deliver(?:y|ies))$/

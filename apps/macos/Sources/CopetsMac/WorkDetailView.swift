@@ -2,7 +2,7 @@ import SwiftUI
 import CorptieConversation
 import UniformTypeIdentifiers
 import CorptieClientCore
-import CorptieConversation
+import Combine
 
 // Project 详情/编辑页。
 
@@ -22,6 +22,9 @@ struct ProjectDetailView: View {
     @State private var showDeleteConfirm = false
     @State private var assistRoleId: String?
     @State private var localState: ClientProjectLocalState?
+    @State private var automation: ProjectAutomationDraft
+    @State private var canManageAutomation = false
+    @State private var online = DesktopTaskSessionDeletion.available
     @State private var localStateUnavailable = false
     @State private var loadedDetails = false
     private var scoped: Bool { ClientWorkspaceScope.isScoped(project.id) }
@@ -30,6 +33,7 @@ struct ProjectDetailView: View {
     init(project: Project) {
         self.project = project
         _name = State(initialValue: project.name)
+        _automation = State(initialValue: ProjectAutomationDraft(project.sessionAutomation))
         _detail = State(initialValue: project.description)
         _tagsText = State(initialValue: project.tags.joined(separator: ", "))
         _workspaceId = State(initialValue: project.workspaceId)
@@ -99,6 +103,8 @@ struct ProjectDetailView: View {
                             if !scoped, next != nil { Task { await client.refreshProjects() } }
                         }
                         .disabled(isSaving)
+                        ProjectSessionAutomationSettings(name: name, draft: $automation,
+                            canManage: !scoped || canManageAutomation, online: online && (!scoped || target != nil))
                         HStack {
                             Text(L10n(localState?.titleKey ?? (localStateUnavailable ? "本地目录需要检查" : "正在检查本地目录…")))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -172,20 +178,30 @@ struct ProjectDetailView: View {
                 }
                 .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!canSaveName || (scoped && !loadedDetails))
+                .disabled(!canSaveName || !online || (scoped && (!loadedDetails || target == nil)))
             }
             .padding(16)
         }
         .disabled(isSaving || (scoped && !loadedDetails && saveError == nil))
         .frame(width: 620, height: 680)
-        .task(id: project.id) {
+        .onReceive(BackendClient.shared.$isOnline.combineLatest(BackendClient.shared.$storeReady)) {
+            online = $0.0 && $0.1
+        }
+        .task(id: online && (!scoped || target != nil)) {
+            guard online else { return }
             if scoped {
                 do {
                     guard let target else { throw ClientConnectionError.invalidCredential }
-                    let item = try await ClientSessionAPI(transport: target.transport).projectManagement(projectId: target.id).project
+                    let management = try await ClientSessionAPI(transport: target.transport).projectManagement(projectId: target.id)
+                    let item = management.project
                     guard item.id == target.id, !Task.isCancelled else { throw ClientConnectionError.invalidResponse }
-                    detail = item.description
-                    tagsText = (item.tags ?? []).joined(separator: ", ")
+                    canManageAutomation = management.actions.manageAutomation.available
+                    if automation.change == nil { automation = ProjectAutomationDraft(item.sessionAutomation) }
+                    if !loadedDetails {
+                        detail = item.description
+                        tagsText = (item.tags ?? []).joined(separator: ", ")
+                    }
+                    saveError = nil
                     loadedDetails = true
                 } catch { saveError = error.localizedDescription; return }
             }
@@ -223,7 +239,8 @@ struct ProjectDetailView: View {
                 description: detail,
                 tags: tags,
                 workspaceId: workspaceId == project.workspaceId ? nil : workspaceId,
-                contributorRoleIds: scoped ? nil : Array(contributorRoleIds)
+                contributorRoleIds: scoped ? nil : Array(contributorRoleIds),
+                sessionAutomation: automation.change
             )
             isSaving = false
             if updatedProject != nil {

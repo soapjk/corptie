@@ -16,6 +16,20 @@ enum DesktopTaskSessionDeletion {
         return TaskSessionCleanupClient(transport: CorptieAppEnvironment.backendTransport, paired: false)
     }
 
+    static func monitorAutomation() async {
+        await ProjectAutomationMonitor.run(projects: {
+            guard available else { return [] }
+            let state = AppStateStore.shared
+            return (state.projects + Array(state.deviceProjects.projects.values)).compactMap { project in
+                guard project.sessionAutomation?.enabled == true else { return nil }
+                return (project.id, project.name)
+            }
+        }, open: { try client(for: $0) }, protect: { items in
+            let drafts = try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
+            return drafts.union(items.lazy.filter { cleanup.isPending($0.id) }.map(\.id))
+        }, localize: { L10n($0) }, notify: { notify($0, projectID: $1) })
+    }
+
     static func notify(_ event: OperationNotificationEvent, projectID: String) {
         if ClientWorkspaceScope.isScoped(projectID) {
             let devices = AppStateStore.shared.deviceProjects

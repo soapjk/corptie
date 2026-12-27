@@ -275,6 +275,7 @@ final class DesktopProjectDirectory: ObservableObject {
         for project in rows.projects {
             var item = upsert(host, scope: scope, id: project.id, project: project,
                               avatarVersion: project.avatarVersion, first: false)
+            item.sessionAutomation = project.sessionAutomation
             item.status = project.status
             item.updatedAt = project.updatedAt
             item.description = project.description ?? ""

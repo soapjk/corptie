@@ -18,6 +18,7 @@ import { logError } from "./utils/errorDiagnostics.mjs";
 import { CodexAccountManager } from "./adapters/codexAccountManager.mjs";
 import { ProviderRuntimeSettings } from "./application/providerRuntimeSettings.mjs";
 import { createProviderCredentialAdapters, selectedCredentialEnvironment } from "./adapters/providerCredentialAdapters.mjs";
+import { ProjectSessionAutomation } from "./application/projectSessionAutomation.mjs";
 import { ExecutionChecklistContinuationService } from "./application/executionChecklistContinuationService.mjs";
 import { CoordinationDecisionService } from "./application/coordinationDecisionService.mjs";
 import { VerificationBudgetService } from "./application/verificationBudgetService.mjs";
@@ -634,7 +635,7 @@ let sessionCollaborationService = null;
 const sessionChannelService = new AsyncSessionChannelService({ store: domainStore, publishSessionItem });
 const channelMailbox = new AsyncSessionChannelMailboxService({ store: domainStore });
 const sessionMailbox = new AsyncSessionMailboxService({ store: domainStore });
-let checklistContinuationService = null, coordinationDecisionService = null;
+let projectSessionAutomation, checklistContinuationService = null, coordinationDecisionService = null;
 const executionChecklistService = new AsyncExecutionChecklistService({ store: domainStore });
 verificationBudgetService = new VerificationBudgetService({ store: domainStore,
   readOnly: developmentPreview,
@@ -2389,6 +2390,7 @@ function getProductEventPublisher() {
     reconcileDispatch: (type, payload) => taskCoordinationService.onRuntimeEvent(type, payload),
     onCommittedEvent: (type, payload, options = {}) => {
       const runtimePayload = options.sessionId ? { ...payload, sessionId: options.sessionId } : payload;
+      projectSessionAutomation?.onWorkEvent(type,runtimePayload.task);
       const services = [];
       if (acceptsBudgetEvent(type)) services.push(verificationBudgetService);
       if (acceptsChecklistEvent(type, runtimePayload)) services.push(checklistContinuationService);
@@ -3380,13 +3382,20 @@ if (!developmentPreview) {
     await recoverCoordinationAtStartup();
     await startCoordinationEffects();
     scheduledSessionTaskService.start();
+    projectSessionAutomation = new ProjectSessionAutomation({
+      cleanup:taskDeletionService.quick, continuations:checklistContinuationService,
+      devices:()=>clientDeviceGateway ? ["user:local-macos",...clientDeviceGateway.authority.list().devices
+        .filter(d=>!d.revoked && d.id!=="cloud-relay-connector").map(d=>"user:paired-device:"+d.id)] : []
+    });
+    taskDeletionService.quick.automation=projectSessionAutomation;
+    projectSessionAutomation.start();
     runtimeActivity.startQueueTimer();
     startupExecutionRecovered = true;
     if (Object.values(reconciled).some(count => count > 0)) {
       console.warn(`[startup-interruption-reconcile] ${JSON.stringify(reconciled)}`);
     }
   } catch (error) {
-    await Promise.allSettled([closeCoordinationEffects(), scheduledSessionTaskService.stop(), runtimeActivity.stopTimers()]);
+    await Promise.allSettled([closeCoordinationEffects(), projectSessionAutomation?.stop(), scheduledSessionTaskService.stop(), runtimeActivity.stopTimers()]);
     console.error(`[startup-interruption-reconcile] readiness blocked code=${error?.code ?? "STARTUP_RECOVERY_FAILED"} error=${error?.message ?? error}`);
     emitEvent("BackendStartupRecoveryFailed", {
       code: error?.code ?? "STARTUP_RECOVERY_FAILED", error: error?.message ?? String(error)
@@ -3443,7 +3452,7 @@ function shutdown() {
   workspaceListener?.close();
   maintenance.stopping();
   worktreeAutoFollowService?.stop();
-  return codexQuotaMonitor.stop().finally(() => skillMcpGateway.close()).finally(() => codexAccounts.close()).finally(() => shutdownBackend());
+  return Promise.allSettled([projectSessionAutomation?.stop(),codexQuotaMonitor.stop()]).finally(() => skillMcpGateway.close()).finally(() => codexAccounts.close()).finally(() => shutdownBackend());
 }
 
 process.on("SIGINT", () => void shutdown());

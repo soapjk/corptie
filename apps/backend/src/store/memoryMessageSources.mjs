@@ -8,7 +8,7 @@ export function memoryMessagePredicate(alias = "") {
 }
 export const memoryMessageEventPredicate = memoryMessagePredicate();
 
-const visibleItem = `(i.type = 'userMessage' OR (i.type = 'agentMessage' AND i.presentation_role = 'final_answer'))
+export const visibleItem = `(i.type = 'userMessage' OR (i.type = 'agentMessage' AND i.presentation_role = 'final_answer'))
   AND (CASE WHEN json_valid(i.raw_metadata_json) THEN json_extract(i.raw_metadata_json, '$.withdrawnMessage') END) IS NULL
   AND NOT EXISTS (SELECT 1 FROM deleted_user_messages d WHERE d.session_id = i.session_id AND d.message_id = i.id)`;
 

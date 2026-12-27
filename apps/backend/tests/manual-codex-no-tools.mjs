@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { codexAcpLoopback } from "./helpers/codexAcpLoopback.mjs";
-import { TASK_SUMMARY_OUTPUT_SCHEMA, validateWorkerSessionSummaryOutput } from "../src/application/taskSummaryContract.mjs";
+import { TASK_SUMMARY_OUTPUT_SCHEMA, validateTaskSummaryOutput } from "../src/application/taskSummaryContract.mjs";
 
-const summary = { focus: "Synthetic task", progress: "Synthetic progress", intervention: "unknown",
+const summary = { focus: "Synthetic task", progress: "Synthetic progress", intervention: "insufficient_evidence", disposition: "insufficient_evidence",
   reason: "Synthetic context", nextAction: "", sourceRefs: ["synthetic:message"] };
 const summaryText = JSON.stringify(summary);
 
@@ -68,7 +68,7 @@ try {
   } else {
   const result = await operation;
   assert.equal(result.text, summaryText);
-  assert.equal(validateWorkerSessionSummaryOutput(result.text, { allowedSources: new Set(["synthetic:message"]) }).focus, summary.focus);
+  assert.equal(validateTaskSummaryOutput(result.text, { allowedSources: new Set(["synthetic:message"]) }).focus, summary.focus);
   assert.ok(requests.length > 0);
   for (const { path, body } of requests) {
     assert.equal(path, "/v1/responses", "No inherited MCP may initialize");

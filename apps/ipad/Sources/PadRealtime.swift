@@ -164,6 +164,23 @@ extension PadWorkspace {
         let deletions = connection.deviceCommands().deletions
         refreshWorker?.cancel(); refreshWorker = nil
         realtimeGeneration = generation
+        let notificationScope = connection.operationScope
+        let automationMonitor = Task { @MainActor in
+            await ProjectAutomationMonitor.run(projects: {
+                guard self.realtimeGeneration == generation, connection.connected, self.realtimeConnected,
+                      connection.operationScope == notificationScope else { return [] }
+                return self.projects.compactMap { project in
+                    guard project.sessionAutomation?.enabled == true else { return nil }
+                    return (project.id, project.name)
+                }
+            }, open: { _ in try await self.cleanupClient(connection) }, protect: { items in
+                guard self.realtimeGeneration == generation, connection.operationScope == notificationScope else { throw CancellationError() }
+                return try self.protectedCleanupTasks(items, connection: connection)
+            }, localize: { PadL10n($0) }, notify: { event, _ in
+                connection.operationNotifications.complete(event, expectedScope: notificationScope)
+            })
+        }
+        defer { automationMonitor.cancel() }
         connection.lastRealtimePulseAt = nil
         realtimeConnected = false
         realtimeReconnectFailed = false

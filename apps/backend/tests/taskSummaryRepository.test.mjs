@@ -37,13 +37,13 @@ test("failure and blocker persist the same string code in the job and public sum
 test("unknown preserves unresolved attention, explicit resolution and new scope clear it", () => {
   const basis = { sessionID: "session:one", taskRevision: 1 };
   const previous = { basis, intervention: "required", reason: "等待测试", nextAction: "查看效果" };
-  const retained = retainUnresolvedAttention(previous, { intervention: "unknown" }, basis);
+  const retained = retainUnresolvedAttention(previous, { intervention: "insufficient_evidence" }, basis);
   assert.equal(retained.intervention, "required");
   assert.equal(retained.nextAction, "查看效果");
-  assert.deepEqual(retainUnresolvedAttention({ basis, intervention: "unknown", retainedAttention: retained }, { intervention: "unknown" }, basis), retained);
+  assert.deepEqual(retainUnresolvedAttention({ basis, intervention: "insufficient_evidence", retainedAttention: retained }, { intervention: "insufficient_evidence" }, basis), retained);
   assert.equal(retainUnresolvedAttention(previous, { intervention: "not_required" }, basis), null);
-  assert.equal(retainUnresolvedAttention(previous, { intervention: "unknown" }, { ...basis, taskRevision: 2 }), null);
-  assert.equal(retainUnresolvedAttention(previous, { intervention: "unknown" }, { ...basis, sessionID: "session:other" }), null);
+  assert.equal(retainUnresolvedAttention(previous, { intervention: "insufficient_evidence" }, { ...basis, taskRevision: 2 }), null);
+  assert.equal(retainUnresolvedAttention(previous, { intervention: "insufficient_evidence" }, { ...basis, sessionID: "session:other" }), null);
 });
 
 test("cancelling absent summary project leaves a newly created Task untouched", () => {

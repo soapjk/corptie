@@ -1,3 +1,4 @@
+import { validateSessionAutomation } from "../domain/projectSessionAutomation.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import {CollaborationCore} from "../collaboration/collaborationCore.mjs";
 // 项目、任务会话与依赖关系的数据库命令。
@@ -67,10 +68,21 @@ class ProjectTaskDatabaseService {
     return project;
   }
 
-  updateProject(id, patch = {}) {
-    this.getProject(id);
+  updateProject(id, patch = {}, automation) {
+    const current = this.getProject(id);
     const normalized = validateProjectInput(patch, "update");
-    const updated = this.store.runInTransaction(() => this.store.updateProject(id, normalized));
+    const updated = this.store.runInTransaction(() => {
+      if (automation !== undefined) {
+        const { autoCleanupSessions, autoAdvanceSessions, revision } = validateSessionAutomation(automation);
+        if (current.sessionAutomation.revision !== revision) {
+          throw Object.assign(new Error("项目自动化设置已更新，请重新打开项目设置。"),
+            { code: "SESSION_AUTOMATION_CONFLICT", status: 409, statusCode: 409 });
+        }
+        this.store.db.run(`UPDATE projects SET auto_cleanup_sessions=?,auto_advance_sessions=?,
+          automation_revision=automation_revision+1 WHERE id=?`, [+autoCleanupSessions,+autoAdvanceSessions,id]);
+      }
+      return this.store.updateProject(id, normalized);
+    });
     return this.emit("ProjectChanged", updated, "updated");
   }
 

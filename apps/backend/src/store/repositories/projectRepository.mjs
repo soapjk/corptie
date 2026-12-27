@@ -11,14 +11,22 @@ const projectSource = `FROM projects p
   LEFT JOIN git_worktrees w ON w.worktree_id=b.worktree_id AND w.repository_id=b.repository_id`;
 const maintenanceColumns = `substr(b.maintenance_ref,12) AS maintenanceBranch, w.is_main AS maintenanceBranchIsMain`;
 const projectSelect = `SELECT p.*, ${maintenanceColumns} ${projectSource}`;
-export const clientProjectSelect = `SELECT p.id, p.name, p.status, p.avatar_path, p.updated_at, ${maintenanceColumns}
+export const clientProjectSelect = `SELECT p.id, p.name, p.status, p.avatar_path, p.updated_at,
+  p.auto_cleanup_sessions, p.auto_advance_sessions, p.automation_revision, ${maintenanceColumns}
   ${projectSource} WHERE p.status='active'`;
 
 export function projectMaintenanceFields(row) {
-  return row.maintenanceBranch ? {
-    maintenanceBranch: row.maintenanceBranch,
-    maintenanceBranchIsMain: row.maintenanceBranchIsMain === 1
-  } : {};
+  return {
+    sessionAutomation: {
+      autoCleanupSessions: row.auto_cleanup_sessions === 1,
+      autoAdvanceSessions: row.auto_advance_sessions === 1,
+      revision: row.automation_revision
+    },
+    ...row.maintenanceBranch && {
+      maintenanceBranch: row.maintenanceBranch,
+      maintenanceBranchIsMain: row.maintenanceBranchIsMain === 1
+    }
+  };
 }
 
 export class ProjectRepository {

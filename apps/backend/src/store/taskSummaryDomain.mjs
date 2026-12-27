@@ -1,3 +1,4 @@
+import { visibleItem } from "./memoryMessageSources.mjs";
 import { TaskSummaryRepository } from "./taskSummaryRepository.mjs";
 import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
 
@@ -21,8 +22,7 @@ export function createTaskSummaryDomain(store) {
       WHERE status='blocked' OR (status='failed' AND error_code IN
         ('BACKGROUND_AGENT_UNAVAILABLE','TASK_SUMMARY_PROVIDER_UNAVAILABLE'))`),
     summaryContextMessages: (sessionId) => store.selectAll(`SELECT id, type, title, substr(text,1,6000) AS text,
-      length(text) AS full_length, created_at FROM session_items WHERE session_id=?
-      AND type IN ('agentMessage','userMessage')
+      length(text) AS full_length, created_at FROM session_items i WHERE session_id=? AND ${visibleItem}
       ORDER BY created_at DESC, id DESC LIMIT 9`, [sessionId]),
     workerSessionSummaryPendingPage: cursor => store.selectAll(`SELECT worker_session_id, requested_at FROM session_summary_jobs
       WHERE status='dirty' ${cursor ? "AND (requested_at, worker_session_id) > (?, ?)" : ""}

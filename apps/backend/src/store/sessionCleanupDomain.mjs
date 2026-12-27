@@ -1,3 +1,4 @@
+import { automationEvidence, automationKey } from "./projectSessionAutomation.mjs";
 import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
 import { readSharedDeletionWorktree } from "./projectWorkspaceDataQueries.mjs";
 import { createHash } from "node:crypto";
@@ -135,7 +136,34 @@ function batch(store, actorId, requestId) {
     WHERE i.actor_id=? AND i.request_id=? ORDER BY i.worker_session_id`, [actorId,requestId]);
 }
 
+// A clean checkout can simply be a newly allocated branch. Require a successful
+// merge of this source into this project's actual maintenance worktree as well.
+function automaticCandidate(store, projectId, workerSessionId) {
+  const evidence=automationEvidence(store,workerSessionId,"complete");
+  if (!evidence || evidence.projectId!==projectId) return null;
+  const [item]=candidates(store,projectId,[{workerSessionId}]);
+  if (!item || item.reason || item.pinned || item.workspace!==evidence.workspace) return null;
+  const merge=store.selectOne(`SELECT j.id, b.revision, b.repository_id AS repositoryId, b.maintenance_ref,
+      json_extract(i.value,'$.branchName') AS branch,
+      COALESCE(json_extract(i.value,'$.resolutionHead'), json_extract(i.value,'$.commitHead'),
+        json_extract(i.value,'$.sourceHeadBefore')) AS head
+    FROM project_git_bindings b JOIN worktree_integration_jobs j ON j.repository_id=b.repository_id
+    JOIN json_each(j.details_json,'$.plan.items') i
+    WHERE b.project_id=? AND b.state='ready' AND j.status='completed'
+      AND COALESCE(json_extract(j.details_json,'$.plan.operationType'),'merge') IN ('merge','integrate')
+      AND COALESCE(json_extract(j.details_json,'$.plan.targetWorktreeId'),json_extract(j.details_json,'$.plan.mainWorktreeId'))=b.worktree_id
+      AND COALESCE(json_extract(j.details_json,'$.plan.targetBranchName'),
+        (SELECT json_extract(x.value,'$.branchName') FROM json_each(j.details_json,'$.plan.items') x
+          WHERE json_extract(x.value,'$.worktreeId')=b.worktree_id))=substr(b.maintenance_ref,12)
+      AND json_extract(i.value,'$.worktreeId')=? AND json_extract(i.value,'$.mergeStatus') IN ('completed','recovered')
+    ORDER BY j.updated_at DESC LIMIT 1`,[projectId,item.workspace]);
+  if (!merge?.head || !merge.branch) return null;
+  return {...item,projectId,head:merge.head,branch:merge.branch,repositoryId:merge.repositoryId,
+    revision:evidence.revision,proof:automationKey([evidence.stamp,merge,item.stamp])};
+}
+
 export const sessionCleanupHandlers = {
+  readAutomaticCleanupCandidate: automaticCandidate,
   readSessionCleanupCandidates: candidates,
   readSessionCleanupBatch: batch,
   listPendingSessionCleanups(store) {
@@ -164,7 +192,15 @@ export const sessionCleanupHandlers = {
       AND reason IS NULL AND operation_id IS NULL`,[reason,new Date().toISOString(),actorId,requestId,workerSessionId]);
   },
   claimSessionCleanupItem(store, actor, requestId, item, target) {
-    if (!isTaskDeletionUser(actor)) reject("TASK_DELETE_FORBIDDEN");
+    if (actor?.type==="project_cleanup") {
+      const live=automaticCandidate(store,actor.projectId,actor.workerSessionId);
+      if (!live || actor.id!=="project-cleanup:"+live.projectId || live.workerSessionId!==item.workerSessionId
+          || actor.proof!==live.proof || live.head!==target.headOid || live.branch!==target.branchName
+          || target.projectId!==live.projectId || live.repositoryId!==target.repositoryId || target.parentWorkerSessionId
+          || target.processKeys?.length || target.retainForProcess) reject("CLEANUP_SCOPE_CHANGED");
+      store.db.run(`INSERT INTO session_cleanup_items(actor_id,request_id,project_id,intent,worker_session_id,logical_id,stamp)
+        VALUES(?,?,?,'batch',?,?,?)`,[actor.id,requestId,live.projectId,live.workerSessionId,live.logicalSessionId,live.stamp]);
+    } else if (!isTaskDeletionUser(actor)) reject("TASK_DELETE_FORBIDDEN");
     const row = store.selectOne(`SELECT stamp,intent,project_id AS projectId,logical_id AS logicalSessionId FROM session_cleanup_items
       WHERE actor_id=? AND request_id=? AND worker_session_id=? AND reason IS NULL AND operation_id IS NULL`,
       [actor.id,requestId,item.workerSessionId]);
