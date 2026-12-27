@@ -14,6 +14,7 @@ import { isSelfDelivery, isSessionDelivery } from "../domain/childDeliveryActor.
 import {isMainThread} from 'node:worker_threads';
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { ChildTaskDeliveryRepository } from './repositories/childTaskDeliveryRepository.mjs';
+import { canRetryReclamation } from "./childRework.mjs";
 import {assertChildDeliveryAuthority,presentChildDelivery} from './childTaskDeliveryDomainCommands.mjs';
 import {coordinationEffectHandlers,wakeChildDelivery,resetDeliveryWake,releaseCompletedChildWaits} from './coordinationEffects.mjs';
 import {coordinationDelegation} from '../domain/coordinationDelegation.mjs';
@@ -36,6 +37,11 @@ export class ChildTaskDeliveryDatabaseService {
   interruptedDelivery(operationId) {
     return this.store.selectOne("SELECT last_error FROM child_delivery_interruptions WHERE operation_id=? LIMIT 1",[operationId]);
   }
+  singleCleanup(operation) {
+    return operation.phase === "cleanup" && operation.progress.retryGeneration > 0 && Boolean(this.store.selectOne(
+      "SELECT 1 FROM session_cleanup_items WHERE operation_id=? AND intent='single' AND completed_at IS NULL",
+      [operation.operationId]));
+  }
   claimOperation(operation, claim = null){const current=this.repository.getOperation(operation.operationId);if(current && this.interruptedDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if (!current || ['completed','superseded','blocked'].includes(current.state)) return current;if (claim && current.state === "waiting" && current.errorCode === "SESSION_BUSY" && this.cleanupBlocker(current)) {
       return this.park(current, {}, {condition:"session_idle"}, claim);
     }
@@ -44,6 +50,9 @@ export class ChildTaskDeliveryDatabaseService {
       LEFT JOIN child_reclamation_receipts r ON r.worker_session_id=t.logical_session_id
       WHERE t.parent_logical_session_id=? AND ${ordinaryWorker()} AND NOT (${unstartedChildFailure}) AND (t.deletion_status IS NOT 'deleted' OR (r.worker_session_id IS NOT NULL AND r.completed_at IS NULL))`,[current.workerSessionId]);
     if (children.length) {
+      if (this.singleCleanup(current)) return this.advance(current, {
+        state:"blocked",errorCode:"RELATED_SESSIONS",errorMessage:"子任务范围已变化，已保留会话。"
+      });
       return this.store.runInTransaction(() => {
         const running = this.repository.claimOperation(current);
         this.assertAuthority(running.operationId);
@@ -138,9 +147,7 @@ export class ChildTaskDeliveryDatabaseService {
         }
       }
       const paused = existing.operation_id && this.getOperation(existing.operation_id);
-      if (paused?.state === 'blocked' && ["code","cleanup"].includes(paused.phase)
-          && ![DELIVERY_RECEIPT_MISSING,"STARTUP_ALLOCATION_PATH_MISSING","STARTUP_CLEANUP_SCOPE_CHANGED"].includes(paused.errorCode)
-          && !this.interruptedDelivery(paused.operationId) && (dispatchId || actor.type === 'user')) this.retry(paused.operationId);
+      if ((dispatchId || actor.type === 'user') && canRetryReclamation(this.store,paused)) this.retry(paused.operationId);
       if (paused?.state === 'waiting' && (dispatchId || actor.type === 'user')) this.wake(paused.operationId);
       return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE worker_session_id=?',[child.id]);
     }
@@ -276,7 +283,10 @@ export class ChildTaskDeliveryDatabaseService {
   refreshScope(id){
     const operation=this.assertAuthority(id),task=this.store.getWorkerSession(operation.workerSessionId),parent=this.store.getWorkerSession(operation.parentWorkerSessionId);
     const deletion=operation.progress.previousDeletionOperationId&&this.deletionService.getOperation(operation.progress.previousDeletionOperationId);
-    return {operation,reclaim:operation.progress.purpose !== "deliver_only" && (operation.actor.type==="shadow_session" || Boolean(this.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE operation_id=?",[id]))),skip:Boolean(task.deletion_status&&operation.progress.previousDeletionOperationId||task.deletion_status==='deleting'||task.deletion_worktree_removed_at||operation.progress.deletionOperationId||deletion?.result?.cleanup?.worktreeRemoved)};
+    return {operation,singleCleanup:this.singleCleanup(operation),
+      reclaim:operation.progress.purpose !== "deliver_only" && (operation.actor.type==="shadow_session" || Boolean(this.store.selectOne(
+        "SELECT 1 FROM child_reclamation_receipts WHERE worker_session_id=? AND operation_id=?",[operation.workerSessionId,id]))),
+      skip:Boolean(task.deletion_status&&operation.progress.previousDeletionOperationId||task.deletion_status==='deleting'||task.deletion_worktree_removed_at||operation.progress.deletionOperationId||deletion?.result?.cleanup?.worktreeRemoved)};
   }
   assertAuthority(id){return assertChildDeliveryAuthority(this.store,id);}
   hold(workerSessionId){return manualChildHold(this.store,workerSessionId);}
@@ -310,6 +320,7 @@ export class ChildTaskDeliveryDatabaseService {
           || task?.deletion_status !== "delete_failed" || task.deletion_worktree_removed_at || deletion.result?.cleanup?.worktreeRemoved) {
         throw failure("CHILD_DELIVERY_CHANGED", "子树状态已改变，无法从本次清理回执恢复合入。");
       }
+      if (this.singleCleanup(current)) throw failure("CHILD_DELIVERY_NEW_CHANGES","工作区有新改动，已保留会话。");
       this.store.updateWorkerSessionDeletionOperation(deletionId, {retryable:false});
       this.store.markWorkerSessionDeletion(task.id, null);
       this.store.db.run("DELETE FROM worktree_cleanup_claims WHERE operation_id=?", [current.operationId]);
@@ -385,6 +396,11 @@ export class ChildTaskDeliveryDatabaseService {
     if(Object.keys(patch).some(key=>!['state','phase','snapshot','progress','errorCode','errorMessage'].includes(key)))throw failure('CHILD_DELIVERY_PATCH_INVALID','Invalid delivery transition.');
     if(!['blocked','waiting'].includes(patch.state)&&['running','waiting'].includes(current?.state))this.assertAuthority(operation.operationId);
     const next=this.repository.advanceOperation(operation,patch);
+    if (next.state === "blocked" || next.state === "superseded") {
+      // Seal this request's result and let a later explicit request retry the same operation.
+      this.store.db.run(`UPDATE session_cleanup_items SET reason=?,completed_at=?,operation_id=NULL
+        WHERE operation_id=? AND completed_at IS NULL`,[next.errorCode ?? "CHILD_DELIVERY_CHANGED",next.updatedAt,next.operationId]);
+    }
     if (next.snapshot.git?.headOid!==current.snapshot.git?.headOid || next.state==="superseded")
       this.repairChanged(next.parentWorkerSessionId,next.workerSessionId,null,[next.operationId,next.revision,next.state]);
     let reclaimPending = false;

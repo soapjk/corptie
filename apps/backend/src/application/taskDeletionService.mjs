@@ -166,6 +166,7 @@ export class TaskDeletionService {
     }
     await authenticate();
     const operation = await this.store.claimSessionCleanupItem(actor, requestId, item, target);
+    if (operation.resumedDeliveryId) return; // The existing delivery owns scheduling and cleanup.
     this.quick.authorizations.set(operation.operationId,{authenticate, release});
     const scheduled = this.#schedule(operation.operationId)
       .finally(() => this.quick.authorizations.delete(operation.operationId));

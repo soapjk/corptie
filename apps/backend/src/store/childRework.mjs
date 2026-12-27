@@ -7,6 +7,12 @@ export function reworkVersion(operation) {
   return [operation.revision, operation.progress.retryGeneration ?? 0, operation.updatedAt].join("/");
 }
 
+export function canRetryReclamation(store, operation) {
+  return operation?.state === "blocked" && ["code", "cleanup"].includes(operation.phase)
+    && ![DELIVERY_RECEIPT_MISSING, "STARTUP_ALLOCATION_PATH_MISSING", "STARTUP_CLEANUP_SCOPE_CHANGED"].includes(operation.errorCode)
+    && !store.selectOne("SELECT 1 FROM child_delivery_interruptions WHERE operation_id=? LIMIT 1", [operation.operationId]);
+}
+
 export function reversibleReclamation(store, operation) {
   if (!operation || operation.state !== "blocked" || !["code","artifacts"].includes(operation.phase)
       || [MANUAL_CHILD_STOP, DELIVERY_RECEIPT_MISSING].includes(operation.errorCode)) return null;

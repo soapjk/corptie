@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { reconcileIntegrationMergeEffect } from "../src/runtime/integrationMergeRecovery.mjs";
 import { deletionDirectoryIdentity } from "../src/runtime/taskDeletionRecovery.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
@@ -21,6 +22,8 @@ import { TaskDeletionService } from "../src/application/taskDeletionService.mjs"
 import { createTaskDeletionBackgroundWork } from "../src/application/taskDeletionBackgroundWork.mjs";
 import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
+import { ChildTaskReclamationService } from "../src/application/childTaskReclamationService.mjs";
+import { ChildTaskDeliveryRepository } from "../src/store/repositories/childTaskDeliveryRepository.mjs";
 import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 import {
   createGitWorkspaceSnapshot,
@@ -29,29 +32,120 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+async function deliveredChild(f) {
+  const manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store),transitions:{}});
+  const agent=f.store.createAgent({name:"Delivery",role:"independentContributor"});
+  const project=f.store.createProject({name:"Delivery",workspaceId:f.store.getGitRepository(f.repositoryId).workspaceId});
+  const parent=f.store.createWorkerSession({projectId:project.id,title:"Parent"});
+  const parentPath=join(f.directory,"parent"),childPath=join(f.directory,"child");
+  await git(["worktree","add","-b","delivery-parent",parentPath],f.repository);
+  const child=f.store.createWorkerSession({projectId:project.id,title:"Child",parentWorkerSessionId:parent.id},{},{expectedParentResourceVersion:f.store.getWorkerSession(parent.id).ownership_revision});
+  await git(["worktree","add","-b","delivery-child",childPath,"delivery-parent"],f.repository);
+  await writeFile(join(childPath,"feature.js"),"export const delivered = true;\n");
+  await git(["add","feature.js"],childPath);await git(["commit","-m","child code"],childPath);
+  await git(["merge","--ff-only","delivery-child"],parentPath);
+  f.store.upsertGitWorkspaceSnapshot(await createGitWorkspaceSnapshot(f.repository));
+  const trees=await manager.store.listGitWorktrees(f.repositoryId);
+  for(const [task,branch] of [[parent,"delivery-parent"],[child,"delivery-child"]]) {
+    const tree=trees.find(tree=>tree.branchName===branch);
+    f.store.db.run(`INSERT INTO session_delivery_worktrees (worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
+      VALUES (?,?,?,'test:delivery','now','now')`,[task.id,f.repositoryId,tree.worktreeId]);
+  }
+  return {manager,agent,project,parent,child,parentPath,childPath};
+}
+
+test("single deletion resumes the original parent reclamation after a blocked process inspection", async t => {
+  const f = await createFixture("manual-child-cleanup");
+  t.after(() => f.close());
+  const {manager,agent,project,parent,child,parentPath,childPath} = await deliveredChild(f);
+  const store = manager.store, actor = {type:"user",id:"user:paired-device:phone"};
+  const {worktree_id:worktreeId} = f.store.getWorkerSessionDeliveryBinding(child.id);
+  f.store.db.run("UPDATE git_worktrees SET dedicated=1 WHERE worktree_id=?", [worktreeId]);
+  f.store.upsertSession({id:child.id,projectId:project.id,workerSessionId:child.id,agentId:agent.agentId,
+    title:child.title,sessionKind:"worker",provider:"test",status:"complete"});
+  f.store.createLogicalSessionRoute({logicalSessionId:child.id,legacySessionId:child.id,projectId:project.id,
+    providerId:"test",providerThreadId:"thread:child",providerSessionId:"native:child",sessionKind:"worker",
+    repositoryId:f.repositoryId,worktreeId,boundCwd:childPath});
+  const ops = createTaskWorktreeOperations({store,gitWorkspaces:manager,emitEvent(){},
+    repositoryApplicationService:{requireRepository:async id=>{
+      assert.equal(id,f.repositoryId);
+      return {mainPath:f.repository};
+    }}});
+  const inspected = [];
+  const deletion = new TaskDeletionService({store,canEraseSession:()=>true,
+    backgroundProject:createTaskDeletionBackgroundWork({store,probe:async path=>{inspected.push(path);return [];}}),
+    authorize:({actor,task})=>actor.type==="user" || actor.type==="child_delivery" && delivery.authorizesCleanup(task.id,actor.id),
+    inspectWorktree:ops.inspectWorkerSessionWorktree,removeWorktree:ops.removeWorkerSessionDeletionWorktree,
+    deleteSession:id=>f.store.deleteSession(id),handleArtifacts:async()=>({disposition:"retain"})});
+  const delivery = new ChildTaskDeliveryService({store,gitWorkspaces:manager,jobs:{retireDeliveredJobs:async()=>{}},
+    readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),
+    artifactService:{childCleanup:{stage:async()=>{},drain:async()=>{}}},deletionService:deletion});
+  const repo = new ChildTaskDeliveryRepository(f.store);
+  const snapshot = await delivery.captureVersion(child.id,3);
+  const op = repo.createFromApproval({operationId:"parent:reclaim"},snapshot,{type:"parent_session",id:parent.id});
+  repo.advanceOperation(op,{state:"blocked",phase:"cleanup",errorCode:"TASK_BACKGROUND_INSPECTION_FAILED",
+    progress:{...op.progress,executionStopped:true,codeDelivered:true,artifactsDelivered:true,
+      deliveredGit:{headOid:snapshot.git.headOid},retryGeneration:2}});
+  f.store.db.run(`INSERT INTO child_reclamation_receipts(worker_session_id,parent_worker_session_id,session_id,operation_id,phase)
+    VALUES(?,?,?,?,'delivery')`,[child.id,parent.id,parent.id,op.operationId]);
+  const target = {workerSessionId:child.id,logicalSessionId:child.id};
+  const scope = {intent:"single",projectId:project.id};
+  const preview = async (intent="single",verify=false) =>
+    (await deletion.quick.handle("preview",{...scope,intent,verify,targets:[target]},actor)).items[0];
+  const status = async id => (await deletion.quick.handle("status",id,actor)).items[0];
+  const submit = async (requestId,stamp) => {
+    await deletion.quick.handle("submit",{...scope,targets:[{...target,stamp}],requestId},actor);
+    for (let i=0; i<500 && deletion.quick.pending.size; i++) await delay(10);
+    return status(requestId);
+  };
+  assert.equal((await preview("batch")).reason,"RELATED_SESSIONS");
+  const first = await preview();
+  assert.equal(first.state,"eligible",JSON.stringify(first));
+  assert.equal(repo.getOperation(op.operationId).state,"blocked");
+  assert.equal((await submit("manual-first",first.stamp)).state,"pending");
+  assert.equal((await preview()).reason,"RELATED_SESSIONS");
+  assert.equal(repo.getOperation(op.operationId).state,"queued");
+  assert.equal(repo.getOperation(op.operationId).progress.retryGeneration,3);
+  // A late edit must not turn the delete into a new commit or delivery.
+  const late = join(childPath,"late.js");
+  await writeFile(late,"changes");
+  await drainChildEffects(delivery);
+  const failed = await status("manual-first");
+  assert.equal(failed.reason,"CHILD_DELIVERY_NEEDS_COMMIT",JSON.stringify(failed));
+  assert.equal(await readFile(late,"utf8"),"changes");
+  assert.equal((await preview("single",true)).reason,"UNTRACKED_FILES");
+  await rm(late);
+  assert.equal((await submit("manual-stale",first.stamp)).reason,"CLEANUP_SCOPE_CHANGED");
+  const next = await preview("single",true);
+  assert.equal(next.state,"eligible",JSON.stringify(next));
+  assert.equal((await submit("manual-next",next.stamp)).state,"pending");
+  assert.equal((await submit("manual-next",next.stamp)).state,"pending");
+  assert.equal(repo.getOperation(op.operationId).progress.retryGeneration,4);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_deletion_operations").n,0);
+  await drainChildEffects(delivery);
+  const final = repo.getOperation(op.operationId);
+  assert.equal(final.state,"completed",final.errorMessage);
+  assert.equal(final.actor.id,parent.id);
+  assert.deepEqual(inspected,[snapshot.git.path]);
+  assert.equal((await status("manual-next")).state,"pending");
+  const purge = new ChildTaskReclamationService({store,resources:{reclaimDeletedWorkerSession:async()=>{}}});
+  await purge.failed(child.id,"purge interrupted");
+  assert.equal((await status("manual-next")).state,"attention");
+  await purge.reclaim(child.id);
+  assert.equal((await status("manual-next")).state,"deleted");
+  assert.deepEqual(await status("manual-first"),failed);
+  assert.equal(f.store.getWorkerSession(child.id),null);
+  assert.ok(f.store.getWorkerSession(parent.id));
+  await assert.rejects(lstat(childPath),{code:"ENOENT"});
+  assert.equal(await readFile(join(parentPath,"feature.js"),"utf8"),"export const delivered = true;\n");
+});
+
 test("accepted automatic delivery removes the exact child Worktree and branch, with branch-only retry",async()=>{
   for(const interruptBranchCleanup of [false,true]) {
     const f=await createFixture("automatic-child-closeout");
     let occupant;
     try {
-      const manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store),transitions:{}});
-      const agent=f.store.createAgent({name:"Delivery",role:"independentContributor"});
-      const project=f.store.createProject({name:"Delivery",workspaceId:f.store.getGitRepository(f.repositoryId).workspaceId});
-      const parent=f.store.createWorkerSession({projectId:project.id,title:"Parent"});
-      const parentPath=join(f.directory,"parent"),childPath=join(f.directory,"child");
-      await git(["worktree","add","-b","delivery-parent",parentPath],f.repository);
-      const child=f.store.createWorkerSession({projectId:project.id,title:"Child",parentWorkerSessionId:parent.id},{},{expectedParentResourceVersion:f.store.getWorkerSession(parent.id).ownership_revision});
-      await git(["worktree","add","-b","delivery-child",childPath,"delivery-parent"],f.repository);
-      await writeFile(join(childPath,"feature.js"),"export const delivered = true;\n");
-      await git(["add","feature.js"],childPath);await git(["commit","-m","child code"],childPath);
-      await git(["merge","--ff-only","delivery-child"],parentPath);
-      f.store.upsertGitWorkspaceSnapshot(await createGitWorkspaceSnapshot(f.repository));
-      const trees=await manager.store.listGitWorktrees(f.repositoryId);
-      for(const [task,branch] of [[parent,"delivery-parent"],[child,"delivery-child"]]) {
-        const tree=trees.find(tree=>tree.branchName===branch);
-        f.store.db.run(`INSERT INTO session_delivery_worktrees (worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
-          VALUES (?,?,?,'test:delivery','now','now')`,[task.id,f.repositoryId,tree.worktreeId]);
-      }
+      const {manager,parent,child,parentPath,childPath} = await deliveredChild(f);
       if (!interruptBranchCleanup) {
         const relativePath = "packages/server-auth/node_modules/better-sqlite3/README.md";
         const dependency = join(childPath, "packages/server-auth/node_modules/better-sqlite3");

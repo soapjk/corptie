@@ -1162,6 +1162,42 @@ test('native reclamation skips file delivery and purges without a shadow or a co
   assert.equal(await f.service.repository.getOperation(operationId),null);
 });
 
+test("single deletion admits only the current blocked cleanup with a matching live receipt", async t => {
+  const f = await fixture(t);
+  f.store.createLogicalSessionRoute({logicalSessionId:f.child.id,legacySessionId:f.child.id,
+    providerId:"codex-app-server",providerThreadId:"child",boundCwd:f.directory});
+  const port = f.service.store;
+  const {operationId} = await port.command("requestNativeChildReclamation",[f.child.id,actor]);
+  const target = {workerSessionId:f.child.id,logicalSessionId:f.child.id};
+  const scope = {intent:"single",projectId:f.project.id,targets:[target],verify:false};
+  const preview = async () => (await f.deletion.quick.handle("preview",scope,actor)).items[0];
+  assert.equal((await preview()).reason,"RELATED_SESSIONS");
+  f.deletion.stopSession = async () => { throw Object.assign(new Error("inspection failed"),{code:"TASK_BACKGROUND_INSPECTION_FAILED"}); };
+  const op = await settled(f,operationId);
+  assert.equal(op.phase,"cleanup");
+  assert.equal(op.state,"blocked");
+  const first = await preview();
+  assert.equal(first.state,"eligible",JSON.stringify(first));
+  const repo = new ChildTaskDeliveryRepository(f.store);
+  for (const patch of [{phase:"code"},{state:"waiting"},{errorCode:"CHILD_DELIVERY_RECEIPT_MISSING"},
+      {progress:{...op.progress,codeDelivered:false}},{progress:{...op.progress,artifactsDelivered:false}},
+      {progress:{...op.progress,purpose:"deliver_only"}},{progress:{...op.progress,deletionOperationId:"previous"}}]) {
+    const changed = repo.advanceOperation(repo.getOperation(operationId),patch);
+    assert.equal((await preview()).reason,"RELATED_SESSIONS",JSON.stringify(patch));
+    repo.advanceOperation(changed,{phase:op.phase,state:op.state,errorCode:op.errorCode,progress:op.progress});
+  }
+  const [item] = await port.readSessionCleanupCandidates(f.project.id,[target],"","single");
+  await port.enqueueSessionCleanup(actor,"manual-stale",f.project.id,[{...target,stamp:item.stamp}],"single");
+  f.store.db.run("UPDATE child_reclamation_receipts SET parent_worker_session_id='other' WHERE operation_id=?",[operationId]);
+  assert.equal((await preview()).reason,"RELATED_SESSIONS");
+  await assert.rejects(port.claimSessionCleanupItem(actor,"manual-stale",item,{...target,sessionIds:[item.sessionId],
+    projectId:f.project.id,parentWorkerSessionId:f.parent.id,worktreeId:null,headOid:null,artifactIds:[]}),{code:"CLEANUP_SCOPE_CHANGED"});
+  f.store.db.run("DELETE FROM child_reclamation_receipts WHERE operation_id=?",[operationId]);
+  assert.equal((await preview()).reason,"RELATED_SESSIONS");
+  assert.equal(repo.getOperation(operationId).state,"blocked");
+  assert.ok(f.store.getWorkerSession(f.child.id));
+});
+
 test("a stop failure blocks reclamation after code delivery", async t => {
   const f = await fixture(t);
   f.deletion.stopSession = async () => {

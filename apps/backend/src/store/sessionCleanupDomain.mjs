@@ -4,6 +4,8 @@ import { readSharedDeletionWorktree } from "./projectWorkspaceDataQueries.mjs";
 import { createHash } from "node:crypto";
 import { sessionArchiveBlocked } from "./sessionArchiveGuard.mjs";
 import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
+import { ChildTaskDeliveryRepository } from "./repositories/childTaskDeliveryRepository.mjs";
+import { canRetryReclamation, reworkVersion } from "./childRework.mjs";
 
 function reject(code) {
   throw Object.assign(new Error(code), { code, statusCode: 409 });
@@ -12,7 +14,7 @@ function reject(code) {
 // These checks apply both to the selected projection and its private delegates.
 // Single deletion retires the Session's plans, schedules and inbox with it.
 // Only active work needs to finish before that cleanup.
-function activityChecks(single) {
+function activityChecks(single, {delegate = false} = {}) {
   return `
     WHEN t.deletion_status IS NOT NULL OR t.creation_state IS NOT 'ready' OR t.transition_state IS NOT NULL
       OR t.processing_source IS NOT NULL OR t.execution_status IN ('running','blocked','queued') THEN 'RESOURCE_BUSY'
@@ -40,6 +42,7 @@ function activityChecks(single) {
       ${single ? `AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions WHERE shadow_session_id=c.logical_session_id AND main_session_id=t.logical_session_id)
         AND NOT EXISTS (SELECT 1 FROM coordination_requests WHERE shadow_session_id=c.logical_session_id AND main_session_id=t.logical_session_id)` : ""})
       OR EXISTS (SELECT 1 FROM child_session_delivery_operations d WHERE d.child_worker_session_id=t.logical_session_id
+        ${single && !delegate ? "AND d.operation_id IS NOT reclaim.operation_id" : ""}
         AND d.state IN ('queued','running','waiting','blocked')) THEN 'RELATED_SESSIONS'
     WHEN EXISTS (SELECT 1 FROM session_erasure_jobs WHERE worker_session_id=t.logical_session_id)
       OR EXISTS (SELECT 1 FROM session_deletion_operations WHERE worker_session_id=t.logical_session_id AND state IN ('queued','running'))
@@ -68,11 +71,29 @@ const projectionFields = `t.logical_session_id AS logicalSessionId, s.id AS sess
   (SELECT json_group_array(provider_id) FROM provider_thread_bindings
     WHERE logical_session_id=t.logical_session_id AND provider_session_id IS NOT NULL) AS providers`;
 
+// The exception is for the selected child's exact, unfinished host receipt.
+// Never adopt an independent delivery, a partial deletion or a delegate's work.
+function resumableCleanup(store, projectId, row, sessions, workspace) {
+  const op = new ChildTaskDeliveryRepository(store).getOperation(row.reclamationId, {requireRelationship:true});
+  if (!op || op.workerSessionId !== row.logicalSessionId || op.projectId !== projectId
+      || op.phase !== "cleanup" || !canRetryReclamation(store,op)) return null;
+  const {progress, snapshot} = op;
+  if (snapshot.version !== 3 || progress.purpose !== "deliver_and_reclaim"
+      || progress.codeDelivered !== true || progress.artifactsDelivered !== true || progress.deletionOperationId
+      || progress.previousDeletionOperationId || progress.preserveStartup
+      || (snapshot.git?.worktreeId ?? null) !== workspace
+      || snapshot.git && progress.deliveredGit?.headOid !== snapshot.git.headOid
+      || snapshot.sessionIds?.length !== sessions.length || sessions.some(s=>!snapshot.sessionIds.includes(s.sessionId))) return null;
+  const parent = store.getWorkerSession(op.parentWorkerSessionId);
+  if (!parent || parent.archived || parent.deletion_status) return null;
+  return {operationId:op.operationId, version:reworkVersion(op), parentId:parent.id, head:snapshot.git?.headOid ?? null};
+}
+
 function singleScope(store, projectId, row) {
   const id = row.logicalSessionId;
   const shadows = store.selectAll(`SELECT ${projectionFields},
       CASE WHEN links.parent_worker_session_id<>? OR t.project_id IS NOT ? OR s.id IS NULL THEN 'RELATED_SESSIONS'
-        ${activityChecks(true)} END AS reason
+        ${activityChecks(true,{delegate:true})} END AS reason
     FROM (SELECT shadow_session_id,parent_worker_session_id FROM coordination_shadow_sessions WHERE main_session_id=?
       UNION SELECT shadow_session_id,parent_worker_session_id FROM coordination_requests WHERE main_session_id=?) links
     JOIN logical_sessions t ON t.logical_session_id=links.shadow_session_id AND t.deleted_at IS NULL
@@ -82,14 +103,19 @@ function singleScope(store, projectId, row) {
   const workspace = row.deliveryTree ?? row.workspace;
   const sessions = [row,...shadows];
   const shared = !!workspace && readSharedDeletionWorktree(store,workspace,id,sessions.map(s=>s.sessionId));
-  const reason = row.reason ?? shadows.find(s=>s.reason)?.reason
+  let reason = row.reason ?? shadows.find(s=>s.reason)?.reason
     ?? (shadows.some(s=>s.deliveryTree || s.workspace && s.workspace!==workspace) ? "RELATED_SESSIONS"
       : row.treeUnavailable && !shared ? "WORKTREE_UNAVAILABLE" : null);
+  let resume = null;
+  if (!reason && row.reclamationId) {
+    if (!shared) resume = resumableCleanup(store,projectId,row,sessions,workspace);
+    if (!resume) reason = "RELATED_SESSIONS";
+  }
   // Bind the decision to retain a shared checkout, the exact set of delegates
   // and any new user input. A batch reduced to one row never gets this scope.
-  const stamp = createHash("sha256").update(JSON.stringify(["single",projectId,shared,...sessions.map(s=>
+  const stamp = createHash("sha256").update(JSON.stringify(["single",projectId,shared,...(resume ? [resume] : []),...sessions.map(s=>
     [s.logicalSessionId,s.sessionId,s.thread,s.route,s.workspace,s.deliveryTree,s.latestUserMessage])])).digest("hex");
-  return {shared, reason, stamp, shadows:shadows.map(s=>({sessionId:s.sessionId,providers:JSON.parse(s.providers)}))};
+  return {shared, reason, stamp, resume, shadows:shadows.map(s=>({sessionId:s.sessionId,providers:JSON.parse(s.providers)}))};
 }
 
 // Reused in the writer transaction that freezes the exact inspected selection.
@@ -101,6 +127,7 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
       COALESCE(w.worktree_id,t.active_workspace_id) IS NOT NULL
         AND (g.dedicated IS NOT 1 OR g.is_main OR g.availability!='available' OR g.detached OR g.locked OR g.prunable
           OR w.repository_id IS NOT NULL AND w.repository_id!=g.repository_id) AS treeUnavailable,
+      ${single ? "reclaim.operation_id AS reclamationId," : ""}
       CASE ${activityChecks(single)}
         ${single ? `WHEN EXISTS (SELECT 1 FROM coordination_requests WHERE main_session_id=t.logical_session_id
                       AND status NOT IN ('completed','cancelled','failed')) THEN 'SESSION_BUSY'` : batchChecks}
@@ -108,7 +135,9 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
     FROM logical_sessions t JOIN sessions s ON s.id=t.legacy_session_id AND s.project_id=t.project_id
     LEFT JOIN session_delivery_worktrees w ON w.worker_session_id=t.logical_session_id
     LEFT JOIN git_worktrees g ON g.worktree_id=COALESCE(w.worktree_id,t.active_workspace_id)
-    ${single ? "" : `LEFT JOIN session_turns r ON r.rowid=(SELECT rowid FROM session_turns WHERE session_id=s.id
+    ${single ? `LEFT JOIN child_reclamation_receipts reclaim ON reclaim.worker_session_id=t.logical_session_id
+      AND reclaim.parent_worker_session_id=t.parent_logical_session_id AND reclaim.phase='delivery' AND reclaim.completed_at IS NULL`
+      : `LEFT JOIN session_turns r ON r.rowid=(SELECT rowid FROM session_turns WHERE session_id=s.id
       ORDER BY COALESCE(ended_at,started_at,updated_at) DESC,rowid DESC LIMIT 1)`}
     WHERE ${primaryWorker} AND t.project_id=? AND s.session_kind='worker' AND s.deleted_at IS NULL AND t.deleted_at IS NULL
       AND t.deletion_status IS NOT 'deleted' ${single ? "" : "AND t.archived=0 AND s.archived=0"}
@@ -129,10 +158,13 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
 function batch(store, actorId, requestId) {
   return store.selectAll(`SELECT i.intent, i.project_id AS projectId, i.worker_session_id AS workerSessionId,
     i.logical_id AS logicalSessionId, i.stamp, i.reason, i.operation_id AS operationId,
-    o.state AS operationState, o.error_code AS errorCode, o.stage,
+    CASE WHEN r.completed_at IS NOT NULL THEN 'succeeded' WHEN r.operation_id IS NOT NULL THEN 'running'
+      ELSE o.state END AS operationState,
+    CASE WHEN r.error_message IS NOT NULL THEN 'CHILD_RECLAMATION_PURGE_FAILED' ELSE o.error_code END AS errorCode, o.stage,
     CASE WHEN i.intent='single' AND o.state='succeeded'
       THEN json_extract(o.result_json,'$.cleanup.retainedForProcess') END AS retainedForProcess
     FROM session_cleanup_items i LEFT JOIN session_deletion_operations o ON o.operation_id=i.operation_id AND o.worker_session_id=i.worker_session_id
+    LEFT JOIN child_reclamation_receipts r ON i.intent='single' AND r.worker_session_id=i.worker_session_id AND r.operation_id=i.operation_id
     WHERE i.actor_id=? AND i.request_id=? ORDER BY i.worker_session_id`, [actorId,requestId]);
 }
 
@@ -191,7 +223,7 @@ export const sessionCleanupHandlers = {
     store.db.run(`UPDATE session_cleanup_items SET reason=?, completed_at=? WHERE actor_id=? AND request_id=? AND worker_session_id=?
       AND reason IS NULL AND operation_id IS NULL`,[reason,new Date().toISOString(),actorId,requestId,workerSessionId]);
   },
-  claimSessionCleanupItem(store, actor, requestId, item, target) {
+  claimSessionCleanupItem(store, actor, requestId, item, target, childDelivery) {
     if (actor?.type==="project_cleanup") {
       const live=automaticCandidate(store,actor.projectId,actor.workerSessionId);
       if (!live || actor.id!=="project-cleanup:"+live.projectId || live.workerSessionId!==item.workerSessionId
@@ -211,6 +243,18 @@ export const sessionCleanupHandlers = {
         || (current.shared ? null : current.workspace) !== target.worktreeId
         || target.sessionIds.length !== sessionIds.length || sessionIds.some((id,i)=>id!==target.sessionIds[i])
         || target.childIds?.length || target.jobIds?.length || target.artifactIds.length) reject("CLEANUP_SCOPE_CHANGED");
+    const attach = operationId => store.db.run(`UPDATE session_cleanup_items SET operation_id=?
+      WHERE actor_id=? AND request_id=? AND worker_session_id=?`,[operationId,actor.id,requestId,item.workerSessionId]);
+    if (current.resume) {
+      const {operationId,parentId,head} = current.resume;
+      if (target.parentWorkerSessionId !== parentId || target.headOid !== head || target.projectId !== row.projectId)
+        reject("CLEANUP_SCOPE_CHANGED");
+      // Bind the UI request and wake the original job in the same writer commit.
+      // A new deletion here would supersede the delivery that owns the receipt.
+      attach(operationId);
+      childDelivery.retry(operationId);
+      return {resumedDeliveryId:operationId};
+    }
     const key = "quick:" + actor.id + ":" + requestId;
     const op = store.beginWorkerSessionDeletionOperation(item.workerSessionId, {
       actor, target, mode:"safe", quickCleanup:true, cleanupIntent:row.intent, deleteWorktree:!!target.worktreeId,
@@ -218,8 +262,7 @@ export const sessionCleanupHandlers = {
       artifactDisposition:"retain", acknowledgeDataLoss:false
     },key,{selectedSession:{id:current.sessionId, logicalSessionId:current.logicalSessionId, projectId:row.projectId}});
     if (op.idempotencyKey !== key || !op.input.quickCleanup) reject("CLEANUP_SCOPE_CHANGED");
-    store.db.run(`UPDATE session_cleanup_items SET operation_id=? WHERE actor_id=? AND request_id=? AND worker_session_id=?`,
-      [op.operationId,actor.id,requestId,item.workerSessionId]);
+    attach(op.operationId);
     return op;
   }
 };

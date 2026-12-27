@@ -1,6 +1,7 @@
 import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
 import { isSelfDelivery } from "../domain/childDeliveryActor.mjs";
 import { lstat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import {AsyncCoordinationPort,installCoordinationMethods} from "./asyncCoordinationServices.mjs";
@@ -174,6 +175,15 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   async refreshDeliveryInputs(operation){
     const scope=await this.refreshScope(operation.operationId);if(scope.skip)return scope.operation;
     operation=scope.operation;
+    if (scope.singleCleanup) {
+      // Manual deletion may only finish the already delivered snapshot. Normal
+      // reclamation's prepareVersion can commit and deliver later edits.
+      const current = await this.captureVersion(operation.workerSessionId, 3);
+      if (!isDeepStrictEqual(current.git,operation.snapshot.git)
+          || !isDeepStrictEqual(current.sessionIds,operation.snapshot.sessionIds))
+        throw failure("CLEANUP_SCOPE_CHANGED","交付后的工作区或会话已变化，已保留会话。");
+      return operation;
+    }
     if (scope.reclaim) {
       if (!operation.snapshot.git && !operation.progress.gitJobId) operation = await this.prepareStartupCleanup(operation.operationId);
       if (!operation.progress.preserveStartup && !operation.snapshot.git && await this.store.readWorkerSessionActiveStartup(operation.workerSessionId))
