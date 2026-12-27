@@ -3409,3 +3409,13 @@
 "自动清理未完成" = "Automatic cleanup incomplete";
 "自动推进失败" = "Automatic continuation failed";
 "此设备没有可用 BOT。" = "No BOTs are available on this device.";
+"正在清理任务会话" = "Cleaning up task sessions";
+"正在核对清理结果" = "Checking cleanup results";
+"已清理 %d 个任务会话" = "Task sessions cleaned up: %d";
+"请核对清理结果" = "Review cleanup results";
+"已保留任务会话" = "Task sessions kept";
+"保留 %d 个" = "Kept: %d";
+"需核对 %d 个" = "To review: %d";
+"已保留工作区" = "Worktree kept";
+"工作区仍被占用，已保留工作区和分支。" = "The worktree is still in use. The worktree and branch were kept.";
+"查看详情" = "Details";

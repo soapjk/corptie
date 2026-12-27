@@ -422,7 +422,10 @@ struct MainWindowContentView: View {
         .task { await DesktopTaskSessionDeletion.monitorAutomation() }
         .overlay(alignment: .topLeading) { MainSidebarHeading(selection: selection) }
         .overlay(alignment: .topTrailing) {
-            TaskSessionCleanupNotices(cleanup: BackgroundTaskCenter.shared.taskSessionCleanup).padding(.top, 42)
+            MainWindowTaskNotifications(center: .shared)
+                .padding(.top, MainWindowPageLayoutMetrics.headerRowHeight + 8)
+                .padding(.trailing, MainWindowLayoutMetrics.titlebarTrailingInset)
+                .modifier(AppLanguageEnvironment())
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
             BackgroundTaskCenter.shared.taskSessionCleanup.cancelUnsent()
@@ -508,40 +511,17 @@ private struct MainWindowBackgroundTaskOverlay: View {
     @StateObject private var entityClient = EntityAPIClient.shared
     @StateObject private var backgroundTasks = BackgroundTaskCenter.shared
     @Environment(\.wideTaskStatus) private var wide
-    @State private var presented = false
 
     var body: some View {
         Group {
-            if !backendClient.isOnline,
-               entityClient.projectsLoadError != nil,
-               !backgroundTasks.records.contains(where: {
-                   $0.id == BackgroundTaskCenter.backendConnectionTaskID
-                       && $0.state != .succeeded
-               }) {
+            if !backgroundTasks.notifications.entries.isEmpty {
+                BackgroundTaskStatusBar(center: backgroundTasks, inHeader: wide)
+            } else if !backendClient.isOnline, entityClient.projectsLoadError != nil {
                 Label(L10n("Connecting to the server…"), systemImage: "network")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .allowsHitTesting(false)
-            } else if !backgroundTasks.records.isEmpty {
-                if wide {
-                    BackgroundTaskStatusBar(center: backgroundTasks, inHeader: true)
-                        .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth)
-                } else {
-                    Button { presented.toggle() } label: {
-                        let failed = backgroundTasks.records.contains { $0.state == .failed }
-                        Image(systemName: failed ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
-                            .foregroundStyle(failed ? Color.red : Color.primary)
-                            .frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.corptieInline)
-                    .help(L10n("后台任务"))
-                    .accessibilityLabel(L10n("后台任务"))
-                    .popover(isPresented: $presented) {
-                        BackgroundTaskStatusBar(center: backgroundTasks)
-                            .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth).padding(8)
-                    }
-                }
             }
         }
     }

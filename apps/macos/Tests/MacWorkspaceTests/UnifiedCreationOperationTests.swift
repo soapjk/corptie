@@ -306,6 +306,12 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertEqual(draft.submission?.requestID, "stable-request")
         XCTAssertTrue(record.detail.hasPrefix(L10n("请选择可用执行引擎。")))
         XCTAssertTrue(record.detail.contains("PROVIDER_CAPABILITY_UNAVAILABLE"))
+        let notice = WindowTaskNotice(record: record)
+        XCTAssertEqual(notice.details, [record.detail])
+        XCTAssertFalse(notice.allowsRetry)
+        center.notifications.synchronize([notice])
+        center.notifications.advance(to: .now.advanced(by: .seconds(8)), dismiss: center.dismissNotice)
+        XCTAssertEqual(center.notifications.entries.first?.display, .folded)
         for scheme in [ColorScheme.light, .dark] {
             let view = BackgroundTaskStatusBar(center: center, inHeader: true)
                 .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth)
@@ -313,6 +319,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
             let image = try XCTUnwrap(renderer.nsImage)
+            XCTAssertGreaterThan(image.size.height, 0)
             XCTAssertLessThanOrEqual(image.size.height, MainWindowLayoutMetrics.titlebarHeight)
             if let folder = ProcessInfo.processInfo.environment["CORPTIE_CREATION_CAPTURE_DIR"],
                let bitmap = renderer.cgImage.map({ NSBitmapImageRep(cgImage: $0) }) {
