@@ -1,5 +1,3 @@
-import { requireAccess } from "../domain/sessionAuthorization.mjs";
-
 const MAX_TEXT = 3000;
 const MAX_PAGE_BYTES = 24_000;
 const TYPES = ["workerSession", "session", "artifact"];
@@ -30,7 +28,6 @@ export class ContextReadService {
     if (metadata.logicalSessionId && session.logicalSessionId !== metadata.logicalSessionId) {
       throw failure("SESSION_AUTHENTICATION_REQUIRED", "Session binding changed.");
     }
-    requireAccess({session}, "read");
     // Never trust metadata.projectId/workerSessionId to select a target or enlarge scope.
     return { sessionId, projectId: session.projectId, workerSessionId: session.workerSessionId };
   }

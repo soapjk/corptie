@@ -78,6 +78,7 @@ export class HostToolCatalog {
   constructor(namespaces = [], options = {}) {
     this.hostToolContractRevision = normalizedText(options.hostToolContractRevision)
       ?? TOOL_HOST_CONTRACT_REVISION;
+    this.requireSession = options.requireSession === true;
     this.toolsByName = new Map();
     this.names = new Map();
     this.#register({
@@ -306,7 +307,7 @@ export class HostToolCatalog {
     const requestedName = requiredText(input.tool, "tool");
     const registered = this.toolsByName.get(requestedName);
     if (!registered) throw catalogError("HOST_TOOL_UNSUPPORTED", `Unsupported Corptie host tool: ${requestedName}`);
-    if (!this.#isAuthorized(registered, input, "execute")) {
+    if ((this.requireSession && !input.metadata?.sessionId) || !this.#isAuthorized(registered, input, "execute")) {
       const error = catalogError(
         "SESSION_TOOL_FORBIDDEN",
         `Session ${input.metadata?.logicalSessionId ?? input.metadata?.sessionId ?? "unknown"} is not allowed to use Corptie host tool ${registered.canonicalName}.`

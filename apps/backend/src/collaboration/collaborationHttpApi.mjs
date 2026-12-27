@@ -139,7 +139,7 @@ export function handleCollaborationHttpRequest({
         const input = await readJson(request);
         if (input.parentWorkerSessionId != null) throw apiError("INVALID_INPUT", "Use child creation for a child Task.", 400);
         return sendJson(response, 201, await sessionCollaborationService.createWorkerSessionAndSession(
-          sessionMetadata, actorAgentId, input
+          dispatchMetadata(request, sessionMetadata), actorAgentId, input
         ));
       }
 

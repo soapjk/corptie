@@ -45,9 +45,13 @@ async function fixture(t, providerId = "codex-app-server") {
     const message = store.createUserMessageDelivery({ deliveryId: `delivery:${id}`, messageId: id,
       sessionId: metadata.sessionId, binding: logical.activeBinding, agentId: agent.agentId, text, source: { type: sourceType } });
     store.updateMessageDelivery(message.delivery.deliveryId, { status: "accepted", providerTurnId: id, providerAcknowledgedAt: new Date().toISOString() });
-    const event = store.getSessionEvent(`user-message:${id}`);
-    return { logicalSessionId: logical.logicalSessionId, userMessageEventId: event.eventId,
-      userMessageSequence: event.sequence, turnId: id };
+    for (const turn of store.listUnsettledSessionTurns(metadata.sessionId)) {
+      store.upsertSessionTurn({ sessionId: metadata.sessionId, ...logical.activeBinding,
+        turnId: turn.turn_id, executionStatus: "completed" });
+    }
+    store.upsertSessionTurn({ sessionId: metadata.sessionId, ...logical.activeBinding,
+      turnId: id, executionStatus: "running", startedAt: new Date().toISOString() });
+    return store.getSessionEvent(`user-message:${id}`);
   };
   const starts = [], proofs = new Map();
   const starter = {
@@ -69,7 +73,7 @@ async function fixture(t, providerId = "codex-app-server") {
   // Match server order: collaboration is constructed before startup service.
   startupService = starter;
   const input = (patch = {}) => ({ title: "Child", agentId: agent.agentId, parentWorkerSessionId: root.id,
-    ...evidence(), idempotencyKey: "child:one", ...patch });
+    idempotencyKey: "child:one", ...patch });
   return { store, namedStore, core, projectService, project, root, agent, service, source, open, evidence, starts, starter, proofs, input };
 }
 
@@ -86,7 +90,8 @@ test("ordinary Worker creates and replays a child without platform administratio
     f.store.updateWorkerSession(f.root.id, { });
     const replay = await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, input);
     assert.equal(replay.task.id, created.task.id); assert.equal(f.starts.length, 1);
-    const renewed = await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, { ...input, ...f.evidence() });
+    f.evidence();
+    const renewed = await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, input);
     assert.equal(renewed.task.id, created.task.id);
     assert.equal(f.store.getWorkerSessionCreationOrigin(created.task.id).creationContextMessageId, null);
     assert.equal(f.store.getWorkerSessionCreationOrigin(created.task.id).creatorSessionId,"session:source");
@@ -113,11 +118,11 @@ test("autonomous single and batch creation need no user message or turn evidence
     assert.equal((await f.service.capabilities(f.source,f.agent.agentId)).taskCreation.requiresExplicitUserIntent,false);
     assert.ok(batch.results.every(item=>f.store.getWorkerSessionCreationOrigin(item.result.task.id).creationContextMessageId===null));
     await assert.rejects(f.service.createWorkerSessionAndSession(f.source,f.agent.agentId,{
-      title:"Independent",agentId:f.agent.agentId,idempotencyKey:"independent:no-user"}),{code:"INVALID_INPUT"});
+      title:"Independent",agentId:f.agent.agentId,idempotencyKey:"independent:no-user"}),{code:"DIRECT_USER_MESSAGE_REQUIRED"});
   });
 });
 
-test("child schemas omit evidence requirements while independent creation keeps them",()=>{
+test("independent and child schemas reject model-supplied turn evidence",()=>{
   const ajv=new Ajv({strict:false});
   const single=ajv.compile(collaborationDynamicTools.find(tool=>tool.name==="corptie_collaboration_tasks_create").inputSchema);
   const input={title:"Child",agent_id:"agent:a",parent_worker_session_id:"session:p",idempotency_key:"stable"};
@@ -127,22 +132,29 @@ test("child schemas omit evidence requirements while independent creation keeps 
   const child={title:"Child",role_id:"agent:a",text:"Implement",idempotency_key:"stable"};
   assert.equal(batch({items:[child]}),true);
   assert.equal(batch({items:[{...child,priority:"high"}]}),false);
-  const root={title:"Root",agent_id:"agent:a",idempotency_key:"key",logical_session_id:"session:p",
-    user_message_event_id:"event",user_message_sequence:1,turn_id:"turn"};
+  const root={title:"Root",agent_id:"agent:a",idempotency_key:"key"};
   assert.equal(single(root),true);
+  for (const [key,value] of Object.entries({ logical_session_id:"session:p", user_message_event_id:"event",
+    user_message_sequence:1, turn_id:"turn" })) {
+    assert.equal(single({...root,[key]:value}),false);
+    assert.equal(batch({items:[{...child,[key]:value}]}),false);
+  }
   assert.equal(single({...root,priority:"medium"}),false);
 });
 
 test("child creation does not treat expired, planning or Automation message context as an authorization grant",async t=>{
   const f=await fixture(t);
   for(const [index,source] of ["desktop","automation","collaboration"].entries()) {
-    const evidence=f.evidence(f.source,"分析并实现当前任务",source);
+    f.evidence(f.source,"分析并实现当前任务",source);
     const result=await f.service.createWorkerSessionAndSession(f.source,f.agent.agentId,f.input({
-      ...evidence,title:`Autonomous_source_${index}`,idempotencyKey:`source:${index}`}));
+      title:`Autonomous_source_${index}`,idempotencyKey:`source:${index}`}));
     assert.equal(f.store.getWorkerSessionCreationOrigin(result.task.id).creationContextMessageId,null);
   }
   const input=f.input({title:"Autonomous_expired",idempotencyKey:"expired"});
-  f.store.db.run("UPDATE session_events SET created_at='2000-01-01T00:00:00Z' WHERE event_id=?",[input.userMessageEventId]);
+  const expired = f.evidence();
+  f.store.db.run("UPDATE session_events SET created_at='2000-01-01T00:00:00Z' WHERE event_id=?",[expired.eventId]);
+  await assert.rejects(f.service.createWorkerSessionAndSession(f.source,f.agent.agentId,{...input,parentWorkerSessionId:null}),
+    {code:"TASK_CREATION_INTENT_EXPIRED"});
   assert.equal((await f.service.createWorkerSessionAndSession(f.source,f.agent.agentId,input)).task.parentWorkerSessionId,f.root.id);
 });
 
@@ -191,7 +203,7 @@ test("production collaboration composition fails closed on invalid proofs and re
 
 test("Project Chat may choose a same-Project root and both worker projections can discover each other", async t => {
   const f = await fixture(t), chat = f.open("chat", null, "projectChat");
-  const input = { ...f.input(), ...f.evidence(chat) };
+  const input = f.input();
   const created = await f.service.createWorkerSessionAndSession(chat, f.agent.agentId, input);
   const parentSession = { sessionId: f.store.getWorkerSession(f.root.id).legacy_session_id };
   assert.equal((await f.service.getWorkerSession(parentSession, f.agent.agentId, created.task.id)).parentWorkerSessionId, f.root.id);
@@ -210,9 +222,21 @@ test("parent scope is enforced while nested child Sessions cannot create childre
   assert.equal(f.store.listWorkerSessions().length, initial + 1);
   const child = f.store.createWorkerSession({ projectId: f.project.id, title: "Existing_child", parentWorkerSessionId: f.root.id }, {}, { expectedParentResourceVersion: f.store.getWorkerSession(f.root.id).ownership_revision });
   const childSource = f.open("child-source", child.id);
-  await assert.rejects(f.service.createWorkerSessionAndSession(childSource, f.agent.agentId, { ...f.input(), parentWorkerSessionId: child.id, ...f.evidence(childSource) }), {code:"CHILD_TASK_MANAGEMENT_FORBIDDEN"});
-  assert.equal((await f.service.capabilities(childSource, f.agent.agentId)).taskHierarchyCapabilities.createChild, false);
+  await assert.rejects(f.service.createWorkerSessionAndSession(childSource, f.agent.agentId, { ...f.input(), parentWorkerSessionId: child.id }), {code:"CHILD_TASK_MANAGEMENT_FORBIDDEN"});
+  const capabilities = await f.service.capabilities(childSource, f.agent.agentId);
+  assert.equal(capabilities.taskHierarchyCapabilities.createChild, false);
+  assert.equal(capabilities.taskCreation.independent, true);
+  assert.ok(capabilities.actions.includes("tasks.create"));
+  assert.ok(!capabilities.actions.includes("tasks.create_child"));
   assert.equal(f.starts.length, 0);
+  const event = f.evidence(childSource, "请独立创建新任务");
+  const result = await f.service.createWorkerSessionAndSession(childSource, f.agent.agentId,
+    { title: "Independent", agentId: f.agent.agentId, idempotencyKey: "independent:child" });
+  assert.equal(result.task.parentWorkerSessionId, null);
+  const origin = f.store.getWorkerSessionCreationOrigin(result.task.id);
+  assert.equal(origin.creatorSessionId, child.id);
+  assert.equal(origin.creationContextMessageId, event.eventId);
+  assert.equal(f.starts.length, 1);
 });
 
 test("failed startup retains the original Task, recovery details and frozen default model", async t => {
@@ -251,17 +275,27 @@ test("failed startup retains the original Task, recovery details and frozen defa
 test("independent Task HTTP adapter requires authenticated direct user evidence", async t => {
   const f = await fixture(t), input = f.input(), tool = collaborationDynamicTools.find(tool => tool.name === "corptie_collaboration_tasks_create");
   const validate = new Ajv({ strict: false }).compile(tool.inputSchema);
-  const wire = { title: input.title, agent_id: input.agentId, logical_session_id: input.logicalSessionId,
-    user_message_event_id: input.userMessageEventId, user_message_sequence: input.userMessageSequence,
-    turn_id: input.turnId, idempotency_key: input.idempotencyKey };
+  const wire = { title: input.title, agent_id: input.agentId, idempotency_key: input.idempotencyKey };
+  const binding = f.store.getLogicalSession(f.root.id).activeBinding;
+  let providerBindingId = "binding:stale";
   assert.equal(validate(wire), true);
   assert.equal(validate({ ...wire, parent_worker_session_id: input.parentWorkerSessionId }), false);
   const client = { post: (path, body) => new Promise(resolve => {
     const request = Readable.from([Buffer.from(JSON.stringify(body))]);
-    Object.assign(request, { method: "POST", headers: { "x-corptie-agent-id": f.agent.agentId, "x-corptie-session-id": f.source.sessionId } });
+    Object.assign(request, { method: "POST", headers: { "x-corptie-role-id": f.agent.agentId, "x-corptie-session-id": f.source.sessionId,
+      "x-corptie-provider-binding-id": providerBindingId } });
     const response = { writeHead(status) { this.status = status; }, end(text) { resolve({ status: this.status, body: JSON.parse(text) }); } };
     handleCollaborationHttpRequest({ request, response, url: new URL(path, "http://localhost"), core: f.core, sessionCollaborationService: f.service });
   }) };
+  assert.equal((await callCollaborationDynamicTool(client, tool.name, wire)).status, 409);
+  providerBindingId = binding.bindingId;
+  assert.equal((await callCollaborationDynamicTool(client, tool.name, wire)).status, 403);
+  f.evidence(f.source, "计划任务", "automation");
+  assert.equal((await callCollaborationDynamicTool(client, tool.name, wire)).status, 403);
+  const event = f.evidence(f.source, "创建一个独立任务");
+  assert.equal((await client.post("/internal/collaboration/worker-sessions", { title: input.title,
+    agentId: input.agentId, idempotencyKey: wire.idempotency_key, userMessageEventId: event.eventId })).status, 400);
+  assert.equal(f.starts.length, 0);
   const result = await callCollaborationDynamicTool(client, tool.name, wire);
   assert.equal(result.status, 201, JSON.stringify(result.body));
   assert.equal(result.body.task.parentWorkerSessionId, null);
@@ -288,9 +322,18 @@ test("cross-Project parents and missing roles never persist a Task", async t => 
   const otherProject = (await f.projectService.createProject({ name: "Other_project" }));
   const otherRoot = f.store.createWorkerSession({ projectId: otherProject.id, title: "Other_parent" });
   const before = f.store.listWorkerSessions().length;
-  await assert.rejects(f.service.createWorkerSessionAndSession(chat, f.agent.agentId, { ...f.input(), ...f.evidence(chat), parentWorkerSessionId: otherRoot.id }), { code: "TASK_PARENT_OUTSIDE_SCOPE" });
+  await assert.rejects(f.service.createWorkerSessionAndSession(chat, f.agent.agentId, { ...f.input(), parentWorkerSessionId: otherRoot.id }), { code: "TASK_PARENT_OUTSIDE_SCOPE" });
   await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, f.input({ agentId: "agent:missing" })), { code: "AGENT_NOT_FOUND" });
   assert.equal(f.store.listWorkerSessions().length, before);
+  assert.equal(f.starts.length, 0);
+});
+
+test("independent creation does not silently switch to a different user turn during preflight", async t => {
+  const f = await fixture(t);
+  f.evidence(f.source, "创建一个独立任务");
+  f.service.revalidate = async () => { f.evidence(f.source, "另一条消息"); };
+  await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId,
+    f.input({parentWorkerSessionId:null})), {code:"SOURCE_SESSION_CHANGED"});
   assert.equal(f.starts.length, 0);
 });
 
@@ -324,7 +367,8 @@ test("parent Sessions decide child count without a natural-language numeric quot
   await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId,
     { ...input, title: "Another_child", idempotencyKey: "child:extra" });
   assert.equal(f.store.listWorkerSessions().length, 3);
-  const batch = { ...f.input(), ...f.evidence(f.source, "请创建两个子任务"), idempotencyKey: "batch:one", title: "Batch_one" };
+  f.evidence(f.source, "请创建两个子任务");
+  const batch = { ...f.input(), idempotencyKey: "batch:one", title: "Batch_one" };
   await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, batch);
   await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, { ...batch, title: "Batch_two", idempotencyKey: "batch:two" });
   await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, { ...batch, title: "Batch_three", idempotencyKey: "batch:three" });
@@ -332,7 +376,7 @@ test("parent Sessions decide child count without a natural-language numeric quot
 });
 
 function batchInput(f, count = 3, prefix = "batch") {
-  return { parentWorkerSessionId: f.root.id, ...f.evidence(f.source, "请创建子任务来分工，具体数量你决定"),
+  return { parentWorkerSessionId: f.root.id,
     items: Array.from({ length: count }, (_, index) => ({ title: `Child_${prefix}_${index}`, agentId: f.agent.agentId,
       idempotencyKey: `${prefix}:${index}`})) };
 }

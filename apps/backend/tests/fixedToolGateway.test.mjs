@@ -104,6 +104,22 @@ for (const [id, capabilities] of Object.entries(providers)) {
   });
 }
 
+test("known independent creation needs no evidence lookup or prior catalog search", async () => {
+  const { collaborationDynamicTools } = await import("../src/collaboration/collaborationDynamicTools.mjs");
+  const catalog = new HostToolCatalog([{ id: "collaboration", tools: collaborationDynamicTools,
+    execute: ({ arguments: args }) => args }], { requireSession: true });
+  const args = { title: "Independent", agent_id: "agent:one", idempotency_key: "create:one" };
+  for (const [providerId, capabilities] of Object.entries(providers)) {
+    const f = fixture(providerId, capabilities, catalog);
+    f.activate("worker");
+    f.host.readCurrentEvidence = () => assert.fail("should not search for evidence");
+    assert.deepEqual(await f.host.execute(f.request("worker", "corptie_tool_call", {
+      tool: "corptie_collaboration_tasks_create", arguments: args
+    })), args);
+    assert.equal(f.counts().reads, 0);
+  }
+});
+
 test("production gateway filters task operations and child creation before returning contracts", async () => {
   const catalog = createHostToolCatalog({ sessionCollaborationV2Enabled: true, verificationBudgetService: {},
     getProjectCodeApplicationService: () => null, getPlatformOperationService: () => null });
@@ -129,7 +145,8 @@ test("production gateway filters task operations and child creation before retur
   assert.ok((await load("root", "project-code")).includes("corptie_project_code_search"));
   assert.ok((await search("root", "corptie_child_create")).includes("corptie_child_create"));
   assert.ok(!(await search("child", "corptie_child_create")).includes("corptie_child_create"));
-  assert.ok(!(await load("child", "collaboration")).includes("corptie_collaboration_worker_sessions_create"));
+  assert.ok((await load("child", "collaboration")).includes("corptie_collaboration_tasks_create"));
+  assert.ok(!(await load("child", "collaboration")).includes("corptie_child_create"));
   assert.ok((await load("child", "collaboration")).includes("corptie_collaboration_channel_open"));
   await assert.rejects(call("child", "corptie_child_create"), { code: "SESSION_TOOL_FORBIDDEN" });
   assert.equal(f.counts().reads, 0);

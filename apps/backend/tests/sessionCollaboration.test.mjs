@@ -122,7 +122,7 @@ function session(store, core, input) {
   core.bindSession({ agentId: input.agentId, sessionId });
 }
 
-function taskCreationEvidence(store, input) {
+function startCreationTurn(store, input) {
   const suffix = input.suffix ?? "create";
   const logical = store.getLogicalSession(input.logicalSessionId);
   const message = store.createUserMessageDelivery({
@@ -139,13 +139,9 @@ function taskCreationEvidence(store, input) {
     providerTurnId: `turn:${suffix}`,
     providerAcknowledgedAt: new Date().toISOString()
   });
-  const event = store.getSessionEvent(`user-message:message:${suffix}`);
-  return {
-    logicalSessionId: input.logicalSessionId,
-    userMessageEventId: event.eventId,
-    userMessageSequence: event.sequence,
-    turnId: `turn:${suffix}`
-  };
+  store.upsertSessionTurn({ sessionId: input.providerSessionId, ...logical.activeBinding,
+    turnId: `turn:${suffix}`, executionStatus: "running", startedAt: new Date().toISOString() });
+  return store.getSessionEvent(`user-message:message:${suffix}`);
 }
 
 let collaborationArtifactTurn = 0;
@@ -353,7 +349,7 @@ test("tool Task creation uses one service operation to persist the Task and bind
       });
       return { status: "ready", session: f.store.getSession(workerSessionId) };
     };
-    const authorization = taskCreationEvidence(f.store, {
+    const authorization = startCreationTurn(f.store, {
       providerSessionId: "provider:atomic-source",
       logicalSessionId: "session:atomic-source",
       agentId: agent.agentId,
@@ -363,7 +359,6 @@ test("tool Task creation uses one service operation to persist the Task and bind
     const input = {
       title: "Createdandstarted",
       agentId: agent.agentId,
-      ...authorization,
       idempotencyKey: "tool-create:atomic"
     };
 
@@ -383,7 +378,7 @@ test("tool Task creation uses one service operation to persist the Task and bind
     assert.equal(Object.hasOwn(stored, "acceptance_criteria"), false);
     assert.equal(
       f.store.getWorkerSessionCreationOrigin(stored.id).creationContextMessageId,
-      authorization.userMessageEventId
+      authorization.eventId
     );
     assert.equal(replay.task.id, created.task.id);
     assert.equal(replay.idempotentReplay, true);
@@ -404,7 +399,7 @@ test("tool Task creation rejects peer evidence", async () => {
       agentId: agent.agentId, kind: "projectChat", projectId: project.id, cwd: f.directory
     });
     const metadata = { sessionId: "provider:creation-guard" };
-    const collaborationEvidence = taskCreationEvidence(f.store, {
+    startCreationTurn(f.store, {
       providerSessionId: "provider:creation-guard", logicalSessionId: "session:creation-guard",
       agentId: agent.agentId, suffix: "peer-create", source: { type: "collaboration", workerSessionId: "session:peer" },
       text: "请创建一个新的 Task"
@@ -412,7 +407,7 @@ test("tool Task creation rejects peer evidence", async () => {
     await assert.rejects(
       f.service.createWorkerSessionAndSession(metadata, agent.agentId, {
         title: "Peer_initiated", agentId: agent.agentId,
-        ...collaborationEvidence, idempotencyKey: "create:peer"
+        idempotencyKey: "create:peer"
       }),
       (error) => error.code === "COLLABORATION_MESSAGE_NOT_AUTHORIZED"
     );
@@ -436,10 +431,11 @@ test("Task creation validates, persists, and returns an existing Artifact refere
       actorId: agent.agentId, sessionId: "provider:artifact-reference", projectId: project.id
     }, { title: "Implementation contract", content: "Use the shared contract." });
 
-    const creation = { agentId: agent.agentId, ...taskCreationEvidence(f.store, {
+    const creation = { agentId: agent.agentId };
+    startCreationTurn(f.store, {
       providerSessionId:"provider:artifact-reference", logicalSessionId:"session:artifact-reference",
       agentId:agent.agentId, suffix:"artifact-grant"
-    }) };
+    });
     const created = (await f.service.createWorkerSessionAndSession({ sessionId: "provider:artifact-reference" }, agent.agentId, {
       ...creation,
       title: "Referencedwork", idempotencyKey: "create:with-artifact",
@@ -493,9 +489,10 @@ test("Task creation validates, persists, and returns an existing Artifact refere
       agentId: workerAgent.agentId, kind: "worker", projectId: project.id,
       workerSessionId: source.id, cwd: f.directory
     });
+    startCreationTurn(f.store, { providerSessionId: source.id, logicalSessionId: source.id,
+      agentId: workerAgent.agentId, suffix: "worker-grant" });
     const workerCreated = (await f.service.createWorkerSessionAndSession({ sessionId: source.id }, workerAgent.agentId, {
-      agentId:workerAgent.agentId, ...taskCreationEvidence(f.store, { providerSessionId:source.id,
-        logicalSessionId:source.id,agentId:workerAgent.agentId,suffix:"worker-grant" }),
+      agentId: workerAgent.agentId,
       title: "SameProjectArtifactpropagation",
       idempotencyKey: "create:same-work-artifact",
       artifactReference: { artifactId: artifact.artifactId }
@@ -520,9 +517,10 @@ test("Task creation validates Workspace file authority and returns durable file 
     const filePath = join(f.directory, "implementation-plan.md");
     await writeFile(filePath, "local plan", "utf8");
     const metadata = { sessionId: "provider:file-reference" };
+    startCreationTurn(f.store, { providerSessionId: metadata.sessionId, logicalSessionId: "session:file-reference",
+      agentId: agent.agentId, suffix: "file-reference" });
     const createWithFile = async input => f.service.createWorkerSessionAndSession(metadata, agent.agentId, {
-      ...taskCreationEvidence(f.store, { providerSessionId: metadata.sessionId, logicalSessionId: "session:file-reference",
-        agentId: agent.agentId, suffix: input.idempotencyKey }), agentId: agent.agentId, ...input
+      agentId: agent.agentId, ...input
     });
     f.service.projectSessionStartApplicationService.start = async ({ workerSessionId }) => {
       session(f.store, f.core, { providerSessionId: `provider:file:${workerSessionId}`, logicalSessionId: workerSessionId,

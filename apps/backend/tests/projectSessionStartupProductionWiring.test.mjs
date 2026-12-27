@@ -21,7 +21,11 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 const COMMIT = "a".repeat(40);
 const TREE = "b".repeat(40);
 
-test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session", async () => {
+for (const kind of ["projectChat", "worker", "child"]) {
+  test(`Dynamic Tool and real HTTP create one independent Worker Session from ${kind}`, () => createIndependent(kind));
+}
+
+async function createIndependent(sourceKind) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-start-production-wiring-"));
   const store = new CorptieStore({
     dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json")
@@ -56,23 +60,29 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
       id: "work:one", name: "Project",
       workspaceId: "workspace:one"
     });
-    store.createSession({
-      id: "provider:source", title: "Project Chat", provider: "test-provider",
-      agentId: agent.agentId, sessionKind: "projectChat", projectId: project.id,
-      cwd: directory
-    });
-    store.createLogicalSessionRoute({
-      logicalSessionId: "session:source", legacySessionId: "provider:source",
-      providerThreadId: "thread:source", providerSessionId: "provider:source",
-      providerId: "test-provider", boundCwd: directory, sessionName: "Project Chat",
-      projectId: project.id, sessionKind: "projectChat"
-    });
-    await core.bindSession({ agentId: agent.agentId, sessionId: "provider:source" });
+    const openSource = async (name, sessionKind, parent = null) => {
+      const logicalSessionId = `session:${name}`;
+      const sessionId = sessionKind === "worker" ? logicalSessionId : `provider:${name}`;
+      if (sessionKind === "worker") store.createWorkerSession({ id: logicalSessionId,
+        title: name, projectId: project.id, mainAgentId: agent.agentId, parentWorkerSessionId: parent?.id },
+        {}, { expectedParentResourceVersion: parent?.ownership_revision });
+      store.createSession({ id: sessionId, title: name, provider: "test-provider", agentId: agent.agentId,
+        sessionKind, projectId: project.id, workerSessionId: sessionKind === "worker" ? logicalSessionId : null,
+        cwd: directory });
+      store.createLogicalSessionRoute({ logicalSessionId, legacySessionId: sessionId,
+        providerThreadId: `thread:${name}`, providerSessionId: `provider:${name}`,
+        providerId: "test-provider", boundCwd: directory, sessionName: name, projectId: project.id, sessionKind });
+      await core.bindSession({ agentId: agent.agentId, sessionId });
+      return sessionId;
+    };
+    if (sourceKind !== "projectChat") await openSource("other", "worker");
+    const sourceId = await openSource("source", sourceKind === "projectChat" ? "projectChat" : "worker",
+      sourceKind === "child" ? store.getWorkerSession("session:other") : null);
     const sourceLogical = store.getLogicalSession("session:source");
     const creationMessage = store.createUserMessageDelivery({
       deliveryId: "delivery:create-task",
       messageId: "message:create-task",
-      sessionId: "provider:source",
+      sessionId: sourceId,
       binding: sourceLogical.activeBinding,
       agentId: agent.agentId,
       text: "请创建一个新的 Task 来完成这项工作",
@@ -83,13 +93,8 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
       providerAcknowledgedAt: new Date().toISOString()
     });
     const creationEvent = store.getSessionEvent("user-message:message:create-task");
-    const creationEvidence = {
-      logical_session_id: "session:source",
-      user_message_event_id: creationEvent.eventId,
-      user_message_sequence: creationEvent.sequence,
-      turn_id: "turn:create-task"
-    };
-
+    store.upsertSessionTurn({ sessionId: sourceId, ...sourceLogical.activeBinding,
+      turnId: "turn:create-task", executionStatus: "running", startedAt: now });
     let applicationService;
     let workerProjectionId;
     const calls = { create: 0, bind: 0, activate: 0 };
@@ -163,6 +168,18 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     applicationService = new ProjectSessionStartApplicationService({
       store: port, coordinator, providerRegistry, resolveProviderId: (value) => value
     });
+    let startupCommand;
+    const start = applicationService.start.bind(applicationService);
+    applicationService.start = async command => {
+      startupCommand = command;
+      if (sourceKind !== "projectChat") {
+        for (const change of [{ sourceSessionId: "session:other" }, { idempotencyKey: "task-create:other" },
+          { model: "changed" }, { dispatchInitialTurn: true }]) {
+          await assert.rejects(applicationService.authorize({ ...command, ...change }), { code: "TASK_OUTSIDE_PROJECT" });
+        }
+      }
+      return start(command);
+    };
     const collaborationService = new SessionCollaborationService({
       store: port, projectService, collaborationCore: core,
       projectSessionStartApplicationService: applicationService,
@@ -188,7 +205,6 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
       title: "ProductionWiring",
       agent_id: agent.agentId,
       provider_id: "test-provider",
-      ...creationEvidence,
       idempotency_key: "create:one"
     });
 
@@ -197,6 +213,14 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     assert.deepEqual(calls, { create: 1, bind: 1, activate: 0 });
     const task = store.getWorkerSession(started.task.id);
     assert.equal(task.role_id, agent.agentId);
+    assert.equal(task.parent_logical_session_id, null);
+    assert.equal(task.creation_state, "ready");
+    const origin = store.getWorkerSessionCreationOrigin(task.id);
+    assert.equal(origin.creatorSessionId, sourceLogical.logicalSessionId);
+    assert.equal(origin.creationContextMessageId, creationEvent.eventId);
+    if (sourceKind !== "projectChat") {
+      await assert.rejects(applicationService.authorize(startupCommand), { code: "TASK_OUTSIDE_PROJECT" });
+    }
     const worker = store.getLogicalSession(started.task.id);
     assert.equal(worker.legacySessionId, workerProjectionId);
     assert.equal(task.legacy_session_id, worker.legacySessionId);
@@ -211,7 +235,6 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
       title: "ProductionWiring",
       agent_id: agent.agentId,
       provider_id: "test-provider",
-      ...creationEvidence,
       idempotency_key: "create:one"
     });
     assert.deepEqual(calls, { create: 1, bind: 1, activate: 0 });
@@ -220,4 +243,4 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     await store.close();
     await rm(directory, { recursive: true, force: true });
   }
-});
+}

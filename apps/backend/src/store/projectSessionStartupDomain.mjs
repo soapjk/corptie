@@ -1059,7 +1059,7 @@ export function authorizeStartupDatabase(store,input) {
     const command = decodeProjectSessionStartCommand(input);
     const task = store.getWorkerSession(command.workerSessionId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
-    authorizeWorkerSessionSource(store, task, command.sourceSessionId);
+    authorizeWorkerSessionSource(store, task, command.sourceSessionId, command);
     const project = store.getProject(task.project_id);
     if (!project || project.status !== "active") throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Project is unavailable.");
     if (task.archived || task.deleted_at || task.session_kind !== "worker" || task.lifecycle_state === "done"
@@ -1097,8 +1097,8 @@ export function authorizeStartupDatabase(store,input) {
       ...(forkRequestId && { forkRequestId }), creationScene: taskCreationScene(task) };
 }
 // The direct user is supplied by a trusted transport. A source Session
-// acquires scope only through its own binding or an exact coordination record.
-function authorizeWorkerSessionSource(store, task, sourceSessionId) {
+// acquires scope through its binding, delegation or exact creation record.
+function authorizeWorkerSessionSource(store, task, sourceSessionId, command) {
   if (isDirectTaskCreator(sourceSessionId)) return;
   const logical = store.getLogicalSession(sourceSessionId) ?? store.getLogicalSessionByLegacySessionId(sourceSessionId);
   const session = logical?.legacySessionId && store.getSession(logical.legacySessionId);
@@ -1119,9 +1119,24 @@ function authorizeWorkerSessionSource(store, task, sourceSessionId) {
   if (!owner || owner.archived || owner.deletion_status || owner.project_id !== task.project_id
       || session.workerSessionId !== ownerId || owner.role_id !== session.agentId
       || (delegation ? delegation.mainSessionId !== ownerId : owner.legacy_session_id !== session.id)
-      || (ownerId !== task.id && ownerId !== task.parent_logical_session_id)) {
+      || (ownerId !== task.id && ownerId !== task.parent_logical_session_id
+        && !isIndependentCreationStartup(store, task, logical.logicalSessionId, ownerId, command))) {
     throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Session is outside the source Session scope.");
   }
+}
+
+// Independent creation grants only the recorded startup, never control over a peer.
+function isIndependentCreationStartup(store, task, creatorId, ownerId, command) {
+  if (!command || command.dispatchInitialTurn || command.sourceSessionId !== creatorId
+      || task.creation_state !== "pending" || task.parent_logical_session_id || task.active_thread_id
+      || task.created_by_session_id !== creatorId || !task.idempotency_key
+      || command.idempotencyKey !== `task-create:${task.idempotency_key}`) return false;
+  const intent = jsonObject(task.creation_intent_json);
+  const origin = store.getWorkerSessionCreationOrigin(task.id);
+  return origin?.originType === "session" && origin.creatorSessionId === creatorId
+    && origin.creationContextWorkerSessionId === ownerId && origin.operationId === task.idempotency_key
+    && Boolean(origin.creationContextMessageId) && origin.creationContextMessageId === intent?.request?.eventId
+    && intent.startupCommand && canonicalJson(intent.startupCommand) === canonicalJson(command);
 }
 
 function readRecoveryScope(store, workerSessionId, sourceSessionId) {

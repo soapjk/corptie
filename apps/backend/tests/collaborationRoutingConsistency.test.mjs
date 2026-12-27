@@ -79,7 +79,8 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
       baseUrl: `http://127.0.0.1:${server.address().port}`,
       roleId: source.agentId,
       sessionScope: {
-        sessionId: "provider:channel-source", projectId: sourceProject.id, workerSessionId: sourceTask.id
+        sessionId: sourceTask.id, projectId: sourceProject.id, workerSessionId: sourceTask.id,
+        providerBindingId: store.getLogicalSession(sourceTask.id).activeBinding.bindingId
       }
     });
 
@@ -129,8 +130,9 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
 });
 
 async function bindSession(store, core, input) {
+  const sessionId = input.workerSessionId ?? input.providerSessionId;
   store.createSession({
-    id: input.providerSessionId,
+    id: sessionId,
     title: input.logicalSessionId,
     agentId: input.agentId,
     sessionKind: input.kind ?? "worker",
@@ -139,14 +141,14 @@ async function bindSession(store, core, input) {
   });
   store.createLogicalSessionRoute({
     logicalSessionId: input.logicalSessionId,
-    legacySessionId: input.providerSessionId,
+    legacySessionId: sessionId,
     providerThreadId: `thread:${input.providerSessionId}`,
     providerSessionId: input.providerSessionId,
     providerId: "codex-app-server",
     boundCwd: "/tmp/corptie-collaboration-routing",
     sessionName: input.logicalSessionId
   });
-  (await core.bindSession({ agentId: input.agentId, sessionId: input.providerSessionId }));
+  (await core.bindSession({ agentId: input.agentId, sessionId }));
 }
 
 function deterministicIds() {

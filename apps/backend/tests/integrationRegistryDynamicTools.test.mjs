@@ -22,8 +22,10 @@ test("registration domain is discoverable for MCP and Skill and shared across Pr
   assert.match(searchableDomainText("integration-registry"), /skill/i);
   const binding = { logicalSessionId: "logical:test", providerBindingId: "binding:test",
     sessionId: "session:test", agentId: "agent:test", sessionKind: "chat", state: "active" };
-  const coordinator = new ToolHostMaterializationCoordinator({ store: {}, catalog,
-    providerPort: {}, resolveBinding: async () => binding });
+  const coordinator = new ToolHostMaterializationCoordinator({ catalog,
+    store: { getSessionToolCatalogMaterialization: async () => null },
+    providerPort: { probeToolSchemaCapabilities: async () => ({ restrictedGateway: true, capabilityRevision: "gateway:1" }) },
+    resolveBinding: async () => binding });
   for (const domainHint of ["mcp", "skill registration"]) {
     const found = await coordinator.search({ ...binding, domainHint,
       intent: "Register a local MCP server HTTP endpoint or install a Skill in Corptie" });
@@ -44,7 +46,9 @@ test("registration domain is discoverable for MCP and Skill and shared across Pr
       assert.deepEqual([...entry.eligibleSurfaces].sort(), ["generated_authenticated_mcp", "native_dynamic", "restricted_gateway"]);
     }
   }
-  await assert.rejects(catalog.execute({ tool: "corptie_integration_list" }), { code: "SESSION_TOOL_FORBIDDEN" });
+  for (const partial of [{}, { actorId: scope.actorId }, { metadata: scope.metadata }]) {
+    await assert.rejects(catalog.execute({ ...partial, tool: "corptie_integration_list" }), { code: "SESSION_TOOL_FORBIDDEN" });
+  }
 });
 
 test("model registration uses real MCP and Skill installers, persists results and emits existing events", async () => {

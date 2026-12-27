@@ -90,7 +90,7 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_worker_sessions_manage",
-    "List, inspect, edit, delete, or manage dependencies for TaskSessions. For creation supply authoritative current direct-user turn evidence.",
+    "List, inspect, edit, delete, or manage dependencies for TaskSessions. Corptie verifies the current direct user turn automatically for creation.",
     {
       action: {
         type: "string",
@@ -103,10 +103,6 @@ export const platformDynamicTools = Object.freeze([
       agent_id: id("Role for the new TaskSession."),
       provider_id: id("Optional Provider for the companion Worker Session."),
 
-      logical_session_id: id("Authoritative logical Session from the current direct-user evidence block."),
-      user_message_event_id: id("Authoritative direct-user message event id from the current turn."),
-      user_message_sequence: { type: "integer", minimum: 1 },
-      turn_id: id("Authoritative current delivery/turn id from the direct-user evidence block."),
       idempotency_key: { type: "string", minLength: 1, maxLength: 200 },
       dependency_type: { type: "string", enum: [...COLLABORATION_RELATION_TYPES] },
       patch: taskPatchSchema
@@ -120,8 +116,7 @@ export const platformDynamicTools = Object.freeze([
         },
         {
           if: { properties: { action: { const: "create" } }, required: ["action"] },
-          then: { required: ["project_id", "title", "agent_id", "logical_session_id",
-            "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] }
+          then: { required: ["project_id", "title", "agent_id", "idempotency_key"] }
         },
         {
           if: { properties: { action: { const: "update" } }, required: ["action"] },
@@ -204,25 +199,20 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_collaboration_manage",
-    "Discover exact Session actors, create a target TaskSession. create_worker_session requires authoritative current direct-user turn evidence.",
+    "Discover exact Session actors, create a target TaskSession. Corptie verifies the current direct user turn automatically for create_worker_session.",
     {
       action: { type: "string", enum: ["discover_sessions", "get_session", "create_worker_session", "start_worker"] },
       session_id: id("Exact logical or Provider Session id."), project_id: id("Explicit target Project id."),
       agent_id: id("Role resource used to configure a Worker Session; never a message recipient."),
       worker_session_id: id("Target TaskSession id."), title: { type: "string", minLength: 1 },
       provider_id: id("Provider resource for Worker Session creation."),
-      logical_session_id: id("Authoritative logical Session from the current direct-user evidence block."),
-      user_message_event_id: id("Authoritative direct-user message event id from the current turn."),
-      user_message_sequence: { type: "integer", minimum: 1 },
-      turn_id: id("Authoritative current delivery/turn id from the direct-user evidence block."),
       idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
     },
     ["action"],
     {
       allOf: [{
         if: { properties: { action: { const: "create_worker_session" } }, required: ["action"] },
-        then: { required: ["project_id", "title", "agent_id", "logical_session_id",
-          "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] }
+        then: { required: ["project_id", "title", "agent_id", "idempotency_key"] }
       }]
     }
   )

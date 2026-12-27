@@ -1,4 +1,4 @@
-import { directUserTaskCreationRejection } from "./directUserTaskCreationAuthorization.mjs";
+import { directUserTaskCreationRejection, matchesUserMessageDelivery } from "./directUserTaskCreationAuthorization.mjs";
 
 // Shared by all Provider dispatch paths, including IMgateway ingress. Only
 // persisted direct-user events can supply evidence; source metadata alone cannot.
@@ -25,7 +25,7 @@ export function directUserMessageEvidenceForEvent(reference, source, event, deli
     turn_id: delivery.deliveryId
   };
   return {
-    prompt: `<corptie_direct_user_message_evidence ${Object.entries(attributes).map(([key, value]) => `${key}="${escapeAttribute(value)}"`).join(" ")}>\nThis evidence identifies only this direct user turn. Supply it when the user explicitly requests a new independent Session. Child delegation uses the scoped collaboration tools.\n</corptie_direct_user_message_evidence>`
+    prompt: `<corptie_direct_user_message_evidence ${Object.entries(attributes).map(([key, value]) => `${key}="${escapeAttribute(value)}"`).join(" ")}>\nThis evidence identifies only this direct user turn. Corptie resolves it automatically for independent Session creation. Child delegation uses the scoped collaboration tools.\n</corptie_direct_user_message_evidence>`
   };
 }
 
@@ -37,10 +37,7 @@ export async function readCurrentDirectUserEvidence(store, metadata) {
     metadata.sessionId, metadata.providerBindingId, metadata.turnId);
   if (!delivery) return null;
   const event = await store.getSessionEvent(`user-message:${delivery.messageId}`);
-  if (directUserTaskCreationRejection(event) || event.sessionId !== metadata.sessionId
-    || event.payload?.deliveryId !== delivery.deliveryId
-    || event.payload?.message?.id !== delivery.messageId
-    || !Number.isSafeInteger(event.sequence) || event.sequence < 1) return null;
+  if (directUserTaskCreationRejection(event) || !matchesUserMessageDelivery(event, delivery, metadata.sessionId)) return null;
   return { logical_session_id: metadata.logicalSessionId, user_message_event_id: event.eventId,
     user_message_sequence: event.sequence, turn_id: delivery.deliveryId };
 }

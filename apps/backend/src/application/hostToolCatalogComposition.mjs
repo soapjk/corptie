@@ -4,7 +4,7 @@ import { verificationBudgetDynamicTools, callVerificationBudgetTool } from "./ve
 import { sessionMailboxDynamicTools, callSessionMailboxTool } from "./sessionMailboxDynamicTools.mjs";
 import { HostToolCatalog } from "./hostToolCatalog.mjs";
 import { memoryDynamicTools, callMemoryDynamicTool } from "./memoryDynamicTools.mjs";
-import { artifactDynamicTools, authorizeArtifactDynamicTool, callArtifactDynamicTool } from "./artifactDynamicTools.mjs";
+import { artifactDynamicTools, callArtifactDynamicTool } from "./artifactDynamicTools.mjs";
 import { workspaceDynamicTools } from "../runtime/workspaceDynamicTools.mjs";
 import { createProjectCodeHostNamespace } from "../project-code/projectCodeDynamicTools.mjs";
 import { collaborationDynamicTools, callCollaborationDynamicTool } from "../collaboration/collaborationDynamicTools.mjs";
@@ -19,9 +19,10 @@ import { sceneDynamicTools, callSceneDynamicTool } from "../scenes/sceneDynamicT
 import { contextReadDynamicTools, callContextReadDynamicTool } from "./contextReadDynamicTools.mjs";
 import { integrationRegistryDynamicTools, callIntegrationRegistryDynamicTool } from "./integrationRegistryDynamicTools.mjs";
 
-// The description returns only public field definitions, never stored responses.
+// Discovery also runs without a Session. Execution checks the Session once in the catalog.
 const hasBoundSession = ({ metadata }) => Boolean(metadata?.sessionId);
-const hasBoundWorkerSession = ({ metadata }) => Boolean(metadata?.sessionId && metadata.workerSessionId);
+const hasWorker = ({ metadata }) => Boolean(metadata?.workerSessionId);
+const hasBoundWorkerSession = input => hasBoundSession(input) && hasWorker(input);
 
 export function createHostToolCatalog({
   executionChecklistService, verificationBudgetService, memoryOperationService, artifactService, callWorkspaceDynamicTool,
@@ -34,20 +35,20 @@ export function createHostToolCatalog({
 }) {
   return new HostToolCatalog([
     { id: "interaction", tools: interactionDynamicTools, authorizeDiscover: hasBoundSession,
-      authorize: hasBoundSession, execute: callInteractionTool },
+      execute: callInteractionTool },
     ...(verificationBudgetService ? [{ id: "verification", domainRevision: "3", tools: verificationBudgetDynamicTools,
-      authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
+      authorizeDiscover: hasBoundWorkerSession, authorize: hasWorker,
       execute: input => callVerificationBudgetTool(verificationBudgetService, input) }] : []),
     { id: "execution-checklist", domainRevision: "3", tools: executionChecklistDynamicTools,
-      authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
+      authorizeDiscover: hasBoundWorkerSession, authorize: hasWorker,
       execute: input => callExecutionChecklistTool(executionChecklistService, input) },
     { id: "mailbox", tools: sessionMailboxDynamicTools,
-      authorize: ({ actorId, metadata }) => Boolean(actorId && metadata?.sessionId),
+      authorize: ({ actorId }) => Boolean(actorId),
       execute: input => callSessionMailboxTool(getSessionMailboxService(), input) },
     {
       id: "integration-registry",
       tools: integrationRegistryDynamicTools,
-      authorize: ({ actorId, metadata }) => Boolean(actorId && metadata?.sessionId),
+      authorize: ({ actorId }) => Boolean(actorId),
       execute: (input) => callIntegrationRegistryDynamicTool({ mcpRegistryService,
         skillRegistryService, onChanged: onIntegrationChanged }, input)
     },
@@ -60,7 +61,6 @@ export function createHostToolCatalog({
       id: "artifacts",
       domainRevision: "3",
       tools: artifactDynamicTools,
-      authorize: authorizeArtifactDynamicTool,
       execute: (input) => callArtifactDynamicTool(artifactService, input, {
         toolMaterializationPort: getToolMaterializationPort()
       })
@@ -75,7 +75,7 @@ export function createHostToolCatalog({
     }),
     {
       id: "collaboration",
-      domainRevision: "6",
+      domainRevision: "7",
       tools: sessionCollaborationV2Enabled
         ? collaborationDynamicTools
         : collaborationDynamicTools.filter((tool) => !tool.name.startsWith("corptie_sessions_")
@@ -111,7 +111,7 @@ export function createHostToolCatalog({
       id: "task-acceptance",
       domainRevision: "3",
       tools: taskAcceptanceDynamicTools,
-      authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
+      authorizeDiscover: hasBoundWorkerSession, authorize: hasWorker,
       execute: (input) => callTaskAcceptanceDynamicTool({
         getBoundWorkerSession: getBoundWorkerSessionForAgent,
         reportAcceptance: reportWorkerSessionAcceptanceForAgent,
@@ -120,7 +120,7 @@ export function createHostToolCatalog({
     },
     {
       id: "platform",
-      domainRevision: "3",
+      domainRevision: "4",
       tools: platformDynamicTools,
       // Do not recommend administration as a fallback to ordinary Sessions.
       // Execution independently revalidates the same capability.
@@ -131,13 +131,11 @@ export function createHostToolCatalog({
     {
       id: "project-chat",
       tools: projectChatDynamicTools,
-      authorize: ({ metadata }) => Boolean(metadata?.sessionId),
       execute: (input) => callProjectChatDynamicTool(getProjectChatOperationService(), input)
     },
     {
       id: "context-read",
       tools: contextReadDynamicTools,
-      authorize: ({ metadata }) => Boolean(metadata?.sessionId),
       execute: (input) => callContextReadDynamicTool(contextReadService, input)
     },
     {
@@ -145,8 +143,7 @@ export function createHostToolCatalog({
       domainId: "scenes",
       domainRevision: "1",
       tools: sceneDynamicTools,
-      authorize: ({ metadata }) => Boolean(metadata?.sessionId),
       execute: (input) => callSceneDynamicTool(sceneService, input)
     }
-  ]);
+  ], { requireSession: true });
 }

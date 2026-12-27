@@ -16,23 +16,27 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
     if(typeof this.projectSessionStartApplicationService?.start!=="function")throw new TypeError("Session collaboration requires ProjectSessionStartApplicationService.");
   }
   async createWorkerSessionAndSession(metadata,actorId,input={},options={}) {
-    const key=JSON.stringify([metadata?.sessionId,input.idempotencyKey]);
+    // Pin the source before coalescing requests, even when the idempotency key
+    // is reused in a different turn on the same binding.
+    const preflight = input.parentWorkerSessionId == null
+      ? await this.readWorkerSessionCreationPreflight(metadata, actorId, input) : null;
+    const key=JSON.stringify([metadata?.sessionId,metadata?.providerBindingId,actorId,preflight?.sourceEventId,input.idempotencyKey]);
     const fingerprint=JSON.stringify([input,options.runtimeConfiguration??null,options.retryStartupOperationId??null]);
     const previous=this.taskCreations.get(key);
     if(previous){if(previous.fingerprint!==fingerprint)throw fault("IDEMPOTENCY_CONFLICT","Task input changed while creation is in progress.");return previous.promise;}
     const entry={fingerprint};
-    entry.promise=this.createWorkerSessionAndSessionOnce(metadata,actorId,input,options);
+    entry.promise=this.createWorkerSessionAndSessionOnce(metadata,actorId,input,options,preflight);
     this.taskCreations.set(key,entry);
     try{return await entry.promise;}finally{if(this.taskCreations.get(key)===entry)this.taskCreations.delete(key);}
   }
-  async createWorkerSessionAndSessionOnce(metadata,actorId,input,options) {
+  async createWorkerSessionAndSessionOnce(metadata,actorId,input,options,preflight) {
     try {
       const fileEvidence=input.fileReference?await this.inspectCreationFile(metadata,actorId,input):null;
-      const preflight=await this.readWorkerSessionCreationPreflight(metadata,actorId,input);
+      preflight ??= await this.readWorkerSessionCreationPreflight(metadata,actorId,input);
       if(preflight.taskInput)await new TaskWorktreeHierarchyService({store:this.store}).validateCreate(preflight.taskInput);
       await this.revalidate(metadata,actorId);
       if(preflight.taskInput?.parentWorkerSessionId) await this.projectService?.prepareParentForChild?.(preflight.taskInput);
-      const prepared=await this.prepareWorkerSessionCreation(metadata,actorId,input,{runtimeConfiguration:options.runtimeConfiguration??null,fileEvidence});
+      const prepared=await this.prepareWorkerSessionCreation(metadata,actorId,input,{runtimeConfiguration:options.runtimeConfiguration??null,fileEvidence,sourceEventId:preflight.sourceEventId});
       let started=null;
       if(!prepared.existingSessionId){
         await this.revalidate(metadata,actorId);

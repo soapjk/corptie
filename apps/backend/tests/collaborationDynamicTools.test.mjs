@@ -43,9 +43,9 @@ test("dynamic collaboration tools are top-level, eagerly loaded, unique, and pro
   assert.equal(Object.hasOwn(createWorkerSession.inputSchema.properties, "source_worker_session_id"), false);
   assert.equal(createWorkerSession.inputSchema.properties.artifact_reference.required[0], "artifact_id");
   assert.equal(createWorkerSession.inputSchema.properties.file_reference.required[0], "path");
-  assert.match(createWorkerSession.description, /authoritative current direct-user turn evidence/);
+  assert.match(createWorkerSession.description, /verifies the current direct user turn automatically/);
   assert.deepEqual(createWorkerSession.inputSchema.required, [
-    "title", "agent_id", "idempotency_key", "logical_session_id","user_message_event_id","user_message_sequence","turn_id"
+    "title", "agent_id", "idempotency_key"
   ]);
 });
 
@@ -55,11 +55,13 @@ test("dynamic Task creation maps assignment and Provider for automatic startup",
     sessionScope: { sessionId: "session:source" },
     post: async (path, body) => { calls.push({ path, body }); return { status: "ready" }; }
   };
+  await assert.rejects(callCollaborationDynamicTool(client, "corptie_collaboration_tasks_create", {
+    title: "Worker", agent_id: "agent:worker", idempotency_key: "create:one", ...directUserEvidence
+  }), { code: "UNKNOWN_FIELD" });
   await callCollaborationDynamicTool(client, "corptie_collaboration_tasks_create", {
     title: "Worker",
     agent_id: "agent:worker",
     provider_id: "claude-sdk",
-    ...directUserEvidence,
     idempotency_key: "create:one"
   });
   assert.deepEqual(calls, [{
@@ -68,10 +70,6 @@ test("dynamic Task creation maps assignment and Provider for automatic startup",
       title: "Worker",
       agentId: "agent:worker",
       providerId: "claude-sdk",
-      logicalSessionId: "session:source",
-      userMessageEventId: "user-message:message:create",
-      userMessageSequence: 7,
-      turnId: "delivery:create",
       idempotencyKey: "create:one"
     }
   }]);
@@ -135,7 +133,6 @@ test("dynamic Task creation maps Artifact and file reference contracts without d
   const client = { post: async (path, body) => { calls.push({ path, body }); return { task: { id: "session:new" } }; } };
   await callCollaborationDynamicTool(client, "corptie_collaboration_tasks_create", {
     title: "Referenced", agent_id: "agent:worker", provider_id: "provider:test",
-    ...directUserEvidence,
     idempotency_key: "create:referenced",
     artifact_reference: {
       artifact_id: "artifact:spec", relation: "implementation_spec", required: true,
@@ -152,10 +149,6 @@ test("dynamic Task creation maps Artifact and file reference contracts without d
         artifactId: "artifact:spec", relation: "implementation_spec", required: true,
         versionPolicy: "fixed", version: 2
       },
-      logicalSessionId: "session:source",
-      userMessageEventId: "user-message:message:create",
-      userMessageSequence: 7,
-      turnId: "delivery:create",
       idempotencyKey: "create:referenced"
     }
   });
@@ -163,7 +156,6 @@ test("dynamic Task creation maps Artifact and file reference contracts without d
   await callCollaborationDynamicTool(client, "corptie_collaboration_tasks_create", {
     title: "File", idempotency_key: "create:file",
     agent_id: "agent:worker",
-    ...directUserEvidence,
     file_reference: { path: "/workspace/spec.md", relation: "test_plan", required: false }
   });
   assert.equal(calls[0].body.fileReference.path, "/workspace/spec.md");
@@ -357,7 +349,7 @@ test("child Sessions can read collaboration and manage existing descendants with
     const metadata={sessionId:"worker",providerId,parentWorkerSessionId:"root"};
     for (const tool of ["corptie_child_instruct","corptie_child_reclaim",
       "corptie_child_auto_reclaim_set","corptie_collaboration_tasks_create","corptie_child_create"]) {
-      assert.equal(authorizeCollaborationTool({tool,metadata}),!["corptie_collaboration_tasks_create","corptie_child_create"].includes(tool));
+      assert.equal(authorizeCollaborationTool({tool,metadata}),tool !== "corptie_child_create");
       assert.equal(authorizeCollaborationTool({tool,metadata:{...metadata,parentWorkerSessionId:null}}),true);
     }
     assert.equal(authorizeCollaborationTool({tool:"corptie_collaboration_tasks_get",metadata}),true);

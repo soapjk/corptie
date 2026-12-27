@@ -17,16 +17,17 @@ async function fixture() {
   store.createProject({ id: "work:a", name: "Source" });
   store.createProject({ id: "work:b", name: "llmay", description: "Public relay design",
     });
-  store.createWorkerSession({ id: "session:b", projectId: "work:b", title: "Relay_forwarding"});
+  store.createWorkerSession({ id: "session:target", projectId: "work:b", title: "Relay_forwarding"});
   store.createSession({ id: "session:assistant", title: "Assistant", sessionKind: "assistantChat",
     agentId: agent.agentId });
   store.createSession({ id: "session:project", title: "Source chat", sessionKind: "projectChat",
     projectId: "work:a", agentId: agent.agentId });
-  store.createWorkerSession({ id: "session:a", projectId: "work:a", title: "Read_reference" });
+  store.createWorkerSession({ id: "session:worker", projectId: "work:a", title: "Read_reference" });
   store.createSession({ id: "session:worker", title: "Worker", sessionKind: "worker",
-    projectId: "work:a", workerSessionId: "session:a", agentId: agent.agentId });
+    projectId: "work:a", workerSessionId: "session:worker", agentId: agent.agentId });
   store.createSession({ id: "session:target", title: "Relay discussion", sessionKind: "worker",
-    projectId: "work:b", workerSessionId: "session:b", agentId: agent.agentId, archived: true });
+    projectId: "work:b", workerSessionId: "session:target", agentId: agent.agentId, status: "complete" });
+  store.setWorkerSessionArchived("session:target", true);
   store.upsertTimelineItemProjection("session:target", {
     id: "msg:1", turnId: "turn:1", turnStatus: "completed", type: "userMessage",
     title: "User", text: "Use TLS relay", status: "completed", createdAt: "2026-10-01T00:00:00Z"
@@ -55,14 +56,18 @@ async function fixture() {
 test("all authenticated Session kinds discover and read another Project without mutating bindings", async t => {
   const f = await fixture();
   try {
+    const search = { tool: "corptie_context_search", arguments: { target_project_id: "work:b" } };
+    await assert.rejects(f.catalog.execute(search), { code: "SESSION_TOOL_FORBIDDEN" });
+    await assert.rejects(f.catalog.execute({ ...search, metadata: { sessionId: "session:unknown" } }),
+      { code: "SESSION_AUTHENTICATION_REQUIRED" });
     for (const sessionId of ["session:assistant", "session:project", "session:worker"]) {
-      const metadata = { sessionId, projectId: "work:b", workerSessionId: "session:b" };
+      const metadata = { sessionId, projectId: "work:b", workerSessionId: "session:target" };
       assert.ok(f.catalog.domains({ metadata }).has("context-read"));
       const before = f.store.getSession(sessionId);
       const result = await f.catalog.execute({ tool: "corptie_context_search", metadata,
         arguments: { target_project_id: "work:b", query: "Relay" } });
       assert.equal(result.project.resourceId, "work:b");
-      assert.ok(result.items.some((item) => item.resourceId === "session:b"));
+      assert.ok(result.items.some((item) => item.resourceId === "session:target"));
       assert.ok(result.items.some((item) => item.resourceId === "artifact:relay"));
       const after = f.store.getSession(sessionId);
       assert.equal(after.projectId, before.projectId);
@@ -98,15 +103,15 @@ test("all authenticated Session kinds discover and read another Project without 
     assert.equal(artifact.item.bodyLocator.content_hash, artifact.item.contentHash);
     for (const section of ["deliveries","verification","checklist"]) {
       const page = await f.catalog.execute({tool:"corptie_context_read",metadata:{sessionId:"session:worker"},
-        arguments:{target_type:"workerSession",target_id:"session:b",section}});
+        arguments:{target_type:"workerSession",target_id:"session:target",section}});
       assert.deepEqual(page.items,[]);
     }
     const definition = await f.catalog.execute({ tool: "corptie_context_read",
       metadata: { sessionId: "session:assistant" },
-      arguments: { target_type: "workerSession", target_id: "session:b", section: "definition" } });
+      arguments: { target_type: "workerSession", target_id: "session:target", section: "definition" } });
     assert.equal(definition.item.field, "title");
-    assert.equal(definition.item.resourceId, "session:b");
-    assert.equal(definition.item.text, "Relay discussion"); // The worker owns its title.
+    assert.equal(definition.item.resourceId, "session:target");
+    assert.equal(definition.item.text, "Relay_forwarding"); // The worker owns its title.
     assert.equal(definition.nextCursor, null);
     assert.equal(JSON.stringify(definition).includes("acceptanceCriteria"), false);
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }

@@ -4,35 +4,30 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createCollaborationMcpServer } from "../src/mcp/collaborationMcpServer.mjs";
 
-test("legacy collaboration factory is a catalog-backed compatibility alias with no handwritten tools", async () => {
+test("collaboration MCP uses the fixed gateway for direct independent creation without a catalog lookup", async () => {
   const calls = [];
   const server = createCollaborationMcpServer({
     client: {
-      get: async (path) => {
-        assert.equal(path, "/internal/session/tool/catalog");
-        return { tools: [{
-          name: "corptie_collaboration_request",
-          description: "Catalog-owned request contract",
-          inputSchema: {
-            type: "object", properties: { title: { type: "string" } },
-            required: ["title"], additionalProperties: false
-          }
-        }] };
-      },
-      post: async (path, body) => { calls.push({ path, body }); return { status: "sent" }; }
+      get: async () => assert.fail("known tools need no discovery request"),
+      post: async (path, body) => { calls.push({ path, body }); return { status: "ready" }; }
     }
   });
-  const client = new Client({ name: "compat-test", version: "1" });
+  const client = new Client({ name: "gateway-test", version: "1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
     const listed = await client.listTools();
-    assert.deepEqual(listed.tools.map((tool) => tool.name), ["corptie_collaboration_request"]);
-    const receipt = await client.callTool({ name: "corptie_collaboration_request", arguments: { title: "Review" } });
-    assert.equal(receipt.structuredContent.status, "sent");
+    assert.deepEqual(listed.tools.map((tool) => tool.name), [
+      "corptie_tool_catalog_search", "corptie_tool_domain_load", "corptie_tool_call"
+    ]);
+    const request = { tool: "corptie_collaboration_tasks_create", arguments: {
+      title: "Review", agent_id: "agent:reviewer", idempotency_key: "review:1"
+    } };
+    const receipt = await client.callTool({ name: "corptie_tool_call", arguments: request });
+    assert.equal(receipt.structuredContent.status, "ready");
     assert.deepEqual(calls, [{
       path: "/internal/session/tool",
-      body: { tool: "corptie_collaboration_request", arguments: { title: "Review" } }
+      body: { tool: "corptie_tool_call", arguments: request }
     }]);
   } finally {
     await client.close();

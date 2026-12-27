@@ -100,18 +100,14 @@ export const collaborationDynamicTools = Object.freeze([
   coordinationTool("corptie_child_auto_reclaim_set","Explicitly change a descendant's persistent automatic reclamation setting.",{
     worker_session_id:sessionIdSchema, enabled:{type:"boolean"}, request_key:{type:"string",minLength:1,maxLength:200}
   },["worker_session_id","enabled","request_key"]),
-  tool("corptie_collaboration_tasks_create", "Create an independent TaskSession with authoritative current direct-user turn evidence.", {
+  tool("corptie_collaboration_tasks_create", "Create an independent TaskSession. Corptie verifies the current direct user turn automatically.", {
     title: { type: "string", minLength: 1 },
     agent_id: agentIdSchema,
     provider_id: { type: "string", minLength: 1, description: "Optional explicit Provider override. Omit to use the user's TaskSession creation defaults, including configured model and reasoning. Do not infer this from the calling Session's Provider." },
     artifact_reference: artifactReferenceSchema,
     file_reference: fileReferenceSchema,
-    logical_session_id: { type: "string", minLength: 1, description: "Required only for independent TaskSessions: authoritative logical Session, not a Provider Session id." },
-    user_message_event_id: { type: "string", minLength: 1, description: "Required only for independent TaskSessions: authoritative direct-user message event id." },
-    user_message_sequence: { type: "integer", minimum: 1, description: "Required only for independent TaskSessions: direct-user message sequence." },
-    turn_id: { type: "string", minLength: 1, description: "Required only for independent TaskSessions: authoritative current delivery/turn id." },
     idempotency_key: { type: "string", minLength: 1 }
-  }, ["title", "agent_id", "idempotency_key", "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id"]),
+  }, ["title", "agent_id", "idempotency_key"]),
   tool("corptie_collaboration_tasks_relate", "Establish an allowed source/parent/dependency relation inside the authenticated Project; Worker relations must include its bound TaskSession.", {
     worker_session_id: sessionIdSchema,
     target_worker_session_id: sessionIdSchema,
@@ -318,12 +314,14 @@ function compact(value) {
 }
 
 function taskCreationBody(input) {
+  const fields = collaborationDynamicTools.find(tool => tool.name === "corptie_collaboration_tasks_create").inputSchema.properties;
+  const unknown = Object.keys(input).find(key => !Object.hasOwn(fields, key));
+  if (unknown) throw Object.assign(new Error(`Unknown Task creation field: ${unknown}`), { code: "UNKNOWN_FIELD" });
   return compact({ title: input.title, agentId: input.agent_id, providerId: input.provider_id,
     artifactReference: input.artifact_reference ? { artifactId: input.artifact_reference.artifact_id,
       relation: input.artifact_reference.relation, required: input.artifact_reference.required,
       versionPolicy: input.artifact_reference.version_policy, version: input.artifact_reference.version } : undefined,
     fileReference: input.file_reference ? { path: input.file_reference.path,
       relation: input.file_reference.relation, required: input.file_reference.required } : undefined,
-    logicalSessionId: input.logical_session_id, userMessageEventId: input.user_message_event_id,
-    userMessageSequence: input.user_message_sequence, turnId: input.turn_id, idempotencyKey: input.idempotency_key });
+    idempotencyKey: input.idempotency_key });
 }

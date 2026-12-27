@@ -11,7 +11,10 @@ function found(value, code) {
 export function createPlatformOperationDatabase(store) {
   return {
     readPlatformAdminSession: input => resolvePlatformAdminSession(store, input),
-    authorizePlatformWorkerSessionCreation: input => authorizeDirectUserTaskCreation({...input, store}),
+    authorizePlatformWorkerSessionCreation: ({ sessionId }) => {
+      const { session, logicalSessionId } = resolvePlatformAdminSession(store, { sessionId });
+      return authorizeDirectUserTaskCreation({ store, session, logical: store.getLogicalSession(logicalSessionId) });
+    },
     resolvePlatformSession: id => resolveSession(store, id),
     readPlatformStoredSession: id => readPlatformStoredSession(store, id),
     readPlatformStoredUsage: id => readPlatformStoredUsage(store, id),

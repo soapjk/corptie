@@ -169,13 +169,13 @@ export class PlatformOperationService {
 
   async #workerSessions(args, binding) {
     assertKnown(args, ["action", "worker_session_id", "target_worker_session_id", "project_id", "title", "agent_id", "provider_id", "dependency_type", "patch",
-      "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"]);
+      "idempotency_key"]);
     switch (required(args.action, "action")) {
       case "list": return args.project_id ? this.projectService.listWorkerSessionsByProject(args.project_id) : this.projectService.listWorkerSessions();
       case "get": return this.projectService.getWorkerSession(required(args.worker_session_id, "worker_session_id"));
       case "create": {
         const title = validateEntityName(args.title, "title", "Task");
-        const authorization = await this.#authorizeWorkerSessionCreation(args, binding);
+        const authorization = await this.store.authorizePlatformWorkerSessionCreation({ sessionId: binding.actorSessionId });
         const created = await this.createWorkerSession({
           taskInput: {
             ...(args.patch ?? {}),
@@ -287,7 +287,7 @@ export class PlatformOperationService {
 
   async #collaboration(args, binding) {
     assertKnown(args, ["action", "session_id", "project_id", "agent_id", "worker_session_id", "resource_version", "title", "provider_id",
-      "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"]);
+      "idempotency_key"]);
     switch (required(args.action, "action")) {
       case "discover_sessions": return { sessions: await this.store.listPlatformSessionDescriptors(args.project_id ?? null, args.agent_id ?? null) };
       case "get_session": return found(await this.store.getPlatformSessionDescriptor(required(args.session_id, "session_id")), "SESSION_NOT_FOUND");
@@ -295,7 +295,7 @@ export class PlatformOperationService {
         if (Object.hasOwn(args, "acceptance_criteria")) {
           throw coded("INVALID_INPUT", "Task definition fields have been removed.", 400);
         }
-        const authorization = await this.#authorizeWorkerSessionCreation(args, binding);
+        const authorization = await this.store.authorizePlatformWorkerSessionCreation({ sessionId: binding.actorSessionId });
         const projectId = required(args.project_id, "project_id");
         found(await this.store.getProject(projectId), "PROJECT_NOT_FOUND");
         const agentId = required(args.agent_id, "agent_id");
@@ -327,17 +327,6 @@ export class PlatformOperationService {
       }
       default: throw unsupported("Collaboration", args.action);
     }
-  }
-
-  #authorizeWorkerSessionCreation(args, binding) {
-    return this.store.authorizePlatformWorkerSessionCreation({
-      providerSessionId: binding.actorSessionId,
-      expectedLogicalSessionId: binding.logicalSessionId ?? binding.actorSessionId,
-      logicalSessionId: args.logical_session_id,
-      userMessageEventId: args.user_message_event_id,
-      userMessageSequence: args.user_message_sequence,
-      turnId: args.turn_id
-    });
   }
 
   #storedSession(id) { return this.store.readPlatformStoredSession(id); }
