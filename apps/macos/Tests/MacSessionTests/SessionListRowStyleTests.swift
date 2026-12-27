@@ -110,6 +110,27 @@ final class SessionListRowStyleTests: XCTestCase {
     }
 
     @MainActor
+    func testListedProjectLabelOnlyTakesItsContentWidthUpToTheAvailableLimit() {
+        let longName = String(repeating: "很长的项目名称", count: 6)
+        for branch: String? in [nil, "dev"] {
+            let limit: CGFloat = branch == nil ? 76 : 144
+            for name in ["Corptie", longName] {
+                let title = ClientProjectTitle(name, maintenanceBranch: branch)
+                let label = NSHostingController(rootView: ConsoleSessionListItem.projectLabel(title))
+                let content = NSHostingController(rootView: ProjectTitleLabel(title).font(.caption).lineLimit(1))
+                for width in [limit - 20, CGFloat(320)] {
+                    let actual = label.sizeThatFits(in: CGSize(width: width, height: 16))
+                    let expected = content.sizeThatFits(in: CGSize(width: min(width, limit), height: 16))
+                    XCTAssertEqual(actual.width, expected.width, accuracy: 0.5, title.plainText)
+                    if name == "Corptie" && width > limit {
+                        XCTAssertLessThan(actual.width, limit, "Short names should give unused space to the reply")
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testRunningTurnDoesNotTakeTitleSpaceForStatusTextOrElapsedTime() throws {
         let turn = try JSONDecoder().decode(ConversationExecutionTurn.self, from: Data(
             #"{"turnId":"turn","bindingId":"binding","status":"running","startedAt":"2026-01-01T00:00:00Z"}"#.utf8))

@@ -256,6 +256,24 @@ extension EnvironmentValues {
     @Entry var consoleHasProjectHeader = false
 }
 
+/// Cap the width offered to the label so short names leave room for the
+/// reply and long names can shrink when other status badges are present.
+private struct SessionProjectLabelLayout: Layout {
+    let maxWidth: CGFloat
+
+    private func limited(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        .init(width: min(proposal.width ?? maxWidth, maxWidth), height: proposal.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(limited(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: limited(proposal))
+    }
+}
+
 /// Shared interactive row in grouped and flat navigation. The container owns
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
@@ -308,11 +326,14 @@ struct ConsoleSessionListItem: View {
         }
     }
 
-    @ViewBuilder private var contextLabels: some View {
-        if let projectName {
-            ProjectTitleLabel(projectName).font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).frame(maxWidth: projectName.badge == nil ? 76 : 144)
+    static func projectLabel(_ title: ClientProjectTitle) -> some View {
+        SessionProjectLabelLayout(maxWidth: title.badge == nil ? 76 : 144) {
+            ProjectTitleLabel(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
+    }
+
+    @ViewBuilder private var contextLabels: some View {
+        if let projectName { Self.projectLabel(projectName) }
         if !hasProjectHeader, let id = session?.id ?? task?.id, let device = AppStateStore.shared.deviceProjects.titleDevice(for: id) {
             ProjectTitleDeviceBadge(device)
         }
