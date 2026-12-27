@@ -1,9 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { AccountStore, accountAction, publicPicture, type AccountTransport } from '../src/main/account'
+import { AccountStore, accountAction, publicPicture, selectedCloudDevices, type AccountTransport } from '../src/main/account'
 import { avatarAddress } from '../src/main/profileImage'
 import { avatarBackground, initials } from '../src/renderer/ui/avatar'
+
+test('Windows sharing grants only explicitly selected, still active devices from the current account', () => {
+  const mac = {id:randomUUID(), accountId:'mine', kind:'mac', displayName:'Same name', revokedAt:null}
+  const phone = {...mac, id:randomUUID(), kind:'mobile'}
+  const foreign = {...mac, id:randomUUID(), accountId:'other'}
+  const revoked = {...mac, id:randomUUID(), revokedAt:'2026-12-27'}
+  const windows = {...mac, id:randomUUID(), kind:'windows'}
+  const devices = [mac, phone, foreign, revoked, windows]
+  assert.deepEqual(selectedCloudDevices(devices,'mine',[mac.id]),[mac])
+  assert.deepEqual(selectedCloudDevices(devices,'mine',[phone.id,mac.id]),[mac,phone])
+  assert.throws(() => selectedCloudDevices(devices,'mine',[]), /CLOUD_NO_PEERS/)
+  for (const id of [randomUUID(), mac.id, foreign.id, revoked.id, windows.id])
+    assert.throws(() => selectedCloudDevices(devices,'mine',[mac.id,id]), /DEVICE_CHANGED/)
+})
 
 function fixture() {
   const state = {

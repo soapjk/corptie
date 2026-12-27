@@ -18,10 +18,12 @@ struct PadCloudAccountRecoveryTests {
         let connection = PadConnection()
         let first = try device("mac"), second = try device("mac")
         let removed = try device("mac", revoked: true), phone = try device("mobile")
-        connection.cloudDevices = [phone, removed]
-        #expect(connection.availableCloudMacs.isEmpty)
-        connection.cloudDevices += [first, second]
-        #expect(connection.availableCloudMacs == [first, second])
+        let windows = try device("windows"), removedWindows = try device("windows", revoked: true)
+        connection.cloudDevices = [phone, removed, removedWindows]
+        #expect(connection.availableCloudHosts.isEmpty)
+        connection.cloudDevices += [first, second, windows]
+        #expect(connection.availableCloudHosts == [first, second, windows])
+        #expect(windows.displayIcon == .windows)
         connection.busy = true
         let busy = await connection.connectCloud(to: first)
         #expect(!busy)
@@ -86,6 +88,46 @@ struct PadCloudAccountRecoveryTests {
         var onConnect: (() -> Void)?
     }
 
+    @Test func directWindowsIdentityIsRequiredAndNoLANGrantIsRequested() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            AccountProfileStore.shared.disconnect()
+        }
+        let registration = UUID(), server = UUID(), principal = UUID()
+        let target = try JSONDecoder().decode(CloudDevice.self, from: Data("""
+        {"id":"\(registration)","kind":"windows","displayName":"PC","publicKeyAlgorithm":"X25519",
+         "publicKey":"test","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0}
+        """.utf8))
+        let identity = """
+        {"serverId":"\(server)","deviceId":"\(principal)","cloudHostID":"\(registration)"}
+        """
+        let channel = RecoveryChannel(replies: ["/client/v1/me":identity])
+        let connection = try directoryConnection(factory: { id in
+            #expect(id == registration)
+            return CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), channel: channel)
+        }, defaults: defaults)
+        connection.connected = false
+        await connection.restoreCloudConnection()
+        connection.cloudDevices = [target]
+        let connected = await connection.connectCloud(to: target)
+        #expect(connected && connection.usesWindowsCloud && connection.currentHostIcon == .windows)
+        #expect(connection.serverID == server.uuidString.lowercased())
+        #expect(connection.deviceID == principal.uuidString.lowercased())
+        #expect(!connection.hasSavedPairing && defaults.string(forKey: "serverAddress") == nil)
+        #expect(await channel.methods == ["GET"])
+        let routes = PadWorkspaceDevice.directory(serverID: "mac", name: "Mac", paired: [server.uuidString:"lan"],
+            shared: [], cloud: [.init(id: connection.serverID, name: "PC", route: .cloud(registration))])
+        #expect(routes.count == 2 && routes.last?.route == .cloud(registration))
+        let wrong = RecoveryChannel(replies: ["/client/v1/me":identity.replacingOccurrences(of: registration.uuidString, with: UUID().uuidString)])
+        let bad = CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), channel: wrong)
+        await #expect(throws: CredentialVaultError.self) { try await bad.workspaceIdentity(for: target) }
+        await bad.close()
+        connection.disconnect()
+        #expect(!connection.usesWindowsCloud && !connection.connected)
+    }
+
     @Test func verifiedLANRegistrationSelectsOnlyThatMacAndReturnsToLAN() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -95,7 +137,7 @@ struct PadCloudAccountRecoveryTests {
         }
         let target = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
         let identity = """
-        {"serverId":"work","deviceId":"phone","hostCertificate":"A","cloudMacID":"\(target.uuidString)"}
+        {"serverId":"work","deviceId":"phone","hostCertificate":"A","cloudHostID":"\(target.uuidString)"}
         """
         let now = Date().timeIntervalSince1970 * 1000
         let grant = """
@@ -124,7 +166,7 @@ struct PadCloudAccountRecoveryTests {
         }, refresh: { _, _ in throw CancellationError() }, transport: { _, _ in transport },
            bindingProof: { _, _ in ["proof": "test"] }), defaults: defaults)
         await connection.restoreCloudConnection()
-        #expect(connection.availableCloudMacs.count == 2)
+        #expect(connection.availableCloudHosts.count == 2)
         #expect(connection.linkedCloudMacID == target)
         #expect(probe.attempts.isEmpty)
 
@@ -189,14 +231,14 @@ struct PadCloudAccountRecoveryTests {
         let connection = try directoryConnection(factory: { id in
             probe.attempts.append(id)
             let identity = """
-            {"serverId":"work","deviceId":"phone","hostCertificate":"A","cloudMacID":"\(id.uuidString)"}
+            {"serverId":"work","deviceId":"phone","hostCertificate":"A","cloudHostID":"\(id.uuidString)"}
             """
             return CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
                                         channel: RecoveryChannel(replies: ["/client/v1/me": identity]))
         }, defaults: defaults)
         let generation = connection.deliveryTransportGeneration
         await connection.restoreCloudConnection()
-        let mac = try #require(connection.availableCloudMacs.last)
+        let mac = try #require(connection.availableCloudHosts.last)
         #expect(connection.linkedCloudMacID == nil)
         let linked = await connection.associateCloudMac(mac)
         #expect(linked && connection.linkedCloudMacID == mac.id && probe.attempts == [mac.id])
@@ -211,7 +253,7 @@ struct PadCloudAccountRecoveryTests {
         let connection = try directoryConnection()
         defer { AccountProfileStore.shared.disconnect() }
         await connection.restoreCloudConnection()
-        let target = try #require(connection.availableCloudMacs.last)
+        let target = try #require(connection.availableCloudHosts.last)
         let success = await connection.connectCloud(to: target)
         #expect(!success)
         #expect(connection.cloudAccountState == .authenticated)
@@ -237,7 +279,7 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.cloudAccountState == .authenticated && !connection.cloudAccountNeedsRecovery)
         #expect(connection.cloudDevices == before)
         #expect(connection.accountDeviceDirectory.deviceCount == 2)
-        #expect(connection.failedCloudTarget == nil && !connection.canSelectCloudMac)
+        #expect(connection.failedCloudTarget == nil && !connection.canSelectCloudHost)
         AccountDirectoryProtocol.listStatus = 200
         await connection.refreshCloudDevices()
         #expect(connection.accountDirectory == .ready && connection.hasIndependentLANPairing)
@@ -250,7 +292,7 @@ struct PadCloudAccountRecoveryTests {
         await connection.restoreCloudConnection()
         #expect(connection.cloudAccountState == .credentialAvailable && connection.cloudSignedIn)
         #expect(connection.accountDirectory == .unavailable && connection.accountNotice == nil)
-        #expect(!connection.canSelectCloudMac)
+        #expect(!connection.canSelectCloudHost)
         AccountDirectoryProtocol.listStatus = 200
         await connection.refreshCloudDevices()
         #expect(connection.cloudAccountState == .authenticated)

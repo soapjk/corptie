@@ -30,10 +30,10 @@ test("cloud registration is local-admin-only and independent of LAN availability
     assert.equal((await call(headers, "192.168.1.1", "cloud-host", hint)).status, 403);
     assert.equal((await call(headers, undefined, "cloud-host", { registrationId: "Mac mini" })).status, 400);
     assert.equal((await call(headers, undefined, "cloud-host", hint)).status, 200);
-    assert.equal(setup.cloudMacID, hint.registrationId);
+    assert.equal(setup.cloudHostID, hint.registrationId);
     assert.equal(setup.authority.list().devices.length, 0);
     assert.equal((await call(headers, undefined, "cloud-host", { registrationId: null })).status, 200);
-    assert.equal(setup.cloudMacID, null);
+    assert.equal(setup.cloudHostID, null);
     assert.equal((await call({})).status, 403);
     assert.equal((await call(headers, "192.168.1.1")).status, 403);
     assert.equal((await call({ ...headers, origin: "https://evil.invalid" })).status, 403);

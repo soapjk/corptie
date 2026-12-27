@@ -34,6 +34,7 @@ public enum DeviceIcon: String, CaseIterable, Codable, Sendable {
 
     static func accountIcon(kind: CloudDevice.Kind, reported: Self?, formFactor: String?) -> Self {
         switch kind {
+        case .windows: return .windows
         case .mac:
             if let reported, reported.isMac { return reported }
             return .mac

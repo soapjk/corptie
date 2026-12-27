@@ -480,6 +480,9 @@ struct PadProjectHost: Identifiable {
         return devices.compactMap { device in
             switch device.route {
             case .current: return nil
+            case .cloud(let id):
+                guard let host = current.cloudHosts[id], host.serverID == device.id else { return nil }
+                return Self(id: device.id, name: device.name) { host }
             case .paired(let id, _):
                 return Self(id: id, name: device.name) { PadPairedHosts.shared.session(id: id, address: device.name) }
             case .relay(let host):

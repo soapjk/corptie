@@ -27,7 +27,7 @@ const home = 'corptie-ui://desktop/'
 const testing = !app.isPackaged && process.env.CORPTIE_DESKTOP_TEST === '1'
 const uiPartition = process.platform === 'win32' && !testing ? 'persist:corptie-ui' : 'corptie-preview'
 app.setName('Corptie Desktop')
-const local = process.platform === 'win32' && app.isPackaged ? new WindowsHost() : undefined
+const local = process.platform === 'win32' && app.isPackaged ? new WindowsHost(() => broadcast({kind:'cloudSharingChanged'})) : undefined
 const dataName = local ? 'Corptie Desktop' : 'Corptie Desktop Preview'
 const userData = testing ? mkdtempSync(join(app.getPath('temp'), 'corptie-ui-test-'))
   : join(app.getPath('appData'), dataName)
@@ -226,8 +226,15 @@ register('codex', z.tuple([z.enum(['account','login','select','cancelLogin']), i
     if (action === 'select' ? !key : (action !== 'login' && key)) throw Error('INVALID_INPUT')
     return desktop().codex(action, key)
   })
-register('sharing', z.tuple([shareScope, z.enum(['status','enable','disable'])]),
-  ({ win }, scope, action) => desktop().sharing(win, scope, action))
+register('sharing', z.tuple([z.union([shareScope, z.literal('cloud')]), z.enum(['status','enable','disable']),
+  z.array(z.uuid()).min(1).max(100).optional()]),
+  ({ win }, scope, action, peerIDs) => {
+    if ((scope === 'cloud' && action === 'enable') !== !!peerIDs) throw Error('INVALID_INPUT')
+    const target = desktop()
+    if (scope !== 'cloud') return target.sharing(win, scope, action)
+    if (!target.cloud) throw Error('HOST_UNAVAILABLE')
+    return target.cloud.sharing(win, action, account?.accountID, peerIDs)
+  })
 register('invitation', z.tuple([shareScope]), (_, scope) => desktop().invitation(scope))
 register('localProject', z.tuple([key.trim().min(1).max(100)]), async ({ win, hub }, name) => {
   const project = await desktop().project(win, name)
@@ -237,9 +244,15 @@ register('localProject', z.tuple([key.trim().min(1).max(100)]), async ({ win, hu
 register('copy', z.tuple([z.string().min(1).max(1000000)]), (_, text) => clipboard.writeText(text))
 register('boot', z.tuple([]), ({ key, label, hub }) => ({ host: key ? directory.resolve(scopeOf(key), true).source.host : hub.source.host,
   floating: key, label, platform: process.platform }))
-register('account', z.tuple([accountAction]), ({ win }, action) => {
+register('account', z.tuple([accountAction]), async ({ win }, action) => {
   account ??= cloudAccount(win, testing, { home, partition: uiPartition, overlay: windowOverlay })
-  return account.perform(action)
+  const state = await account.perform(action)
+  if (local?.cloud && state.issue !== 'offline') {
+    await local.cloud.account(account.cloudSession, account.accountID,
+      action.op === 'revoke' && !state.issue ? action.id : undefined)
+      .catch(() => { local?.cloud?.close(); broadcast({kind:'cloudSharingChanged'}) })
+  }
+  return state
 })
 register('accountPicture', z.tuple([z.uuid()]), async (_, owner) => {
   const value = account?.picture(owner)

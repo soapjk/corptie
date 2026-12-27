@@ -61,10 +61,62 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     @Published private(set) var devices: [CloudDevice] = [] {
         didSet {
             activeMobileDevices = Self.mobileDirectory(devices)
+            for (id, access) in workspaces where !devices.contains(where: {
+                $0.id == id && $0.revokedAt == nil && $0.kind == .windows && $0.publicKey == access.key
+            }) {
+                workspaces[id] = nil
+                Task { await access.client.close() }
+            }
             prepareAccountDirectory()
         }
     }
     private(set) var activeMobileDevices: [UUID: CloudDevice] = [:]
+
+    private struct WorkspaceAccess {
+        let client: CloudRelayHTTPClient
+        let transport: BackendTransport
+        let key: String
+    }
+    private var workspaces: [UUID: WorkspaceAccess] = [:]
+
+    var windowsHosts: [CloudDevice] {
+        guard signedIn, accountDirectory != .registrationRequiresLogin else { return [] }
+        return devices.filter { $0.kind == .windows && $0.revokedAt == nil }
+    }
+
+    func workspace(_ target: CloudDevice) async throws -> BackendTransport {
+        let generation = cloudAuthGeneration
+        func current() -> Bool {
+            generation == cloudAuthGeneration && windowsHosts.contains {
+                $0.id == target.id && $0.publicKey == target.publicKey
+            }
+        }
+        guard current() else { throw ClientConnectionError.invalidCredential }
+        if let access = workspaces[target.id], await access.client.isUsable(), current() {
+            return access.transport
+        }
+        let configuration = try Self.configuration()
+        let login = try await validCredential(configuration)
+        guard current() else { throw CancellationError() }
+        let relay = try await CloudRelayHTTPClient.connect(to: target, endpoint: configuration.endpoint, credential: login)
+        do {
+            let scope = try await relay.workspaceIdentity(for: target)
+            try Task.checkCancellation()
+            guard current() else { throw CancellationError() }
+            if let previous = workspaces[target.id], await previous.client.isUsable(), current() {
+                await relay.close()
+                return previous.transport
+            }
+            guard current() else { throw CancellationError() }
+            let route = relay.transport(workspaceScope: scope)
+            let old = workspaces.updateValue(.init(client: relay, transport: route, key: target.publicKey), forKey: target.id)
+            if let old { Task { await old.client.close() } }
+            return route
+        } catch {
+            await relay.close()
+            throw error
+        }
+    }
 
     static func mobileDirectory(_ devices: [CloudDevice]) -> [UUID: CloudDevice] {
         var active: [UUID: CloudDevice] = [:]
@@ -205,7 +257,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                 try install(saved, generation: stored.generation, configuration: configuration)
             }
             if enabled { startAgent() }
-            else { status = "已登录；远程连接已关闭" }
+            else { status = "已登录，本机共享已关闭" }
         } catch {
             guard generation == operationGeneration, !requireLoginIfExpired(error),
                   accountState != .interrupted else { return }
@@ -220,7 +272,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         guard !busy, !restoring else { throw CloudEmailError.busy }
         busy = true
         accountNotice = nil
-        let keepRemoteOff = accountState != .signedOut && !enabled
+        let keepRemoteOff = !enabled
         var installedNewLogin = false
         defer {
             busy = false
@@ -258,9 +310,8 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             try install(next, generation: savedGeneration, configuration: configuration)
             installedNewLogin = true
             if keepRemoteOff {
-                status = "已登录，远程连接已关闭"
-                // Reauthorization may leave signedIn unchanged, so the page task won't restart.
-                await readAccountDevices()
+                status = "已登录，本机共享已关闭"
+                _ = try await registerAndLoad(next, configuration: configuration)
                 return
             }
             enabled = true
@@ -341,6 +392,11 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             let client = try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: current.tokens.accessToken)
             let list = try await client.list()
             guard !Task.isCancelled, auth == cloudAuthGeneration, !enabled || blocked else { return }
+            if !blocked && !list.contains(where: { $0.id == current.identity.id }) {
+                // A previously signed-in Mac may never have published its own backend.
+                _ = try await registerAndLoad(current, configuration: configuration)
+                return
+            }
             if !blocked { accountDirectory = .ready }
             accountNotice = nil
             devices = list.filter { !removedCloudDeviceIDs.contains($0.id) }
@@ -418,6 +474,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         cloudAuthGeneration = UUID()
         removedCloudDeviceIDs.removeAll()
         stopAgent()
+        devices = []
         profileStore.disconnect()
         var serverRevoked = false
         // /current refers to the session owner, which may be another device.
@@ -665,6 +722,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             accountDirectory = .ready
             accountNotice = nil
         }
+        guard enabled else { return true }
         guard let dataRoot = BackendClient.shared.settings?.dataRoot, !dataRoot.isEmpty else {
             throw ClientConnectionError.invalidResponse
         }

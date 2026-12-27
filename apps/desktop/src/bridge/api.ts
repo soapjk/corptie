@@ -89,6 +89,7 @@ export type Command =
 export type Listing<T> = { items: T[]; nextCursor: string | null }
 export type WindowAction = 'close' | 'minimize' | 'maximize' | 'pin'
 export type Event =
+  | { kind: 'cloudSharingChanged' }
   | { kind: 'feed'; value: Update; scope: string }
   | { kind: 'directoryChanged' }
   | { kind: 'floatingChanged'; id: string; open: boolean }
@@ -101,11 +102,11 @@ export type LoginState = { enabled: boolean; pending: boolean; accounts: {
   id: string; name: string; ready: boolean; current: boolean; canLogin: boolean
 }[] }
 export type ShareScope = 'workspace' | 'directory'
-export type Sharing = { enabled: boolean; roots: string[]; unavailable?: boolean }
+export type Sharing = { connected?: boolean; trusted?: {id: string; displayName: string}[]; enabled: boolean; roots: string[]; unavailable?: boolean }
 
 export interface Desktop extends Management {
   codex(action: 'account' | 'login' | 'select' | 'cancelLogin', accountId?: string): Promise<LoginState>
-  sharing(scope: ShareScope, action: 'status' | 'enable' | 'disable'): Promise<Sharing | null>
+  sharing(scope: ShareScope | 'cloud', action: 'status' | 'enable' | 'disable', peerIDs?: string[]): Promise<Sharing | null>
   invitation(scope: ShareScope): Promise<{ code: string; expires: number }>
   preferences(scope: string, input: PreferenceAction): Promise<PreferenceReply>
   changeAbility(key: string, input: AbilityChange): Promise<{ resourceVersion: number; abilities: Ability[] }>

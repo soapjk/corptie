@@ -134,8 +134,12 @@ final class DesktopProjectDirectory: ObservableObject {
                 }
                 inventoryStreams[id] = observeInventory(id, route: route)
             }
-            let scopes = Set(routes.values.compactMap(\.workspaceScope))
-            remoteInboxes = remoteInboxes.filter { scopes.contains($0.key) }
+            let active = Set(routes.values.compactMap(\.workspaceScope))
+            remoteInboxes = remoteInboxes.filter { active.contains($0.key) }
+            // Only backend-managed routes can be published to a third device.
+            let scopes = Set(routes.compactMap { id, route in
+                id.hasPrefix("cloud.") ? nil : route.workspaceScope
+            })
             for scope in publishedHosts.keys where !scopes.contains(scope) {
                 publishedHosts.removeValue(forKey: scope)?.cancel()
             }
@@ -224,6 +228,11 @@ final class DesktopProjectDirectory: ObservableObject {
                                             accessIssue: issue, retryable: issue == nil)
                     self.revision &+= 1
                     if issue != nil { return }
+                    if self.hosts.contains(where: { $0.id == host && $0.isCloud }) {
+                        self.routes[host] = nil
+                        self.scheduleDiscovery()
+                        return
+                    }
                     if error is DecodingError || (error as? ClientConnectionError) != nil {
                         checkpoint = 0
                         restored = nil
@@ -466,7 +475,17 @@ final class DesktopProjectDirectory: ObservableObject {
 
     var availableIDs: Set<String> { Set(hosts.map(\.id)).union([Self.localID]) }
     var includesLocal: Bool { selection.includes(Self.localID) }
-    var visibleHosts: [ProjectDevice] { hosts.filter { selection.includes($0.id) } }
+    var visibleHosts: [ProjectDevice] {
+        let selected = hosts.filter { selection.includes($0.id) }
+        // A registration is not a server ID. Only deduplicate after /me
+        // authenticates both routes. Keep each principal's caches separate.
+        let direct = Set(selected.compactMap { $0.isCloud ? routes[$0.id]?.workspaceScope?.hostID : nil })
+        guard !direct.isEmpty else { return selected }
+        return selected.filter { host in
+            guard !host.isCloud, let id = routes[host.id]?.workspaceScope?.hostID else { return true }
+            return !direct.contains(id)
+        }
+    }
     func includesDevice(_ device: ProjectDevice) -> Bool {
         selection.includes(device.id) && hosts.contains { $0.hasSameAccess(as: device) }
     }
@@ -799,6 +818,7 @@ final class DesktopProjectDirectory: ObservableObject {
             pages[key]?.accessIssue = issue
             pages[key]?.error = issue?.message ?? error.localizedDescription
             if case .shared = root, issue == nil { scheduleDiscovery() }
+            if root?.isCloud == true, issue == nil { scheduleDiscovery() }
             if case .configured(let saved) = root, !next {
                 routes[key] = nil
                 let network = (error as? URLError).map {

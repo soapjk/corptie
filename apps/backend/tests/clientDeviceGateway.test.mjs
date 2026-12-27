@@ -628,16 +628,16 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/internal/client-devices/delete", { ...deleteOptions, token: undefined })).status, 403);
     assert.equal((await call("/internal/client-devices/delete", { ...deleteOptions, headers: { origin: "https://evil.test" } })).status, 403);
     assert.equal((await call("/internal/client-devices/delete", deleteOptions)).status, 409);
-    gateway.cloudMacID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    gateway.cloudHostID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const plain = await call("/client/v1/me", { token: creds.accessToken });
     assert.equal(plain.body.deviceId, creds.deviceId);
-    assert.equal(plain.body.cloudMacID, undefined);
+    assert.equal(plain.body.cloudHostID, undefined);
     assert.equal(plain.body.hostCertificate, undefined);
     const routeHeaders = { "x-corptie-route-info": "1" };
     assert.equal((await call("/client/v1/me", { headers: routeHeaders })).status, 401);
     const route = await call("/client/v1/me", { token: creds.accessToken, headers: routeHeaders });
     assert.equal(route.body.serverId, f.authority.state.serverId);
-    assert.equal(route.body.cloudMacID, gateway.cloudMacID);
+    assert.equal(route.body.cloudHostID, gateway.cloudHostID);
     assert.equal(route.body.hostCertificate, gateway.certificate ?? null);
     const reliableRoute = "/client/v1/sessions/session%3Aone/message-deliveries";
     assert.equal((await call(reliableRoute, { method: "POST", value: {} })).status, 401);
@@ -1095,4 +1095,35 @@ test("creation keeps the authenticated relay origin after socket close but still
   assert.equal(authenticate().deviceId, "device:test");
   revoked = true;
   assert.throws(authenticate, { code: "DEVICE_REVOKED" });
+});
+
+test("Windows Cloud requires a locally approved peer for requests, subscriptions and revocation", async () => {
+  const f = await fixture();
+  try {
+    const a = f.authority, peer = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    await a.registerCloudRelayPeer({cloudDeviceId:peer, name:"Mac"});
+    const gateway = new ClientDeviceGateway(a);
+    gateway.windowsCloudPeers = new Set();
+    const request = url => ({url, method:"GET", socket:{remoteAddress:"127.0.0.1"},
+      headers:{authorization:"Bearer " + a.adminToken, "x-corptie-relay-cloud-device-id":peer}});
+    const check = url => gateway.authenticateRequest(request(url));
+    assert.throws(() => check("/client/v1/me"), {code:"HOST_ACCESS_DENIED"});
+    gateway.windowsCloudPeers.add(peer);
+    assert.equal(check("/client/v1/projects").cloudWorkspace, true);
+    assert.equal(check("/api/session-sync").desktopOwner, undefined);
+    assert.throws(() => check("/client/v1/host-grants/owner-endpoint"), {code:"HOST_ACCESS_DENIED"});
+    const recheck = gateway.creationAuthenticator(request("/client/v1/projects"));
+    gateway.windowsCloudPeers.clear();
+    assert.throws(recheck, {code:"HOST_ACCESS_DENIED"});
+    gateway.windowsCloudPeers.add(peer);
+    const phone = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    await a.registerCloudRelayPeer({cloudDeviceId:phone, name:"Phone"});
+    await a.syncCloudDevices([{id: phone}]);
+    assert.throws(recheck, {code:"DEVICE_REVOKED"});
+    assert.throws(() => check("/api/session-sync"), {code:"DEVICE_REVOKED"});
+    assert.equal(a.authenticateCloudRelayPeer(phone).name, "Phone");
+    await a.registerCloudRelayPeer({cloudDeviceId:peer, name:"Mac"});
+    await a.revokeCloudDevice(peer);
+    assert.throws(() => check("/api/session-sync"), {code:"DEVICE_REVOKED"});
+  } finally { await f.close(); }
 });

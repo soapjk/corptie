@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { id } from '../client/session'
 import type { ShareScope, Desktop } from '../bridge/api'
 import { Connection } from './connection'
+import { WindowsCloud } from './windowsCloud'
 
 const ready = z.object({ type: z.literal('ready'), port: z.int().positive(), serverId: z.uuid(),
   token: z.string().regex(/^[\w-]{43}$/), build: z.uuid() })
@@ -17,6 +18,8 @@ const sharing = z.object({ enabled: z.boolean(), roots: z.array(z.string()), una
 const run = promisify(execFile)
 
 export class WindowsHost {
+  constructor(private changed: () => void = () => {}) {}
+  cloud?: WindowsCloud
   private base = join(process.env.ProgramData || 'C:\\ProgramData', 'CorptieSSHHost')
   private child?: ChildProcess
   private transport?: Connection
@@ -56,6 +59,7 @@ export class WindowsHost {
         reject(error)
         for (const request of this.pending.values()) request.reject(error)
         this.pending.clear()
+        this.cloud?.close()
         this.transport?.close()
         const notify = !!this.transport && !this.stopped
         this.transport = undefined
@@ -75,6 +79,7 @@ export class WindowsHost {
           }
           const { port, serverId, token } = result.data
           this.transport = Connection.local(port, serverId, token)
+          this.cloud = new WindowsCloud({port, token}, input => this.send(input), this.changed)
           resolve(this.transport)
           return
         }
@@ -90,6 +95,7 @@ export class WindowsHost {
     })
   }
   close() {
+    this.cloud?.close()
     this.stopped = true
     this.transport?.close()
     if (this.child?.connected) this.child.disconnect()
@@ -119,7 +125,7 @@ export class WindowsHost {
   async invitation(scope: ShareScope) {
     return z.object({ code: z.string(), expires: z.number() }).parse(await this.send({ scope, action: 'invite' }))
   }
-  async sharing(win: BrowserWindow, ...[scope, action]: Parameters<Desktop['sharing']>) {
+  async sharing(win: BrowserWindow, scope: ShareScope, action: 'enable' | 'disable' | 'status') {
     let path: string | undefined
     if (action === 'enable') {
       const choice = await dialog.showOpenDialog(win, { title: '选择允许访问的本机目录', properties: ['openDirectory'] })

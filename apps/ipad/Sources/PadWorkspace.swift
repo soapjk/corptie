@@ -26,6 +26,7 @@ enum PadPhoneNavigationLayout {
 struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
     enum Route: Equatable, Sendable {
         case current
+        case cloud(UUID)
         case paired(serverID: String, fallback: ClientSharedHost?)
         case relay(ClientSharedHost)
     }
@@ -43,12 +44,13 @@ struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
     }
     var supportsManagement: Bool {
         if case .relay = route { return false }
+        if case .cloud = route { return false }
         return true
     }
 
     var relayGrant: ClientSharedHost? {
         switch route {
-        case .current: nil
+        case .current, .cloud: nil
         case .paired(_, let fallback): fallback
         case .relay(let host): host
         }
@@ -62,6 +64,7 @@ struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
             if hasCloud { routes.append(.cloud) }
             if fallback != nil { routes.append(.relay) }
             return routes
+        case .cloud: return [.cloud]
         case .relay: return [.relay]
         }
     }
@@ -72,6 +75,7 @@ struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
         let grant: ClientSharedHost?
         switch route {
         case .current: return parts + ["current"]
+        case .cloud(let id): return parts + ["cloud", id.uuidString]
         case .paired(let serverID, let fallback):
             parts += ["paired", serverID]
             grant = fallback
@@ -84,11 +88,12 @@ struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
     }
 
     static func directory(serverID: String, name: String, paired: [String: String],
-                          shared: [ClientSharedHost]) -> [Self] {
+                          shared: [ClientSharedHost], cloud: [Self] = []) -> [Self] {
         let current = key(serverID)
         var result: [Self] = []
         var seen: Set<String> = [current]
         if !current.isEmpty { result.append(Self(id: current, name: name, route: .current)) }
+        for host in cloud where seen.insert(host.id).inserted { result.append(host) }
         let relays = Dictionary(shared.map { ($0.id.uuidString.lowercased(), $0) },
                                 uniquingKeysWith: { first, _ in first })
         var direct: [Self] = []
@@ -134,6 +139,7 @@ struct PadManagedDevice: Identifiable {
             switch host.route {
             case .current:
                 status = connection.deviceStatus(in: workspace)
+            case .cloud: status = ("Cloud", .online)
             case .paired(let id, let fallback):
                 if fallback == nil && PadPairedHosts.shared.isUnreachable(id: id, address: host.name) {
                     status = (PadL10n("暂时无法连接"), nil)
@@ -165,11 +171,12 @@ struct PadManagedDevice: Identifiable {
             let macID: UUID?
             switch host.route {
             case .current: macID = connectedMacID ?? pairedMacIDs[host.id]
+            case .cloud(let id): macID = id
             case .paired: macID = pairedMacIDs[host.id]
             case .relay: macID = nil
             }
             let mac = macID.flatMap { id -> CloudDevice? in
-                guard active[id]?.kind == .mac else { return nil }
+                guard active[id]?.isDesktopHost == true else { return nil }
                 return active.removeValue(forKey: id)
             }
             let hostIcon = iconForHost(host)
@@ -180,6 +187,7 @@ struct PadManagedDevice: Identifiable {
             switch host.route {
             case .current:
                 route = connectedMacID == nil ? "局域网" : "Cloud"
+            case .cloud: route = "Cloud"
             case .paired where status == nil:
                 route = mac != nil ? "局域网 · Cloud" : (grant == nil ? "局域网" : "局域网 · 转接")
             case .relay, .paired:

@@ -75,6 +75,9 @@ final class SSHDeviceIcons {
 enum ProjectDevice: Identifiable, Equatable {
     case shared(ClientSharedHost)
     case configured(SSHConnectionResource)
+    case cloud(CloudDevice)
+
+    var isCloud: Bool { if case .cloud = self { return true }; return false }
 
     var requiresExplicitConnection: Bool {
         if case .configured = self { return true }
@@ -87,6 +90,7 @@ enum ProjectDevice: Identifiable, Equatable {
 
     @MainActor var deviceIcon: DeviceIcon {
         switch self {
+        case .cloud(let device): device.displayIcon
         case .shared(let host): host.deviceIcon ?? .computer
         case .configured(let host): SSHDeviceIcons.shared.icon(for: host.id)
         }
@@ -96,6 +100,8 @@ enum ProjectDevice: Identifiable, Equatable {
     /// retain the device ID but grant access under a different principal.
     func hasSameAccess(as other: Self) -> Bool {
         switch (self, other) {
+        case (.cloud(let lhs), .cloud(let rhs)):
+            lhs.id == rhs.id && lhs.publicKey == rhs.publicKey && lhs.authEpoch == rhs.authEpoch
         case (.shared(let lhs), .shared(let rhs)):
             lhs.hostId == rhs.hostId && lhs.principalId == rhs.principalId && lhs.scope == rhs.scope
         case (.configured(let lhs), .configured(let rhs)):
@@ -106,6 +112,7 @@ enum ProjectDevice: Identifiable, Equatable {
 
     var id: String {
         switch self {
+        case .cloud(let device): "cloud." + device.id.uuidString
         case .shared(let host): host.id.uuidString
         case .configured(let host): host.id
         }
@@ -113,6 +120,7 @@ enum ProjectDevice: Identifiable, Equatable {
 
     var label: String {
         switch self {
+        case .cloud(let device): device.displayName
         case .shared(let host): host.name
         case .configured(let host): host.label
         }
@@ -132,15 +140,17 @@ enum ProjectDevice: Identifiable, Equatable {
         let registered = Set(connections.map(\.id))
         // Prefer the saved route for enrolled devices so an expired grant can be renewed.
         return (shared.filter { !registered.contains($0.connectionId ?? "") }.map(Self.shared)
-            + connections.map(Self.configured)).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+            + connections.map(Self.configured) + CloudRemoteAccessController.shared.windowsHosts.map(Self.cloud)).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
     }
 
     @MainActor func connect() async throws -> BackendTransport {
-        let base = try await DesktopSessionSync.authenticatedTransport()
         switch self {
+        case .cloud(let device):
+            return try await CloudRemoteAccessController.shared.workspace(device)
         case .shared(let host):
-            return try base.workspaceTransport(to: host)
+            return try await DesktopSessionSync.authenticatedTransport().workspaceTransport(to: host)
         case .configured(let host):
+            let base = try await DesktopSessionSync.authenticatedTransport()
             guard let root = BackendClient.shared.settings?.dataRoot else { throw ClientConnectionError.invalidCredential }
             struct Grant: Decodable { let hostId: UUID }
             let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "open-desktop-host", body: ["connectionId": host.id])

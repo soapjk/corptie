@@ -85,7 +85,7 @@ function login(parent: BrowserWindow, isolated: Session, ui: LoginUI, recoveryOn
   })
 }
 
-async function request(ses: Session, path: string, method = 'GET', data?: object): Promise<unknown> {
+export async function request(ses: Session, path: string, method = 'GET', data?: object): Promise<unknown> {
   const res = await ses.fetch(cloudOrigin + path, {
     method, credentials: 'include', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15000),
     headers: { Accept: 'application/json', Origin: cloudOrigin, ...(data && { 'Content-Type': 'application/json' }) },
@@ -121,7 +121,7 @@ export function cloudAccount(parent: BrowserWindow, testing: boolean, ui: LoginU
     const reply = await request(target, '/api/auth/sign-out', 'POST', {})
     if (!z.object({ success: z.literal(true) }).safeParse(reply).success) throw new Error('ACCOUNT_UNCONFIRMED')
   }
-  return new AccountStore({
+  const store = new AccountStore({
     hasSession: async () => (await active.cookies.get({ url: cloudOrigin + '/api/auth/get-session' })).length > 0,
     signIn: async () => {
       if (testing) throw new Error('ACCOUNT_VERIFY')
@@ -147,4 +147,5 @@ export function cloudAccount(parent: BrowserWindow, testing: boolean, ui: LoginU
       return { name: edit.name, picture: result.picture ?? '' }
     }
   })
+  return Object.assign(store, {cloudSession:active})
 }

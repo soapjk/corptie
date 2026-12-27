@@ -129,6 +129,41 @@ function Edit({ initial, revision, close }: { initial: ProfileEdit; revision: st
     </form>
   </Modal>
 }
+function AccountDeviceRow({item, name, children}: {item: AccountDevice; name: string; children?: ReactNode}) {
+  const icon = item.deviceIcon ?? (item.kind === 'windows' ? 'windows' : item.kind === 'mac' ? 'mac' :
+    item.formFactor === 'tablet' ? 'ipad' : item.formFactor === 'phone' ? 'iphone' : 'mobile')
+  return <section><DeviceBadge id={item.id} icon={icon}/><div><strong>{name}</strong></div>
+    <span>{item.createdAt ? new Date(item.createdAt).toLocaleDateString('zh-CN') + ' 登记' : '已登记'}</span>
+    {children}</section>
+}
+
+export function CloudPeerPicker({trusted, close, submit}: {
+  trusted: string[]; close: () => void; submit: (ids: string[]) => void
+}) {
+  const {state, error, busy, refresh} = useAccount()
+  const [selected, choose] = useState(trusted)
+  useEffect(refresh, [refresh])
+  const devices = state?.devices.filter(item => item.kind !== 'windows') ?? []
+  const ids = devices.filter(item => selected.includes(item.id)).map(item => item.id)
+  return <Modal label="允许哪些设备访问这台 Windows" close={close}>
+    {busy ? <p>正在读取账号设备…</p> : error ? <p role="alert">{error}</p> :
+      !state?.profile ? <p>请先登录 Corptie Cloud 账号。</p> :
+      !devices.length ? <p>请先在 Mac、iPhone 或 iPad 登录同一账号。</p> :
+      <><p>选中的设备可以查看本机所有项目和会话，并执行任务。未勾选的设备将失去这台电脑的云端授权。</p>
+        <div className="group">{devices.map(item => {
+          const name = item.displayName + ' · ' + item.id.slice(0, 8)
+          return <AccountDeviceRow key={item.id} item={item} name={name}>
+            <input type="checkbox" aria-label={name} checked={selected.includes(item.id)}
+              onChange={e => choose(e.target.checked ? [...selected, item.id] : selected.filter(id => id !== item.id))}/>
+          </AccountDeviceRow>
+        })}</div>
+        <p className="caption">下一步选择可浏览和新建项目的目录。已有项目不受这个目录限制。</p></>}
+    <footer><button onClick={close}>取消</button>
+      <button className="primary" disabled={busy || !!error || !state?.profile || !ids.length}
+        onClick={() => submit(ids)}>选择目录</button></footer>
+  </Modal>
+}
+
 function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => void }) {
   const { state, run, busy } = useAccount()
   const [revoke, confirm] = useState<{ revision: string; item: AccountDevice }>()
@@ -142,15 +177,13 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
     <h3 className="subheading account-heading">账号设备{available && ' · ' + devices.length}
       {manage && <button type="button" onClick={manage}>管理设备<span aria-hidden="true"> ›</span></button>}</h3>
     <div className="group">
-      {available && (preview ? devices.slice(0,3) : devices).map(item => {
-        const icon = item.deviceIcon ?? (item.kind === 'mac' ? 'mac' : item.formFactor === 'tablet' ? 'ipad' : item.formFactor === 'phone' ? 'iphone' : 'mobile')
-        return <section key={item.id}><DeviceBadge id={item.id} icon={icon}/><div><strong>{label(item)}</strong>
-          </div><span>{item.createdAt ? new Date(item.createdAt).toLocaleDateString('zh-CN') + ' 登记' : '已登记'}</span>
-          {!preview && <button disabled={busy || !!state.issue} onClick={() => confirm({ revision, item })}>撤销设备</button>}</section>
-      })}
+      {available && (preview ? devices.slice(0,3) : devices).map(item =>
+        <AccountDeviceRow key={item.id} item={item} name={label(item)}>
+          {!preview && <button disabled={busy || !!state.issue} onClick={() => confirm({ revision, item })}>撤销设备</button>}
+        </AccountDeviceRow>)}
       {!available ? <section>请刷新账号后核对设备。</section> : !devices.length && <section>暂无已登记设备</section>}
     </div>
-    <p className="caption">{preview && devices.length > 3 && '仅显示前 3 台。'}Cloud 登记不授予工作区访问权限。Windows 通过独立的局域网配对连接主机。</p>
+    <p className="caption">{preview && devices.length > 3 && '仅显示前 3 台。'}在「设备接入」中允许同账号设备访问这台 Windows。撤销登记会断开该设备的云端连接。</p>
     {revoke?.revision === revision && <Confirm title="撤销设备" close={() => confirm(undefined)}
       confirm={() => void run({ op: 'revoke', revision, id: revoke.item.id })}>
       撤销「{label(revoke.item)}」的 Cloud 授权并中断它的远程连接？
@@ -158,7 +191,7 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
   </>
 }
 
-export function AccountPage({ manage }: { manage: () => void }) {
+export function AccountPage({ manage, children }: { manage: () => void; children?: ReactNode }) {
   const { state, busy, error, profile, run, refresh } = useAccount()
   const [action, select] = useState<{ revision: string; op: 'edit' | 'logout' | 'scope' }>()
   const close = () => select(undefined)
@@ -174,8 +207,9 @@ export function AccountPage({ manage }: { manage: () => void }) {
       </section>
     </div>
     {error && <p className="warning" role="alert">{error}<button disabled={busy} onClick={refresh}>重试</button></p>}
-    {!profile && <p className="caption">登录后可以编辑账号资料、查看和管理 Cloud 设备。当前主机、演示模式与账号登录相互独立。</p>}
+    {!profile && <p className="caption">登录后可管理账号设备，在「设备接入」中开启这台电脑的云端访问。</p>}
     {profile && state && <>
+      {children}
       <h3 className="subheading">账号与安全</h3>
       <div className="group account-security">
         <section><Cloud size={18}/>云端资料<button onClick={() => select({ revision: state.revision, op: 'scope' })}>查看保管范围<span aria-hidden="true"> ›</span></button></section>

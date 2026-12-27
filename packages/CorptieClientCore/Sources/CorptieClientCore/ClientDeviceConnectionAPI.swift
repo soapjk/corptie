@@ -15,7 +15,7 @@ public struct CloudOfflineLANGrant: Decodable, Sendable {
 public struct ClientDeviceIdentity: Decodable, Sendable {
     public let deviceId: String
     public let serverId: String
-    public let cloudMacID: UUID?
+    public let cloudHostID: UUID?
     public let hostCertificate: String?
 }
 

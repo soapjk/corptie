@@ -209,7 +209,24 @@ public actor CloudRelayHTTPClient {
 
     public func isUsable() -> Bool { terminalError == nil }
 
-    public nonisolated func transport(sessionSyncCache: SessionSyncCache? = nil) -> BackendTransport {
+    /// Direct Cloud access must never ask the host to provision LAN credentials.
+    public static func connect(to target: CloudDevice, endpoint: BackendEndpoint,
+                               credential: CloudCredential) async throws -> CloudRelayHTTPClient {
+        let channel = try await CloudRelayClientChannel.connect(cloudEndpoint: endpoint,
+            accessToken: credential.tokens.accessToken, deviceID: credential.identity.id,
+            target: target, deviceKey: CloudRelayDeviceKey(rawRepresentation: credential.identity.privateKey))
+        return CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), channel: channel)
+    }
+
+    public nonisolated func workspaceIdentity(for target: CloudDevice) async throws -> ClientWorkspaceScope {
+        let identity = try await ClientDeviceConnectionAPI(transport: transport()).routeIdentity(timeout: 10)
+        guard target.kind == .windows, target.revokedAt == nil, identity.cloudHostID == target.id,
+              let server = UUID(uuidString: identity.serverId), let principal = UUID(uuidString: identity.deviceId)
+        else { throw CredentialVaultError.invalidIdentity }
+        return ClientWorkspaceScope(hostID: server, principalID: principal)
+    }
+
+    public nonisolated func transport(sessionSyncCache: SessionSyncCache? = nil, workspaceScope: ClientWorkspaceScope? = nil) -> BackendTransport {
         BackendTransport(endpoint: endpoint, data: { [weak self] request in
             guard let self else { throw CloudRelayTransportError.disconnected }
             return try await self.data(for: request)
@@ -222,7 +239,7 @@ public actor CloudRelayHTTPClient {
         }, hostSyncSocket: { [weak self] target in
             guard let self else { throw CloudRelayTransportError.disconnected }
             return try await self.openSync(target: target)
-        }, sessionSyncCache: sessionSyncCache)
+        }, sessionSyncCache: sessionSyncCache, workspaceScope: workspaceScope)
     }
 
     private func openSync(target: UUID? = nil) async throws -> any SessionSyncSocket {
@@ -231,7 +248,7 @@ public actor CloudRelayHTTPClient {
         let pair = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
         syncStreams[id] = SyncStream(stream: pair.continuation)
         do {
-            try await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.sync(target == nil ? .syncOpen : .hostSyncOpen, id, body: target.map { Data($0.uuidString.utf8) })))
+            try await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.sync(target == nil ? .syncOpen : .hostSyncOpen, id, body: target.map { Data($0.uuidString.utf8) })))
             return RelaySyncSocket(id: id, client: self, stream: pair.stream)
         } catch {
             syncStreams.removeValue(forKey: id)?.stream.finish(throwing: error)
@@ -242,14 +259,14 @@ public actor CloudRelayHTTPClient {
     fileprivate func sendSync(_ bytes: Data, id: UUID) async throws {
         guard syncStreams[id] != nil else { throw CloudRelayTransportError.disconnected }
         try await relaySyncChunks(bytes, id: id) { [channel] chunk in
-            try await channel.send(PropertyListEncoder().encode(chunk))
+            try await channel.send(JSONEncoder().encode(chunk))
         }
     }
 
     fileprivate func closeSync(_ id: UUID) async {
         guard let slot = syncStreams.removeValue(forKey: id) else { return }
         slot.stream.finish()
-        try? await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.sync(.syncClose, id)))
+        try? await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.sync(.syncClose, id)))
     }
 
     public func close() async {
@@ -320,7 +337,7 @@ public actor CloudRelayHTTPClient {
             for message in messages {
                 guard pending[id] != nil else { return }
                 try Task.checkCancellation()
-                try await channel.send(try PropertyListEncoder().encode(message))
+                try await channel.send(try JSONEncoder().encode(message))
                 await Task.yield()
             }
         }
@@ -333,11 +350,11 @@ public actor CloudRelayHTTPClient {
     private func cancel(_ id: UUID, error: Error = CancellationError()) async {
         guard pending[id] != nil else { return }
         fail(id, error)
-        try? await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
+        try? await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
     }
 
     private func consume(_ payload: Data) async throws {
-        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: payload)
+        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: payload)
         if message.kind == .syncClose {
             syncStreams.removeValue(forKey: message.id)?.stream.finish(throwing: CloudRelayTransportError.disconnected)
             return
@@ -419,7 +436,7 @@ public actor CloudRelayHTTPClient {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         components.scheme = nil; components.host = nil; components.port = nil; components.user = nil; components.password = nil; components.fragment = nil
         guard let path = components.string, path.hasPrefix("/"), path.utf8.count <= 8_192 else { throw CloudRelayTransportError.unsupportedRequest }
-        let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "x-corptie-route-info", "range", "if-range"])
+        let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "x-corptie-detail-capabilities", "x-corptie-route-info", "range", "if-range"])
         let headers = (request.allHTTPHeaderFields ?? [:]).reduce(into: [String: String]()) { result, entry in
             let name = entry.key.lowercased()
             if allowed.contains(name) { result[name] = entry.value }
@@ -471,7 +488,7 @@ public actor CloudRelayHTTPClient {
             Self.log.error("Deadline: request=\(id, privacy: .public) phase=\(stream.response == nil ? "stream-head" : "stream-idle", privacy: .public) receivedBytes=\(stream.receivedBytes) lastActivityAgo=\(String(describing: stream.lastActivity.duration(to: .now)), privacy: .public)")
         }
         fail(id, URLError(.timedOut))
-        try? await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
+        try? await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
     }
 
     private func failAll(_ error: Error) {
@@ -484,7 +501,7 @@ public actor CloudRelayHTTPClient {
     }
 }
 
-public actor CloudRelayMobileChannel: CloudRelaySecureChannel {
+public actor CloudRelayClientChannel: CloudRelaySecureChannel {
     private static let log = Logger(subsystem: "com.corptie.connection", category: "MobileRelaySocket")
     private struct Control: Decodable {
         struct Peer: Decodable {
@@ -493,6 +510,7 @@ public actor CloudRelayMobileChannel: CloudRelaySecureChannel {
             let publicKey: String
         }
         let type: String
+        let protocolVersion: UInt8?
         let connectionId: UUID?
         let deviceId: UUID?
         let peer: Peer?
@@ -513,15 +531,15 @@ public actor CloudRelayMobileChannel: CloudRelaySecureChannel {
         cloudEndpoint: BackendEndpoint,
         accessToken: String,
         deviceID: UUID,
-        targetMacID: UUID,
+        target: CloudDevice,
         deviceKey: CloudRelayDeviceKey
-    ) async throws -> CloudRelayMobileChannel {
+    ) async throws -> CloudRelayClientChannel {
         let started = ContinuousClock.now
         Self.log.info("Connect started")
         var components = URLComponents(url: cloudEndpoint.baseURL, resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "https" ? "wss" : "ws"
         components.path = "/v1/relay"
-        components.queryItems = [URLQueryItem(name: "deviceId", value: deviceID.uuidString.lowercased())]
+        components.queryItems = [URLQueryItem(name: "deviceId", value: deviceID.uuidString.lowercased()), URLQueryItem(name: "role", value: "client")]
         guard let url = components.url else { throw CloudRelayTransportError.invalidControlMessage }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
@@ -540,19 +558,25 @@ public actor CloudRelayMobileChannel: CloudRelaySecureChannel {
         do {
             return try await withTaskCancellationHandler {
             let ready = try await receiveControl(socket)
-            guard ready.type == "ready" else { throw CloudRelayTransportError.invalidControlMessage }
+            guard ready.type == "ready", ready.protocolVersion == CloudRelayHandshake.protocolVersion else { throw CloudRelayTransportError.invalidControlMessage }
             Self.log.info("Cloud socket ready: elapsed=\(String(describing: started.duration(to: .now)), privacy: .public)")
             let connect = try JSONSerialization.data(withJSONObject: [
-                "type": "connect", "targetDeviceId": targetMacID.uuidString.lowercased(), "requestId": UUID().uuidString
+                "type": "connect", "targetDeviceId": target.id.uuidString.lowercased(), "requestId": UUID().uuidString
             ])
             try await socket.send(.string(String(decoding: connect, as: UTF8.self)))
             let connected = try await receiveControl(socket)
-            guard connected.type == "connected", let connectionID = connected.connectionId,
+            if connected.type == "rejected" {
+                if connected.reason == "HOST_OFFLINE" { throw CloudRelayTransportError.disconnected }
+                throw ClientConnectionError.httpStatus(403)
+            }
+            guard connected.type == "connected", connected.peer?.id == target.id,
+                  target.isDesktopHost, target.revokedAt == nil, connected.peer?.publicKey == target.publicKey,
+                  let connectionID = connected.connectionId,
                   let encodedKey = connected.peer?.publicKey, let peerKey = Data(base64Encoded: encodedKey) else {
                 throw CloudRelayTransportError.invalidControlMessage
             }
             let handshake = try CloudRelayHandshake(
-                connectionID: connectionID, role: .mobile,
+                connectionID: connectionID, role: .client,
                 staticPrivateKey: deviceKey.privateKey, peerStaticPublicKeyData: peerKey
             )
             try await socket.send(.data(routingHeader(connectionID) + handshake.makeHello()))
@@ -563,7 +587,7 @@ public actor CloudRelayMobileChannel: CloudRelaySecureChannel {
             let cipher = try handshake.complete(peerHello: Data(peerFrame.dropFirst(17)))
             Self.log.info("E2E handshake ready: connection=\(connectionID, privacy: .public) elapsed=\(String(describing: started.duration(to: .now)), privacy: .public)")
             try Task.checkCancellation()
-            return CloudRelayMobileChannel(session: session, socket: socket, cipher: cipher)
+            return CloudRelayClientChannel(session: session, socket: socket, cipher: cipher)
             } onCancel: {
                 socket.cancel(with: .goingAway, reason: nil)
                 session.invalidateAndCancel()
@@ -661,6 +685,7 @@ public actor CloudRelayMacAgent {
             }
         }
         let type: String
+        let protocolVersion: UInt8?
         let connectionId: UUID?
         let deviceId: UUID?
         let peer: Peer?
@@ -719,7 +744,7 @@ public actor CloudRelayMacAgent {
         var components = URLComponents(url: cloudEndpoint.baseURL, resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "https" ? "wss" : "ws"
         components.path = "/v1/relay"
-        components.queryItems = [URLQueryItem(name: "deviceId", value: deviceID.uuidString.lowercased())]
+        components.queryItems = [URLQueryItem(name: "deviceId", value: deviceID.uuidString.lowercased()), URLQueryItem(name: "role", value: "host")]
         guard let url = components.url else { throw CloudRelayTransportError.invalidControlMessage }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
@@ -732,7 +757,7 @@ public actor CloudRelayMacAgent {
         case .string(let text): ready = try JSONDecoder().decode(Control.self, from: Data(text.utf8))
         default: throw CloudRelayTransportError.invalidControlMessage
         }
-        guard ready.type == "ready" else {
+        guard ready.type == "ready", ready.protocolVersion == CloudRelayHandshake.protocolVersion else {
             socket.cancel(with: .protocolError, reason: nil)
             session.invalidateAndCancel()
             throw CloudRelayTransportError.invalidControlMessage
@@ -778,7 +803,7 @@ public actor CloudRelayMacAgent {
         if control.type == "incoming", let id = control.connectionId, let peer = control.peer,
            let peerKey = Data(base64Encoded: peer.publicKey) {
             let handshake = try CloudRelayHandshake(
-                connectionID: id, role: .mac,
+                connectionID: id, role: .host,
                 staticPrivateKey: deviceKey.privateKey, peerStaticPublicKeyData: peerKey
             )
             connections[id] = Connection(handshake: handshake, peer: peer)
@@ -824,7 +849,7 @@ public actor CloudRelayMacAgent {
         // actor is opening the frame. Mutate the current connection record.
         guard let live = connections[connectionID] else { return }
         connection = live
-        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
+        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         switch message.kind {
         case .syncOpen, .hostSyncOpen:
             guard connection.syncSockets[message.id] == nil,
@@ -1065,7 +1090,7 @@ public actor CloudRelayMacAgent {
         var request = URLRequest(url: relative.absoluteURL)
         request.httpMethod = method
         request.httpBody = message.body
-        let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "x-corptie-route-info", "range", "if-range"])
+        let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "x-corptie-detail-capabilities", "x-corptie-route-info", "range", "if-range"])
         for (name, value) in message.headers ?? [:] where allowed.contains(name.lowercased()) {
             request.setValue(value, forHTTPHeaderField: name)
         }
@@ -1091,7 +1116,7 @@ public actor CloudRelayMacAgent {
 
     private func send(_ message: CloudRelayApplicationMessage, on connectionID: UUID,
                       priority: CloudRelaySendPriority = .control) async throws {
-        let plaintext = try PropertyListEncoder().encode(message)
+        let plaintext = try JSONEncoder().encode(message)
         try await sendScheduler.send(bytes: plaintext.count + 41, priority: priority) { [weak self] in
             guard let self else { throw CloudRelayTransportError.disconnected }
             try await self.sealAndSend(plaintext, on: connectionID)

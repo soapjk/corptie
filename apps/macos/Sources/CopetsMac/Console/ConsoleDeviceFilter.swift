@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import SwiftUI
 import CorptieConversation
@@ -31,8 +32,8 @@ struct ConsoleDeviceFilter: View {
             case .configured(let ssh):
                 route = .ssh
                 status = directory.sshStatus(ssh)
-            case .shared:
-                route = .relay
+            case .shared, .cloud:
+                route = host.isCloud ? .cloud : .relay
                 status = directory.connection(to: host) == nil ? (L10n("待连接"), nil)
                     : directory.pages[host.id]?.loaded == true ? (L10n("已连接"), .online) : (L10n("正在同步"), .connecting)
             }
@@ -54,6 +55,14 @@ struct ConsoleDeviceFilter: View {
             AppTabRouter.shared.selectTab(.settings)
         })
         .accessibilityIdentifier("project-outline-devices")
+        .onReceive(CloudRemoteAccessController.shared.$devices.map { devices in
+            devices.filter { $0.kind == .windows && $0.revokedAt == nil }
+        }.removeDuplicates().dropFirst()) { _ in
+            Task { await directory.discover(loadProjects: loadProjects) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await CloudRemoteAccessController.shared.loadAccountDevicesIfNeeded(force: true) }
+        }
         .onReceive(BackendClient.shared.$isOnline.removeDuplicates()) { online = $0 }
         .onChange(of: online, initial: true) { wasOnline, online in
             guard online else { return }

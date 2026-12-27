@@ -337,12 +337,12 @@ actor RecoveryChannel: CloudRelaySecureChannel {
     func rejectIdentityRequests() { identityStatus = 403 }
     func send(_ plaintext: Data) async throws {
         guard !closed else { throw CloudRelayTransportError.disconnected }
-        let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
+        let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         guard message.kind == .request else { return }
         methods.append(message.method!)
         let streaming = message.path?.contains("/events") == true
         guard let status = message.path == "/client/v1/me" ? identityStatus : 200 else { return }
-        enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: status,
+        enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: status,
             headers: streaming ? ["Content-Type": "text/event-stream"] : [:])))
         let body = streaming ? """
         event: stream-ready
@@ -353,7 +353,7 @@ actor RecoveryChannel: CloudRelaySecureChannel {
 
 
         """ : (replies[message.path ?? ""] ?? "{}")
-        enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id,
+        enqueue(try JSONEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id,
             body: Data(body.utf8), final: !streaming)))
     }
     func receive() async throws -> Data {

@@ -2,11 +2,11 @@ import CryptoKit
 import Foundation
 
 public enum CloudRelayRole: UInt8, Sendable {
-    case mobile = 1
-    case mac = 2
+    case client = 1
+    case host = 2
 
-    var peer: Self { self == .mobile ? .mac : .mobile }
-    var directionMarker: UInt32 { self == .mobile ? 0x4D324D43 : 0x43324D4D }
+    var peer: Self { self == .client ? .host : .client }
+    var directionMarker: UInt32 { self == .client ? 0x4D324D43 : 0x43324D4D }
 }
 
 public enum CloudRelayCryptoError: Error, Equatable {
@@ -38,7 +38,7 @@ public struct CloudRelayDeviceKey: Sendable {
 /// Authenticated ephemeral X25519 handshake. Static device keys authenticate
 /// each ephemeral key; ephemeral agreement supplies forward-secret traffic keys.
 public struct CloudRelayHandshake: Sendable {
-    public static let protocolVersion: UInt8 = 1
+    public static let protocolVersion: UInt8 = 2
     private static let helloType: UInt8 = 1
     private static let helloLength = 67
 
@@ -98,25 +98,25 @@ public struct CloudRelayHandshake: Sendable {
         do { peerEphemeral = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerHello.subdata(in: 3..<35)) }
         catch { throw CloudRelayCryptoError.invalidHello }
         let ephemeralShared = try ephemeralPrivateKey.sharedSecretFromKeyAgreement(with: peerEphemeral)
-        let orderedHellos = role == .mobile ? localHello + peerHello : peerHello + localHello
+        let orderedHellos = role == .client ? localHello + peerHello : peerHello + localHello
         let staticSalt = SHA256.hash(data: staticShared.data + Self.connectionData(connectionID))
-        let mobileToMac = ephemeralShared.hkdfDerivedSymmetricKey(
+        let clientToHost = ephemeralShared.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: Data(staticSalt),
-            sharedInfo: Data("corptie-relay-v1/mobile-to-mac".utf8) + orderedHellos,
+            sharedInfo: Data("corptie-relay-v2/client-to-host".utf8) + orderedHellos,
             outputByteCount: 32
         )
-        let macToMobile = ephemeralShared.hkdfDerivedSymmetricKey(
+        let hostToClient = ephemeralShared.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: Data(staticSalt),
-            sharedInfo: Data("corptie-relay-v1/mac-to-mobile".utf8) + orderedHellos,
+            sharedInfo: Data("corptie-relay-v2/host-to-client".utf8) + orderedHellos,
             outputByteCount: 32
         )
         return CloudRelayCipherSession(
             connectionID: connectionID,
             role: role,
-            sendingKey: role == .mobile ? mobileToMac : macToMobile,
-            receivingKey: role == .mobile ? macToMobile : mobileToMac
+            sendingKey: role == .client ? clientToHost : hostToClient,
+            receivingKey: role == .client ? hostToClient : clientToHost
         )
     }
 
@@ -124,13 +124,13 @@ public struct CloudRelayHandshake: Sendable {
         staticShared.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: connectionData(connectionID),
-            sharedInfo: Data("corptie-relay-v1/hello-auth".utf8),
+            sharedInfo: Data("corptie-relay-v2/hello-auth".utf8),
             outputByteCount: 32
         )
     }
 
     private static func helloTranscript(connectionID: UUID, hello: some DataProtocol) -> Data {
-        Data("corptie-relay-v1/hello".utf8) + connectionData(connectionID) + Data(hello)
+        Data("corptie-relay-v2/hello".utf8) + connectionData(connectionID) + Data(hello)
     }
 
     static func connectionData(_ value: UUID) -> Data {

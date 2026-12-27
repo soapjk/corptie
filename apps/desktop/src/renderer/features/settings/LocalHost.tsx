@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { FolderOpen, Laptop, Monitor, UserRound } from 'lucide-react'
 import type { Desktop, LoginState, ShareScope, Sharing } from '../../../bridge/api'
+import { CloudPeerPicker } from './Account'
 import { explain, Status } from '../../ui/common'
 
 export function CodexAccounts({ changed }: { changed: () => void }) {
@@ -49,26 +50,35 @@ export function CodexAccounts({ changed }: { changed: () => void }) {
   </>
 }
 
-function Access({ scope }: { scope: ShareScope }) {
-  const writable = scope === 'workspace'
+export function Access({ scope }: { scope: ShareScope | 'cloud' }) {
+  const cloud = scope === 'cloud'
+  const writable = scope !== 'directory'
   const [state, set] = useState<Sharing>()
+  const [picking, pick] = useState(false)
   const [invite, offer] = useState<{ code: string; expires: number }>()
   const [error, report] = useState('')
   const [busy, wait] = useState(false)
-  async function run(action: 'status' | 'enable' | 'disable' | 'invite') {
+  async function run(action: 'status' | 'enable' | 'disable' | 'invite', peerIDs?: string[]) {
     if (busy) return
     wait(true)
     report('')
     try {
-      if (action === 'invite') offer(await window.desktop.invitation(scope))
+      if (action === 'invite') { if (scope !== 'cloud') offer(await window.desktop.invitation(scope)) }
       else {
-        const result = await window.desktop.sharing(scope, action)
+        const result = await window.desktop.sharing(scope, action, peerIDs)
         if (result) { set(result); offer(undefined) }
       }
     } catch (e) { report(explain(e)) }
     finally { wait(false) }
   }
-  useEffect(() => { void run('status') }, [scope])
+  useEffect(() => {
+    let active = true
+    const read = () => void window.desktop.sharing(scope, 'status')
+      .then(s => { if (active && s) set(s) }).catch(e => { if (active) report(explain(e)) })
+    read()
+    const off = cloud ? window.desktop.onEvent(e => { if (e.kind === 'cloudSharingChanged') read() }) : undefined
+    return () => { active = false; off?.() }
+  }, [scope, cloud])
   useEffect(() => {
     if (!invite) return
     const timer = setTimeout(() => offer(undefined), Math.max(0, invite.expires - Date.now()))
@@ -76,14 +86,21 @@ function Access({ scope }: { scope: ShareScope }) {
   }, [invite])
   return <>
     <section>{writable ? <Monitor size={18}/> : <FolderOpen size={18}/>}
-      <div><strong>{writable ? '远程任务与项目' : '停机只读浏览'}</strong>
-        <span>{state?.unavailable ? '原目录不可用，已暂停共享。请核对目录后重新启用。' :
+      <div><strong>{cloud ? '同账号云端访问' : writable ? '远程任务与项目 · SSH' : '停机只读浏览'}</strong>
+        <span>{cloud ? state?.enabled ?
+          (state.connected ? '已上线' : '尚未上线，请检查账号、网络与目录') + ' · ' + state.roots.join('、') +
+            ' · 已授权 ' + (state.trusted?.map(item => item.displayName).join('、') || '无设备') :
+          '登录 Corptie Cloud，允许同账号的 Mac、iPhone 和 iPad 直接连接。' :
+          state?.unavailable ? '原目录不可用，已暂停共享。请核对目录后重新启用。' :
           state?.enabled ? state.roots.join('、') : writable ? '运行 Corptie 时允许已授权设备使用本机后端。' :
             '应用退出后，已授权设备仍可通过 SSH 浏览指定目录。'}</span></div>
-      {state?.enabled && <button disabled={busy} onClick={() => run('invite')}>生成授权码</button>}
-      {state && <button disabled={busy} onClick={() => run(state.enabled || state.unavailable ? 'disable' : 'enable')}>
+      {cloud && state && <button disabled={busy} onClick={() => pick(true)}>{state.enabled ? '更新授权' : '选择设备并启用'}</button>}
+      {state?.enabled && !cloud && <button disabled={busy} onClick={() => run('invite')}>生成授权码</button>}
+      {state && (!cloud || state.enabled) && <button disabled={busy} onClick={() => run(state.enabled || state.unavailable ? 'disable' : 'enable')}>
         {state.enabled || state.unavailable ? '关闭并撤销授权' : '选择目录并启用'}</button>}
     </section>
+    {picking && <CloudPeerPicker trusted={state?.trusted?.map(item => item.id) ?? []}
+      close={() => pick(false)} submit={ids => { pick(false); void run('enable', ids) }}/>}
     {invite && <section><div><strong>授权码 · {new Date(invite.expires).toLocaleTimeString()} 到期</strong>
       <span>{invite.code}</span></div><button onClick={() => window.desktop.copy(invite.code)}>复制</button></section>}
     {error && <Status error={error} retry={() => run('status')}/>}
@@ -95,10 +112,11 @@ export function LocalHost() {
     <h3 className="subheading">本机与远程访问</h3>
     <div className="group">
       <section><Laptop size={18}/><div><strong>本机后端已连接</strong>
-        <span>随 Corptie 启动和退出。远程访问需要 Windows OpenSSH Server。</span></div></section>
+        <span>随 Corptie 启动和退出。云端访问无需 OpenSSH。</span></div></section>
+      <Access scope="cloud"/>
       <Access scope="workspace"/>
       <Access scope="directory"/>
     </div>
-    <p className="caption">两项授权分别管理。关闭会撤销该项的设备授权。远程执行使用当前 Windows 账户的权限。</p>
+    <p className="caption">各项授权分别管理。关闭会撤销该项的设备授权。远程执行使用当前 Windows 账户的权限。</p>
   </>
 }

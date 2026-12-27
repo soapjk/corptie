@@ -5,7 +5,7 @@ import type { Host, Theme } from '../../../bridge/api'
 import { TokenUsage } from './TokenUsage'
 import { AccountIdentity, AccountPage, CloudDevices } from './Account'
 import { DeviceSelector, DeviceNotice, deviceDetail, useDevices } from '../console/Devices'
-import { CodexAccounts, LocalHost } from './LocalHost'
+import { Access, CodexAccounts, LocalHost } from './LocalHost'
 import { EngineDefaults } from './EngineDefaults'
 import { Preferences, useWrite } from './Preferences'
 import { Panel } from '../management/Panel'
@@ -145,7 +145,9 @@ export function Settings({ active, host, theme, change, labels, changeLabels, ac
     <div className="scroller">{categories(q.trim())}</div>
   </>}>
     <div className={cn("settings-body", (page === 2 || page === 3) && "engine-settings")}>
-      {page === -1 && <AccountPage manage={() => choose(0)}/>}
+      {page === -1 && <AccountPage manage={() => choose(0)}>
+        {host.local && <div className="group"><Access scope="cloud"/></div>}
+      </AccountPage>}
       <div hidden={page !== 0}>
         <h1>设备接入</h1>
         {host.local ? (page === 0 && <LocalHost/>) : <Pair host={host}/>}

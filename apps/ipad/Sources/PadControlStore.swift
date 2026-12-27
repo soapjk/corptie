@@ -120,7 +120,7 @@ struct PadPhoneControlScope {
             case .paired(let serverID, _):
                 let paired = PadPairedHosts.shared.session(id: serverID, address: device.name)
                 return PadPhoneControlSource(device: device, connection: paired, store: paired.pairedControls())
-            case .relay: return nil
+            case .relay, .cloud: return nil
             }
         }
     }

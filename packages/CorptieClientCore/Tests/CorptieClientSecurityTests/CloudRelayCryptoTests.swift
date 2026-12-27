@@ -10,13 +10,13 @@ struct CloudRelayCryptoTests {
         let macKey = CloudRelayDeviceKey()
         let mobile = try CloudRelayHandshake(
             connectionID: connectionID,
-            role: .mobile,
+            role: .client,
             staticPrivateKey: mobileKey.privateKey,
             peerStaticPublicKeyData: macKey.publicKeyData
         )
         let mac = try CloudRelayHandshake(
             connectionID: connectionID,
-            role: .mac,
+            role: .host,
             staticPrivateKey: macKey.privateKey,
             peerStaticPublicKeyData: mobileKey.publicKeyData
         )
@@ -39,13 +39,13 @@ struct CloudRelayCryptoTests {
         let macKey = CloudRelayDeviceKey()
         let mobile = try CloudRelayHandshake(
             connectionID: connectionID,
-            role: .mobile,
+            role: .client,
             staticPrivateKey: mobileKey.privateKey,
             peerStaticPublicKeyData: macKey.publicKeyData
         )
         let mac = try CloudRelayHandshake(
             connectionID: connectionID,
-            role: .mac,
+            role: .host,
             staticPrivateKey: macKey.privateKey,
             peerStaticPublicKeyData: mobileKey.publicKeyData
         )
@@ -84,13 +84,13 @@ struct CloudRelayCryptoTests {
         let macKey = CloudRelayDeviceKey()
         let mobile = try CloudRelayHandshake(
             connectionID: connectionID,
-            role: .mobile,
+            role: .client,
             staticPrivateKey: mobileKey.privateKey,
             peerStaticPublicKeyData: macKey.publicKeyData
         )
         let mac = try CloudRelayHandshake(
             connectionID: connectionID,
-            role: .mac,
+            role: .host,
             staticPrivateKey: macKey.privateKey,
             peerStaticPublicKeyData: mobileKey.publicKeyData
         )

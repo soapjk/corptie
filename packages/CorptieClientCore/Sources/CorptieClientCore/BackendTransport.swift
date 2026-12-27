@@ -462,6 +462,11 @@ public struct ClientWorkspaceScope: Hashable, Sendable {
     public let hostID: UUID
     public let principalID: UUID
 
+    public init(hostID: UUID, principalID: UUID) {
+        self.hostID = hostID
+        self.principalID = principalID
+    }
+
     public var key: String { "workspace:\(hostID.uuidString):\(principalID.uuidString)" }
     public func scopedID(_ rawID: String) -> String { key + ":" + rawID }
     public static func isScoped(_ id: String?) -> Bool { id?.hasPrefix("workspace:") == true }
