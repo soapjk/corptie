@@ -273,7 +273,7 @@ test("real domain Worker performs SQLite reads and transactions without a parent
     await store.renameSession(created.id, "Renamed");
     assert.equal((await store.getSession(created.id)).title, "Renamed");
     const role = await store.createAgent({ name: "RPC role" });
-    const project = await store.createProject({ name: "RPC_Project", contributorAgentIds: [role.agentId] });
+    const project = await store.createProject({ name: "RPC_Project" });
     const task = await store.createWorkerSession({ title: "RPC_Task", projectId: project.id });
     const beforeBindingRefusal = committed;
     await assert.rejects(store.bindSessionToWorkerSession(created.id, task.id, "project:wrong"), { code: "SESSION_TASK_PROJECT_MISMATCH" });

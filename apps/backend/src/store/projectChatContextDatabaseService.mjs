@@ -22,7 +22,7 @@ export class ProjectChatContextService {
     if (!project) throw serviceError("PROJECT_NOT_FOUND", `Project not found: ${projectId}`);
     if (session) {
       const route = this.store.getLogicalSessionByLegacySessionId(session.id);
-      if (!project.contributorAgentIds.includes(session.agentId) || !route || route.archived || route.deletedAt
+      if (!route || (route.agentId ?? null) !== (session.agentId ?? null) || route.archived || route.deletedAt
           || route.transitionState || route.legacySessionId !== session.id || route.projectId !== projectId
           || route.activeBinding?.state !== "active") throw serviceError("PROJECT_CHAT_SCOPE_CHANGED", "The Project Chat authorization changed.");
     }
@@ -30,19 +30,10 @@ export class ProjectChatContextService {
     const tasks = this.store.selectAll(`SELECT t.logical_session_id AS id,t.title,t.lifecycle_state,t.role_id,t.legacy_session_id
       FROM logical_sessions t WHERE ${projectWorkers} ORDER BY t.created_at,t.logical_session_id LIMIT ?`,[project.id,MAX_TASKS]);
     const workspaceId = project.workspaceId;
-    const contributorAgentIds = project.contributorAgentIds.slice(0, 80);
     const workspaceRows = [{
       id: workspaceId,
       path: boundedText(this.store.resolveWorkspaceRoot(workspaceId), 1_024)
     }];
-    const agents = contributorAgentIds
-      .map((id) => this.store.getAgent(id))
-      .filter(Boolean)
-      .map((agent) => ({
-        agentId: agent.agentId,
-        name: boundedText(agent.name, 256),
-        description: boundedText(agent.description, 1_024)
-      }));
     const taskCandidates = tasks.map((item) => ({
       id: item.id,
       title: boundedText(item.title, 512),
@@ -60,11 +51,9 @@ export class ProjectChatContextService {
         profile: project.profile,
         ...(project.maintenanceBranch && {maintenanceBranch:project.maintenanceBranch}),
         tags: (project.tags ?? []).slice(0, 40).map((tag) => boundedText(tag, 128)),
-        workspaceId,
-        contributorAgentIds
+        workspaceId
       },
       workspaces: workspaceRows,
-      contributors: agents,
       tasks: taskCandidates,
       omissions: {
         artifacts: 0,
@@ -72,7 +61,6 @@ export class ProjectChatContextService {
         tasks: Math.max(0, allTaskCount - tasks.length),
         taskReasons: {},
         workspaces: 0,
-        contributors: Math.max(0, project.contributorAgentIds.length - contributorAgentIds.length),
         projectTextTruncated: String(project.name ?? "").length > 512 || String(project.description ?? "").length > 2048 || tasks.some(task => String(task.title ?? "").length > 512)
       }
     };

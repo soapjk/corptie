@@ -157,20 +157,20 @@ struct ClientProjectGitTests {
     }
 
     @Test func oldHostCreationOmitsMaintenanceAndTrackingUsesShortNames() throws {
-        let old = ClientProjectCreation(requestId: "id", name: "", description: "", contributorRoleIds: ["a"])
+        let old = ClientProjectCreation(requestId: "id", name: "", description: "")
         let legacy = try fields(JSONEncoder().encode(old))
         #expect(legacy["maintenance"] == nil)
         #expect(legacy["name"] as? String == "")
         var selection = try draft()
         selection.mode = .remote
         selection.trackingRef = "origin/feature/v3"
-        let input = ClientProjectCreation(requestId: "id", name: "", description: "", contributorRoleIds: ["a"],
+        let input = ClientProjectCreation(requestId: "id", name: "", description: "",
                                           directoryPath: "/repo", maintenance: selection.maintenance)
         let encoded = try fields(JSONEncoder().encode(input))
         let maintenance = try #require(encoded["maintenance"] as? [String: String])
         #expect(maintenance == ["mode":"remote", "remote":"origin", "remoteBranch":"feature/v3", "branch":"feature/v3"])
         #expect(encoded["directoryPath"] as? String == "/repo")
-        #expect(encoded["contributorAgentIds"] as? [String] == ["a"])
+        #expect(encoded["contributorAgentIds"] == nil)
     }
 
     @Test func routesAndRetryIdentity() async throws {

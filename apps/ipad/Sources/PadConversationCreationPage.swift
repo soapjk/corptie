@@ -117,7 +117,7 @@ struct PadConversationCreationPage: View {
         if let editedTarget, editedTarget.hostID != hostID { return PadL10n("所选设备暂不可用，请重新选择。") }
         if let requested = destination.requestedRoleID, loadedScope == scope,
            !roles.contains(where: { $0.id == requested }) {
-            return PadL10n("所选 BOT 在当前目标不可用，请重新选择 BOT 或项目。")
+            return PadL10n("此 BOT 已不可用，请重新选择。")
         }
         if let parent, parent.projectId != projectID || parent.logicalSessionId != parent.id {
             return PadL10n("父会话已变化或无法再创建子会话，请返回项目重新选择。")
@@ -334,20 +334,10 @@ struct PadConversationCreationPage: View {
                 return CreationBotOption(host: host, roleID: id, name: name, avatar: store.roleAvatars[id])
             }
         }
-        let available = roles
-        var items = available.map { item in
+        return roles.map { item in
             CreationBotOption(host: host, roleID: item.id,
                 name: store.roleNames[item.id] ?? item.name, avatar: store.roleAvatars[item.id])
         }
-        if projectID != nil, loadedScope == scope {
-            let allowed = Set(available.map(\.id))
-            for id in store.roleIDs where !allowed.contains(id) {
-                guard let name = store.roleNames[id] else { continue }
-                items.append(.init(host: host, roleID: id, name: name,
-                                   avatar: store.roleAvatars[id], issue: PadL10n("此项目不可用")))
-            }
-        }
-        return items
     }
 
     private var destinationControls: some View {
@@ -555,7 +545,7 @@ struct PadConversationCreationPage: View {
                 let tier = saved?.providerId == id && selected?.supportsServiceTier == true ? saved?.serviceTier : nil
                 selection = .init(providerId: id, model: state.draft.model.isEmpty ? nil : state.draft.model,
                     reasoningLevel: state.draft.reasoning.isEmpty ? nil : state.draft.reasoning, serviceTier: tier)
-                if options.roles.isEmpty { issue = PadL10n("此项目没有可用 BOT。") }
+                if options.roles.isEmpty { issue = PadL10n("此设备没有可用 BOT。") }
                 else if provider == nil { issue = PadL10n("没有可用的 BOT 或执行引擎。") }
                 else if parent != nil, options.taskHierarchyCapabilities?.supportsChildCreation != true {
                     issue = PadL10n("父会话已变化或无法再创建子会话，请返回项目重新选择。")

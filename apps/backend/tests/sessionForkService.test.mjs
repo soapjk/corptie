@@ -23,7 +23,7 @@ async function fixture(t, { forkWhileBusy = true, projectChat = false } = {}) {
       providerThreadId: id, providerSessionId: id, providerId: "test", boundCwd: root, sessionName: id });
     return store.getSession(id);
   }
-  const project = projectChat && store.createProject({ name: "ProjectChat", contributorAgentIds: [agent.agentId] });
+  const project = projectChat && store.createProject({ name: "ProjectChat" });
   const source = projectChat ? session("source", "projectChat", project.id) : session("source");
   const binding = store.getLogicalSessionByLegacySessionId(source.id).activeBinding;
   for (const [id, turnId, type, text] of [["u1", "t1", "userMessage", "one"], ["a1", "t1", "agentMessage", "first"],

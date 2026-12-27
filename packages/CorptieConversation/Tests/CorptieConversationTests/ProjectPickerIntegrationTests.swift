@@ -31,7 +31,7 @@ private actor PickerHost {
             XCTAssertEqual(request.httpMethod, "POST")
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
             XCTAssertEqual(body["directoryPath"] as? String, "/remote/demo")
-            XCTAssertEqual(body["contributorAgentIds"] as? [String], ["role"])
+            XCTAssertNil(body["contributorAgentIds"])
             response["requestId"] = body["requestId"]
             response["kind"] = "project_create"
             response["status"] = "completed"
@@ -88,7 +88,7 @@ final class ProjectPickerIntegrationTests: XCTestCase {
         let host = PickerHost()
         let api = ClientSessionAPI(transport: try host.route())
         let receipt = try await api.createProject(.init(requestId: "create-1", name: "Same", description: "",
-            contributorRoleIds: ["role"], directoryPath: "/remote/demo"))
+            directoryPath: "/remote/demo"))
         let options = try await api.projectDiscussionOptions(projectId: XCTUnwrap(receipt.entityResult?.projectId))
         XCTAssertEqual(options.roles.first?.id, "role")
         let paths = await host.paths

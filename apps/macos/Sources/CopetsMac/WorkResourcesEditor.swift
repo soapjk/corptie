@@ -2,24 +2,16 @@ import SwiftUI
 import AppKit
 import CorptieConversation
 
-func projectRoleSummary(first: String, count: Int) -> String {
-    count > 1 ? "\(first) +\(count - 1)" : first
-}
-
-// Project 资源编辑器（Workspace / Contributor Agent）。
 // 创建页（ProjectCreateView）与详情编辑页（ProjectDetailView）复用。
 //
 // - Workspace：已选列表 + 加号（普通目录可直接使用，Git 是可选能力）
-// - Contributor Agent：已分配列表 + 加号（AgentPickerView 弹窗，可搜索/新建/选择已有）
 struct ProjectResourcesEditor: View {
     @ObservedObject private var client = EntityAPIClient.shared
 
     @Binding var workspaceId: String?
-    @Binding var contributorRoleIds: Set<String>
     var editingProjectId: String? = nil
     var compact = false
 
-    @State private var showAgentPicker = false
     @State private var workspaceError: String?
     @State private var pendingWorkspaceRegistration: WorkspaceRegistrationEnvelope?
     @State private var showGitInitializationConfirmation = false
@@ -28,14 +20,8 @@ struct ProjectResourcesEditor: View {
             if compact {
                 compactResources
             } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    workspaceSection
-                    agentSection
-                }
+                workspaceSection
             }
-        }
-        .sheet(isPresented: $showAgentPicker) {
-            RolePickerView(selectedIds: $contributorRoleIds)
         }
         .alert(L10n("无法添加 Workspace"), isPresented: Binding(
             get: { workspaceError != nil },
@@ -70,43 +56,23 @@ struct ProjectResourcesEditor: View {
                 await client.refreshWorkspaces()
                 await client.refreshRepositories()
                 if client.projects.isEmpty { await client.refreshProjects() }
-                if client.roles.isEmpty { await client.refreshRoles() }
             }
         }
     }
 
     private var compactResources: some View {
         let path = selectedWorkspace?.rootPath
-        let role = client.roles.first { contributorRoleIds.contains($0.roleId) }
-        let count = contributorRoleIds.count
-        let title = role?.name ?? contributorRoleIds.min() ?? L10n("分配 BOT")
-        return HStack(spacing: 8) {
-            Menu {
-                Button(L10n("本机文件夹"), action: chooseWorkspace)
-                if workspaceId != nil {
-                    Button(L10n("移除文件夹")) { workspaceId = nil }
-                }
-            } label: {
-                Label(path.map { ($0 as NSString).lastPathComponent } ?? L10n("本机文件夹"), systemImage: "folder")
-                    .frame(height: 25)
+        return Menu {
+            Button(L10n("本机文件夹"), action: chooseWorkspace)
+            if workspaceId != nil {
+                Button(L10n("移除文件夹")) { workspaceId = nil }
             }
-            .corptieMenuStyle()
-            .help(path ?? L10n("选择项目使用的文件夹"))
-            Button { showAgentPicker = true } label: {
-                HStack(spacing: 5) {
-                    if let role {
-                        RoleAvatarPicture(roleID: role.roleId, path: role.resolvedAvatarPath, animates: false)
-                            .frame(width: 18, height: 18).clipShape(Circle())
-                    } else {
-                        Image(systemName: "person")
-                    }
-                    Text(projectRoleSummary(first: title, count: count))
-                    Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
-                }.frame(height: 25)
-            }
-            .buttonStyle(.corptieAttribute)
-            .help(L10n("分配 BOT"))
+        } label: {
+            Label(path.map { ($0 as NSString).lastPathComponent } ?? L10n("本机文件夹"), systemImage: "folder")
+                .frame(height: 25)
         }
+        .corptieMenuStyle()
+        .help(path ?? L10n("选择项目使用的文件夹"))
         .lineLimit(1)
         .truncationMode(.middle)
     }
@@ -210,54 +176,6 @@ struct ProjectResourcesEditor: View {
         }
     }
 
-    // MARK: - Contributor Agent
-
-    private var agentSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(L10n("Contributor BOT"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button(action: { showAgentPicker = true }) {
-                    Image(systemName: "plus.circle")
-                }
-                .buttonStyle(.corptieInline)
-                .help(L10n("分配 BOT"))
-            }
-            if selectedRoles.isEmpty && unresolvedAgentIds.isEmpty {
-                Text(L10n("尚未分配 BOT"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 2)
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(selectedRoles) { agent in
-                        resourceRow(label: agent.name, icon: "person") {
-                            contributorRoleIds.remove(agent.roleId)
-                        }
-                    }
-                    ForEach(unresolvedAgentIds, id: \.self) { id in
-                        resourceRow(label: id, icon: "exclamationmark.triangle") {
-                            contributorRoleIds.remove(id)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var selectedRoles: [Role] {
-        client.roles.filter { contributorRoleIds.contains($0.roleId) }
-    }
-
-    private var unresolvedAgentIds: [String] {
-        let assignable = Set(client.roles.map(\.roleId))
-        return contributorRoleIds.filter { !assignable.contains($0) }.sorted()
-    }
-
-    // MARK: - 通用行
-
     private func resourceRow(label: String, icon: String, onRemove: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
             Label(label, systemImage: icon)
@@ -270,52 +188,5 @@ struct ProjectResourcesEditor: View {
             .buttonStyle(.corptieShaped)
         }
         .padding(.vertical, 1)
-    }
-}
-
-// 单个可多选资源条目（关联 Project 多选用）
-private struct ResourceOption: Identifiable {
-    let id: String
-    let label: String
-    let icon: String
-}
-
-// 多选区块：标题 + 复选框式选项列表 + 空状态提示
-private struct MultiSelectSection: View {
-    let title: String
-    let options: [ResourceOption]
-    @Binding var selection: Set<String>
-    let emptyText: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if options.isEmpty {
-                Text(emptyText)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 2)
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(options) { option in
-                        HStack(spacing: 6) {
-                            Image(systemName: selection.contains(option.id) ? "checkmark.square.fill" : "square")
-                                .foregroundStyle(selection.contains(option.id) ? Color.accentColor : Color.secondary)
-                            Label(option.label, systemImage: option.icon)
-                                .font(.callout)
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if selection.contains(option.id) { selection.remove(option.id) }
-                            else { selection.insert(option.id) }
-                        }
-                        .padding(.vertical, 1)
-                    }
-                }
-            }
-        }
     }
 }

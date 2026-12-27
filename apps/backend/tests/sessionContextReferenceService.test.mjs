@@ -15,7 +15,6 @@ async function fixture(onChanged) {
   const agent = store.createAgent({ name: "Researcher", description: "Finds primary sources", role: "independentContributor", capabilities: ["research"] });
   const project = store.createProject({
     id: "project-a", name: "Ship-context", description: "Build references",
-    contributorAgentIds: [agent.agentId]
   });
   store.createWorkerSession({ id: "task-a", projectId: project.id, title: "Implement-resolver"});
   const localPath = join(directory, "reference.md");

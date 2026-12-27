@@ -18,7 +18,7 @@ async function createStore() {
 
 function createStartedWorkerSession(store) {
   const agent = store.createAgent({ id: "a1", name: "Agent", role: "independentContributor" });
-  store.createProject({ id: "o1", name: "Project", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "o1", name: "Project" });
   store.createWorkerSession({ id: "session:wi1", projectId: "o1", title: "Worker", mainAgentId: agent.agentId });
   store.createSession({
     id: "session:wi1", title: "Worker", provider: "codex-app-server", status: "running",

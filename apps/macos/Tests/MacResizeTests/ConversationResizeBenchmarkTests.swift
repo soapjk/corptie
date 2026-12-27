@@ -3004,7 +3004,7 @@ extension ConversationResizeBenchmarkTests {
         let state = client.appState
         let projects = projectIDs.map { key in
             Project(id: key, workspaceId: key, name: key, description: "", status: "active", profile: "general",
-                    tags: [], contributorRoleIds: [], createdAt: "2026-12-18", updatedAt: "2026-12-18")
+                    tags: [], createdAt: "2026-12-18", updatedAt: "2026-12-18")
         }
         var tasks: [CorptieWorkerSession] = []
         var sessions: [TaskSession] = []

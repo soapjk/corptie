@@ -28,4 +28,6 @@ export const migrations = Object.freeze([
     sha256: "15bd5b06606fac0f46b73841c1968fd6d5732fc3846ea5d77d50a3ed7e111da8", load: () => require("./versions/0057-summary-error-codes.mjs") }),
   Object.freeze({ version: 58, id: "project-session-automation", file: "./versions/0058-project-session-automation.mjs",
     sha256: "419f5953791432fa5c592dbf951bb64ca0ef12cd9043bc3a3a36e16728f1e127", load: () => require("./versions/0058-project-session-automation.mjs") }),
+  Object.freeze({ version: 59, id: "remove-project-role-bindings", file: "./versions/0059-remove-project-role-bindings.mjs",
+    sha256: "6764118050a955c956726660624356ef5f3c89ecd9827e86f552e9e4cef2b163", load: () => require("./versions/0059-remove-project-role-bindings.mjs") }),
 ]);

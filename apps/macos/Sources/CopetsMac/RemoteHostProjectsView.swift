@@ -372,12 +372,11 @@ struct DesktopProjectPicker: View {
 }
 
 extension ClientProjectCreation {
-    static func retrying(_ previous: Self?, name: String, detail: String, roles: Set<String>, path: String,
+    static func retrying(_ previous: Self?, name: String, detail: String, path: String,
                          maintenance: ClientProjectMaintenance? = nil) -> Self {
-        let ids = roles.sorted()
         if let previous, previous.name == name, previous.description == detail,
-           previous.contributorRoleIds == ids, previous.directoryPath == path, previous.maintenance == maintenance { return previous }
+           previous.directoryPath == path, previous.maintenance == maintenance { return previous }
         return .init(requestId: UUID().uuidString, name: name, description: detail,
-                     contributorRoleIds: ids, directoryPath: path, maintenance: maintenance)
+                     directoryPath: path, maintenance: maintenance)
     }
 }

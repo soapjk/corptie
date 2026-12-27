@@ -24,31 +24,23 @@ async function fixture() {
   return { directory, store, agent, service: new ProjectApplicationService({ store: projectWorkspaceTestStore(store) }) };
 }
 
-test("Work owns exactly one managed Workspace and requires a contributor", async () => {
+test("Work owns exactly one managed Workspace without any role configuration", async () => {
   const f = await fixture();
   try {
-    await assert.rejects(
-      () => f.service.createProject({ name: "No_owner" }),
-      { code: "PROJECT_CONTRIBUTOR_REQUIRED", field: "contributorAgentIds" }
-    );
-
     const work = await f.service.createProject({
       name: "Quarterly_report",
       profile: "office",
-      contributorAgentIds: [f.agent.agentId]
     });
     assert.match(work.workspaceId, /^workspace:/);
     assert.equal(work.profile, "office");
     assert.equal(work.status, "active");
-    assert.equal(work.primaryAgentId, f.agent.agentId);
+    assert.equal("primaryAgentId" in work, false);
+    assert.equal("contributorAgentIds" in work, false);
     assert.equal("workspaceIds" in work, false);
     assert.equal("targetDate" in work, false);
 
     const workspace = f.store.getWorkspace(work.workspaceId);
-    assert.deepEqual(f.store.listProjectContributors(work.id).map((item) => ({
-      agentId: item.agentId,
-      isPrimary: item.isPrimary
-    })), [{ agentId: f.agent.agentId, isPrimary: true }]);
+    assert.equal(f.store.selectOne("SELECT count(*) n FROM sqlite_schema WHERE tbl_name='project_contributors'").n, 0);
     assert.equal(
       f.store.selectAll("PRAGMA table_info(projects)").some((column) => column.name === "contributor_agent_ids_json"),
       false
@@ -79,14 +71,12 @@ test("Rebinding a Work from a plain folder to Git preserves Work identity and un
     const work = await f.service.createProject({
       name: "Linked_work",
       workspaceId: workspace.workspaceId,
-      contributorAgentIds: [f.agent.agentId]
     });
     assert.equal(work.workspaceId, workspace.workspaceId);
     await assert.rejects(
       () => f.service.createProject({
         name: "Second_owner",
         workspaceId: workspace.workspaceId,
-        contributorAgentIds: [f.agent.agentId]
       }),
       { code: "WORKSPACE_ALREADY_BOUND", field: "workspaceId" }
     );
@@ -97,7 +87,7 @@ test("Rebinding a Work from a plain folder to Git preserves Work identity and un
     const target = join(f.directory, "new-repository");
     await mkdir(target);
     const registered = await registerWorkspace({ dirPath: target, initializeGit: true, store: projectWorkspaceTestStore(f.store) });
-    const other = await f.service.createProject({ name: "Other", contributorAgentIds: [f.agent.agentId] });
+    const other = await f.service.createProject({ name: "Other" });
     const task = f.store.createWorkerSession({ projectId: work.id, title: "Pending", mainAgentId: f.agent.agentId });
     f.store.db.run(
       `INSERT INTO execution_spaces (execution_space_id, project_id, worker_session_id, workspace_id, strategy, status,

@@ -17,7 +17,7 @@ test("pending and failed creation is hidden from lists, hierarchy and delta; ret
   const events = [];
   const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store), onEntityChanged: (type, data) => events.push({ type, ...data }) });
   const agent = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const project = (await projectService.createProject({ name: "Creation", contributorAgentIds: [agent.agentId] }));
+  const project = (await projectService.createProject({ name: "Creation" }));
   const projection = createControlPlaneProjection({ store:projectWorkspaceTestStore(store), environmentName: "test", decorateSessionForClient: x => x });
   let workerSessionId;
   const options = { projectService, sourceSessionId: "logical:source", providerId: "test", idempotencyKey: "atomic",

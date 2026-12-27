@@ -2,13 +2,12 @@ import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 
 // Shared connection and transaction ownership remain with Store.
 export class AssociationAuditRepository {
-  constructor({ getDatabase, selectAll, runInTransaction, listProjects, getWorkspace, getAgent, listWorkerSessions, getProject }) {
+  constructor({ getDatabase, selectAll, runInTransaction, listProjects, getWorkspace, listWorkerSessions, getProject }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
     this.runInTransaction = runInTransaction;
     this.listProjects = listProjects;
     this.getWorkspace = getWorkspace;
-    this.getAgent = getAgent;
     this.listWorkerSessions = listWorkerSessions;
     this.getProject = getProject;
   }
@@ -28,23 +27,6 @@ export class AssociationAuditRepository {
             reason: "workspace_not_found", auditedAt
           });
         }
-        if (project.contributorAgentIds.length === 0) {
-          this.recordAssociationAudit({
-            entityType: "project", entityId: project.id, field: "contributorAgentIds",
-            receivedValue: null, status: "unresolved",
-            reason: "contributor_required", auditedAt
-          });
-        }
-        for (const agentId of project.contributorAgentIds) {
-          const agent = this.getAgent(agentId);
-          if (!agent || agent.status !== "available") {
-            this.recordAssociationAudit({
-              entityType: "project", entityId: project.id, field: "contributorAgentIds",
-              receivedValue: agentId, status: "unresolved",
-              reason: !agent ? "agent_not_found" : "agent_not_assignable", auditedAt
-            });
-          }
-        }
       }
 
       for (const task of this.listWorkerSessions()) {
@@ -56,13 +38,6 @@ export class AssociationAuditRepository {
             reason: "project_not_found", auditedAt
           });
           continue;
-        }
-        if (task.role_id && !project.contributorAgentIds.includes(task.role_id)) {
-          this.recordAssociationAudit({
-            entityType: "workerSession", entityId: task.id, field: "mainAgentId",
-            receivedValue: task.role_id, status: "unresolved",
-            reason: "agent_outside_project_scope", auditedAt
-          });
         }
       }
     });

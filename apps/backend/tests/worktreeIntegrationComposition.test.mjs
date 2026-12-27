@@ -213,12 +213,13 @@ function unownedConflict() {
     orchestration: { mainWorktreeId: "main", requestedWorktreeIds: [input.item.worktreeId] }, items: [input.item] };
   store.getProjectGitBinding = () => binding;
   store.getWorktreeProjectId = () => null;
-  store.getProject = id => ({ id, name: "Workspace", primaryAgentId: "primary", contributorAgentIds: ["primary"] });
+  store.getProject = id => ({ id, name: "Workspace", status: "active" });
+  store.listAgents = () => [store.getAgent("primary")];
   store.getAgent = id => ({ agentId: id, name: "Primary", status: "available" });
   return { ...setup, input };
 }
 
-test("one-click conflict handling can use the target project's primary Agent without a source Task", async () => {
+test("one-click conflict handling can use the sole available Role without a source Task", async () => {
   const { worktreeIntegrationJobService: jobs, calls, input } = unownedConflict();
   const result = await jobs.launchConflictResolution(input);
   assert.equal(result.agentId, "primary");
@@ -230,13 +231,13 @@ test("one-click conflict handling can use the target project's primary Agent wit
   assert.match(calls[1][1].initialPrompt, /目标项目「Workspace」/);
 });
 
-test("primary Agent fallback requires an unowned selection and an available project contributor", async () => {
-  for (const change of ["implicit", "other project", "unavailable", "not a contributor", "no project chat"]) {
+test("automatic selection requires an unowned worktree and a single available Role", async () => {
+  for (const change of ["implicit", "other project", "unavailable", "multiple roles", "no project chat"]) {
     const { worktreeIntegrationJobService: jobs, calls, input, store } = unownedConflict();
     if (change === "implicit") input.job.plan.orchestration.requestedWorktreeIds = [];
     if (change === "other project") store.getWorktreeProjectId = () => "other";
     if (change === "unavailable") store.getAgent = () => ({ agentId: "primary", status: "disabled" });
-    if (change === "not a contributor") store.getProject = id => ({ id, primaryAgentId: "primary", contributorAgentIds: [] });
+    if (change === "multiple roles") store.listAgents = () => [store.getAgent("one"), store.getAgent("two")];
     if (change === "no project chat") store.readIntegrationProjectChatAuthority = () => {
       throw Object.assign(new Error(), { code: "INTEGRATION_PROJECT_CHAT_REQUIRED" });
     };

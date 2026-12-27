@@ -16,8 +16,6 @@ struct Project: Identifiable, Codable, Hashable, Sendable, ClientProjectNaming {
     var status: String
     var profile: String
     var tags: [String]
-    var contributorRoleIds: [String]
-    var primaryAgentId: String? = nil
     var createdAt: String
     var updatedAt: String
     // Legacy transport names remain stable; business code uses Role.
@@ -33,8 +31,6 @@ struct Project: Identifiable, Codable, Hashable, Sendable, ClientProjectNaming {
         case status
         case profile
         case tags
-        case contributorRoleIds = "contributorAgentIds"
-        case primaryAgentId
         case createdAt
         case updatedAt
     }

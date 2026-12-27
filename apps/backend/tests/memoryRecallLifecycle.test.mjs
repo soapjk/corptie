@@ -31,7 +31,7 @@ async function fixture() {
   const store = new CorptieStore({ dbPath, configPath });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:recall", name: "Recall" });
-  store.createProject({ id: "work:recall", name: "Recall", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "work:recall", name: "Recall" });
   store.createWorkerSession({ id: "session:recall", projectId: "work:recall", title: "Recall", mainAgentId: agent.agentId });
   store.createSession({
     id: "session:recall", title: "Recall", provider: "codex-app-server", status: "running",
@@ -572,7 +572,7 @@ test("user-saved Global preferences reach existing Sessions across Projects on u
       primaryTopic: "programming", appliesTo: ["development"], deliveryMode: "applicable_preference" });
     const irrelevant = memory(f.store, { ownerType: "global", ownerId: "user:local",
       kind: "fact", content: "An unrelated project fact." });
-    f.store.createProject({ id: "work:other", name: "Other", contributorAgentIds: [f.scope.agentId] });
+    f.store.createProject({ id: "work:other", name: "Other" });
     const sessions = [
       { id: "session:existing-a", projectId: f.scope.projectId },
       { id: "session:existing-b", projectId: "work:other" }

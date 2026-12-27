@@ -1,19 +1,15 @@
 import SwiftUI
 import CorptieConversation
 
-// Agent 选择弹窗：搜索 / 选择已有 Agent / 新建 Agent。
-// 由 ProjectResourcesEditor 的 Contributor Agent 加号打开；选中的 id 直接写入 selectedIds。
-
+// 任务会话使用当前设备上的可用角色。
 struct RolePickerView: View {
     @ObservedObject private var client = EntityAPIClient.shared
     @Binding var selectedIds: Set<String>
-    var allowedAgentIds: Set<String>? = nil
     /// 完成回调（可选）：点「完成」时把最终选中集合交回调用方；不传则仅关闭。
     var onDone: ((Set<String>) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchText = ""
-    @State private var showCreate = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,14 +18,6 @@ struct RolePickerView: View {
                     .foregroundStyle(.secondary)
                 TextField(L10n("搜索 BOT 名称"), text: $searchText)
                     .corptieTextField()
-                if allowedAgentIds == nil {
-                    Button {
-                        showCreate = true
-                    } label: {
-                        Label(L10n("新建 BOT"), systemImage: "plus")
-                    }
-                    .buttonStyle(.corptieAction)
-                }
             }
             .padding(12)
 
@@ -79,20 +67,13 @@ struct RolePickerView: View {
                 if client.roles.isEmpty { await client.refreshRoles() }
             }
         }
-        .sheet(isPresented: $showCreate) {
-            RoleCreateView { created in
-                selectedIds.insert(created.roleId)
-            }
-        }
     }
 
     private var filteredAgents: [Role] {
-        let scopeFiltered = allowedAgentIds.map { allowed in
-            client.roles.filter { allowed.contains($0.roleId) }
-        } ?? client.roles
+        let available = client.roles.filter { $0.status == "available" }
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return scopeFiltered }
-        return scopeFiltered.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
+        guard !trimmed.isEmpty else { return available }
+        return available.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
     }
 
     private func toggle(_ id: String) {

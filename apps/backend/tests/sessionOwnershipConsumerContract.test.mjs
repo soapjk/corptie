@@ -47,8 +47,8 @@ async function fixture(t, historicalRoot = null) {
     store.migrate();
   }
   const agent = historicalRoot ? {agentId:"agent:1"} : store.createAgent({name:"Worker"});
-  const project = historicalRoot ? {id:"p"} : store.createProject({name:"Project",contributorAgentIds:[agent.agentId]});
-  const other = store.createProject({name:"Outside",contributorAgentIds:[agent.agentId]});
+  const project = historicalRoot ? {id:"p"} : store.createProject({name:"Project"});
+  const other = store.createProject({name:"Outside"});
   const worker = (name, parent = null, projectId = project.id) => {
     const input = {id:"session:"+name,projectId,title:name,mainAgentId:agent.agentId,parentWorkerSessionId:parent?.id ?? null};
     const created = store.createWorkerSession(input);

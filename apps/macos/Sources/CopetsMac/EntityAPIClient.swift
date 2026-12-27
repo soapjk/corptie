@@ -11,12 +11,11 @@ struct DesktopProjectCreation: Encodable, Equatable, Sendable {
     let profile = "general"
     let tags: [String]?
     let workspaceId: String?
-    let contributorAgentIds: [String]
     let maintenance: ClientProjectMaintenance?
 
     func encode(to encoder: Encoder) throws {
         try ClientProjectCreation(localID: id, name: name, description: description,
-            contributorRoleIds: contributorAgentIds, avatarPath: avatarPath, profile: profile,
+            avatarPath: avatarPath, profile: profile,
             tags: tags ?? [], workspaceId: workspaceId, requestId: requestId, maintenance: maintenance)
             .encode(to: encoder)
     }
@@ -1000,7 +999,7 @@ final class EntityAPIClient: ObservableObject {
         throw EntityLaunchError(message: envelope?.error ?? "Memory request failed (HTTP \(http.statusCode)).", code: envelope?.code)
     }
 
-    // 创建 Worker Session：必须同时绑定 CorptieWorkerSession 与 Independent Contributor。
+    // 创建 Worker Session：使用会话指定的 BOT。
     @discardableResult
     func createSession(
         workerSessionId: String,
@@ -1146,11 +1145,11 @@ final class EntityAPIClient: ObservableObject {
     @discardableResult
     func updateProject(projectId: String, name: String? = nil, description: String? = nil,
                          profile: String? = nil, tags: [String]? = nil, workspaceId: String? = nil,
-                         contributorRoleIds: [String]? = nil, sessionAutomation: ProjectSessionAutomation? = nil) async -> Project? {
+                         sessionAutomation: ProjectSessionAutomation? = nil) async -> Project? {
         if ClientWorkspaceScope.isScoped(projectId) {
             do {
                 let target = try remoteProject(projectId)
-                guard var project = appState.project(projectId), workspaceId == nil, profile == nil, contributorRoleIds == nil
+                guard var project = appState.project(projectId), workspaceId == nil, profile == nil
                 else { throw ClientConnectionError.invalidResponse }
                 let key = UUID().uuidString
                 var body = ClientProjectUpdate(requestId: key, name: name, description: description)
@@ -1175,7 +1174,6 @@ final class EntityAPIClient: ObservableObject {
         body.sessionAutomation = sessionAutomation
         body.workspaceId = workspaceId
         body.tags = tags
-        body.contributorRoleIds = contributorRoleIds
         request.httpBody = try? JSONEncoder().encode(body)
         if let project = await performEntityMutation(request, as: Project.self) {
             await refreshProjects()

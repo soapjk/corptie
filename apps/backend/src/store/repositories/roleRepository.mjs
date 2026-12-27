@@ -291,16 +291,6 @@ export class RoleRepository {
         throw error;
       }
     }
-    const assignedProject = this.selectOne(
-      "SELECT project_id FROM project_contributors WHERE agent_id = ? LIMIT 1",
-      [agentId]
-    );
-    if (assignedProject) {
-      const error = new Error(`Agent is still assigned to Project ${assignedProject.project_id}.`);
-      error.code = "AGENT_ASSIGNED_TO_PROJECT";
-      error.statusCode = 409;
-      throw error;
-    }
     this.db.run(`DELETE FROM agents WHERE agent_id = ?`, [agentId]);
     this.scheduleSave();
     return true;

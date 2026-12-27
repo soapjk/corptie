@@ -11,10 +11,10 @@ test("Project and Task persistence enforce all title writes without migrating hi
   try {
     await store.initialize();
     const agent = store.createAgent({ name: "Worker", role: "independentContributor" });
-    const project = store.createProject({ name: "Project-SDK_v2", contributorAgentIds: [agent.agentId] });
+    const project = store.createProject({ name: "Project-SDK_v2" });
     const task = store.createTask({ projectId: project.id, title: "Task-SDK_v2" });
     for (const value of ["1Task", "收益%", "名称，测试", "Name.One", " Name", "Name\n"]) {
-      assert.throws(() => store.createProject({ name: value, contributorAgentIds: [agent.agentId] }), { code: "INVALID_ENTITY_NAME" });
+      assert.throws(() => store.createProject({ name: value }), { code: "INVALID_ENTITY_NAME" });
       assert.throws(() => store.createTask({ projectId: project.id, title: value }), { code: "INVALID_ENTITY_NAME" });
       assert.throws(() => store.updateProject(project.id, { name: value }), { code: "INVALID_ENTITY_NAME" });
       assert.throws(() => store.updateTask(task.id, { title: value }), { code: "INVALID_ENTITY_NAME" });

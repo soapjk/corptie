@@ -149,7 +149,7 @@ const domainDelegates = Object.freeze({
   ],
   projectRepository: [
     "createProject", "listProjects", "listClientProjectPage",
-    "getProject", "listProjectContributors", "replaceProjectContributors",
+    "getProject",
     "updateProject", "deleteProject", "assertProjectAssociations"
   ],
   workerSessionRepository: [

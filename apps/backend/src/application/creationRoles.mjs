@@ -1,26 +1,11 @@
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
-// A project default must belong to the project even for principals who may
-// explicitly assign a role from the host's wider directory.
-export async function creationRoles(store, project = null, allowOutside = false) {
-  const members = project ? new Set(project.contributorAgentIds) : null;
-  const rows = members && !allowOutside
-    ? await Promise.all([...members].map(id => store.getAgent(id)))
-    : await store.listAgents();
-  const agents = [];
-  let primary = null;
-  let sole = null;
-  let count = 0;
-  for (const row of rows) {
-    if (row?.status !== "available") continue;
-    const id = row.agentId;
-    agents.push({ id, name: row.name });
-    if (members && !members.has(id)) continue;
-    if (id === project?.primaryAgentId) primary = id;
-    sole = id;
-    count++;
-  }
-  return { agents, defaultRoleId: primary ?? (count === 1 ? sole : null) };
+// Roles are host configuration. Only a single available choice is unambiguous.
+export async function creationRoles(store) {
+  const agents = (await store.listAgents())
+    .filter(role => role.status === "available")
+    .map(({ agentId, name }) => ({ id: agentId, name }));
+  return { agents, defaultRoleId: agents.length === 1 ? agents[0].id : null };
 }
 
 export async function requireAvailableRole(store, id) {

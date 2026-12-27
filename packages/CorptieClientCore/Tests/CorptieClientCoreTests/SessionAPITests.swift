@@ -451,9 +451,9 @@ struct SessionAPITests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
             bearerToken: "test-only", configuration: config)
         let api = ClientSessionAPI(transport: transport)
-        #expect(try await api.projectCreationOptions().roles.map(\.id) == ["agent:test"])
+        #expect(try await api.projectCreationOptions().directoryBrowsing == true)
         let receipt = try await api.createProject(ClientProjectCreation(requestId: "project_create1", name: "NewProject",
-            description: "Scope", contributorRoleIds: ["agent:test"]))
+            description: "Scope"))
         #expect(receipt.kind == "project_create")
         #expect(receipt.entityResult?.projectId == "project:new")
         #expect(receipt.entityResult?.maintenanceBranch == "trunk")
@@ -524,6 +524,8 @@ struct SessionAPITests {
         #expect(plan.blockers.isEmpty)
         let project = try await api.projectManagement(projectId: "project:one")
         #expect(project.project.name == "Project")
+        #expect(project.project.sessionAutomation.autoAdvanceSessions)
+        #expect(project.actions.manageAutomation.available)
         #expect(project.actions.delete == ClientEntityAction(available: false, reason: "PROJECT_TASK_DELETING"))
         var update = ClientWorkerSessionUpdate(requestId: "update_12345")
         update.title = "Renamed"
@@ -799,10 +801,10 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
             let body = (try? JSONSerialization.jsonObject(with: Self.body(of: request))) as? [String: Any]
             switch (path, route, request.httpMethod) {
             case ("/client/v1/projects/create", _, "GET"):
-                json = #"{"schemaVersion":1,"agents":[{"id":"agent:test","name":"Test"}]}"#
+                json = #"{"schemaVersion":1,"directoryBrowsing":true,"directoryRoots":[]}"#
             case ("/client/v1/projects/create", _, "POST"):
                 #expect(body?["name"] as? String == "NewProject")
-                #expect(body?["contributorAgentIds"] as? [String] == ["agent:test"])
+                #expect(body?["contributorAgentIds"] == nil)
                 #expect(body?["requestId"] as? String == "project_create1")
                 json = #"{"schemaVersion":1,"requestId":"project_create1","sessionId":"","kind":"project_create","status":"completed","updatedAt":"now","entityResult":{"projectId":"project:new","name":"NewProject","maintenanceBranch":"trunk","maintenanceBranchIsMain":true}}"#
             case ("/client/v1/sessions/logical:conflict/management", _, "GET"),
@@ -812,7 +814,7 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
             case ("/client/v1/sessions/logical:one/deletion", _, "GET"):
                 json = #"{"schemaVersion":1,"workerSessionId":"logical:one","status":"risky","associatedSessionCount":1,"artifacts":[{"id":"artifact:a","title":"Plan"}],"worktree":{"branchName":"task/abc","dirty":true,"mergedIntoMain":false,"aheadOfMain":2},"risks":[{"code":"DIRTY_WORKTREE","message":"uncommitted","files":["a.swift"],"commitCount":2}],"blockers":[]}"#
             case ("/client/v1/projects/project:one/management", _, "GET"):
-                json = #"{"schemaVersion":1,"project":{"id":"project:one","name":"Project","description":"","status":"active","sessionAutomation":{"autoCleanupSessions":false,"autoAdvanceSessions":false,"revision":0}},"actions":{"manageAutomation":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"PROJECT_TASK_DELETING"}}}"#
+                json = #"{"schemaVersion":1,"project":{"id":"project:one","name":"Project","description":"","status":"active","sessionAutomation":{"autoCleanupSessions":false,"autoAdvanceSessions":true,"revision":1}},"actions":{"manageAutomation":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"PROJECT_TASK_DELETING"}}}"#
             case ("/client/v1/sessions/logical:one/update", _, "POST"):
                 #expect(body?["title"] as? String == "Renamed")
                 #expect(body?["priority"] == nil)

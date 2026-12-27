@@ -161,7 +161,7 @@ private actor RemoteRequests {
         case "/client/v1/projects/create":
             XCTAssertEqual(input?["directoryPath"] as? String, "/remote/demo")
             XCTAssertEqual(input?["description"] as? String, "detail")
-            XCTAssertEqual(input?["contributorAgentIds"] as? [String], ["a", "b"])
+            XCTAssertNil(input?["contributorAgentIds"])
             result["kind"] = "project_create"
             result["entityResult"] = ["projectId": "p", "name": "Demo"]
         case "/client/v1/projects/p/worker-sessions":
@@ -772,10 +772,10 @@ final class RemoteProjectFlowTests: XCTestCase {
         var draft = ClientProjectMaintenanceDraft(options: try JSONDecoder().decode(ClientProjectGitOptions.self, from: Data(body.utf8)))
         func local() -> DesktopProjectCreation {
             DesktopProjectCreation(id: "project:test", name: "", description: nil, avatarPath: nil, tags: nil,
-                workspaceId: "workspace:local", contributorAgentIds: ["role"], maintenance: draft.maintenance)
+                workspaceId: "workspace:local", maintenance: draft.maintenance)
         }
         func paired(_ previous: ClientProjectCreation?) -> ClientProjectCreation {
-            .retrying(previous, name: "", detail: "", roles: ["role"], path: "/repo", maintenance: draft.maintenance)
+            .retrying(previous, name: "", detail: "", path: "/repo", maintenance: draft.maintenance)
         }
         let desktop = local(), remote = paired(nil)
         XCTAssertEqual(local().retrying(desktop).requestId, desktop.requestId)
@@ -789,14 +789,14 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNil(value["directoryPath"])
         XCTAssertEqual(value["workspaceId"] as? String, "workspace:local")
         XCTAssertEqual(value["name"] as? String, "")
-        XCTAssertEqual(value["contributorAgentIds"] as? [String], ["role"])
+        XCTAssertNil(value["contributorAgentIds"])
         XCTAssertEqual(value["maintenance"] as? [String: String], ["mode":"local","branch":"next","expectedHead":"two"])
     }
 
     func testDesktopProjectDisplayDoesNotRenameTheRecord() throws {
         let json = """
         {"id":"p","workspaceId":"w","name":"Demo","description":"","status":"active","profile":"general","tags":[],
-         "contributorAgentIds":[],"createdAt":"a","updatedAt":"b","maintenanceBranch":"release/2"}
+         "createdAt":"a","updatedAt":"b","maintenanceBranch":"release/2"}
         """
         var project = try JSONDecoder().decode(Project.self, from: Data(json.utf8))
         XCTAssertEqual(project.displayName, "Demo (release/2)")
@@ -808,13 +808,12 @@ final class RemoteProjectFlowTests: XCTestCase {
     }
 
     func testRetryPreservesFieldsAndRotatesForNewDirectory() {
-        let first = ClientProjectCreation.retrying(nil, name: "Demo", detail: "detail", roles: ["b","a"], path: "/one")
+        let first = ClientProjectCreation.retrying(nil, name: "Demo", detail: "detail", path: "/one")
         XCTAssertEqual(first.description, "detail")
-        XCTAssertEqual(first.contributorRoleIds, ["a","b"])
         XCTAssertEqual(first.requestId, ClientProjectCreation.retrying(first, name: "Demo", detail: "detail",
-            roles: ["a","b"], path: "/one").requestId)
+            path: "/one").requestId)
         XCTAssertNotEqual(first.requestId, ClientProjectCreation.retrying(first, name: "Demo", detail: "detail",
-            roles: ["a","b"], path: "/two").requestId)
+            path: "/two").requestId)
     }
 
     @MainActor func testProjectCreationUsesReceiptWithoutListingProjectsOrTasks() async throws {
@@ -822,7 +821,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         let route = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
         let target = try await RemoteProjectTarget.create(host: .shared(.init(hostId: UUID(), name: "remote")),
-            route: route, input: .retrying(nil, name: "Demo", detail: "detail", roles: ["b", "a"], path: "/remote/demo"))
+            route: route, input: .retrying(nil, name: "Demo", detail: "detail", path: "/remote/demo"))
         XCTAssertEqual(target.id, "p")
         XCTAssertTrue(target.transport === route)
         let paths = await log.paths
@@ -849,7 +848,7 @@ final class RemoteProjectFlowTests: XCTestCase {
     }
 
     @MainActor func testRootRejectionExplainsLegacyReceiptAndHTTPError() async throws {
-        let input = ClientProjectCreation.retrying(nil, name: "Demo", detail: "", roles: ["a"], path: "/linked")
+        let input = ClientProjectCreation.retrying(nil, name: "Demo", detail: "", path: "/linked")
         for status in [202, 409] {
             let route = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
                 data: { request in

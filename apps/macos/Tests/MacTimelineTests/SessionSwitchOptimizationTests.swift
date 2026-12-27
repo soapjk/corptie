@@ -96,7 +96,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
     func testProjectHeaderEqualityRequiresActionScopeAndAllDisplayInputs() {
         let owner = NSObject(), otherOwner = NSObject()
         let project = Project(id: "project:header-equality", workspaceId: "workspace:test", name: "Project",
-            description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
+            description: "", status: "active", profile: "general", tags: [],
             createdAt: "", updatedAt: "")
         func header(_ scope: AnyObject?) -> ConsoleProjectOutlineHeader {
             ConsoleProjectOutlineHeader(project: project, isExpanded: false, isSelected: false,
@@ -127,7 +127,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         let owner = NSObject()
         let project = Project(maintenanceBranch: "release/2.x", maintenanceBranchIsMain: false,
             id: "project:header-render", workspaceId: "workspace:test", name: "Project",
-            description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
+            description: "", status: "active", profile: "general", tags: [],
             createdAt: "", updatedAt: "")
         func header(expanded: Bool = false, selected: Bool = false, working: Bool = false,
                     unread: Bool = false) -> ConsoleProjectOutlineHeader {
@@ -417,7 +417,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         func seedFixtures() {
             for index in ids.indices {
                 let project = Project(id: projectIDs[index], workspaceId: "workspace:" + projectIDs[index], name: "Switch project \(index)",
-                    description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
+                    description: "", status: "active", profile: "general", tags: [],
                     createdAt: "2026-10-24", updatedAt: "2026-10-24")
                 store.hydrate(projects: [project])
                 _ = store.acceptWorkerSession(CorptieWorkerSession(id: workerSessionIDs[index], projectId: projectIDs[index],

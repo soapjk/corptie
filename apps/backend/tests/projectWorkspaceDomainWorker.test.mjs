@@ -24,7 +24,7 @@ async function fixture(fault=null, workerSessionId="session:worker-one", prepare
   const now=new Date().toISOString(),path=join(directory,'worktree');await mkdir(path);
   seed.db.run('INSERT INTO git_repositories (repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)',['repository:one','workspace:one',join(directory,'.git'),now,now]);
   seed.db.run(`INSERT INTO git_worktrees (worktree_id,repository_id,path,canonical_path,git_dir,is_main,availability,head_oid,branch_ref,branch_name,detached,inventory_version,observed_at,raw_json) VALUES ('worktree:one','repository:one',?,?,?,0,'available',?,'refs/heads/task/one','task/one',0,'inventory:one',?,'{}')`,[path,path,join(directory,'.git','worktrees','one'),oid,now]);
-  seed.createProject({id:'project:one',name:'Project',workspaceId:'workspace:one',contributorAgentIds:['agent:worker']});
+  seed.createProject({id:'project:one',name:'Project',workspaceId:'workspace:one'});
   const parent=child && seed.createWorkerSession({projectId:"project:one",title:"Parent"});
   const task=seed.createWorkerSession({id:workerSessionId,projectId:'project:one',title:'Authoritative_startup',mainAgentId:'agent:worker',
     ...(child && {parentWorkerSessionId:parent.id})},{},child?{expectedParentResourceVersion:parent.ownership_revision}:{});

@@ -9,7 +9,7 @@ import XCTest
 final class ConsoleFlatSessionListTests: XCTestCase {
     func testRecentProjectRowsInterleaveDiscussionAndTasksBySortTime() throws {
         let project = Project(id: "p", workspaceId: "w", name: "P", description: "", status: "active",
-            profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
+            profile: "", tags: [], createdAt: "", updatedAt: "")
         func task(_ id: String) -> ConsoleNativeOutlineEntry {
             .task(CorptieWorkerSession(id: id, projectId: "p", title: id,
                 lifecycleState: "in_progress", mainRoleId: nil, currentSessionId: nil, executionStatus: nil,

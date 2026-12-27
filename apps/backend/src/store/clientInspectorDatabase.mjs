@@ -162,9 +162,8 @@ function overview(store, { projectId, task }) {
         coordinationDispatches: store.listWorkerSessionCoordinationDispatches?.(task.id) ?? [],
         parentWorkerSessionId: task.parent_logical_session_id ?? null,
         hierarchy: store.hierarchySummaries?.([task.id]).get(task.id) ?? null,
-        agents: (store.getProject(projectId)?.contributorAgentIds ?? []).map(id => {
-          const agent = store.getAgent(id); return { id, name: agent?.name ?? id };
-        })
+        agents: store.listAgents().filter(agent => agent.status === "available")
+          .map(agent => ({ id: agent.agentId, name: agent.name }))
       } : null,
       projectDescription: projectId ? store.getProject(projectId)?.description ?? "" : null };
 }

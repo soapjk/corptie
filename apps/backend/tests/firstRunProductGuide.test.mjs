@@ -12,7 +12,7 @@ test("guide provides project requirements and only gives client steps for the su
   const current = lookupFirstRunProductGuide(guideArguments);
   assert.equal(current.status, "found");
   assert.equal(current.clientSteps, undefined);
-  assert.deepEqual(current.requiredInputs.clone, ["name", "contributorAgentIds", "directory.path", "git.url"]);
+  assert.deepEqual(current.requiredInputs.clone, ["directory.path", "git.url"]);
   for (const client of ["macOS", "iPad"]) {
     const exact = lookupFirstRunProductGuide({ ...guideArguments, client, clientVersion: current.release });
     assert.equal(exact.status, "found");

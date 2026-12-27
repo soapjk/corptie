@@ -166,7 +166,7 @@ export class TaskCoordinationDatabaseService {
   }
   pendingCreation(parentWorkerSessionId, roleId, request, runtime) {
     if (request.action !== "create" || request.reassignment) return null;
-    // Pending creation identity is scoped to the parent, contributor Role,
+    // Pending creation identity is scoped to the parent, selected Role,
     // requested title, and Provider. A changed definition is explicitly reported,
     // never overwritten or silently treated as a delivered amendment.
     return this.store.selectAll(`SELECT * FROM session_coordination_dispatches

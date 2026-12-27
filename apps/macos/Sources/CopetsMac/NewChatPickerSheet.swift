@@ -228,7 +228,7 @@ struct NewSessionCreationSheet: View {
                 title: L10n("选择 BOT"),
                 emptyTitle: L10n("暂无可用 BOT"),
                 emptyDescription: L10n("请先在 BOT 管理页创建 BOT。"),
-                rows: workerRoles
+                rows: availableRoles
             ) { agent in
                 agentChoiceRow(agent)
             }
@@ -348,28 +348,16 @@ struct NewSessionCreationSheet: View {
         }
         if fixedAgent == nil {
             choiceSection(
-                title: L10n("选择项目 BOT"),
-                emptyTitle: L10n("项目暂无可用 BOT"),
-                emptyDescription: L10n("请先在项目详情中分配 BOT。"),
-                rows: projectAgents
+                title: L10n("选择 BOT"),
+                emptyTitle: L10n("暂无可用 BOT"),
+                emptyDescription: L10n("请先在 BOT 管理页创建 BOT。"),
+                rows: availableRoles
             ) { agent in agentChoiceRow(agent) }
         }
     }
 
-    private var projectAgents: [Role] {
-        let project = fixedProject ?? client.projects.first(where: { $0.id == selectedProjectId })
-        guard let project else { return [] }
-        let contributorIds = Set(project.contributorRoleIds)
-        return client.roles.filter { contributorIds.contains($0.roleId) }
-    }
-
-    private var workerRoles: [Role] {
-        guard let task = selectedCorptieTask,
-              let project = client.projects.first(where: { $0.id == task.projectId }) else {
-            return client.roles
-        }
-        let assignedIds = Set(project.contributorRoleIds)
-        return client.roles.filter { assignedIds.contains($0.roleId) }
+    private var availableRoles: [Role] {
+        client.roles.filter { $0.status == "available" }
     }
 
     private var canCreate: Bool {
@@ -471,7 +459,7 @@ struct NewSessionCreationSheet: View {
             if let fixedProject {
                 kind = .projectChat
                 selectedProjectId = fixedProject.id
-                selectedRoleId = fixedProject.contributorRoleIds.contains(fixedAgent.roleId) ? fixedAgent.roleId : nil
+                selectedRoleId = fixedAgent.status == "available" ? fixedAgent.roleId : nil
             } else if fixedCorptieTask != nil {
                 kind = .worker
                 selectedRoleId = fixedAgent.roleId
@@ -480,12 +468,7 @@ struct NewSessionCreationSheet: View {
             }
             return
         }
-        let candidates: [Role]
-        switch kind {
-        case .assistantChat: candidates = client.roles
-        case .projectChat: candidates = projectAgents
-        case .worker: candidates = workerRoles
-        }
+        let candidates = kind == .assistantChat ? client.roles : availableRoles
         if !candidates.contains(where: { $0.roleId == selectedRoleId }) {
             selectedRoleId = candidates.first?.roleId
         }

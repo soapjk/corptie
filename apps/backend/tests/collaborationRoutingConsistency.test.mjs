@@ -34,10 +34,10 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
       id: "agent:channel-target", name: "Channel Target", role: "independentContributor"
     });
     const sourceProject = (await projects.createProject({
-      id: "work:channel-source", name: "Channel_Source", contributorAgentIds: [source.agentId]
+      id: "work:channel-source", name: "Channel_Source"
     }));
     const targetProject = (await projects.createProject({
-      id: "work:channel-target", name: "Channel_Target", contributorAgentIds: [target.agentId]
+      id: "work:channel-target", name: "Channel_Target"
     }));
     const sourceTask = (await projects.createWorkerSession({
       id: "session:channel-source", projectId: sourceProject.id, title: "Open_exact_Channel",

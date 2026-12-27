@@ -14,7 +14,6 @@ const ready = z.object({ type: z.literal('ready'), port: z.int().positive(), ser
 const account = z.object({ enabled: z.boolean(), pending: z.boolean(), url: z.string().optional(),
   accounts: z.array(z.object({ id, name: z.string(), ready: z.boolean(), current: z.boolean(), canLogin: z.boolean() })) })
 const sharing = z.object({ enabled: z.boolean(), roots: z.array(z.string()), unavailable: z.boolean().optional() })
-const role = z.object({ id, name: z.string() })
 const run = promisify(execFile)
 
 export class WindowsHost {
@@ -136,19 +135,11 @@ export class WindowsHost {
     }
     return sharing.parse(await this.send({ scope, action, path }))
   }
-  async roles() {
-    return z.object({ agents: z.array(role) }).parse(await this.connection.call('projects/create')).agents
-  }
-  async addRole(name: string) {
-    const data = await this.connection.call('settings/roles', { name, description: '', systemPrompt: '',
-      skillIds: [], requestId: randomUUID() })
-    return z.object({ value: z.object({ id }) }).parse(data).value.id
-  }
-  async project(win: BrowserWindow, name: string, roleId: string) {
+  async project(win: BrowserWindow, name: string) {
     const choice = await dialog.showOpenDialog(win, { title: '选择项目文件夹', properties: ['openDirectory', 'createDirectory'] })
     if (choice.canceled || !choice.filePaths.length) return null
     const data = await this.connection.call('projects/create', { requestId: randomUUID(), name,
-      directoryPath: choice.filePaths[0], contributorAgentIds: [roleId] })
+      directoryPath: choice.filePaths[0] })
     const receipt = z.object({ status: z.string(), errorCode: z.string().nullish(),
       entityResult: z.object({ projectId: id, name: z.string() }).nullish() }).parse(data)
     if (receipt.status !== 'completed' || !receipt.entityResult) throw Error(receipt.errorCode || 'PROJECT_INCOMPLETE')

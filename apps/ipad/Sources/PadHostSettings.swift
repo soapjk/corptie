@@ -9,7 +9,6 @@ import CorptieConversation
             case "ROLE_CHANGED", "MEMORY_VERSION_CONFLICT", "MEMORY_REVIEW_CONFLICT", "PROXY_CHANGED":
                 return "内容已更新，请刷新后重新操作。"
             case "AGENT_HAS_RUNNING_SESSIONS": return "此 BOT 仍有会话在运行，请先停止会话。"
-            case "AGENT_ASSIGNED_TO_PROJECT": return "此 BOT 仍在项目中，请先解除关联。"
             case "PROXY_INVALID": return "请使用不带账号、密码或路径的代理地址。凭据请在 Mac 上配置。"
             case "MCP_CREDENTIALS_MANAGED_ON_HOST": return "此关联包含独立凭据，请在 Mac 上解除。"
             case "ROLE_NOT_FOUND", "AGENT_NOT_FOUND": return "BOT 已不存在，请刷新 BOT 列表。"

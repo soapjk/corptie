@@ -305,9 +305,7 @@ export function projectCreationMatches(existing, input) {
     status: input.status ?? "active",
     profile: input.profile ?? "general",
     tags: sortedStrings(input.tags ?? []),
-    workspaceId: input.workspaceId ?? existing.workspaceId,
-    contributorAgentIds: sortedStrings(input.contributorAgentIds ?? []),
-    primaryAgentId: input.primaryAgentId ?? input.contributorAgentIds?.[0] ?? null
+    workspaceId: input.workspaceId ?? existing.workspaceId
   };
   const actual = {
     name: existing.name,
@@ -315,9 +313,7 @@ export function projectCreationMatches(existing, input) {
     status: existing.status ?? "active",
     profile: existing.profile ?? "general",
     tags: sortedStrings(existing.tags ?? []),
-    workspaceId: existing.workspaceId,
-    contributorAgentIds: sortedStrings(existing.contributorAgentIds ?? []),
-    primaryAgentId: existing.primaryAgentId ?? null
+    workspaceId: existing.workspaceId
   };
   return JSON.stringify(actual) === JSON.stringify(expected);
 }

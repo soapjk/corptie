@@ -41,8 +41,8 @@ Corptie lets coding agents build on what your project has learned. Split work in
 The desktop app requires an **Apple Silicon Mac running macOS 14 or later** and at least one authenticated Codex, Claude Code, or OpenClacky runtime.
 
 1. Install Corptie from [GitHub Releases](https://github.com/soapjk/corptie/releases) and check that your chosen AI runtime is available.
-2. Create a Project, link your local project folder, and select a BOT. Enable skills and MCP tools for each session as needed.
-3. Discuss the work, create a Task with a clear goal and acceptance criteria, and start a session.
+2. Create a Project and link your local project folder. Enable skills and MCP tools for each session as needed.
+3. Discuss the work, create a Task with a clear goal and acceptance criteria, and select an available BOT on the host to start a session.
 4. Review results and code changes, then merge. Continue following up on mobile as needed.
 
 For personal chats, expand a BOT to revisit its conversations or select **+** beside its name to start a separate chat. Project discussions and task sessions stay in their project, even when they use the same BOT.
@@ -114,7 +114,7 @@ See [Makefile](Makefile) and [scripts](scripts) for more commands. The mobile pr
 
 ## Windows x64 desktop installer
 
-Run Corptie-Setup-VERSION-x64.exe and open Corptie from Start as an ordinary desktop user. Corptie starts and stops its local backend. Sign in to Codex from Settings → Execution engines. Finish authorization in your browser. In the conversations sidebar, create a local project, choose or add a role, bind a folder and create a TaskSession.
+Run Corptie-Setup-VERSION-x64.exe and open Corptie from Start as an ordinary desktop user. Corptie starts and stops its local backend. Sign in to Codex from Settings → Execution engines. Finish authorization in your browser. In the conversations sidebar, create a local project, bind a folder, then choose a role when creating a TaskSession.
 
 For Mac access, install and start Windows OpenSSH Server. Open Settings → Device access. Initial subsystem registration may request elevation and restart SSH. First enable on-demand browsing and add the read-only SSH connection on your Mac. Enable workspace sharing and add the execution connection separately. Closing the app stops execution and leaves authorized read-only browsing available. Turning off either option revokes its grants.
 

@@ -47,18 +47,24 @@ test("worker launch preserves deferred prompt and tool-finalization options", as
   assert.equal(f.calls[0][3].deferToolHostFinalization, true);
 });
 
-test("project chat rejects outside contributors and includes context for providers without tool attachment", async () => {
+test("project chat includes context for providers without tool attachment", async () => {
   const f = fixture();
   const input = { agent: { agentId: "agent", name: "Agent" }, project: {
-    id: "project", name: "Project", workspaceId: "workspace", contributorAgentIds: []
+    id: "project", name: "Project", workspaceId: "workspace"
   }, providerId: "known", prompt: "Hello" };
-  await assert.rejects(f.launchers.launchProjectChatSession(input), { code: "AGENT_OUTSIDE_PROJECT" });
-  input.project.contributorAgentIds.push("agent");
   await f.launchers.launchProjectChatSession(input);
   assert.match(f.calls[0][2].prompt, /Project context/);
   assert.deepEqual(f.calls.map(([name]) => name), ["create", "bind", "bindProject"]);
 });
 
+
+test("project chat can launch using the workspace without a configured Role", async () => {
+  const f = fixture();
+  await f.launchers.launchProjectChatSession({ project: { id: "project", name: "Project", workspaceId: "workspace" }, providerId: "known" });
+  assert.deepEqual(f.calls.map(([name]) => name), ["create", "bindProject"]);
+  assert.equal(f.calls[0][2].cwd, "/workspace");
+  assert.equal(f.calls[0][3].actorId, null);
+});
 
 test('worker launch awaits the Task record before deriving its prompt and propagates read failures',async()=>{
   const f=fixture();

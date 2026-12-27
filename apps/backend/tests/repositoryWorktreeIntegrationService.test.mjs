@@ -17,7 +17,6 @@ function fixture() {
     id: "work:1",
     name: "Project",
     workspaceId: "workspace:1",
-    contributorAgentIds: ["agent:1"]
   };
   const tasks = [
     {
@@ -45,8 +44,9 @@ function fixture() {
     getLogicalSessionByLegacySessionId: (id) => sessions.has(id)
       ? { logicalSessionId: sessions.get(id).workerSessionId, legacySessionId:id, archived: false, activeBinding: { state: "active" } }
       : null,
+    listAgents: () => [store.getAgent("agent:1")],
     getAgent: (id) => id === "agent:1"
-      ? { agentId: id, name: "Integrator", provider: "codex", role: "independentContributor" }
+      ? { agentId: id, name: "Integrator", status: "available", provider: "codex", role: "independentContributor" }
       : null,
     getWorkerSession: (id) => tasks.find((item) => item.id === id) ?? null,
     createRepositoryIntegrationRun(input) {
@@ -131,7 +131,7 @@ test("integration run presenter supplies the complete client wire contract", () 
   );
 });
 
-test("status exposes completed Project Worktrees and scoped contributor Agents", async () => {
+test("status exposes completed Project Worktrees and available host Roles", async () => {
   const { store, inspection } = fixture();
   const service = new RepositoryWorktreeIntegrationService({
     store:projectWorkspaceTestStore(store),

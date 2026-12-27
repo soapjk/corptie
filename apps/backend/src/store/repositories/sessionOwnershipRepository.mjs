@@ -77,10 +77,10 @@ export class SessionOwnershipRepository {
     const now = new Date().toISOString();
     this.runInTransaction(() => {
       const db = this.getDatabase();
-      if (projectId && !this.selectOne(`SELECT 1 FROM projects p WHERE p.id=? AND p.status='active'
-        AND (? IS NULL OR EXISTS (SELECT 1 FROM project_contributors pc JOIN agents a ON a.agent_id=pc.agent_id
-          WHERE pc.project_id=p.id AND pc.agent_id=? AND a.status<>'inactive'))`, [projectId,agentId,agentId]))
+      if (projectId && !this.selectOne(`SELECT 1 FROM projects p WHERE p.id=? AND p.status='active'`, [projectId]))
         throw Object.assign(new Error('SESSION_PROJECT_SCOPE_MISMATCH'), {code:'SESSION_PROJECT_SCOPE_MISMATCH',statusCode:403});
+      if (agentId != null && !this.selectOne("SELECT 1 FROM agents WHERE agent_id=? AND status<>'inactive'", [agentId]))
+        throw storeDomainError('AGENT_NOT_ASSIGNABLE', 'Role is unavailable.', 409);
       if (parentLogicalSessionId != null && !this.selectOne(`SELECT 1 FROM logical_sessions p
           WHERE p.logical_session_id=? AND p.project_id=? AND ${workerSessionSQL("p")}
           AND p.deleted_at IS NULL AND p.deletion_status IS NULL AND p.archived=0
@@ -148,8 +148,7 @@ export class SessionOwnershipRepository {
           AND json_extract(r.result_json,'$.workerSessionId')=l.logical_session_id
           AND json_extract(r.result_json,'$.projectId')=l.project_id LIMIT 1) AS recoverySourceId` : ''}
       ${management ? `,(SELECT json_group_array(json_object('id',a.agent_id,'name',a.name))
-        FROM project_contributors pc JOIN agents a ON a.agent_id=pc.agent_id
-        WHERE pc.project_id=l.project_id AND a.status<>'inactive') AS managementRolesJson` : ''}
+        FROM agents a WHERE a.status<>'inactive') AS managementRolesJson` : ''}
       FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id
       LEFT JOIN coordination_shadow_sessions sh ON sh.shadow_session_id=l.logical_session_id
       LEFT JOIN coordination_requests rq ON rq.shadow_session_id=l.logical_session_id
@@ -224,8 +223,7 @@ export class SessionOwnershipRepository {
           WHERE l.logical_session_id=? AND ${sessionArchiveBlocked}`,[logicalSessionId]))
         throw Object.assign(new Error("会话还有执行或排队消息。"),{code:"TASK_ARCHIVE_BUSY",statusCode:409});
       const roleGuard = Object.hasOwn(input,'mainAgentId') ? ` AND ((active_thread_id IS NULL AND (session_kind<>'worker' OR legacy_session_id IS NULL)) OR role_id IS ?)
-        AND (? IS NULL OR EXISTS(SELECT 1 FROM agents a JOIN project_contributors pc ON pc.agent_id=a.agent_id
-          WHERE a.agent_id=? AND a.status<>'inactive' AND pc.project_id=logical_sessions.project_id))` : '';
+        AND (? IS NULL OR EXISTS(SELECT 1 FROM agents a WHERE a.agent_id=? AND a.status<>'inactive'))` : '';
       if (titleSessionId !== undefined && !this.selectOne(`SELECT 1 FROM logical_sessions l
           JOIN sessions s ON s.id=l.legacy_session_id AND s.project_id IS l.project_id AND s.session_kind=l.session_kind
           WHERE l.logical_session_id=? AND l.legacy_session_id=? AND s.deleted_at IS NULL`, [logicalSessionId,titleSessionId]))

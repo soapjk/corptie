@@ -27,7 +27,7 @@ async function fixture(t, providerId = "codex-app-server") {
   t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
   const core = new CollaborationCore(store), projectService = new ProjectApplicationService({ store: namedStore });
   const agent = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const project = await projectService.createProject({ name: "Child_test", contributorAgentIds: [agent.agentId] });
+  const project = await projectService.createProject({ name: "Child_test" });
   const root = store.createWorkerSession({ id: "session:source", projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
   const open = (id, workerSessionId, kind = "worker") => {
     const sessionId = workerSessionId ?? `provider:${id}`;
@@ -283,14 +283,13 @@ test("ordinary Session discovers the child-capable tool but not platform adminis
   assert.equal((await f.service.capabilities(f.source, f.agent.agentId)).actions.includes("tasks.create_child"), true);
 });
 
-test("cross-Project parents and non-Contributors never persist a Task", async t => {
+test("cross-Project parents and missing roles never persist a Task", async t => {
   const f = await fixture(t), chat = f.open("chat-denial", null, "projectChat");
-  const outsider = f.store.createAgent({ name: "Outsider", role: "independentContributor" });
-  const otherProject = (await f.projectService.createProject({ name: "Other_project", contributorAgentIds: [outsider.agentId] }));
+  const otherProject = (await f.projectService.createProject({ name: "Other_project" }));
   const otherRoot = f.store.createWorkerSession({ projectId: otherProject.id, title: "Other_parent" });
   const before = f.store.listWorkerSessions().length;
   await assert.rejects(f.service.createWorkerSessionAndSession(chat, f.agent.agentId, { ...f.input(), ...f.evidence(chat), parentWorkerSessionId: otherRoot.id }), { code: "TASK_PARENT_OUTSIDE_SCOPE" });
-  await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, f.input({ agentId: outsider.agentId })), { code: "AGENT_OUTSIDE_PROJECT" });
+  await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, f.input({ agentId: "agent:missing" })), { code: "AGENT_NOT_FOUND" });
   assert.equal(f.store.listWorkerSessions().length, before);
   assert.equal(f.starts.length, 0);
 });

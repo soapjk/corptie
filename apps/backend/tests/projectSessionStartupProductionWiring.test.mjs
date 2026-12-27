@@ -53,7 +53,7 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
       [worktreePath, worktreePath, join(directory, ".git", "worktrees", "one"), COMMIT, now]
     );
     const project = await projectService.createProject({
-      id: "work:one", name: "Project", contributorAgentIds: [agent.agentId],
+      id: "work:one", name: "Project",
       workspaceId: "workspace:one"
     });
     store.createSession({

@@ -3,11 +3,8 @@ import CorptieConversation
 import CorptieClientCore
 
 enum CorptieTaskCreateFormPolicy {
-    static func availableAgents(from roles: [Role], allowedAgentIds: Set<String>) -> [Role] {
-        roles.filter {
-            allowedAgentIds.contains($0.roleId)
-                && $0.status == "available"
-        }
+    static func availableAgents(from roles: [Role]) -> [Role] {
+        roles.filter { $0.status == "available" }
     }
 
     @MainActor
@@ -178,16 +175,8 @@ struct CorptieTaskCreateView: View {
         }
     }
 
-    private var selectedProject: Project? {
-        guard let selectedProjectId else { return nil }
-        return client.projects.first(where: { $0.id == selectedProjectId })
-    }
-
     private var availableAgents: [Role] {
-        CorptieTaskCreateFormPolicy.availableAgents(
-            from: client.roles,
-            allowedAgentIds: Set(selectedProject?.contributorRoleIds ?? [])
-        )
+        CorptieTaskCreateFormPolicy.availableAgents(from: client.roles)
     }
 
     private var validationMessage: String? {
@@ -250,7 +239,7 @@ struct CorptieTaskCreateView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if defaultsLoaded && selectedProjectId != nil && availableAgents.isEmpty {
-                Text(L10n("当前项目没有可用 BOT，请先在项目详情中添加 BOT。"))
+                Text(L10n("此设备没有可用 BOT。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             }

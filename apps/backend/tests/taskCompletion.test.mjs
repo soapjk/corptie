@@ -50,7 +50,7 @@ async function initializeFixture(store, directory, dbPath, configPath, child) {
     id: "agent:completion-fixture", name: "Completion Fixture", role: "independentContributor"
   });
   const project = (await entities.createProject({
-    id: "work:completion", name: "Completion", contributorAgentIds: [agent.agentId]
+    id: "work:completion", name: "Completion"
   }));
   const task = (await entities.createWorkerSession({
     id: "session:worker-completion", projectId: project.id,

@@ -16,7 +16,7 @@ async function fixture(t) {
   await store.initialize({ resolveDataPath: false });
   t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
   const agent = store.createAgent({ name: "Test", provider: "codex-app-server" });
-  const project = store.createProject({ name: "Test", contributorAgentIds: [agent.agentId] });
+  const project = store.createProject({ name: "Test" });
   const parent = store.createWorkerSession({ id: "session:parent", title: "Parent", projectId: project.id, mainAgentId: agent.agentId });
   const child = store.createWorkerSession({ title: "Child", projectId: project.id, mainAgentId: agent.agentId, parentWorkerSessionId: parent.id }, {},
     { expectedParentResourceVersion: store.getWorkerSession(parent.id).ownership_revision });

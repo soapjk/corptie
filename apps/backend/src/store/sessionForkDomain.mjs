@@ -71,9 +71,8 @@ function sourceScope(store, session, route) {
     }
     const workspace = store.getWorkerSessionWorkspaceContext(worker);
     project = workspace?.project;
-    if (!project || project.status !== "active" || project.id !== worker.project_id
-        || !project.contributorAgentIds?.includes(worker.role_id)) {
-      fail("FORK_PROJECT_FORBIDDEN", "当前项目或 BOT 不可用于创建分支。", 403);
+    if (!project || project.status !== "active" || project.id !== worker.project_id) {
+      fail("FORK_PROJECT_FORBIDDEN", "当前项目不可用于创建分支。", 403);
     }
     const tree = route.activeWorkspaceId && store.getGitWorktree(route.activeWorkspaceId);
     if (!route.repositoryId || workspace.repository?.id !== route.repositoryId

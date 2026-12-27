@@ -15,7 +15,7 @@ function createdWorker(id, normalized) {
     parentLogicalSessionId: normalized.parentWorkerSessionId ?? null, awaitingStartupBinding: false };
 }
 
-test("creation options are Project-scoped, read-only and explicitly projected", async () => {
+test("creation options use the host role directory, read-only and explicitly projected", async () => {
   const f = await fixture();
   try {
     f.store.createAgent({ id: "agent:outside", name: "Outside" });
@@ -32,8 +32,8 @@ test("creation options are Project-scoped, read-only and explicitly projected", 
     };
     const api = f.make();
     const choices = await api.workerSessionCreationOptions(identity, "session:test", new URLSearchParams());
-    assert.deepEqual(choices.agents, [{ id: "agent:test", name: "Test" }]);
-    assert.equal(choices.defaultRoleId, "agent:test");
+    assert.deepEqual(new Set(choices.agents.map(item => item.id)), new Set(["agent:test", "agent:outside"]));
+    assert.equal(choices.defaultRoleId, null);
     assert.equal(choices.project.id, "work:test");
     assert.equal(choices.defaultProviderId, "provider:test");
     assert.equal("priorities" in choices, false);
@@ -70,7 +70,7 @@ async function fixture() {
   const store = new CorptieStore({ dbPath: join(dir, "db.sqlite"), configPath: join(dir, "config.json") });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:test", name: "Test" });
-  store.createProject({ id: "work:test", name: "Project", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "work:test", name: "Project" });
   store.createSession({ id: "session:test", title: "Source", sessionKind: "projectChat", projectId: "work:test", status: "complete" });
   let calls = 0;
   const taskCreation = { validate: async () => {}, create: async (source, intent) => {
@@ -269,7 +269,7 @@ test("a paired user can create the first task without a synthetic source session
   const f = await fixture();
   try {
     const projectId = "work:empty";
-    f.store.createProject({ id: projectId, name: "Empty", contributorAgentIds: [input.mainAgentId] });
+    f.store.createProject({ id: projectId, name: "Empty" });
     const request = { ...input, projectId, permissions: { sandbox: "read-only", approvalPolicy: "on-request" } };
     let calls = 0;
     f.taskCreation.options = async (source, provider) => {
@@ -306,7 +306,7 @@ test("a paired user can create the first task without a synthetic source session
   } finally { await f.close(); }
 });
 
-test("project task creation rejects forged actors, changed grants and out-of-project roles", async () => {
+test("project task creation rejects forged actors, changed grants and missing roles", async () => {
   const f = await fixture();
   try {
     const api = f.make();
@@ -314,8 +314,8 @@ test("project task creation rejects forged actors, changed grants and out-of-pro
     await assert.rejects(api.createProjectWorkerSession(identity, "work:another", input), { code: "TASK_OUTSIDE_PROJECT" });
     await assert.rejects(api.createProjectWorkerSession(identity, input.projectId, { ...input, sourceSessionId: "session:test" }),
       { code: "INVALID_TASK_CREATION" });
-    await assert.rejects(api.createProjectWorkerSession(identity, input.projectId, { ...input, mainAgentId: "agent:outside" }),
-      { code: "AGENT_OUTSIDE_PROJECT" });
+    await assert.rejects(api.createProjectWorkerSession(identity, input.projectId, { ...input, mainAgentId: "agent:missing" }),
+      { code: "AGENT_NOT_FOUND" });
     await assert.rejects(api.createProjectWorkerSession(identity, input.projectId, input, () => ({ deviceId: "other" })),
       { code: "INVALID_CREDENTIAL" });
     assert.equal(f.calls(), 0);

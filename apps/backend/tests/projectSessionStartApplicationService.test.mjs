@@ -44,7 +44,7 @@ async function initializeFixture(store, directory) {
     ["repository:one", "workspace:one", join(directory, ".git"), now, now]
   );
   const project = (await projectService.createProject({
-    id: "work:one", name: "One", contributorAgentIds: [worker.agentId],
+    id: "work:one", name: "One",
     workspaceId: "workspace:one"
   }));
   const task = (await projectService.createWorkerSession({
@@ -170,7 +170,7 @@ test("Project authorization failures create no startup operation", async () => {
   const f = await fixture();
   try {
     const other = (await f.projectService.createProject({
-      id: "work:other", name: "Other", contributorAgentIds: [f.worker.agentId]
+      id: "work:other", name: "Other"
     }));
     f.store.createSession({ id: "provider:other", title: "OtherChat", provider: "codex-app-server",
       agentId: f.worker.agentId, sessionKind: "projectChat", projectId: other.id, cwd: f.directory });
@@ -181,7 +181,7 @@ test("Project authorization failures create no startup operation", async () => {
   } finally { await cleanup(f); }
 });
 
-test("Roles outside the Project contributor list may execute", async () => {
+test("Any available host Role can execute a Project Session", async () => {
   const f = await fixture();
   try {
     const outside = f.store.createAgent({

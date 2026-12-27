@@ -30,7 +30,7 @@ export function showcaseData(language) {
 
   const projects = [
     {
-      name: "Luma", team: ["kai", "lin", "yan", "moka"],
+      name: "Luma", discussionBot: "kai",
       description: pick("摄影师的多端选片工具", "Review and select photos across devices"),
       memories: [
         pick("原片永远保留在本地。设备间只同步照片编号和选片状态。",
@@ -101,7 +101,7 @@ export function showcaseData(language) {
       ]
     },
     {
-      name: "TrailNotes", team: ["yan", "kai", "lin"],
+      name: "TrailNotes", discussionBot: "yan",
       description: pick("离线徒步路线与沿途记录", "Offline hiking routes and trail journals"),
       memories: [
         pick("轨迹点按采集顺序保存。海拔用米，下降路段不计入累计爬升。",
@@ -145,7 +145,7 @@ export function showcaseData(language) {
       ]
     },
     {
-      name: "InkPad", team: ["chen", "kai", "moka"],
+      name: "InkPad", discussionBot: "chen",
       description: pick("适配触控笔的轻量绘画工具", "A lightweight sketchbook for stylus drawing"),
       memories: [
         pick("预览与导出使用同一条笔压曲线。最细笔触为 1 像素，最粗为 8 像素。",

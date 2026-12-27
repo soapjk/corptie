@@ -28,7 +28,7 @@ async function fixture(t,provider="codex-app-server",nested=false) {
   const store=new CorptieStore(options);await store.initialize({initializeRuntimeIndexes:false});
   t.after(async()=>{await artifacts.close();await store.close();await rm(directory,{recursive:true,force:true});});
   const agent=store.createAgent({name:"Delivery",provider});
-  const project=store.createProject({name:"Delivery",contributorAgentIds:[agent.agentId]});
+  const project=store.createProject({name:"Delivery"});
   const grandparent=nested ? store.createWorkerSession({id:"session:root",projectId:project.id,title:"Grandparent",mainAgentId:agent.agentId}) : null;
   const parent=store.createWorkerSession({id:"session:parent",projectId:project.id,title:"Parent",mainAgentId:agent.agentId,...(nested ? {parentWorkerSessionId:grandparent.id} : {})},{},
     nested ? {expectedParentResourceVersion:grandparent.ownership_revision} : {});
@@ -1034,7 +1034,7 @@ test("binary deliverable attachments keep nested drafts; wrong-Project and missi
   const dependency=await workingFile(f,"Image","bytes");
   const target={artifactId:dependency.artifactId,version:1,contentHash:f.store.getArtifactVersion(dependency.artifactId,1).contentHash};
   const report=await workingFile(f,"Report","PDF",{mimeType:"application/pdf",attachments:[target]});
-  const other=f.store.createProject({name:"Other",contributorAgentIds:[f.agent.agentId]});
+  const other=f.store.createProject({name:"Other"});
   await assert.rejects((f.artifacts.create({...f.context,projectId:other.id},{scope:"project",title:"Invalid",content:"PDF",mimeType:"application/pdf",attachments:[target]})),
     {code:"ARTIFACT_ATTACHMENT_INVALID"});
   reply(f,fileLink(f,report));

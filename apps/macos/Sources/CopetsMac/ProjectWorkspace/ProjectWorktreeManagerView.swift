@@ -422,7 +422,7 @@ struct RepositoryWorktreeManagerView: View {
                             || (run.conflictWorkerSessionId == nil && status.eligibleAgents.isEmpty)
                     )
                     .help(status.eligibleAgents.isEmpty && run.conflictWorkerSessionId == nil
-                        ? L10n("Add an IC BOT to this Project before creating the resolution CorptieTask")
+                        ? L10n("此设备没有可用 BOT。")
                         : L10n("Create and immediately start a CorptieTask to resolve these merge conflicts"))
                 }
             }

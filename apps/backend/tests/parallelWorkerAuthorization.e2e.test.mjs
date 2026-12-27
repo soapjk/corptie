@@ -12,7 +12,7 @@ test("same Agent parallel Workers read project Artifacts but mutate only exact S
   try {
     await store.initialize();
     const agent = store.createAgent({ name: "Shared Worker", provider: "codex-app-server" });
-    store.createProject({ id: "work:parallel", name: "Parallel", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "work:parallel", name: "Parallel" });
     for (const suffix of ["a", "b"]) {
       store.createWorkerSession({
         id: `session:${suffix}`, projectId: "work:parallel",

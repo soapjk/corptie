@@ -80,7 +80,7 @@ test("listPromotionCandidates 只返回满足置信度/用量阈值的能力类�
   const { store, directory } = await createStore();
   try {
     const agent = store.createAgent({ id: "a1", name: "Agent", role: "independentContributor" });
-    store.createProject({ id: "o", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "o", name: "Project" });
     store.createWorkerSession({ id: "w", projectId: "o", title: "Task", mainAgentId: agent.agentId });
     store.createSession({
       id: "s", title: "Worker", provider: "codex-app-server", status: "running",

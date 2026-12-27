@@ -33,7 +33,6 @@ for (const { dispatchInitialTurn, refuse } of [
     store.createWorkspace({ workspaceId: "workspace:plain", kind: "linkedLocal", ownership: "userManaged", rootPath: source });
     const project = (await projectService.createProject({
       id: "work:plain", name: "Plain", workspaceId: "workspace:plain",
-      contributorAgentIds: [agent.agentId]
     }));
     const task = (await projectService.createWorkerSession({
       id: "session:plain", projectId: project.id, title: "Write_docs", mainAgentId: agent.agentId

@@ -37,7 +37,7 @@ async function fixture(t) {
   const agentId = "agent:first";
   store.createAgent({ id: agentId, name: "Agent", role: "independentContributor" });
   const projectId = "project:first";
-  store.createProject({ id: projectId, name: "Project", contributorAgentIds: [agentId] });
+  store.createProject({ id: projectId, name: "Project" });
   store.upsertSession({ id: sessionId, title: "First", agentId, agent: "Agent", projectId, sessionKind: "projectChat",
     provider: providerId, status: "complete", external: { provider: providerId, source: "corptie", sessionId: "old",
       threadId: "old", currentModel: "model", currentReasoningLevel: "high", sandbox: "read-only", approvalPolicy: "never" } });

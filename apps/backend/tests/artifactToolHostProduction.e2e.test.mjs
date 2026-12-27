@@ -39,7 +39,7 @@ async function fixture() {
   });
   await store.initialize();
   const agent = store.createAgent({ name: "Artifact E2E", provider: "receipt-provider" });
-  store.createProject({ id: "work:e2e", name: "ArtifactE2E", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "work:e2e", name: "ArtifactE2E" });
   store.createWorkerSession({
     id: "session:worker-e2e", projectId: "work:e2e", title: "WorkerE2E", mainAgentId: agent.agentId
   });

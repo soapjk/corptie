@@ -8,9 +8,6 @@ export function agentFromRow(row, store, sessionReference = null) {
   const selectedProviderSessionId = logical?.legacySessionId ?? selectedSessionId;
   const selectedSession = selectedProviderSessionId ? store.getSession(selectedProviderSessionId) : null;
   const currentSession = row.current_session_id ? store.getSession(row.current_session_id) : null;
-  const projectIds = store.listProjects()
-    .filter((project) => (project.contributorAgentIds ?? []).includes(row.agent_id))
-    .map((project) => project.id);
   return {
     agentId: row.agent_id,
     name: row.name,
@@ -24,7 +21,6 @@ export function agentFromRow(row, store, sessionReference = null) {
     currentSessionId: row.current_session_id || null,
     currentProjectId: currentSession?.projectId ?? null,
     currentWorkerSessionId: currentSession?.workerSessionId ?? null,
-    projectIds,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

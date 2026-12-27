@@ -471,8 +471,8 @@ for (const [change, code, sql] of [
       FROM provider_thread_bindings WHERE binding_id=NEW.source_binding_id;
     UPDATE logical_sessions SET active_thread_id='native:replacement',routing_version=routing_version+1
       WHERE legacy_session_id=NEW.source_session_id;`],
-  ["withdrawn project membership", "FORK_PROJECT_FORBIDDEN",
-    "DELETE FROM project_contributors WHERE project_id='work:fork' AND agent_id='agent:1';"]
+  ["archived project", "FORK_PROJECT_FORBIDDEN",
+    "UPDATE projects SET status='archived' WHERE id='work:fork';"]
 ]) {
   test(`${change} at the start of history copy leaves the fork unpublished`, async t => {
     const f = await fixture(t);
@@ -489,7 +489,7 @@ test("permission loss after the last history page prevents the ready commit", as
   const f = await fixture(t);
   f.seed.db.run(`CREATE TRIGGER withdraw_before_publication AFTER INSERT ON session_items
     WHEN NEW.id LIKE 'fork:%:answer' BEGIN
-      DELETE FROM project_contributors WHERE project_id='work:fork' AND agent_id='agent:1';
+      UPDATE projects SET status='archived' WHERE id='work:fork';
     END`);
   await assert.rejects(f.service.create(f.sourceId, f.input, desktop), { code: "FORK_PROJECT_FORBIDDEN" });
   const id = await unpublishedFork(f, 2);
@@ -589,7 +589,7 @@ test("ordinary workers can start only themselves or real direct children, with n
 
 test("cross-project targets, stale sources and workspace substitution fail before Provider creation", async t => {
   const f = await fixture(t);
-  const otherProject = f.seed.createProject({ id: "work:other", name: "Other", contributorAgentIds: [f.role.agentId] });
+  const otherProject = f.seed.createProject({ id: "work:other", name: "Other" });
   const other = f.seed.createWorkerSession({ projectId: otherProject.id, mainAgentId: f.role.agentId, title: "Elsewhere" });
   const command = { workerSessionId: other.id, providerId, assigneeAgentId: f.role.agentId,
     idempotencyKey: "cross-project", sourceSessionId: f.worker.id, dispatchInitialTurn: false };

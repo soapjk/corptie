@@ -183,7 +183,7 @@ async function workerRoutes(t) {
   t.after(()=>store.close());
   await store.initialize({resolveDataPath:false});
   const agent=store.createAgent({name:"Worker"});
-  const project=store.createProject({name:"Route",contributorAgentIds:[agent.agentId]});
+  const project=store.createProject({name:"Route"});
   const reserve=(name,parent=null)=>{
     const worker=store.createWorkerSession({id:"session:"+name,projectId:project.id,title:name,
       parentWorkerSessionId:parent?.logicalSessionId ?? null,mainAgentId:agent.agentId});

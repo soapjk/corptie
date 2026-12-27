@@ -7,7 +7,6 @@ struct CorptieTaskDetailView: View {
     @ObservedObject private var backendClient = BackendClient.shared
     @EnvironmentObject private var router: AppTabRouter
     let task: CorptieWorkerSession
-    let contributorRoleIds: [String]
     var isDeletionPending = false
     var onRequestDeletion: (() -> Void)?
     var onRequestReload: () -> Void = {}
@@ -70,7 +69,6 @@ struct CorptieTaskDetailView: View {
         .sheet(isPresented: $showAgentPicker) {
             RolePickerView(
                 selectedIds: $executionAgentIds,
-                allowedAgentIds: Set(contributorRoleIds),
                 onDone: { selection in
                 if let roleId = selection.first {
                     Task {
@@ -82,7 +80,6 @@ struct CorptieTaskDetailView: View {
         .sheet(isPresented: $showAgentSwitch) {
             RolePickerView(
                 selectedIds: $executionAgentIds,
-                allowedAgentIds: Set(contributorRoleIds),
                 onDone: { selection in
                 if let roleId = selection.first {
                     Task {

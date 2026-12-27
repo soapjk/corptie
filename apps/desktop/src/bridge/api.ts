@@ -109,9 +109,7 @@ export interface Desktop extends Management {
   invitation(scope: ShareScope): Promise<{ code: string; expires: number }>
   preferences(scope: string, input: PreferenceAction): Promise<PreferenceReply>
   changeAbility(key: string, input: AbilityChange): Promise<{ resourceVersion: number; abilities: Ability[] }>
-  localRoles(): Promise<{ id: string; name: string }[]>
-  localRole(name: string): Promise<string>
-  localProject(name: string, role: string): Promise<{ id: string; name: string } | null>
+  localProject(name: string): Promise<{ id: string; name: string } | null>
   exportVersion(scope: string, id: string, version: number, revision: number): Promise<boolean>
   copy(text: string): Promise<void>
   boot(): Promise<Boot>

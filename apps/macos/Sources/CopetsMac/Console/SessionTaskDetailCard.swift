@@ -64,10 +64,8 @@ struct SessionCorptieTaskDetailCard: View {
     }
 
     private func taskDetail(_ task: CorptieWorkerSession, embedsInParentScroll: Bool) -> some View {
-        let project = BackendClient.shared.appState.project(task.projectId)
         return CorptieTaskDetailView(
             task: task,
-            contributorRoleIds: project?.contributorRoleIds ?? [],
             onRequestReload: {
                 Task { await entityClient.refreshProjects() }
             },

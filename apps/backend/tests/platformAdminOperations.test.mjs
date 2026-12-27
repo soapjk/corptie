@@ -72,10 +72,10 @@ test("platform Artifact create is explicitly Project-scoped, Session-attributed,
   try {
     bindSession(f, { id: "provider:platform", logicalId: "session:platform", agentId: "agent:admin-test", capabilities: ["platform.manage"] });
     const project = await f.projectService.createProject({
-      name: "ArtifactProject", contributorAgentIds: [f.contributorAgentId]
+      name: "ArtifactProject"
     });
     const other = await f.projectService.createProject({
-      name: "OtherProject", contributorAgentIds: [f.contributorAgentId]
+      name: "OtherProject"
     });
     const wrongWorkerSession = await f.projectService.createWorkerSession({ projectId: other.id, title: "Wrong" });
     const foreign = f.store.createSession({id:wrongWorkerSession.id, sessionKind:"worker", title:"Wrong",
@@ -102,7 +102,7 @@ test("platform file delivery keeps the selected Project boundary and rejects pat
   try {
     const actorId = "agent:admin-test", sessionId = "provider:platform";
     bindSession(f, { id: sessionId, logicalId: "session:platform", agentId: actorId, capabilities: ["platform.manage"] });
-    const project = name => f.projectService.createProject({ name, contributorAgentIds: [f.contributorAgentId] });
+    const project = name => f.projectService.createProject({ name });
     const target = await project("Reports"), other = await project("Another");
     const send = args => f.service.execute({ actorId, sessionId, tool: "corptie_platform_artifacts_manage",
       arguments: { project_id: target.id, ...args } });
@@ -124,7 +124,7 @@ test("high-impact Artifact actions consume a Session-and-digest-bound server con
   try {
     bindSession(f, { id: "provider:platform", logicalId: "session:platform", agentId: "agent:admin-test", capabilities: ["platform.manage"] });
     const project = await f.projectService.createProject({
-      name: "ConfirmedProject", contributorAgentIds: [f.contributorAgentId]
+      name: "ConfirmedProject"
     });
     const created = await f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", project_id: project.id, title: "Status", source: { type: "text", text: "v1" }, idempotency_key: "create-confirmed" } });
     const arguments_ = { action: "supersede", project_id: project.id, artifact_id: created.result.artifactId };
@@ -141,7 +141,7 @@ test("platform collaboration discovers exact Sessions, starts Workers, and rejec
   const f = await fixture();
   try {
     const workerAgent = f.store.createAgent({ name: "Worker", role: "independentContributor" });
-    const project = await f.projectService.createProject({ name: "Target", contributorAgentIds: [workerAgent.agentId] });
+    const project = await f.projectService.createProject({ name: "Target" });
     const task = await f.projectService.createWorkerSession({ projectId: project.id, title: "TargetProject", mainAgentId: workerAgent.agentId });
     bindSession(f, { id: "provider:platform", logicalId: "session:platform", agentId: "agent:admin-test", capabilities: ["platform.manage"] });
     bindSession(f, { id: task.id, logicalId: task.id, agentId: workerAgent.agentId, kind: "worker", projectId: project.id, workerSessionId: task.id });

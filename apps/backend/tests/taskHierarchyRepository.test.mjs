@@ -77,7 +77,7 @@ test("child creation is atomic, multi-level and same-Project without a parent ve
   const page=readTaskHierarchyPage(f.store,f.project.id,new URLSearchParams({parentWorkerSessionId:child.id}));
   assert.equal(page.tasks[0].id,grandchild.id);
   assert.deepEqual(f.store.workerSessionHierarchyAncestors([grandchild]).map(workerSession=>workerSession.id),[child.id,f.root.id]);
-  const other=await f.service.createProject({name:"Other",contributorAgentIds:f.project.contributorAgentIds});
+  const other=await f.service.createProject({name:"Other"});
   assert.throws(()=>f.store.createWorkerSession({projectId:other.id,title:"Wrong",parentWorkerSessionId:f.root.id},{},{expectedParentResourceVersion:1}),{code:"TASK_PARENT_UNAVAILABLE"});
   const before=f.store.listWorkerSessions().length;
   const run=f.store.db.run;
@@ -160,7 +160,7 @@ test("Git parent completion checks user intent independently of integration and 
   f.store.createWorkspace({workspaceId:"workspace:hierarchy",kind:"linkedLocal",ownership:"userManaged",rootPath:"/unused-hierarchy-repo"});
   const now=new Date().toISOString();
   f.store.db.run("INSERT INTO git_repositories (repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES ('repository:hierarchy','workspace:hierarchy','/unused-hierarchy-repo/.git',?,?)",[now,now]);
-  const project=await f.service.createProject({name:"Code",workspaceId:"workspace:hierarchy",contributorAgentIds:f.project.contributorAgentIds});
+  const project=await f.service.createProject({name:"Code",workspaceId:"workspace:hierarchy"});
   const root=f.store.createWorkerSession({projectId:project.id,title:"Code_parent"});
   f.store.createWorkerSession({projectId:project.id,title:"Code_child",parentWorkerSessionId:root.id},{},{expectedParentResourceVersion:root.ownership_revision});
   const completion=new ChildDeliveryApprovalService({store:f.service.store});
@@ -243,7 +243,7 @@ test("sidebar follows creation before allocation, blocked recovery and purge thr
   await store.initialize({resolveDataPath:false});
   t.after(()=>store.close());
   const agent=store.createAgent({name:"Outline",role:"independentContributor"});
-  const project=store.createProject({name:"Outline",contributorAgentIds:[agent.agentId]});
+  const project=store.createProject({name:"Outline"});
   const root=store.createWorkerSession({projectId:project.id,title:"Parent"});
   const createChild=title=>store.createWorkerSession({projectId:project.id,title,parentWorkerSessionId:root.id});
   const summary=id=>store.hierarchySummaries([id]).get(id);

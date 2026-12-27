@@ -7,7 +7,7 @@ test("WorkerSession origin and revision writes retain shared transaction rollbac
   try {
     await store.initialize({ resolveDataPath: false });
     const agent = store.createAgent({ name: "Worker", role: "independentContributor" });
-    const project = store.createProject({ name: "WorkerSession_repository", contributorAgentIds: [agent.agentId] });
+    const project = store.createProject({ name: "WorkerSession_repository" });
     let notifications = 0;
     store.setStateDirtyListener(() => { notifications += 1; });
     const failure = new Error("injected WorkerSession persistence failure");
@@ -66,7 +66,7 @@ test("a worker reservation is the only business identity before and after startu
   t.after(() => store.close());
   await store.initialize({resolveDataPath:false});
   const agent = store.createAgent({name:"Worker"});
-  const project = store.createProject({name:"Ownership", contributorAgentIds:[agent.agentId]});
+  const project = store.createProject({name:"Ownership"});
   const parent = store.createWorkerSession({projectId:project.id, title:"Root"});
   assert.match(parent.id, /^session:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u);
   const input = {id:"session:create:fixed", title:"Initial", projectId:project.id,
@@ -111,7 +111,7 @@ test("a pending startup cannot be published while the Provider binding is outsta
   t.after(()=>store.close());
   await store.initialize({resolveDataPath:false});
   const agent=store.createAgent({name:"Startup"});
-  const project=store.createProject({name:"Startup",contributorAgentIds:[agent.agentId]});
+  const project=store.createProject({name:"Startup"});
   const worker=store.createWorkerSession({projectId:project.id,title:"Wait"}, {}, {creationPending:true});
   const pending=store.createSession({projectId:project.id,workerSessionId:worker.id,status:"blocked",
     provider:"test",raw:{awaitingStartupBinding:true}});

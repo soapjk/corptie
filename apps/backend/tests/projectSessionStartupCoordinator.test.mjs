@@ -322,7 +322,7 @@ async function initializeFixture(store, directory, overrides) {
     [worktreePath, worktreePath, join(directory, "repo", ".git", "worktrees", "one"), COMMIT, now]
   );
   const project = (await projectService.createProject({
-    id: "work:one", name: "Project", contributorAgentIds: [agent.agentId],
+    id: "work:one", name: "Project",
     workspaceId: "workspace:one"
   }));
   const parent = overrides.child ? (await projectService.createWorkerSession({ projectId: project.id, title: "Parent", mainAgentId: agent.agentId })) : null;

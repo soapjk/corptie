@@ -530,7 +530,6 @@
 "%d Worktrees require conflict resolution" = "%d 个 Worktree 需要处理冲突";
 "Resolve Conflicts…" = "一键处理冲突…";
 "Open Conflict CorptieTask" = "打开冲突处理会话";
-"Add an IC BOT to this Project before creating the resolution CorptieTask" = "请先为此项目添加 IC BOT，再创建冲突处理会话。";
 "Create and immediately start a CorptieTask to resolve these merge conflicts" = "创建并立即启动一个会话来处理这些合并冲突";
 "Create Conflict-Resolution CorptieTask" = "创建冲突处理会话";
 "This CorptieTask will be created under Project %@ and start immediately." = "此会话将创建在项目「%@」下，并立即开始运行。";
@@ -538,7 +537,6 @@
 "CorptieTask title" = "会话标题";
 "Resolve completed Worktree merge conflicts" = "处理已完成 Worktree 的合并冲突";
 "After confirmation, Corptie will bind this CorptieTask to BOT %@ and start its Project Session in a dedicated Integration Worktree." = "确认后，BOT“%@”将在独立的集成工作树中处理冲突。";
-"This Project has no available IC BOT." = "此项目中没有可用的 IC BOT。";
 "Create and Start CorptieTask" = "创建并开始运行";
 "Connecting to the server…" = "正在连接服务器…";
 "Connect to the server" = "连接服务器";
@@ -859,7 +857,6 @@
 "负责 BOT" = "负责 BOT";
 "请选择 BOT" = "请选择 BOT";
 "请选择负责该 CorptieTask 的 BOT。" = "请选择负责该 CorptieTask 的 BOT。";
-"当前项目没有可用的 Independent Contributor BOT。" = "当前项目没有可用的 Independent Contributor BOT。";
 "仅创建不执行" = "仅创建不执行";
 "创建后立即执行" = "创建后立即执行";
 "重试执行" = "重试执行";
@@ -1036,7 +1033,6 @@
 "来源" = "来源";
 "标签（逗号分隔）" = "标签（逗号分隔）";
 "设置目标日期" = "设置目标日期";
-"Contributor BOT" = "贡献者 BOT";
 "WORKSPACE" = "工作空间";
 "Select a Session" = "选择会话";
 "Unable to Load CorptieTask" = "无法加载 CorptieTask";
@@ -1471,7 +1467,6 @@
 "Project Chat" = "项目讨论";
 "Start Project Chat" = "开始项目讨论";
 "Open Project Chat" = "打开项目讨论";
-"请至少选择一个 Contributor BOT；创建项目时会由其中一个 BOT 建立项目讨论。" = "请至少选择一个 Contributor BOT；创建项目时会由其中一个 BOT 建立项目讨论。";
 "项目讨论必须绑定一个项目。" = "项目讨论必须绑定一个项目。";
 "引用内容" = "引用内容";
 "已安装 Skill" = "已安装 Skill";
@@ -2103,7 +2098,6 @@
 
 "加载中…" = "加载中…";
 
-"当前项目没有可用 BOT，请先在项目详情中添加 BOT。" = "当前项目没有可用 BOT，请先在项目详情中添加 BOT。";
 
 "执行配置尚未就绪，请检查后重试。" = "执行配置尚未就绪，请检查后重试。";
 
@@ -3125,11 +3119,9 @@
 "无法确认可访问的主工作树路径，请选择其他目录。" = "无法确认可访问的主工作树路径，请选择其他目录。";
 "前往主工作树" = "前往主工作树";
 "Git 项目只能选择主工作树的根目录。请在目标设备上运行 git worktree list 查看主工作树路径。" = "Git 项目只能选择主工作树的根目录。请在目标设备上运行 git worktree list 查看主工作树路径。";
-"项目 BOT" = "项目 BOT";
 "此设备没有可用 BOT" = "此设备没有可用 BOT";
 "正在连接设备…" = "正在连接设备…";
 "正在读取远端配置…" = "正在读取远端配置…";
-"远端项目需要可用的 BOT 和 Provider" = "远端项目需要可用的 BOT 和 Provider";
 "暂无项目" = "暂无项目";
 "搜索项目" = "搜索项目";
 "没有匹配的项目" = "没有匹配的项目";
@@ -3154,7 +3146,6 @@
 "远端不支持此操作，请检查后端更新。" = "远端不支持此操作，请检查后端更新。";
 "远端权限由目标设备管理。" = "远端权限由目标设备管理。";
 "未能读取远端项目配置。" = "未能读取远端项目配置。";
-"此项目没有可用 BOT。" = "此项目没有可用 BOT。";
 "此设备没有可用的执行引擎。" = "此设备没有可用的执行引擎。";
 "正在校验数据库备份" = "正在校验数据库备份";
 "本地数据准备时间较长" = "本地数据准备时间较长";
@@ -3408,3 +3399,4 @@
 "已安排自动推进" = "已安排自动推进";
 "自动清理未完成" = "自动清理未完成";
 "自动推进失败" = "自动推进失败";
+"此设备没有可用 BOT。" = "此设备没有可用 BOT。";

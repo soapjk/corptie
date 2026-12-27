@@ -14,9 +14,9 @@ async function fixture() {
     configPath: join(directory, "config.json") });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:reader", name: "Reader", role: "independentContributor" });
-  store.createProject({ id: "work:a", name: "Source", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "work:a", name: "Source" });
   store.createProject({ id: "work:b", name: "llmay", description: "Public relay design",
-    contributorAgentIds: [agent.agentId] });
+    });
   store.createWorkerSession({ id: "session:b", projectId: "work:b", title: "Relay_forwarding"});
   store.createSession({ id: "session:assistant", title: "Assistant", sessionKind: "assistantChat",
     agentId: agent.agentId });

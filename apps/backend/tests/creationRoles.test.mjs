@@ -9,21 +9,11 @@ const rows = ["fitness", "writer", "developer", "offline"].map(agentId => ({
 }));
 const store = { listAgents: () => rows, getAgent: id => rows.find(row => row.agentId === id) };
 
-test("project defaults never use a host-wide role, the old chat or display order", async () => {
-  const project = { primaryAgentId: "developer", contributorAgentIds: ["writer", "developer", "offline"] };
-  for (const owner of [true, false]) {
-    const options = await creationRoles(store, project, owner);
-    assert.equal(options.defaultRoleId, "developer");
-    assert.equal(options.agents.some(item => item.id === "fitness"), owner);
-    assert.equal(options.agents.some(item => item.id === "offline"), false);
-    assert.doesNotMatch(JSON.stringify(options), /private/);
-  }
-  project.primaryAgentId = "offline";
-  assert.equal((await creationRoles(store, project)).defaultRoleId, null);
-  project.contributorAgentIds = ["offline", "developer"];
-  assert.equal((await creationRoles(store, project, true)).defaultRoleId, "developer");
-  project.contributorAgentIds = ["offline"];
-  assert.equal((await creationRoles(store, project, true)).defaultRoleId, null);
+test("host choices expose available Role IDs and names and never guess among multiple Roles", async () => {
+  const options = await creationRoles(store);
+  assert.deepEqual(options.agents.map(item => item.id), ["fitness", "writer", "developer"]);
+  assert.doesNotMatch(JSON.stringify(options), /private/);
+  assert.deepEqual(await creationRoles({ listAgents: () => [] }), { agents: [], defaultRoleId: null });
   assert.equal((await creationRoles(store)).defaultRoleId, null);
   assert.equal((await creationRoles({listAgents: () => rows.slice(0, 1)})).defaultRoleId, "fitness");
   await assert.rejects(requireAvailableRole(store, "offline"), { code: "AGENT_NOT_ASSIGNABLE" });

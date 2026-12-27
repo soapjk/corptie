@@ -281,7 +281,7 @@ async function establishProjectSession({ store, source }) {
   [source.identity.worktreeId, source.identity.repositoryId, source.directory, source.directory,
     join(source.directory, ".git"), source.commitOid, now]);
   const project = await projectService.createProject({ id: PROJECT_ID, name: "Benchmark",
-    contributorAgentIds: [agent.agentId], workspaceId: "workspace:benchmark" });
+    workspaceId: "workspace:benchmark" });
   const task = await projectService.createWorkerSession({ id: TASK_ID, projectId: project.id,
     title: "Benchmark-production", mainAgentId: agent.agentId });
   store.createSession({ id: "provider:benchmark-source", title: "Benchmark source",

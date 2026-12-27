@@ -44,7 +44,7 @@ async function fixture() {
   await store.initialize();
   const agent = store.createAgent({ id: "agent:test", name: "Test" });
   store.createAgent({ id: "agent:outside", name: "Outside" });
-  store.createProject({ id: "work:test", name: "Project", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "work:test", name: "Project" });
   const task = store.createWorkerSession({ id: "session:task", projectId: "work:test", title: "Worker", mainAgentId: "agent:test" });
   store.createSession({ id: "session:task", sessionKind: "worker", title: "Worker", projectId: "work:test", workerSessionId: task.id, agentId: "agent:test", status: "complete" });
   const calls = [];
@@ -92,12 +92,12 @@ test("automation is owner-scoped and included in command replay identity",async 
   await assert.rejects(api.projectCommand(projects,"work:test","update",{...request,sessionAutomation:{...settings,autoAdvanceSessions:true}}));
 });
 
-test("Project creation shares services, validates contributors and returns replay-safe receipts", async () => {
+test("Project creation shares services, rejects retired fields and returns replay-safe receipts", async () => {
   const f = await fixture();
   try {
     const api = f.make();
-    assert.ok((await api.projectCreationOptions()).agents.some(agent => agent.id === "agent:test"));
-    const input = { requestId: "create-work-001", name: "NewProject", description: "Scope", contributorAgentIds: ["agent:test"] };
+    assert.equal("agents" in await api.projectCreationOptions(), false);
+    const input = { requestId: "create-work-001", name: "NewProject", description: "Scope" };
     const first = await api.createProject(projects, input);
     assert.equal(first.status, "completed");
     assert.equal(first.kind, "project_create");
@@ -107,7 +107,7 @@ test("Project creation shares services, validates contributors and returns repla
     assert.equal(f.calls.filter(row => row[0] === "createProject").length, 1);
     await assert.rejects(async () => api.createProject(projects, { ...input, name: "Different" }), { code: "IDEMPOTENCY_CONFLICT" });
     await assert.rejects(async () => api.createProject(projects, { ...input, requestId: "create-work-002", contributorAgentIds: [] }), { code: "INVALID_PROJECT_COMMAND" });
-    await assert.rejects(async () => api.createProject(projects, { ...input, requestId: "create-work-003", contributorAgentIds: ["agent:missing"] }), { code: "AGENT_NOT_FOUND" });
+    await assert.rejects(async () => api.createProject(projects, { ...input, requestId: "create-work-003", primaryAgentId: "agent:missing" }), { code: "INVALID_PROJECT_COMMAND" });
     await assert.rejects(async () => api.createProject(projects, { ...input, requestId: "create-work-004" }, () => { throw Object.assign(new Error(), { code: "INVALID_CREDENTIAL" }); }), { code: "INVALID_CREDENTIAL" });
     assert.equal(f.calls.filter(row => row[0] === "createProject").length, 1);
     await assert.rejects(() => f.make({ entityCommands: {} }).projectCreationOptions(), { code: "CAPABILITY_UNSUPPORTED" });
@@ -142,7 +142,7 @@ test("management projections are available to every paired device and mirror the
     assert.deepEqual(management.workerSession, { id: f.task.id, logicalSessionId: f.task.id, workerSessionId: f.task.id, projectId: "work:test", title: "Worker",
       lifecycleState: "todo", archived: false,
       autoTitleEnabled: true, coordinationEnabled: false, mainAgentId: "agent:test", deletionStatus: null });
-    assert.deepEqual(management.agents, [{ id: "agent:test", name: "Test" }]);
+    assert.deepEqual(new Set(management.agents.map(item => item.id)), new Set(["agent:test", "agent:outside"]));
     assert.equal("priorities" in management, false);
     assert.deepEqual(management.actions, {
       rename: { available: true, reason: null }, edit: { available: true, reason: null }, restart: { available: true, reason: null },
@@ -226,7 +226,7 @@ test("task commands validate closed DTOs before any receipt is journaled", async
     for (const [command, input] of bad) {
       await assert.rejects(async () => api.workerSessionCommand(workerSessions, f.task.id, command, input), { code: "INVALID_TASK_COMMAND", status: 400 }, JSON.stringify([command, input]));
     }
-    await assert.rejects(async () => api.workerSessionCommand(workerSessions, f.task.id, "update", { requestId: "req_00000001", mainAgentId: "agent:outside" }), { code: "AGENT_OUTSIDE_PROJECT", status: 403 });
+    await assert.rejects(async () => api.workerSessionCommand(workerSessions, f.task.id, "update", { requestId: "req_00000001", mainAgentId: "agent:missing" }), { code: "AGENT_NOT_FOUND", status: 404 });
     await assert.rejects(async () => api.workerSessionCommand(workerSessions, f.task.id, "complete", { requestId: "req_00000001" }), { code: "ROUTE_NOT_AVAILABLE", status: 404 });
     await assert.rejects(async () => api.projectCommand(projects, "work:test", "update", { requestId: "req_00000001" }), { code: "INVALID_PROJECT_COMMAND", status: 400 });
     await assert.rejects(async () => api.projectCommand(projects, "work:test", "update", { requestId: "req_00000001", avatarPath: "/x" }), { code: "INVALID_PROJECT_COMMAND", status: 400 });

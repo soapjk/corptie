@@ -61,8 +61,8 @@ test("both languages share the same demos without Chinese text leaking into the 
   const en = showcaseData("en");
   assert.doesNotMatch(JSON.stringify(en), /\p{Script=Han}/u);
   assert.throws(() => showcaseData("fr"), /Expected zh or en/);
-  const scenarios = edition => edition.projects.map(({ name, file, team, original, changed, tasks }) => ({
-    name, file, team, original, changed,
+  const scenarios = edition => edition.projects.map(({ name, file, discussionBot, original, changed, tasks }) => ({
+    name, file, discussionBot, original, changed,
     tasks: tasks.map(({ key, parent, bot, turns, plan }) => [key, parent, bot, turns.length, plan?.length])
   }));
   assert.deepEqual(scenarios(en), scenarios(zh));
@@ -165,7 +165,7 @@ async function exerciseTake(parent, language) {
       assert.equal(memories.length, 2);
       for (const memory of memories) checkText(memory.content);
       const assigned = owners.filter(o => o.projectId === project.id);
-      assert.ok(assigned.every(o => project.contributorAgentIds.includes(o.mainAgentId)));
+      assert.ok(assigned.every(o => store.getAgent(o.mainAgentId)));
       const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
       assert.equal(git("remote"), "");
       assert.equal(git("log", "-1", "--format=%ae").trim(), "demo@example.invalid");

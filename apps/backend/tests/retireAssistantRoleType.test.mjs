@@ -8,11 +8,6 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { decodeTaskAssigneeId } from "../src/contracts/projectSessionStartCommand.mjs";
 
-function restoreV40(initial) {
-  prepareLegacySchemaFixture(initial.db);
-  initial.db.run("PRAGMA user_version=40");
-}
-
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-role-upgrade-"));
   const options = { dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json"),
@@ -31,18 +26,25 @@ async function fixture(t) {
   initial.db.run("ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT 'agent'");
   initial.db.run("ALTER TABLE collaborator_registry ADD COLUMN role TEXT NOT NULL DEFAULT 'agent'");
   initial.db.run("DELETE FROM data_migrations WHERE migration_id='retire-assistant-role-type-v1'");
+  const rewind = projectId => {
+    prepareLegacySchemaFixture(initial.db);
+    initial.db.run("PRAGMA user_version=40");
+    if (projectId) {
+      initial.db.run("INSERT INTO project_contributors(project_id,agent_id,is_primary,created_at) VALUES(?,'assistant',1,'then')", [projectId]);
+    }
+  };
   const legacy = initial.createAgent({ id: "assistant", name: "Renamed", description: "Managed by platform",
     workDir: directory, systemPrompt: "You are the built-in assistant", avatarPath: "/tmp/custom.png" });
   initial.db.run("UPDATE agents SET agent_kind='platformAssistant' WHERE agent_id='assistant'");
-  return { initial, restart, legacy };
+  return { initial, restart, legacy, rewind };
 }
 
 test("a previously protected role keeps its links, memory and the exact session grants through upgrade", async t => {
-  const { initial, restart, legacy } = await fixture(t);
+  const { initial, restart, legacy, rewind } = await fixture(t);
   initial.db.run(`INSERT INTO collaborator_registry (entry_type,entry_id,role,description,updated_at)
     VALUES ('agent','assistant','assistant','Integration',CURRENT_TIMESTAMP)`);
   const other = initial.createAgent({ name: legacy.name, systemPrompt: "User prompt" });
-  const project = initial.createProject({ name: "Upgrade", contributorAgentIds: [legacy.agentId] });
+  const project = initial.createProject({ name: "Upgrade" });
   const task = initial.createWorkerSession({ title: "New_task", projectId: project.id, mainAgentId: legacy.agentId }, {}, { creationPending: true });
   initial.setWorkerSessionCreationState(task.id, "failed", "INVALID_AGENT_ID");
   const core = new CollaborationCore(initial);
@@ -59,7 +61,7 @@ test("a previously protected role keeps its links, memory and the exact session 
   initial.revokeSessionCapability("session:revoked", "platform.manage");
   const memory = initial.createMemory({ ownerType: "agent", ownerId: legacy.agentId,
     kind: "fact", content: "Keep the word assistant unchanged", sourceType: "manual" });
-  restoreV40(initial);
+  rewind(project.id);
   const store = await restart();
   assert.equal(store.getRole("assistant"), null);
   const role = store.listRoles().find(item => item.roleId !== other.agentId);
@@ -75,7 +77,8 @@ test("a previously protected role keeps its links, memory and the exact session 
   const directoryEntry = store.getCollaborator("agent", id);
   assert.equal(directoryEntry.description, "Integration");
   assert.equal("role" in directoryEntry, false);
-  assert.deepEqual(store.getProject(project.id).contributorAgentIds, [id]);
+  assert.ok(store.getProject(project.id));
+  assert.equal(store.selectOne("SELECT count(*) n FROM sqlite_schema WHERE name='project_contributors'").n, 0);
   assert.equal(store.getWorkerSession(task.id).role_id, id);
   assert.equal(store.getWorkerSession(task.id).creation_state, "failed");
   assert.equal(store.getSession("session:allowed").agentId, id);
@@ -95,8 +98,8 @@ test("a previously protected role keeps its links, memory and the exact session 
 });
 
 test("deleting the converted ordinary role never seeds a replacement", async t => {
-  const { initial, restart } = await fixture(t);
-  restoreV40(initial);
+  const { restart, rewind } = await fixture(t);
+  rewind();
   const store = await restart();
   const [role] = store.listRoles();
   assert.match(role.roleId, /^agent:.+$/);
@@ -105,21 +108,22 @@ test("deleting the converted ordinary role never seeds a replacement", async t =
 });
 
 test("a failed conversion rolls the role, all references and the schema version back together", async t => {
-  const { initial, legacy } = await fixture(t);
-  const project = initial.createProject({ name: "Retry", contributorAgentIds: [legacy.agentId] });
-  restoreV40(initial);
+  const { initial, legacy, rewind } = await fixture(t);
+  const project = initial.createProject({ name: "Retry" });
+  rewind(project.id);
   initial.db.run(`CREATE TRIGGER interrupt_role_upgrade BEFORE DELETE ON agents
     WHEN OLD.agent_id='assistant' BEGIN SELECT RAISE(ABORT,'interrupt upgrade'); END`);
   assert.throws(() => initial.migrate(), /interrupt upgrade/);
   assert.equal(initial.selectOne("PRAGMA user_version").user_version, 40);
   assert.equal(initial.selectOne("SELECT agent_kind FROM agents WHERE agent_id='assistant'").agent_kind, "platformAssistant");
   assert.deepEqual(initial.listRoles().map(role => role.roleId), [legacy.agentId]);
-  assert.deepEqual(initial.getProject(project.id).contributorAgentIds, [legacy.agentId]);
+  assert.ok(initial.getProject(project.id));
+  assert.equal(initial.selectOne("SELECT agent_id FROM project_contributors WHERE project_id=?", [project.id]).agent_id, legacy.agentId);
   initial.db.run("DROP TRIGGER interrupt_role_upgrade");
   assert.equal(initial.migrate(), true);
   assert.equal(initial.migrate(), false);
   const [role] = initial.listRoles();
   assert.match(role.roleId, /^agent:.+$/);
-  assert.deepEqual(initial.getProject(project.id).contributorAgentIds, [role.roleId]);
+  assert.ok(initial.getProject(project.id));
   assert.deepEqual(initial.selectAll("PRAGMA foreign_key_check"), []);
 });

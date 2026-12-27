@@ -3,6 +3,7 @@
  * One service instance per backend serializes creation per Project, including startup repair.
  * This is not a durable command receipt; device transports still need their own journal.
  */
+import { creationRoles } from "./creationRoles.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 
@@ -15,11 +16,12 @@ export class ProjectDiscussionApplicationService {
 
   async validate({ projectId, agentId, providerId }) {
     const project = await this.projectService.getProject(projectId);
-    if (typeof agentId !== "string" || !agentId.trim()) throw coded("INVALID_INPUT", "agentId is required.", 400);
-    const agent = await this.projectService.store.getAgent(agentId.trim());
-    if (!agent) throw coded("AGENT_NOT_FOUND", "Agent not found.", 404);
-    if (!(project.contributorAgentIds ?? []).includes(agent.agentId)) {
-      throw coded("AGENT_OUTSIDE_PROJECT", "只有挂载在当前项目下的 Agent 才能创建项目 Chat Session。", 403);
+    let agent = null;
+    if (agentId != null) {
+      if (typeof agentId !== "string" || !agentId.trim()) throw coded("INVALID_INPUT", "Invalid Role ID.", 400);
+      agent = await this.projectService.store.getAgent(agentId.trim());
+      if (!agent) throw coded("AGENT_NOT_FOUND", "Role not found.", 404);
+      if (agent.status !== "available") throw coded("AGENT_NOT_ASSIGNABLE", "Role is unavailable.", 409);
     }
     if (typeof providerId !== "string" || !providerId.trim()) throw coded("INVALID_INPUT", "providerId is required.", 400);
     return { project, agent, providerId: providerId.trim() };
@@ -59,9 +61,8 @@ export class ProjectDiscussionApplicationService {
     const project = await this.projectService.getProject(projectId);
     const existing = await this.projectService.store.getProjectChatSession(projectId);
     if (existing) return existing;
-    const agent = (await Promise.all((project.contributorAgentIds ?? []).map(id => this.projectService.store.getAgent(id)))).find(Boolean);
-    if (!agent) throw coded("PROJECT_CONTRIBUTOR_REQUIRED", "创建项目 Chat 需要至少一个有效的 Contributor Agent。", 400);
-    return (await this.open({ projectId, agentId: agent.agentId, providerId, title: generatedEntityTitle(`${project.name}_Chat`) })).session;
+    const { defaultRoleId } = await creationRoles(this.projectService.store);
+    return (await this.open({ projectId, agentId: defaultRoleId, providerId, title: generatedEntityTitle(`${project.name}_Chat`) })).session;
   }
 }
 

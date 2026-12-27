@@ -10,10 +10,8 @@ function tool(name, description, properties = {}, required = []) {
   });
 }
 
-const id = (description) => ({ type: "string", minLength: 1, description });
 export const projectChatDynamicTools = Object.freeze([
-  tool("corptie_project_context", "Read the current Project Chat scope and its task sessions. Use only authorized Session tools for changes."),
-  tool("corptie_project_agents_list", "List contributor Roles in this Project (legacy agents wire name). Roles are configuration resources, never actors; discover actual receiving Sessions before routing collaboration.")
+  tool("corptie_project_context", "Read the current Project Chat scope and its task sessions. Use only authorized Session tools for changes.")
 ]);
 
 export function callProjectChatDynamicTool(service, input = {}) {

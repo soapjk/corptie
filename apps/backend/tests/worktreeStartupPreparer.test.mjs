@@ -42,7 +42,6 @@ async function fixture({ detached = false } = {}) {
   const project = (await projectService.createProject({
     id: "work:one", name: "Project",
     workspaceId: store.getGitRepository(repositoryId).workspaceId,
-    contributorAgentIds: [agent.agentId]
   }));
   const task = (await projectService.createWorkerSession({
     id: "session:one", projectId: project.id, title: "Prepare",

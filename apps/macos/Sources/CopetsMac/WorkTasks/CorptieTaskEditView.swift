@@ -43,8 +43,8 @@ struct CorptieTaskEditView: View {
                             if role.id != task.mainRoleId { Text(role.name).tag(role.id) }
                         }
                     } else {
-                        ForEach(AppStateStore.shared.project(task.projectId)?.contributorRoleIds ?? [], id: \.self) { id in
-                            if id != task.mainRoleId { Text(AppStateStore.shared.agent(id)?.name ?? id).tag(id) }
+                        ForEach(client.roles.filter { $0.status == "available" && $0.roleId != task.mainRoleId }) { role in
+                            Text(role.name).tag(role.roleId)
                         }
                     }
                 }.labelsHidden()
@@ -72,7 +72,10 @@ struct CorptieTaskEditView: View {
         .frame(width: 440)
         .frame(maxHeight: 720)
         .task(id: task.id) {
-            guard ClientWorkspaceScope.isScoped(task.id) else { return }
+            guard ClientWorkspaceScope.isScoped(task.id) else {
+                if client.roles.isEmpty { await client.refreshRoles() }
+                return
+            }
             do {
                 let route = try DesktopSessionSync.workspace(task.id)
                 let result = try await ClientSessionAPI(transport: route.transport).workerSessionManagement(logicalSessionID: route.owner)

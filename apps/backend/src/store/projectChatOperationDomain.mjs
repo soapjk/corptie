@@ -20,15 +20,13 @@ export function createProjectChatOperationDomain(store){
     ||metadata.routingVersion!=null&&metadata.routingVersion!==route.routingVersion
     ||metadata.providerBindingId&&metadata.providerBindingId!==route.activeBinding.bindingId)fail('PROJECT_CHAT_SCOPE_CHANGED');
   const project=projectService.getProject(session.projectId);
-  if(!project.contributorAgentIds.includes(session.agentId))fail('AGENT_OUTSIDE_PROJECT');
+  if((route.agentId??null)!==(session.agentId??null))fail('PROJECT_CHAT_SCOPE_CHANGED');
   return {project,session,route};
  }
  function taskIn(project,id){const task=projectService.getWorkerSession(text(id,'worker_session_id'));if(task.project_id!==project.id)fail('TASK_OUTSIDE_PROJECT');return task;}
- function roles(project){return project.contributorAgentIds.slice(0,80).map(id=>store.getRole(id)).filter(Boolean).map(role=>({agentId:role.roleId,name:role.name,description:role.description,status:role.status,isContributor:true,canStartTask:role.status==='available'}));}
  function read(metadata,tool,args={}){
   const {project,session,route}=scope(metadata);
   if(tool==='corptie_project_context')return {context:context.build(project.id,session)};
-  if(tool==='corptie_project_agents_list')return roles(project);
   if(tool==='corptie_project_tasks_manage'){
    if(args.action==='create')fail('TASK_CREATION_REQUIRES_SESSION_WORKFLOW','Use the authenticated Task-and-Session creation workflow.');
    if(args.action==='get')return taskIn(project,args.worker_session_id);
@@ -41,8 +39,7 @@ export function createProjectChatOperationDomain(store){
    const task=taskIn(project,args.worker_session_id),agentId=text(args.agent_id,'agent_id');
    if(task.legacy_session_id || task.deletion_status || task.archived)fail('TASK_SESSION_BINDING_CHANGED');
    if(args.resource_version!=null && args.resource_version!==task.ownership_revision)fail('TASK_SESSION_BINDING_CHANGED');
-   if(!store.getAgent(agentId))fail('AGENT_NOT_FOUND');
-   if(!project.contributorAgentIds.includes(agentId))fail('AGENT_OUTSIDE_PROJECT');
+   store.assertAssignableAgent(agentId,'agent_id');
    return {workerSessionId:task.id,assigneeAgentId:agentId,
     providerId:args.provider_id??creationSelection(store.settings().newSessionDefaults,taskCreationScene(task)).providerId??store.defaultProviderId,
     ...(args.title?{title:args.title}:{}),idempotencyKey:text(args.idempotency_key,'idempotency_key'),sourceSessionId:route.logicalSessionId};
@@ -54,13 +51,11 @@ export function createProjectChatOperationDomain(store){
   if(tool==='corptie_project_update'){
    const valuePatch=patch(args.patch);
    if(Object.hasOwn(valuePatch,'workspaceId'))fail('UNKNOWN_PATCH_FIELD');
-   for(const id of valuePatch.contributorAgentIds??[])if(!store.getAgent(text(id,'contributorAgentIds[]')))fail('AGENT_NOT_FOUND');
    value=projectService.updateProject(project.id,valuePatch);type='ProjectChanged';id=project.id;
   }else if(tool==='corptie_project_tasks_manage'){
    const task=taskIn(project,args.worker_session_id);id=task.id;type='WorkerSessionChanged';
    if(args.action==='update'){
     const valuePatch=patch(args.patch);
-    if(valuePatch.mainAgentId!=null){if(!store.getAgent(valuePatch.mainAgentId))fail('AGENT_NOT_FOUND');if(!project.contributorAgentIds.includes(valuePatch.mainAgentId))fail('AGENT_OUTSIDE_PROJECT');}
     value=projectService.updateWorkerSession(task.id,valuePatch);
    }else if(args.action==='delete'){projectService.deleteWorkerSession(task.id);value={deleted:true};}
    else fail('HOST_TOOL_UNSUPPORTED');

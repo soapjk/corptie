@@ -346,10 +346,8 @@ struct WarRoomView: View {
     @ViewBuilder
     private var taskDetail: some View {
         if let task = tasks.first(where: { $0.id == selectedWorkerSessionId }) {
-            let owningProject = client.projects.first(where: { $0.id == task.projectId })
             CorptieTaskDetailView(
                 task: task,
-                contributorRoleIds: owningProject?.contributorRoleIds ?? [],
                 isDeletionPending: pendingDeletionIds.contains(task.id),
                 onRequestDeletion: { prepareDeletion(task) },
                 onRequestReload: { tasksReloadToken &+= 1 }

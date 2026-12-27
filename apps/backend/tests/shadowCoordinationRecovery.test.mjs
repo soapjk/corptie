@@ -23,7 +23,7 @@ async function fixture(t, setup) {
   await seed.initialize({ resolveDataPath: false });
   try {
     seed.createAgent({ id: "agent", name: "Agent" });
-    seed.createProject({id:"work:shadow", name:"Recovery", contributorAgentIds:["agent"]});
+    seed.createProject({id:"work:shadow", name:"Recovery"});
     for (const id of ["main", "shadow"]) {
       const logicalSessionId = "logical:" + id;
       seed.createOwnedSession({ logicalSessionId, projectId: "work:shadow", sessionKind: "worker",

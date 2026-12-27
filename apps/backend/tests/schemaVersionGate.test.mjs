@@ -192,7 +192,7 @@ test("a stale schema version re-runs the migration pass", async () => {
     const store = new CorptieStore({ dbPath, configPath, dataRoot: root });
     await store.initialize();
     const agent = store.createAgent({ name: "Owner", provider: "codex-app-server" });
-    const project = store.createProject({ name: "Migration", contributorAgentIds: [agent.agentId] });
+    const project = store.createProject({ name: "Migration" });
     const session = store.createSession({ id: "session:migration", title: "Migration", provider: "codex-app-server",
       sessionKind: "projectChat", projectId: project.id, agentId: agent.agentId });
     prepareLegacySchemaFixture(store.db);
@@ -290,7 +290,7 @@ test("v42 upgrades both project branch tables without rebuilding existing Projec
     await store.initialize();
     await store.quickMessageBuild;
     const agent = store.createAgent({name:"Test",role:"independentContributor"});
-    const project = store.createProject({name:"Legacy",contributorAgentIds:[agent.agentId]});
+    const project = store.createProject({name:"Legacy"});
     prepareLegacySchemaFixture(store.db);
     store.db.run("DROP TABLE project_branch_changes; DROP TABLE project_git_bindings; PRAGMA user_version=42;");
     assert.equal(store.migrate(),true);

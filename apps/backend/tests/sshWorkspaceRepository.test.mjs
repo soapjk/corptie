@@ -111,7 +111,7 @@ test("an unverified remote Workspace cannot create a Project or accidentally lau
   const workspace = await port.sshWorkspaceRegisterWorkspace({ connectionId: "ssh-connection:one", rootPath: "/source" });
   const before = store.listProjects().length;
   const service = new ProjectApplicationService({ store: port });
-  await assert.rejects(service.createProject({ name: "Remote", workspaceId: workspace.workspaceId, contributorAgentIds: ["agent:one"] }),
+  await assert.rejects(service.createProject({ name: "Remote", workspaceId: workspace.workspaceId }),
     { code: "SSH_EXECUTION_NOT_VERIFIED" });
   assert.equal(store.listProjects().length, before);
 });

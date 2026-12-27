@@ -87,7 +87,6 @@ test("a newly created Provider Session persists provider-neutral entity ownershi
     const project = store.createProject({
       id: "work:one",
       name: "Project",
-      contributorAgentIds: [agent.agentId]
     });
     const task = store.createWorkerSession({
       id: "session:one",

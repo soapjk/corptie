@@ -134,11 +134,6 @@ export function createEntitySessionLaunchers({
   }
 
   async function launchProjectChatSession({ agent, project, providerId: requestedProviderId, title, prompt: requestedPrompt }) {
-    if (!project.contributorAgentIds.includes(agent.agentId)) {
-      const error = new Error("只有挂载在当前项目下的 Agent 才能创建项目 Chat Session。");
-      error.code = "AGENT_OUTSIDE_PROJECT";
-      throw error;
-    }
     const providerId = resolveSessionProviderId(requestedProviderId, "projectChat");
     if (!providerId) {
       const error = new Error(`Session Provider（${requestedProviderId ?? "未设置"}）暂不支持执行。`);
@@ -147,7 +142,8 @@ export function createEntitySessionLaunchers({
     }
     const workspacePath = await store.resolveWorkspaceRoot(project.workspaceId);
     const workspacePaths = workspacePath ? [workspacePath] : [];
-    const cwd = workspacePath ?? await ensureAgentWorkDir(agent, { environmentName });
+    const cwd = workspacePath ?? (agent && await ensureAgentWorkDir(agent, { environmentName }));
+    if (!cwd) throw Object.assign(new Error("Project directory is unavailable."), { code: "PROJECT_DIRECTORY_REQUIRED" });
     const openingPrompt = typeof requestedPrompt === "string" ? requestedPrompt.trim() : "";
     const prompt = openingPrompt
       ? (agentProviderRegistry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)
@@ -161,13 +157,13 @@ export function createEntitySessionLaunchers({
         title,
         defaultTitle: generatedEntityTitle(`${project.name}_Chat`),
         prompt,
-        agent: agent.name,
+        ...(agent && { agent: agent.name }),
         sessionKind: "projectChat",
         runtimeWorkspaceRoots: workspacePaths.length > 0 ? workspacePaths : [cwd]
       },
-      { source: "project", actorId: agent.agentId, projectId: project.id, sessionKind: "projectChat" },
+      { source: "project", actorId: agent?.agentId ?? null, projectId: project.id, sessionKind: "projectChat" },
       async created => {
-        await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: created.id });
+        if (agent) await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: created.id });
         return store.bindSessionToProject(created.id, project.id);
       }
     );

@@ -9,7 +9,7 @@ try {
   if (workerData.action === "seed") {
     const core = new CollaborationCore(store);
     const agent = store.createAgent({ id: "agent:events", name: "Events", role: "independentContributor" });
-    store.createProject({ id: "work:one", name: "Events", contributorAgentIds: [agent.agentId], primaryAgentId: agent.agentId });
+    store.createProject({ id: "work:one", name: "Events" });
     store.createWorkerSession({ id: "session:one", projectId: "work:one", title: "Events", mainAgentId: agent.agentId });
     store.createSession({ id: "session:one", title: "Events", provider: "test-provider", status: "running", agentId: agent.agentId,
       sessionKind: "worker", projectId: "work:one", logicalSessionId: "session:one", workerSessionId: "session:one" });

@@ -76,7 +76,10 @@ test('paired HTTPS device: pin, approval, refresh, filtered inventory and revoca
       assert.equal(principal, principalId)
       if (url === prefix + '/client/v1/capabilities') return { service: 'corptie', inventoryLists: true, messages: true, chatCreation: true }
       if (url === prefix + '/client/v1/projects?limit=50') return { items: [{ id: 'work:p', name: 'Shared' }] }
-      if (url === prefix + '/client/v1/chats/create') return { status: 'completed', entityResult: { sessionId: 'shared' } }
+      if (url === prefix + '/client/v1/chats/create') {
+        assert.ok(data && typeof data === 'object' && 'requestId' in data)
+        return { status: 'completed', requestId: data.requestId, entityResult: { sessionId: 'shared' } }
+      }
       throw new Error('Unexpected relay destination')
     }
     assert.equal(principal, '')

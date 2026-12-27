@@ -519,7 +519,7 @@ async function fixture(t, providerId = "codex-app-server", durable = false, back
   t.after(async () => { await nextTick(); await Promise.all(coordinator?.running.values() ?? []); await store.close(); await rm(dir, { recursive: true, force: true }); });
   const core = new CollaborationCore(store), projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
   const role = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const project = await projectService.createProject({ name: "Coordination", contributorAgentIds: [role.agentId] });
+  const project = await projectService.createProject({ name: "Coordination" });
   const parent = store.createWorkerSession({ id: "session:parent", projectId: project.id, title: "Parent", mainAgentId: role.agentId });
   const open = (name, workerSessionId, options = {}) => {
     const id = options.deferWorkerSessionProjection ? `logical:${name}` : workerSessionId;

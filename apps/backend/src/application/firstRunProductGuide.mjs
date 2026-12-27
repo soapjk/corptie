@@ -32,8 +32,8 @@ const topics = Object.freeze({
     en: "Send the assistant a repository URL, a folder path on the Corptie host, or what you want to build."
   },
   create_project: {
-    "zh-Hans": "已有文件夹可直接绑定。克隆仓库需要仓库地址和本机目标目录。从零开始需要选一个新目录。创建项目至少要有一个参与者。",
-    en: "Bind an existing folder, or provide a repository URL and a new local destination to clone. For a new project from scratch, choose a new folder. Project creation needs at least one contributor."
+    "zh-Hans": "已有文件夹可直接绑定。克隆仓库需要仓库地址和本机目标目录。从零开始需要选一个新目录。",
+    en: "Bind an existing folder, or provide a repository URL and a new local destination to clone. For a new project from scratch, choose a new folder."
   },
   start_development: {
     "zh-Hans": "打开项目讨论，告诉助理你想实现什么。想单独跟进一项工作时，可以明确要求创建任务。",
@@ -43,12 +43,12 @@ const topics = Object.freeze({
 
 const clientSteps = Object.freeze({
   macOS: {
-    "zh-Hans": "在新建会话页打开「选择项目」，选择「新建项目」，填写名称并选择工作区和参与者。",
-    en: "On the new conversation screen, open the project picker and choose New Project. Enter a name and select a workspace and a contributor."
+    "zh-Hans": "在新建会话页打开「选择项目」，选择「新建项目」，选择工作区，可填写项目名称。",
+    en: "On the new conversation screen, open the project picker and choose New Project. Select a workspace and optionally enter a name."
   },
   iPad: {
-    "zh-Hans": "「新增项目」表单需要名称和至少一个参与者。要绑定文件夹或克隆仓库，可以把地址发给默认助理，由连接的 Mac 上的 Corptie 处理。",
-    en: "The new project form asks for a name and at least one contributor. To bind a folder or clone a repository, send the address to the default assistant for Corptie on the connected Mac to handle."
+    "zh-Hans": "在「新增项目」表单中选择文件夹或填写项目名称。要绑定文件夹或克隆仓库，可以把地址发给默认助理，由连接的 Mac 上的 Corptie 处理。",
+    en: "Choose a folder or enter a name in the new project form. To bind a folder or clone a repository, send the address to the default assistant for Corptie on the connected Mac to handle."
   }
 });
 
@@ -72,9 +72,9 @@ export function lookupFirstRunProductGuide(args) {
     topic, guideRevision: 1, release: backendPackage.version, nextStep: topics[topic][language],
     ...(topic === "create_project" && {
       operationRef: { tool: "corptie_platform_projects_manage", action: "create" },
-      requiredInputs: { bind: ["name", "contributorAgentIds", "directory.path"],
-        clone: ["name", "contributorAgentIds", "directory.path", "git.url"],
-        empty: ["name", "contributorAgentIds", "directory.path"] }
+      requiredInputs: { bind: ["directory.path"],
+        clone: ["directory.path", "git.url"],
+        empty: ["directory.path"] }
     }),
     ...(topic === "create_project" && client && !needsClientDetails && { clientSteps: clientSteps[client][language] })
   };

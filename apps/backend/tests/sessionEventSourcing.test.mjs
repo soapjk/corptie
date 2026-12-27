@@ -431,7 +431,7 @@ test("deleting a Session retains an inert tombstone and audit events without all
   try {
     const agent = store.createAgent({ id: "agent:deleted-session", name: "Deleted Session" });
     store.createProject({
-      id: "work:shared", name: "Shared", contributorAgentIds: [agent.agentId]
+      id: "work:shared", name: "Shared"
     });
     store.upsertSession({
       id: "session:deleted",
@@ -506,7 +506,7 @@ test("deleting a Worker Session keeps its logical identity on the tombstone", as
     });
     const agent = store.createAgent({ id: "agent:worker-event", name: "Worker Event", role: "independentContributor" });
     store.createProject({
-      id: "work:worker", name: "Project", contributorAgentIds: [agent.agentId]
+      id: "work:worker", name: "Project"
     });
     store.createWorkerSession({
       id: "session:worker",

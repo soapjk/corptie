@@ -11,7 +11,7 @@ async function fixture() {
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize();
   const agent = store.createAgent({ name: "Budget Worker", provider: "codex-app-server" });
-  store.createProject({ id: "work:budget", name: "Budget", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "work:budget", name: "Budget" });
   store.createWorkerSession({ id: "session:budget", projectId: "work:budget", title: "Budget", mainAgentId: agent.agentId });
   store.upsertSession({
     id: "session:budget", title: "Budget", provider: "codex-app-server", status: "running",

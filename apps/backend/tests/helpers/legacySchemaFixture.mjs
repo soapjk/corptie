@@ -17,7 +17,7 @@ function legacyDefinitions() {
       (names.has(o.tbl_name) || o.name === "task_presentation" || o.name === "artifact_pin_released"
         || o.name === "state_sync_turn_insert" || o.name === "state_sync_turn_status"
         || (o.tbl_name === "session_items" && /task_id/.test(o.sql))));
-    definitions = { tables, dependencies };
+    definitions = { tables, dependencies, bindings: objects.filter(o => o.tbl_name === "project_contributors") };
     return definitions;
   } finally { seed.close(); }
 }
@@ -50,7 +50,7 @@ const oldValue = {
 
 export function prepareLegacySchemaFixture(db) {
   const raw = db.database ?? db;
-  const { tables, dependencies } = legacyDefinitions();
+  const { tables, dependencies, bindings } = legacyDefinitions();
   const columns = table => raw.prepare("SELECT name FROM pragma_table_info(?)").all(table).map(c => c.name);
   const startup = columns("project_session_startup_operations");
   const prior = new Map(raw.prepare("SELECT name,sql FROM sqlite_schema WHERE type IN ('trigger','index')").all()
@@ -60,6 +60,7 @@ export function prepareLegacySchemaFixture(db) {
   if (raw.isTransaction && fk) throw new Error("Cannot prepare a legacy fixture inside an FK-enabled transaction");
   raw.exec("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; SAVEPOINT legacy_fixture");
   try {
+    for (const { sql } of bindings) raw.exec(sql);
     raw.exec(`ALTER TABLE projects DROP COLUMN auto_cleanup_sessions;
       ALTER TABLE projects DROP COLUMN auto_advance_sessions;
       ALTER TABLE projects DROP COLUMN automation_revision;

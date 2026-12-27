@@ -221,7 +221,7 @@ class MemoryReadStore {
 test("Project Chat does not enumerate Artifacts and reports omitted Tasks", async t => {
   const f=await messageResourceTestStore(t);
   const agent=f.seed.createAgent({name:'Contributor',role:'independentContributor'});
-  const project=f.seed.createProject({name:'Project',contributorAgentIds:[agent.agentId]});
+  const project=f.seed.createProject({name:'Project'});
   for(let i=0;i<85;i++)f.seed.createWorkerSession({projectId:project.id,title:`Task_${i}`,mainAgentId:agent.agentId});
   const context=await new ProjectChatContextService({store:f.store,artifactService:{indexForSession:()=>assert.fail('no directory')}}).build(project.id);
   assert.equal(context.counts.omittedTasks,5);

@@ -73,14 +73,10 @@ async function fixture() {
   return { directory, store, projectService, contributor };
 }
 
-async function createProject(projectService, contributor, input) {
-  return (await projectService.createProject({ ...input, contributorAgentIds: [contributor.agentId] }));
-}
-
 test("projectChat is a distinct persisted Session kind bound to an Project without a Task", async () => {
   const { directory, store, projectService, contributor } = await fixture();
   try {
-    const project = (await createProject(projectService, contributor, { name: "Work_Chat" }));
+    const project = (await projectService.createProject({ name: "Work_Chat" }));
     store.createSession({ id: "chat", title: "Chat", agentId: "assistant", sessionKind: "assistantChat" });
     const session = store.bindSessionToProject("chat", project.id);
     assert.equal(session.sessionKind, "projectChat");
@@ -97,7 +93,7 @@ test("projectChat is a distinct persisted Session kind bound to an Project witho
 test("an Project keeps only its first bound Project Chat Session", async () => {
   const { directory, store, projectService, contributor } = await fixture();
   try {
-    const project = (await createProject(projectService, contributor, { name: "Unique_Work_Chat" }));
+    const project = (await projectService.createProject({ name: "Unique_Work_Chat" }));
     store.createSession({ id: "first-chat", title: "First", sessionKind: "assistantChat" });
     store.createSession({ id: "second-chat", title: "Second", sessionKind: "assistantChat" });
 
@@ -119,7 +115,7 @@ test("an Project keeps only its first bound Project Chat Session", async () => {
 test("Project Chat context is bounded and includes traceable Project state", async () => {
   const { directory, store, projectService, contributor } = await fixture();
   try {
-    const project = (await createProject(projectService, contributor, {
+    const project = (await projectService.createProject({
       name: "Ship_feature", description: "Delivery remains reliable across every path", profile: "software"
     }));
     (await projectService.createWorkerSession({ projectId: project.id, title: "Backend" }));
@@ -141,7 +137,7 @@ test("Project Chat context is bounded and includes traceable Project state", asy
 test("Project Chat context forbids Task creation without a direct explicit user request", async () => {
   const { directory, store, projectService, contributor } = await fixture();
   try {
-    const project = (await createProject(projectService, contributor, { name: "Delegated_implementation" }));
+    const project = (await projectService.createProject({ name: "Delegated_implementation" }));
     const context = await new ProjectChatContextService({ store:projectWorkspaceTestStore(store) }).build(project.id);
 
     assert.ok(context.prompt.includes(PROJECT_CHAT_REPOSITORY_CHANGE_RULE));
@@ -172,14 +168,13 @@ test("Project Chat repository delegation rule preserves non-mutating discussion 
   assert.doesNotMatch(PROJECT_CHAT_REPOSITORY_CHANGE_RULE, /Create a new Task in this Project with an assignee/);
 });
 
-test("Project Chat tools enforce the bound Project and contributor scope", async () => {
+test("Project Chat tools enforce the bound Project independently of Role selection", async () => {
   const { directory, store, projectService } = await fixture();
   try {
     const contributor = store.createAgent({ name: "IC", role: "independentContributor", provider: "codex" });
-    const planner = store.createAgent({ name: "Planner", role: "independentContributor", provider: "codex" });
     const outsider = store.createAgent({ name: "Outside", role: "independentContributor", provider: "codex" });
-    const project = (await projectService.createProject({ name: "Scoped", contributorAgentIds: [contributor.agentId, planner.agentId] }));
-    const other = (await createProject(projectService, contributor, { name: "Other" }));
+    const project = (await projectService.createProject({ name: "Scoped" }));
+    const other = (await projectService.createProject({ name: "Other" }));
     const scopedItem = (await projectService.createWorkerSession({ projectId: project.id, title: "Scoped_item" }));
     const otherItem = (await projectService.createWorkerSession({ projectId: other.id, title: "Other_item" }));
     store.createSession({id:"session:project",agentId:contributor.agentId,projectId:project.id,sessionKind:"projectChat",provider:"codex-app-server"});
@@ -197,11 +192,8 @@ test("Project Chat tools enforce the bound Project and contributor scope", async
     const metadata = {
       sessionKind: "projectChat", projectId: project.id, sessionId: "session:project"
     };
-    const agents = await service.execute({ tool: "corptie_project_agents_list", metadata, arguments: {} });
-    assert.deepEqual(new Set(agents.map((agent) => agent.agentId)), new Set([contributor.agentId, planner.agentId]));
-    assert.equal(agents.find((agent) => agent.agentId === contributor.agentId).canStartTask, true);
-    assert.equal(agents.find((agent) => agent.agentId === planner.agentId).canStartTask, true);
-    assert.equal(agents.some((agent) => agent.agentId === outsider.agentId), false);
+    const context = await service.execute({ tool: "corptie_project_context", metadata, arguments: {} });
+    assert.doesNotMatch(context.prompt, /contributorAgentIds|primaryAgentId|contributors/);
     await assert.rejects(service.execute({
       tool: "corptie_project_tasks_manage", metadata,
       arguments: { action: "create", title: "New_scoped_item" }
@@ -213,12 +205,13 @@ test("Project Chat tools enforce the bound Project and contributor scope", async
     await service.execute({
       tool: "corptie_project_task_start", metadata,
       arguments: {
-        worker_session_id: scopedItem.id, agent_id: contributor.agentId,
+        worker_session_id: scopedItem.id, agent_id: outsider.agentId,
         resource_version: scopedItem.ownership_revision, provider_id: "codex-app-server",
         idempotency_key: "project-start:one"
       }
     });
     assert.equal(starts.length, 1);
+    assert.equal(starts[0].assigneeAgentId, outsider.agentId);
     assert.equal(starts[0].sourceSessionId,"logical:project");
     assert.equal(starts[0].workerSessionId,scopedItem.id);
     for (const stale of [{logicalSessionId:scopedItem.id},{providerBindingId:"foreign"},{routingVersion:-1}]) {
@@ -233,14 +226,14 @@ test("Project Chat tools enforce the bound Project and contributor scope", async
 
 test("Project Chat dynamic tools expose no arbitrary Task update or delete surface", () => {
   const names = projectChatDynamicTools.map((tool) => tool.name);
-  assert.deepEqual(names, ["corptie_project_context", "corptie_project_agents_list"]);
+  assert.deepEqual(names, ["corptie_project_context"]);
   assert.equal(names.some((name) => name.includes("manage") || name.includes("delete") || name.includes("update")), false);
 });
 
 test('Project Chat mutations recheck live scope and reconcile an uncertain committed reply once',async()=>{
  const f=await fixture();
  try{
-  const project=await createProject(f.projectService,f.contributor,{name:'Receipt_scope'});
+  const project=await f.projectService.createProject({name:'Receipt_scope'});
   f.store.createSession({id:'project-chat:receipt',agentId:f.contributor.agentId,projectId:project.id,sessionKind:'projectChat',provider:'codex-app-server'});
   f.store.createLogicalSessionRoute({logicalSessionId:'logical:receipt',legacySessionId:'project-chat:receipt',providerId:'codex-app-server',providerThreadId:'receipt',providerSessionId:'project-chat:receipt',boundCwd:f.directory,sessionName:'Receipt'});
   const port=projectWorkspaceTestStore(f.store);let writes=0;
@@ -253,7 +246,7 @@ test('Project Chat mutations recheck live scope and reconcile an uncertain commi
   assert.equal(result.description,'Committed once');assert.equal(writes,1);
   assert.equal(f.store.getProject(project.id).description,'Committed once');
   f.store.db.run('UPDATE sessions SET archived=1 WHERE id=?',[metadata.sessionId]);
-  await assert.rejects(service.execute({metadata,tool:'corptie_project_agents_list'}),{code:'PROJECT_CHAT_SCOPE_CHANGED'});
+  await assert.rejects(service.execute({metadata,tool:'corptie_project_context'}),{code:'PROJECT_CHAT_SCOPE_CHANGED'});
   await assert.rejects(service.execute({metadata,tool:'corptie_project_update',arguments:{patch:{description:'Unauthorized'}}}),{code:'PROJECT_CHAT_SCOPE_CHANGED'});
   assert.equal(f.store.getProject(project.id).description,'Committed once');
  }finally{await f.store.close();await rm(f.directory,{recursive:true,force:true});}
@@ -262,7 +255,7 @@ test('Project Chat mutations recheck live scope and reconcile an uncertain commi
 test('Project Chat context reads keep scope checks in the same snapshot and cannot downgrade missing Sessions to bootstrap', async () => {
   const f = await fixture();
   try {
-    const project = await createProject(f.projectService, f.contributor, { name: 'Snapshot_scope' });
+    const project = await f.projectService.createProject({ name: 'Snapshot_scope' });
     const id = 'project-chat:context';
     f.store.createSession({ id, agentId: f.contributor.agentId, projectId: project.id, sessionKind: 'projectChat', provider: 'codex-app-server' });
     const route = f.store.createLogicalSessionRoute({ logicalSessionId: 'logical:context', legacySessionId: id,

@@ -13,7 +13,7 @@ async function fixture() {
   });
   await store.initialize();
   const agent = store.createAgent({ name: "BoundedAgent", role: "independentContributor" });
-  const project = store.createProject({ name: "BoundedCollections", contributorAgentIds: [agent.agentId] });
+  const project = store.createProject({ name: "BoundedCollections" });
   return { root, store, project };
 }
 

@@ -53,7 +53,7 @@ test("Worker archive membership follows explicit archive actions and publishes l
   try {
     await store.initialize();
     const agent = store.createAgent({ name: "Archive", role: "independentContributor" });
-    store.createProject({ id: "work:one", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "work:one", name: "Project" });
     store.createWorkerSession({
       id: "session:worker",
       projectId: "work:one",
@@ -211,7 +211,7 @@ test("v45 retains a historical archive, the original checklist and unattempted f
   t.after(() => store.close());
   await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
   const agent = store.createAgent({name:"Legacy"});
-  const project = store.createProject({name:"Legacy", contributorAgentIds:[agent.agentId]});
+  const project = store.createProject({name:"Legacy"});
   const task = store.createWorkerSession({id:"session:old",title:"Legacy",projectId:project.id,mainAgentId:agent.agentId});
   const sessionId = "session:old", logicalSessionId = task.id, now = new Date().toISOString();
   store.createSession({id:sessionId,status:"complete",title:"Legacy",agentId:agent.agentId,provider:"test",

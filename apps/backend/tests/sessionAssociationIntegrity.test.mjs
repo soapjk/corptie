@@ -18,7 +18,6 @@ async function fixture() {
   const project = store.createProject({
     id: "work:one",
     name: "Project",
-    contributorAgentIds: [agent.agentId]
   });
   const workerSession = store.createWorkerSession({
     id: "session:one",
@@ -81,7 +80,7 @@ test("business validation and SQLite guards reject orphaned or cross-Project Wor
     }), { code: "WORKER_SESSION_ASSOCIATION_REQUIRED" });
 
     const other = f.store.createProject({
-      id: "work:other", name: "Other", contributorAgentIds: [f.agent.agentId]
+      id: "work:other", name: "Other"
     });
     assert.throws(() => f.store.upsertSession({
       id: "provider:mismatch",
