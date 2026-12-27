@@ -501,6 +501,15 @@ class TGFlipableTableView : NSTableView, CALayerDelegate {
     override func becomeFirstResponder() -> Bool {
         return false
     }
+
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
+        // AppKit normally requires a selected row before a field can start editing.
+        if let field = responder as? NSTextField, field.isEnabled, field.isEditable,
+           table?.optionalItem(at: row(for: field))?.allowsEditingWithoutSelection == true {
+            return true
+        }
+        return super.validateProposedFirstResponder(responder, for: event)
+    }
     
     override func rect(ofRow row: Int) -> NSRect {
         return super.rect(ofRow: row)

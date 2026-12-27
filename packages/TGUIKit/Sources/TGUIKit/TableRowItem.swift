@@ -30,6 +30,9 @@ open class TableRowItem: NSObject, Comparable, Identifiable {
         return true
     }
 
+    /// Inline forms can accept text input without selecting their containing row.
+    open var allowsEditingWithoutSelection: Bool { false }
+
     open func resizeAnchor(previous: TableRowItem) -> TableRowResizeAnchor? {
         return nil
     }
