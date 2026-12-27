@@ -231,8 +231,7 @@ export class SessionChannelService {
   }
 
   listChannels(sessionId, options = {}) {
-    const logical = this.#requireLogicalSession(sessionId, "sessionId");
-    requireAccess({session:{id:logical.logicalSessionId}},"read");
+    this.#requireLogicalSession(sessionId, "sessionId");
     const statuses = Array.isArray(options.statuses) && options.statuses.length
       ? options.statuses.map((status) => {
         if (!CHANNEL_STATUSES.has(status)) throw channelError("INVALID_CHANNEL_STATUS", `Unsupported Channel status: ${status}.`);

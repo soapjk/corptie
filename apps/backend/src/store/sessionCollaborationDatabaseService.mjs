@@ -53,7 +53,7 @@ export class SessionCollaborationDatabaseService {
       || (scope.session.sessionKind === "worker" && Boolean(scope.session.workerSessionId)));
     const requestDenial = this.#taskCreationDenial(scope);
     const parent = scope.session.workerSessionId ? this.store.getWorkerSession(scope.session.workerSessionId) : null;
-    const childReason = requestDenial?.code ?? (!canCreate ? "COLLABORATION_CREATE_FORBIDDEN"
+    const childReason = requestDenial?.code ?? childManagementDenial(parent)?.code ?? (!canCreate ? "COLLABORATION_CREATE_FORBIDDEN"
       : parent && (parent.archived || parent.deletion_status) ? "TASK_PARENT_UNAVAILABLE" : null);
     const managesChildren = canCreate && (!childReason || childReason === "CHILD_TASK_MANAGEMENT_FORBIDDEN") && scope.session.sessionKind === "worker" && parent?.lifecycle_state !== "done";
     return {
@@ -87,7 +87,6 @@ export class SessionCollaborationDatabaseService {
 
   discoverSessions(metadata, actorId, filters = {}) {
     const scope = this.#scope(metadata, actorId, { mutation: false });
-    requireAccess(scope,"read");
     const visible = filters.projectId ? this.store.listSessionsByProject(filters.projectId) : this.store.listSessions();
     return visible
       .filter((session) => !filters.agentId || session.agentId === filters.agentId)
@@ -103,28 +102,24 @@ export class SessionCollaborationDatabaseService {
     if (!target) {
       throw coded("SESSION_NOT_FOUND", "The target Session does not exist.",404);
     }
-    requireAccess(scope,"read");
     return this.#sessionDescriptor(target, scope);
   }
 
   listWorkerSessions(metadata, actorId) {
-    const scope = this.#scope(metadata, actorId, { mutation: false });
-    requireAccess(scope,"read");
+    this.#scope(metadata, actorId, { mutation: false });
     const items = this.store.listWorkerSessions();
     const summaries = this.store.hierarchySummaries(items.map(item => item.id));
     return items.map(item => this.#presentWorkerSession(item, summaries.get(item.id), true));
   }
 
   getWorkerSession(metadata, actorId, workerSessionId) {
-    const scope = this.#scope(metadata, actorId, { mutation: false });
+    this.#scope(metadata, actorId, { mutation: false });
     const item = this.projectService.getWorkerSession(required(workerSessionId, "worker_session_id"));
-    requireAccess(scope,"read");
     return this.#presentWorkerSession(item, undefined, true);
   }
 
   prepareChildWorkerSessionsBatch(metadata, actorId, input = {}, { dispatchWorkers = true } = {}) {
-    assertKnown(input, ["parentWorkerSessionId", "logicalSessionId",
-      "userMessageEventId", "userMessageSequence", "turnId", "items"]);
+    assertKnown(input, ["parentWorkerSessionId", "items"]);
     if (!Array.isArray(input.items) || input.items.length < 1 || input.items.length > 100) {
       throw coded("INVALID_TASK_BATCH_SIZE", "Each request accepts 1-100 items, admitted in groups of ten.", 400);
     }
@@ -163,11 +158,13 @@ export class SessionCollaborationDatabaseService {
     const scope=this.#scope(metadata,actorId,{mutation:true}),authorization=this.#authorizeWorkerSessionCreation(scope,input);
     const intent=this.#creationIntent(scope,input,authorization),prior=this.#creationReplay(scope,input,intent);
     if(!prior)this.store.assertParentForCreate(intent.taskInput);
-    return {taskInput:prior?null:intent.taskInput};
+    return {taskInput:prior?null:intent.taskInput, sourceEventId:authorization.eventId};
   }
   prepareWorkerSessionCreation(metadata,actorId,input={},options={}) {
     const scope=this.#scope(metadata,actorId,{mutation:true}),authorization=this.#authorizeWorkerSessionCreation(scope,input);
     const intent=this.#creationIntent(scope,input,authorization),prior=this.#creationReplay(scope,input,intent);
+    if (options.sourceEventId !== undefined && options.sourceEventId !== authorization.eventId)
+      throw coded("SOURCE_SESSION_CHANGED", "The authorizing turn changed before Task creation.", 409);
     const persistedRuntime=prior?.creation_intent_json && JSON.parse(prior.creation_intent_json).runtime;
     const runtime=persistedRuntime??options.runtimeConfiguration??resolveTaskCreationDefaults({providerId:input.providerId},
         this.store.settings?.().newSessionDefaults??{},this.defaultProviderId,taskCreationScene(intent.taskInput));
@@ -196,12 +193,15 @@ export class SessionCollaborationDatabaseService {
     const session=reserved ? null : projection;
     if(session)this.#verifyCreationBinding(task,session);
     return {workerSessionId:task.id,sourceSessionId:scope.logicalSessionId,sourceBindingId:scope.logical.activeBinding.bindingId,
-      idempotentReplay:persisted.idempotentReplay,existingSessionId:session?.id??null,runtime,startupCommand:command};
+      sourceEventId:authorization.eventId, idempotentReplay:persisted.idempotentReplay,existingSessionId:session?.id??null,runtime,startupCommand:command};
   }
   completeWorkerSessionCreation(metadata,actorId,input,prepared,started=null) {
     const scope=this.#scope(metadata,actorId,{mutation:true}),authorization=this.#authorizeWorkerSessionCreation(scope,input);
     const intent=this.#creationIntent(scope,input,authorization),task=this.#creationReplay(scope,input,intent);
-    if(!task||task.id!==prepared.workerSessionId||scope.logical.activeBinding.bindingId!==prepared.sourceBindingId)throw coded('SOURCE_SESSION_CHANGED','The Task creation source binding changed.',409);
+    if (!task || task.id !== prepared.workerSessionId || scope.logical.activeBinding.bindingId !== prepared.sourceBindingId
+        || prepared.sourceEventId !== authorization.eventId) {
+      throw coded("SOURCE_SESSION_CHANGED", "The Task creation source binding or turn changed.", 409);
+    }
     const session=this.#resolveSession(started?.session?.id??task.legacy_session_id);
     const proof=this.#verifyCreationBinding(task,session);
     this.#attachCreationReference(scope,task);
@@ -225,8 +225,7 @@ export class SessionCollaborationDatabaseService {
   createWorkerSession(metadata, actorId, input = {}, creationAuthorization = null, prepared = null) {
     assertKnown(input, ["title", "agentId",
       "parentWorkerSessionId",
-      "providerId", "artifactReference", "fileReference", "logicalSessionId",
-      "userMessageEventId", "userMessageSequence", "turnId", "idempotencyKey"]);
+      "providerId", "artifactReference", "fileReference", "idempotencyKey"]);
     const scope = this.#scope(metadata, actorId, { mutation: true });
     this.#assertCreationParent(scope, input);
     if (input.providerId != null && (typeof input.providerId !== "string" || !input.providerId.trim())) throw coded("INVALID_PROVIDER_ID", "Provider override must be an explicit nonempty identifier.", 400);
@@ -272,7 +271,8 @@ export class SessionCollaborationDatabaseService {
     let item;
     this.store.runInTransaction(() => {
       if (creationAuthorization && !input.parentWorkerSessionId) {
-        this.#authorizeDirectUserWorkerSessionCreation(scope, input);
+        if (this.#authorizeDirectUserWorkerSessionCreation(scope).eventId !== creationAuthorization.eventId)
+          throw coded("SOURCE_SESSION_CHANGED", "The authorizing turn changed before Task creation.", 409);
       }
       item = this.projectService.createWorkerSession(prepared?.taskInput ?? {
         projectId: scope.session.projectId,
@@ -327,8 +327,7 @@ export class SessionCollaborationDatabaseService {
 
   #creationIntent(scope, input, authorization) {
     assertKnown(input, ["title", "agentId", "providerId",
-      "parentWorkerSessionId", "artifactReference", "fileReference", "logicalSessionId",
-      "userMessageEventId", "userMessageSequence", "turnId", "idempotencyKey"]);
+      "parentWorkerSessionId", "artifactReference", "fileReference", "idempotencyKey"]);
     this.#assertCreationSource(scope);
     this.#assertCreationParent(scope, input);
     if (input.providerId != null && (typeof input.providerId !== "string" || !input.providerId.trim())) throw coded("INVALID_PROVIDER_ID", "Provider override must be an explicit nonempty identifier.", 400);
@@ -389,30 +388,20 @@ export class SessionCollaborationDatabaseService {
     return proof;
   }
 
-  #authorizeDirectUserWorkerSessionCreation(scope, input) {
+  #authorizeDirectUserWorkerSessionCreation(scope) {
     return authorizeDirectUserTaskCreation({
-      store: this.store,
-      providerSessionId: scope.session.id,
-      expectedLogicalSessionId: scope.logicalSessionId,
-      logicalSessionId: input.logicalSessionId,
-      userMessageEventId: input.userMessageEventId,
-      userMessageSequence: input.userMessageSequence,
-      turnId: input.turnId,
-      ttlMs: this.directUserTaskCreationTtlMs
+      store: this.store, session: scope.session, logical: scope.logical, ttlMs: this.directUserTaskCreationTtlMs
     });
   }
 
   #authorizeWorkerSessionCreation(scope, input) {
+    if(input.parentWorkerSessionId == null) return this.#authorizeDirectUserWorkerSessionCreation(scope);
     if (scope.session.workerSessionId) assertChildManagementAllowed(this.store.getWorkerSession(scope.session.workerSessionId));
-    if(input.parentWorkerSessionId == null) return this.#authorizeDirectUserWorkerSessionCreation(scope,input);
     // Child decomposition is an authenticated Session capability, not a
     // per-message user grant. Keep the existing ownership/startup boundaries,
     // and never manufacture user-message provenance for autonomous creation.
     this.#assertCreationSource(scope);
     this.#assertCreationParent(scope,input);
-    if(input.logicalSessionId != null && input.logicalSessionId!==scope.logicalSessionId) {
-      throw coded("LOGICAL_SESSION_MISMATCH","The supplied logical Session does not match the authenticated Session.",403);
-    }
     return {logicalSessionId:scope.logicalSessionId,eventId:null};
   }
 
@@ -663,8 +652,6 @@ export class SessionCollaborationDatabaseService {
         reason: `The Worker Session parent Task ${scope.session.workerSessionId} is missing or outside its bound Project.`
       };
     }
-    const denial = childManagementDenial(task);
-    if (denial) return denial;
     if (task.lifecycle_state === "done") {
       return {
         code: "COLLABORATION_REQUEST_FORBIDDEN",

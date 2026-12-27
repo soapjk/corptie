@@ -145,7 +145,7 @@ test("Project Chat context forbids Task creation without a direct explicit user 
     assert.match(context.prompt, /recommendation does not restrict your authority/);
     assert.match(context.prompt, /carry out the request in this Session when otherwise authorized/);
     assert.match(context.prompt, /Non-code changes, including repository configuration, may be performed directly/);
-    assert.match(context.prompt, /Independent root task sessions require current direct-user turn evidence/);
+    assert.match(context.prompt, /Corptie verifies the current direct user turn automatically for independent root task sessions/);
     assert.match(context.prompt, /Child task sessions under an existing same-Project root may be created autonomously/);
     assert.match(context.prompt, /explicitly requests a new task session, record the scope and verification expected/);
     assert.match(context.prompt, /Creation starts the same Session automatically/);

@@ -20,8 +20,8 @@ import { CollaborationHttpClient } from "../src/mcp/collaborationHttpClient.mjs"
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 for (const sessionKind of ["assistantChat", "projectChat", "worker"]) {
-test(`${sessionKind}: catalog-to-HTTP Channel routing sends directly, reuses, and rejects invalid targets`, async () => {
-  const value = await fixture(sessionKind);
+test(`${sessionKind}: catalog-to-HTTP Channel routing sends directly, reuses, and rejects invalid targets`, async t => {
+  const value = await fixture(t, sessionKind);
   try {
     const direct = await measuredOpen(value, {
       recipient_session_name: "@automation工具维护",
@@ -32,7 +32,7 @@ test(`${sessionKind}: catalog-to-HTTP Channel routing sends directly, reuses, an
     assert.equal(direct.aliasLookups, 1);
     assert.ok(direct.durationMs < 500, `direct alias route took ${direct.durationMs}ms`);
     assert.equal(direct.result.request.status, "sent");
-    assert.equal(direct.result.request.message.recipientSessionId, "logical:automation");
+    assert.equal(direct.result.request.message.recipientSessionId, "session:automation");
     assert.equal(direct.result.coordination.requiresUserAction, false);
     assert.equal(value.staged.length, 0);
     const confirmed = direct.result.request.channel;
@@ -60,7 +60,7 @@ test(`${sessionKind}: catalog-to-HTTP Channel routing sends directly, reuses, an
     assert.equal(missing.error.details.resolution, "not_found");
     assert.equal(missing.error.details.nextAction, "corptie_sessions_discover");
 
-    value.store.updateWorkerSession("logical:ambiguous", { title: "automation工具维护" });
+    value.store.updateWorkerSession("session:ambiguous", { title: "automation工具维护" });
     const ambiguous = await measuredOpenError(value, {
       recipient_session_name: "@automation工具维护",
       body: "This should return candidates, not guess.",
@@ -72,12 +72,10 @@ test(`${sessionKind}: catalog-to-HTTP Channel routing sends directly, reuses, an
     assert.equal(ambiguous.error.details.resolution, "ambiguous");
     assert.deepEqual(
       ambiguous.error.details.candidates.map((candidate) => candidate.sessionId).sort(),
-      ["logical:ambiguous", "logical:automation"]
+      ["session:ambiguous", "session:automation"]
     );
   } finally {
     await new Promise((resolve) => value.server.close(resolve));
-    await value.store.close();
-    await rm(value.directory, { recursive: true, force: true });
   }
 });
 }
@@ -133,10 +131,14 @@ async function measuredOpenError(value, args) {
   };
 }
 
-async function fixture(sessionKind = "worker") {
+async function fixture(t, sessionKind) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-channel-direct-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json")
+  });
+  t.after(async () => {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
   });
   await store.initialize();
   let aliasLookups = 0;
@@ -152,18 +154,18 @@ async function fixture(sessionKind = "worker") {
     id: "work:target", name: "Target"
   });
   bind(store, core, directory, {
-    logicalSessionId: "logical:source", providerSessionId: "provider:source",
+    logicalSessionId: "session:source", providerSessionId: "provider:source",
     sessionName: "source-session", agentId: source.agentId, sessionKind,
     projectId: sessionKind === "assistantChat" ? null : sourceProject.id,
-    workerSessionId: sessionKind === "worker" ? "logical:source" : null
+    workerSessionId: sessionKind === "worker" ? "session:source" : null
   });
   bind(store, core, directory, {
-    logicalSessionId: "logical:automation", providerSessionId: "provider:automation",
-    sessionName: "automation工具维护", agentId: target.agentId, projectId: targetProject.id, workerSessionId: "logical:automation"
+    logicalSessionId: "session:automation", providerSessionId: "provider:automation",
+    sessionName: "automation工具维护", agentId: target.agentId, projectId: targetProject.id, workerSessionId: "session:automation"
   });
   bind(store, core, directory, {
-    logicalSessionId: "logical:ambiguous", providerSessionId: "provider:ambiguous",
-    sessionName: "another-session", agentId: target.agentId, projectId: targetProject.id, workerSessionId: "logical:ambiguous"
+    logicalSessionId: "session:ambiguous", providerSessionId: "provider:ambiguous",
+    sessionName: "another-session", agentId: target.agentId, projectId: targetProject.id, workerSessionId: "session:ambiguous"
   });
 
   const collaboration = new SessionCollaborationService({
@@ -186,9 +188,10 @@ async function fixture(sessionKind = "worker") {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   let calls = 0;
-  const metadata = { sessionId: "provider:source", sessionKind,
+  const metadata = { sessionId: sessionKind === "worker" ? "session:source" : "provider:source", sessionKind,
+    providerBindingId: store.getLogicalSession("session:source").activeBinding.bindingId,
     projectId: sessionKind === "assistantChat" ? null : sourceProject.id,
-    workerSessionId: sessionKind === "worker" ? "logical:source" : null };
+    workerSessionId: sessionKind === "worker" ? "session:source" : null };
   const client = new CollaborationHttpClient({
     baseUrl: `http://127.0.0.1:${server.address().port}`,
     roleId: source.agentId,
@@ -209,17 +212,18 @@ async function fixture(sessionKind = "worker") {
 }
 
 function bind(store, core, directory, input) {
+  const sessionId = input.workerSessionId ?? input.providerSessionId;
   if (input.workerSessionId) store.createWorkerSession({
     id: input.workerSessionId, projectId: input.projectId, title: input.sessionName, mainAgentId: input.agentId
   }, { originType: "direct_user" });
   store.createSession({
-    id: input.providerSessionId, title: input.sessionName, agentId: input.agentId,
+    id: sessionId, title: input.sessionName, agentId: input.agentId,
     sessionKind: input.sessionKind ?? "worker", projectId: input.projectId, workerSessionId: input.workerSessionId, cwd: directory
   });
   store.createLogicalSessionRoute({
-    logicalSessionId: input.logicalSessionId, legacySessionId: input.providerSessionId,
+    logicalSessionId: input.logicalSessionId, legacySessionId: sessionId,
     providerThreadId: `thread:${input.providerSessionId}`, providerSessionId: input.providerSessionId,
     providerId: "test-provider", boundCwd: directory, sessionName: input.sessionName
   });
-  core.bindSession({ agentId: input.agentId, sessionId: input.providerSessionId });
+  core.bindSession({ agentId: input.agentId, sessionId });
 }

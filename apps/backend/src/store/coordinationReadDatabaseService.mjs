@@ -1,5 +1,5 @@
 import { ordinaryWorker } from "./coordinationWorkerSession.mjs";
-import { requireAccess, isDescendant } from "../domain/sessionAuthorization.mjs";
+import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { unstartedChildFailure } from "./unstartedChildCreation.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -148,7 +148,6 @@ export class CoordinationReadDatabaseService {
     if (root.id !== route.logicalSessionId
       ? coordinationDelegation(this.store, route.logicalSessionId)?.workerSessionId !== root.id
       : root.legacy_session_id !== source.id) fail("COORDINATION_READ_SCOPE_INVALID");
-    requireAccess({session:source},"read");
     return {source,route,root};
   }
   executionSnapshot(task,session) {

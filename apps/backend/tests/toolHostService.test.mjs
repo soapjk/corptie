@@ -14,7 +14,7 @@ import {
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
 import { skillDynamicTools } from "../src/application/skillDynamicTools.mjs";
 import { memoryDynamicTools } from "../src/application/memoryDynamicTools.mjs";
-import { artifactDynamicTools, authorizeArtifactDynamicTool } from "../src/application/artifactDynamicTools.mjs";
+import { artifactDynamicTools } from "../src/application/artifactDynamicTools.mjs";
 import { platformDynamicTools } from "../src/application/platformDynamicTools.mjs";
 import { taskAcceptanceDynamicTools } from "../src/application/taskAcceptanceDynamicTools.mjs";
 import { buildToolExposurePlan } from "../src/application/toolExposurePlan.mjs";
@@ -579,8 +579,8 @@ test("Codex, Claude, OpenClacky and Antigravity receive the same provider-neutra
     registry,
     catalog: new HostToolCatalog([{
       id: "artifacts", tools: artifactDynamicTools,
-      authorize: authorizeArtifactDynamicTool, execute: () => ({})
-    }])
+      execute: () => ({})
+    }], { requireSession: true })
   });
   for (const id of providerIds) await service.prepareSession(id, {
     actorId: "agent:artifact", sessionId: "session:artifact",
@@ -602,8 +602,11 @@ test("Codex, Claude, OpenClacky and Antigravity receive the same provider-neutra
 test("Artifact Host Tool authorization exposes provider-neutral scoped management and defers exact permission checks to the service", async () => {
   const catalog = new HostToolCatalog([{
     id: "artifacts", tools: artifactDynamicTools,
-    authorize: authorizeArtifactDynamicTool, execute: () => ({ ok: true })
-  }]);
+    execute: () => ({ ok: true })
+  }], { requireSession: true });
+  await assert.rejects(catalog.execute({ tool: "corptie_artifact_list" }), { code: "SESSION_TOOL_FORBIDDEN" });
+  await assert.rejects(catalog.execute({ tool: "corptie_artifact_unregistered",
+    metadata: { sessionId: "session:one", sessionKind: "projectChat" } }), { code: "HOST_TOOL_UNSUPPORTED" });
   const worker = {
     actorId: "agent:worker",
     metadata: {

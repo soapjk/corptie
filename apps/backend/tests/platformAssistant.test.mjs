@@ -42,12 +42,6 @@ test("platform operations depend on the session grant, even with the same role",
       providerAcknowledgedAt: new Date().toISOString()
     });
     const creationEvent = store.getSessionEvent("user-message:message:platform-create");
-    const creationEvidence = {
-      logical_session_id: "logical:assistant",
-      user_message_event_id: creationEvent.eventId,
-      user_message_sequence: creationEvent.sequence,
-      turn_id: "turn:platform-create"
-    };
     const entityEvents = [];
     const onEntityChanged = (type, payload) => entityEvents.push({ type, payload });
     const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store), onEntityChanged });
@@ -111,15 +105,17 @@ test("platform operations depend on the session grant, even with the same role",
           agent_id: created.result.agentId, idempotency_key: "platform-task:unauthorized"
         }
       }),
-      (error) => error.code === "INVALID_INPUT" && /logical_session_id/.test(error.message)
+      { code: "DIRECT_USER_MESSAGE_REQUIRED" }
     );
     assert.equal(workerSessionCreateCalls.length, 0);
+    store.upsertSessionTurn({ sessionId: "session:assistant", ...logical.activeBinding,
+      turnId: "turn:platform-create", executionStatus: "running", startedAt: new Date().toISOString() });
     const task = await service.execute({
       actorId: userAgent.agentId, sessionId: "session:assistant",
       tool: "corptie_platform_worker_sessions_manage",
       arguments: {
         action: "create", project_id: project.result.id, title: "平台事件任务",
-        agent_id: created.result.agentId, ...creationEvidence,
+        agent_id: created.result.agentId,
         idempotency_key: "platform-task:create"
       }
     });
@@ -129,7 +125,6 @@ test("platform operations depend on the session grant, even with the same role",
       arguments: {
         action: "create_worker_session", project_id: project.result.id, title: "平台协作任务",
         agent_id: created.result.agentId, provider_id: "provider:test",
-        ...creationEvidence,
         idempotency_key: "platform-collaboration-task:create"
       }
     });
@@ -160,7 +155,7 @@ test("platform operations depend on the session grant, even with the same role",
         tool: "corptie_platform_worker_sessions_manage",
         arguments: {
           action: "create", project_id: project.result.id, title: "Bad",
-          agent_id: created.result.agentId, ...creationEvidence,
+          agent_id: created.result.agentId,
           idempotency_key: "platform-task:bad",
           patch: { acceptanceCriteria: [] }
         }
@@ -214,7 +209,7 @@ test("platform Project and Task tool patch schemas reject additional properties"
     })),
     [
       { action: "get", required: ["worker_session_id"] },
-      { action: "create", required: ["project_id", "title", "agent_id", "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] },
+      { action: "create", required: ["project_id", "title", "agent_id", "idempotency_key"] },
       { action: "update", required: ["worker_session_id", "patch"] },
       { action: "delete", required: ["worker_session_id"] },
       { action: "dependencies", required: ["worker_session_id"] },

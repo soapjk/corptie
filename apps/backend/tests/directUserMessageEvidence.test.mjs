@@ -41,6 +41,17 @@ test("direct user message sources categorize into local and remote tiers, exclud
   assert.equal(DIRECT_MESSAGE_SOURCES.has("dsh"), false);
 });
 
+function activateTurn(store, reference, deliveryId) {
+  const turnId = `turn:${deliveryId}`;
+  const binding = { bindingId: "binding:one", routingVersion: 1, state: "active" };
+  store.updateMessageDelivery(deliveryId, { status: "accepted", providerTurnId: turnId });
+  store.upsertSessionTurn({ sessionId: reference.sessionId, ...binding,
+    turnId, executionStatus: "running", startedAt: new Date().toISOString() });
+  return { store, session: { id: reference.sessionId, external: { activeTurnId: turnId } },
+    logical: { logicalSessionId: reference.logicalSessionId, legacySessionId: reference.sessionId,
+      routingVersion: 1, activeBinding: binding } };
+}
+
 const VALID_DIRECT_SOURCES = [
   // Local clients
   "desktop",
@@ -72,12 +83,16 @@ for (const type of VALID_DIRECT_SOURCES) {
       const evidence = buildDirectUserMessageEvidence(store, reference, context);
       assert.ok(evidence);
       const attributes = Object.fromEntries([...evidence.prompt.matchAll(/(\w+)="([^"]*)"/g)].map(match => [match[1], match[2]]));
-      const authorization = {
-        store, providerSessionId: reference.sessionId, expectedLogicalSessionId: reference.logicalSessionId,
-        logicalSessionId: attributes.logical_session_id, userMessageEventId: attributes.event_id,
-        userMessageSequence: attributes.sequence, turnId: attributes.turn_id
-      };
+      const authorization = activateTurn(store, reference, created.delivery.deliveryId);
+      assert.equal(attributes.logical_session_id, authorization.logical.logicalSessionId);
+      assert.equal(attributes.turn_id, created.delivery.deliveryId);
       assert.equal(authorizeDirectUserTaskCreation(authorization).eventId, "user-message:message:one");
+      const other = { ...authorization.logical.activeBinding, bindingId: "binding:other" };
+      assert.throws(() => authorizeDirectUserTaskCreation({ ...authorization,
+        logical: { ...authorization.logical, activeBinding: other } }), { code: "DIRECT_USER_MESSAGE_REQUIRED" });
+      store.upsertSessionTurn({ sessionId: reference.sessionId, ...authorization.logical.activeBinding,
+        turnId: authorization.session.external.activeTurnId, executionStatus: "completed" });
+      assert.throws(() => authorizeDirectUserTaskCreation(authorization), { code: "DIRECT_USER_MESSAGE_REQUIRED" });
       assert.equal(buildDirectUserMessageEvidence(store, { ...reference, sessionId: "session:other" }, context), null);
       assert.equal(buildDirectUserMessageEvidence(store, reference, { source: { ...context.source, deliveryId: "delivery:other" } }), null);
       for (const source of [{ type: "collaboration" }, { type: "automation" }, { type, workerSessionId: "logical:peer" }, { type, automationId: "scheduled:one" }]) {
@@ -131,15 +146,8 @@ test("unauthorized sources including dsh are rejected from Task creation authori
       });
 
       // authorizeDirectUserTaskCreation throws DIRECT_USER_MESSAGE_REQUIRED (403)
-      assert.throws(() => authorizeDirectUserTaskCreation({
-        store,
-        providerSessionId: reference.sessionId,
-        expectedLogicalSessionId: reference.logicalSessionId,
-        logicalSessionId: reference.logicalSessionId,
-        userMessageEventId: event.eventId,
-        userMessageSequence: event.sequence,
-        turnId: `delivery:invalid:${invalidType || "empty"}`
-      }), (err) => {
+      const authorization = activateTurn(store, reference, created.delivery.deliveryId);
+      assert.throws(() => authorizeDirectUserTaskCreation(authorization), (err) => {
         assert.equal(err.code, "DIRECT_USER_MESSAGE_REQUIRED");
         assert.equal(err.statusCode, 403);
         return true;

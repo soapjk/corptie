@@ -79,8 +79,7 @@ const EXAMPLE_OVERRIDES = Object.freeze({
   corptie_child_reclaim: Object.freeze({ worker_session_ids:["session:example"], request_key:"reclaim:example" }),
   corptie_child_create: Object.freeze({ items: [{ title: "Child_task", role_id: "agent:example", text: "Implement the scoped change.", idempotency_key: "child:example" }] }),
   corptie_collaboration_tasks_create: Object.freeze({
-    title:"Independent_task",agent_id:"agent:example",logical_session_id:"logical:example",
-    user_message_event_id:"user-message:example",user_message_sequence:1,turn_id:"turn:example",idempotency_key:"session:example"
+    title:"Independent_task",agent_id:"agent:example",idempotency_key:"session:example"
   }),
   corptie_artifact_stage: Object.freeze({ filename: "report.html" }),
   corptie_artifact_create: Object.freeze({

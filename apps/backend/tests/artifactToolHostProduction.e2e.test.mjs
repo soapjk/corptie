@@ -13,7 +13,6 @@ import { appliedToolMaterializationReceipt } from "../src/agent-provider/toolSch
 import { ArtifactDomainRequirements } from "../src/application/artifactDomainRequirements.mjs";
 import {
   artifactDynamicTools,
-  authorizeArtifactDynamicTool,
   callArtifactDynamicTool
 } from "../src/application/artifactDynamicTools.mjs";
 import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
@@ -72,11 +71,10 @@ async function fixture() {
   const catalog = new HostToolCatalog([{
     id: "artifacts", domainRevision: "3",
     tools: artifactDynamicTools,
-    authorize: authorizeArtifactDynamicTool,
     execute: (input) => callArtifactDynamicTool(artifactService, input, {
       toolMaterializationPort: publicPort
     })
-  }]);
+  }], { requireSession: true });
   const providerReceipts = [];
   const providerAttachments = [];
   const provider = new CallbackAgentProvider({

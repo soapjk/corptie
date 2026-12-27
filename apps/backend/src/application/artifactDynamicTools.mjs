@@ -209,15 +209,6 @@ async function executeArtifactTool(service, input, options) {
   }
 }
 
-export function authorizeArtifactDynamicTool({ tool, metadata } = {}) {
-  const scoped = Boolean(metadata?.logicalSessionId || metadata?.sessionId);
-  if (!scoped) return false;
-  if (["corptie_artifact_stage", "corptie_artifact_promote_to_repository", "corptie_artifact_materialize", "corptie_artifact_transfer", "corptie_artifact_patch", "corptie_artifact_list", "corptie_artifact_get", "corptie_artifact_search", "corptie_artifact_create",
-    "corptie_artifact_update_metadata", "corptie_artifact_publish_version", "corptie_artifact_reference",
-    "corptie_artifact_revoke_reference", "corptie_artifact_delete", "corptie_artifact_restore"].includes(tool)) return true;
-  return metadata.sessionKind === "projectChat";
-}
-
 export function artifactSource(args) {
   const invalid = () => Object.assign(new Error("Use one source. For generated or large files use corptie_artifact_stage and source.file_id."),
     { code: "ARTIFACT_SOURCE_INVALID", statusCode: 400 });

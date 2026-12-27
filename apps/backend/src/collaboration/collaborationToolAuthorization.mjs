@@ -1,8 +1,4 @@
 import { childCreationForbidden } from "../domain/sessionAuthorization.mjs";
-const childManagementTools = new Set([
-  "corptie_collaboration_tasks_create",
-  "corptie_child_create"
-]);
 
 export function childManagementDenial(task) {
   return childCreationForbidden(task) ? { code: "CHILD_TASK_MANAGEMENT_FORBIDDEN",
@@ -19,5 +15,6 @@ export function assertChildManagementAllowed(task) {
 export function authorizeCollaborationTool({ tool, metadata } = {}) {
   // Tool visibility is Session-wide. The service validates the concrete Project,
   // Task, endpoint and operation scope at execution time.
-  return Boolean(metadata?.sessionId) && !(childCreationForbidden({parent_logical_session_id:metadata.parentWorkerSessionId}) && childManagementTools.has(tool));
+  return Boolean(metadata?.sessionId) && (tool !== "corptie_child_create"
+    || !childCreationForbidden({ parent_logical_session_id: metadata.parentWorkerSessionId }));
 }

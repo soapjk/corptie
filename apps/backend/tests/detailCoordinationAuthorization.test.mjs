@@ -13,12 +13,12 @@ for (const provider of ['codex-app-server', 'claude-sdk', 'openclacky']) {
         scope: () => ({ logicalSessionId: scope.sessionId, task }),
         updateWorkerSession() {},
         assertCoordinationCanEnable() { enableChecks++; throw Object.assign(new Error(), { code: 'COORDINATION_ISOLATION_UNSUPPORTED' }); },
-        perform(bound, operation, fields) { assert.equal(bound.task.id, task.id); assert.equal(operation, 'task.update'); writes++; return fields; }
+        perform(bound, operation, fields) { assert.equal(bound.task.id, task.id); assert.equal(operation, 'workerSession.update'); writes++; return fields; }
       };
-      const port = createDetailBusinessActionPorts({ inspector })['task.coordination.update'];
+      const port = createDetailBusinessActionPorts({ inspector })['workerSession.coordination.update'];
       const doc = projectNativeBusinessDocument({ logicalSessionId: scope.sessionId,
         session: { sessionKind: 'worker', providerId: provider }, task }, {}, 'generation', { editors: true });
-      const action = doc.cards.find(c => c.kind === 'taskInfo').actions.find(a => a.operation === 'task.coordination.update');
+      const action = doc.cards.find(c => c.kind === 'taskInfo').actions.find(a => a.operation === 'workerSession.coordination.update');
       assert.ok(action);
       assert.equal(port.authorize(scope, action.target, task), true);
       assert.equal(port.resource(scope, { id: 'session:other' }), null);
