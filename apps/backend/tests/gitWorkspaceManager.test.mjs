@@ -605,6 +605,16 @@ test("conflict cleanup follows the actual task branch as it advances, independen
     assert.equal(changed.worktree.mergedIntoMain, false);
     await git(["merge", "--no-edit", source.branchName], goalPath);
     operation.input.target.headOid = changed.worktree.headOid;
+    await writeFile(join(f.repository, ".git", "info", "exclude"), ".build/\n*.node\n");
+    await mkdir(join(f.activeWorktree, ".build"));
+    await writeFile(join(f.activeWorktree, ".build", "cache"), "ignored");
+    await writeFile(join(f.activeWorktree, "corptie_native.node"), "ignored");
+    const draft = join(f.activeWorktree, "pending.js");
+    await writeFile(draft, "work in progress");
+    await assert.rejects(remove(), {code:"CONFLICT_CLEANUP_WORKTREE_CHANGED"});
+    assert.equal(await readFile(draft,"utf8"), "work in progress");
+    await rm(draft);
+    manager.checkCleanupFiles = assert.fail;
     const result = await remove();
     assert.equal(result.removed, true);
     assert.equal(result.forced, false);

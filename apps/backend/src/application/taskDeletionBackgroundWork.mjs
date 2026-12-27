@@ -89,8 +89,8 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
   return {
     inspect,
     releaseManaged: (workerSessionId, path) => managedProcesses(workerSessionId, path, true),
-    // Explicit user consent covers current occupants of this exact dedicated
-    // directory. A preview or an earlier failed pass can have a stale PID set.
+    // The caller authorizes the exact dedicated directory. A preview or an
+    // earlier failed pass can have a stale PID set.
     async stopOccupants(path, assertScope) {
       const present = async pid => (await probe(path, pid)).some(p => p.pid === pid);
       const inScope = async pid => {

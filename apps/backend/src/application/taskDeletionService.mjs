@@ -262,7 +262,7 @@ export class TaskDeletionService {
     const artifactDisposition = input.artifactDisposition ?? (isTaskDeletionUser(actor) ? "retain" : "delete");
     if (!ARTIFACT_DISPOSITIONS.has(artifactDisposition))
       throw coded("TASK_ARTIFACT_DISPOSITION_INVALID", "无效的 Artifact 处理方式。", 400);
-    const plan = selection ? null : inspected ?? await this.#inspectForAdmission(workerSessionId, actor, input.deleteWorktree);
+    const plan = selection ? null : inspected ?? await this.inspect(workerSessionId, actor, null, input.deleteWorktree);
     const reservation = plan?.inspection?.reservation;
     if (actor?.selectedReservationId && (reservation?.sessionId !== actor.selectedReservationId
         || actor.selectedStartupId && reservation?.startupOperationId !== actor.selectedStartupId)) {
@@ -271,6 +271,11 @@ export class TaskDeletionService {
     // Failed allocations need a durable retry receipt even when their checkout is dirty.
     const startupPlan = actor?.type === "startup_cleanup" && input.deleteWorktree ? plan : null;
     if (plan && !startupPlan) this.#assertDeletionAllowed(plan, { ...input, actor });
+    const target = plan && await this.#target(workerSessionId, plan);
+    if (actor?.type === "conflict_cleanup" && target?.worktreeId && !plan.inspection.pendingCleanup) {
+      target.directory = directoryKey(await deletionDirectoryIdentity(target.path));
+      if (!target.directory) throw scopeChanged();
+    }
     const operation = (await this.store.beginAuthorizedWorkerSessionDeletion(
       workerSessionId,
       { mode: mayDiscard(input, actor) ? "force" : "safe", deleteWorktree: input.deleteWorktree !== false,
@@ -280,7 +285,7 @@ export class TaskDeletionService {
         actor: { type: actor?.type, id: actor?.id },
         ...(reservation && { reservation, deleteWorktree: false, artifactDisposition: "retain" }),
         resumeCleanup: plan?.inspection?.pendingCleanup ?? null,
-        target: plan && await this.#target(workerSessionId, plan) },
+        target },
       requestedKey || `task-delete:${randomUUID()}`, { selectedSession, selection }
     ));
     if (operation.state === "queued" || operation.state === "running") this.#schedule(operation.operationId, {startupPlan});
@@ -290,23 +295,6 @@ export class TaskDeletionService {
       operation
     });
     return { accepted: true, operation, idempotentReplay: false };
-  }
-
-  async #inspectForAdmission(workerSessionId,actor,deleteWorktree) {
-    const plan=await this.inspect(workerSessionId,actor,null,deleteWorktree);
-    if (actor?.type!=="conflict_cleanup" || !deleteWorktree || plan.blockers.length!==1 ||
-        plan.blockers[0].code!=="TASK_BACKGROUND_WORK_RUNNING" || !plan.worktree?.path || parentDiscardRisk(plan) ||
-        plan.childWorkerSessionIds.length || !this.backgroundProject?.releaseManaged) return plan;
-    // Closing an idle, verified Provider connection can let its helpers exit.
-    // The adapter must establish ownership again. Never signal cwd matches.
-    const task=await this.store.getWorkerSession(workerSessionId);
-    if (!task || await this.authorize({actor,task,operation:"delete"})!==true) throw scopeChanged();
-    const released=await this.backgroundProject.releaseManaged(workerSessionId,plan.worktree.path);
-    if (!released?.length) return plan;
-    const fresh=await this.inspect(workerSessionId,actor,null,deleteWorktree);
-    if (fresh.worktree?.worktreeId!==plan.worktree.worktreeId || fresh.worktree?.headOid!==plan.worktree.headOid)
-      throw scopeChanged();
-    return fresh;
   }
 
   async getOperation(operationId) {
@@ -414,10 +402,16 @@ export class TaskDeletionService {
     }));
     try {
       const {actor, target, deleteWorktree} = operation.input;
-      if (actor?.type === "startup_cleanup" && deleteWorktree && !resumeStage) {
+      // A queued or failed conflict cleanup may outlive the original merge.
+      // Recheck Git and ownership before stopping occupants on a later pass.
+      const retryConflict = actor?.type === "conflict_cleanup" && (startup || operation.attempt > 1)
+        && !operation.result?.cleanup?.worktreeRemoved;
+      if ((actor?.type === "startup_cleanup" || retryConflict) && deleteWorktree && !resumeStage) {
         const plan = startupPlan ?? await this.inspect(operation.workerSessionId, actor, operationId);
         this.#assertDeletionAllowed(plan, operation.input);
         if (!target.worktreeId || plan.worktree?.worktreeId !== target.worktreeId) throw scopeChanged();
+        if (retryConflict && (plan.worktree.path !== target.path || plan.worktree.branchName !== target.branchName
+            || plan.inspection.worktree.headOid !== target.headOid)) throw scopeChanged();
       }
       const result = await this.#execute(operation, resumeStage, { recovering: Boolean(startup) });
       operation = (await this.store.settleWorkerSessionDeletionPass(effect, {
@@ -539,9 +533,9 @@ export class TaskDeletionService {
       return { ...deletionPlan(item, {status:"none",worktree:null}, [], blockers, sessionIds, associations, childIds),
         sharedWorktree: true };
     }
-    // A user can still undo a single deletion during preview. Capture process
-    // identities only at submission, before freezing this exact checkout.
-    if (this.backgroundProject && inspection?.worktree?.path && !(single && preview)) {
+    // Conflict cleanup stops live occupants only after the deletion is claimed.
+    // A provider-specific PID list here would miss helpers and late arrivals.
+    if (this.backgroundProject && inspection?.worktree?.path && actor?.type !== "conflict_cleanup" && !(single && preview)) {
       try {
         const individual = isTaskDeletionUser(actor);
         const background = await this.backgroundProject.inspect(workerSessionId, inspection.worktree.canonicalPath || inspection.worktree.path,
@@ -576,7 +570,8 @@ export class TaskDeletionService {
       const tree = inspection.worktree;
       const branch = owner?.workspaceBranch ?? conflictJob?.details.audit?.findLast(event =>
         event.event === "conflict_workspace_created" && event.worktreeId === owner?.workspaceId)?.branchName;
-      if (!tree?.headOid || !branch || tree.branchName !== branch || tree.worktreeId !== owner?.workspaceId || tree.isMain) {
+      if (conflictJob?.status !== "completed" || !tree?.headOid || !branch || tree.branchName !== branch ||
+          tree.worktreeId !== owner?.workspaceId || tree.isMain) {
         blockers.push({code:"CONFLICT_CLEANUP_WORKTREE_CHANGED",message:"无法确认原冲突处理工作树和分支，已保留现场。"});
       } else if (tree.dirty || tree.isLocked || ["GIT_OPERATION_IN_PROGRESS","UNRESOLVED_CONFLICTS","WORKTREE_LOCKED"].includes(inspection.blocker)) {
         blockers.push({code:"CONFLICT_CLEANUP_WORKTREE_CHANGED",message:"冲突处理工作树有未提交修改、锁或未完成的 Git 操作，已保留现场。"});
@@ -705,15 +700,13 @@ export class TaskDeletionService {
     if (!this.backgroundProject) return;
     const {actor, target} = input;
     const {workerSessionId, path, processKeys} = target;
-    // A confirmed user selection also carries the inspected directory. Neither
-    // path authorizes interrupting a conversation via the stopRunning option.
+    const conflict = actor?.type === "conflict_cleanup";
     const direct = single || (isTaskDeletionUser(actor) && Boolean(target.directory));
-    if (direct && !single && input.stopRunning && !recovering) {
-      await this.backgroundProject.releaseManaged?.(workerSessionId, path);
-      // Only a live, explicit stop may cover new occupants of this directory.
+    if (conflict || (direct && !single && input.stopRunning && !recovering)) {
+      if (!conflict) await this.backgroundProject.releaseManaged?.(workerSessionId, path);
       return this.backgroundProject.stopOccupants(path, async () => {
         const { source } = await this.store.readWorkerSessionDeletionRecoveryScope(target);
-        if (!source || directoryKey(await deletionDirectoryIdentity(path)) !== target.directory) throw scopeChanged();
+        if (!source || !target.directory || directoryKey(await deletionDirectoryIdentity(path)) !== target.directory) throw scopeChanged();
       });
     }
     if (direct) {
@@ -722,7 +715,7 @@ export class TaskDeletionService {
           await this.store.readSharedDeletionWorktree(target.worktreeId,workerSessionId,target.sessionIds)) throw scopeChanged();
     }
     await this.backgroundProject.releaseManaged?.(workerSessionId, path);
-    if (actor?.type !== "conflict_cleanup" && (direct || input.stopRunning) && processKeys?.length) {
+    if ((direct || input.stopRunning) && processKeys?.length) {
       if (direct) await assertTaskWorktree(this.store, target.repositoryId, target, target.projectId);
       await this.backgroundProject.stop(workerSessionId, path, processKeys, {individual:isTaskDeletionUser(actor)});
     }
