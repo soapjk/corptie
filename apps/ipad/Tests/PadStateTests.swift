@@ -477,7 +477,10 @@ struct PadStateTests {
             .components(separatedBy: "private func select(_ source: PadOutlineDevice,")[0]
         #expect(compact.components(separatedBy: ".padWorkspaceNavigationBackground()").count - 1 == 3)
         let root = compact.components(separatedBy: ".navigationDestination(")[0]
-        #expect(root.contains(".safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(bottomSafeArea) }"))
+        #expect(root.contains(".safeAreaInset(edge: .bottom, spacing: 0)"))
+        #expect(root.contains("bottomInset(safeArea: bottomSafeArea)"))
+        #expect(!app.contains("PadWorkspaceDeviceButton("))
+        #expect(!app.contains("正在恢复上次连接…"))
         #expect(compact.contains(".navigationTransition(conversationTransition)"))
         #expect(app.contains("AnyNavigationTransition(.crossFade)"))
         #expect(!app.contains("LocalWallpaperCanvas("))

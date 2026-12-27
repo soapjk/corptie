@@ -119,6 +119,7 @@ final class PadOutlineDevice: Identifiable {
 @MainActor @Observable
 final class PadWorkbench {
     var devices: [PadOutlineDevice] = []
+    var compactPath: [CompactWorkspacePage] = []
     var creationFocus = PadCreationFocus()
     var selected: PadOutlineDevice?
     var last: PadOutlineDevice?
@@ -620,6 +621,7 @@ struct PadProjectOutline: View {
     @State private var searchText = ""
     @State private var showingArchived = false
     @State private var sustainedOutage = false
+    @State private var pairing = false
     @State private var showingDeviceIssues = false
     @State private var showingNotifications = false
     @State private var showingAccount = false
@@ -1186,8 +1188,14 @@ struct PadProjectOutline: View {
                     if isSearching { searchEditor } else { tabletToolbar }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 5)
-                Divider().padding(.horizontal, 10)
             }
+            if !connection.connected && !connection.additionalHost {
+                PadOfflineConnectionRow(restoring: connection.restoringConnection,
+                                        readOnly: connection.inventoryScope != nil, connect: { pairing = true })
+                    .padding(.horizontal, isPhone ? 16 : 10)
+                    .sheet(isPresented: $pairing) { PairingView(connection: connection, close: { pairing = false }) }
+            }
+            if !isPhone { Divider().padding(.horizontal, 10) }
         }
         .buttonStyle(.corptieInline)
         .environment(\.layoutDirection, .leftToRight)

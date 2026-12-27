@@ -58,7 +58,8 @@ struct PadLANConnectionTests {
         #expect(!PadConnection.isRouteUnavailable(ClientServiceFailure(statusCode: 409, code: "LAN_IDENTITY_MISMATCH")))
     }
 
-    private func fixture(_ probe: LANProbe, cloudTarget: UUID? = nil) -> PadConnection {
+    private func fixture(_ probe: LANProbe, cloudTarget: UUID? = nil,
+                         defaults: UserDefaults = .standard, deviceScope: PadWorkspaceDeviceScope? = nil) -> PadConnection {
         let connection = PadConnection(cloudTargetMacID: cloudTarget,
             relayFactory: { _ in probe.relayRecoveries += 1; throw URLError(.cannotConnectToHost) },
             lanAuthDependencies: .init(
@@ -77,11 +78,44 @@ struct PadLANConnectionTests {
             }, bindingProof: { server, device in
                 #expect(server == "server" && device == "device")
                 return ["proof": "test"]
-            }))
+            }), deviceScope: deviceScope, defaults: defaults)
         connection.address = "https://127.0.0.1:55633"
         connection.serverID = "server"
         connection.hasSavedPairing = true
         return connection
+    }
+
+    @Test func cachedWorkbenchRestoresOnlyScopedProjectsAndKeepsDeviceFilterOnReconnect() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("server", forKey: "serverID")
+        defaults.set("https://127.0.0.1:55633", forKey: "serverAddress")
+        let hosts = PadPairedHosts(defaults: defaults)
+        hosts.remember(id: "secondary", address: "https://secondary.local")
+        let probe = LANProbe()
+        let connection = fixture(probe, defaults: defaults, deviceScope: PadWorkspaceDeviceScope(defaults: defaults))
+        func offline() -> [PadWorkspaceDevice] {
+            connection.offlineWorkspaceDevices(primaryServerID: "server")
+        }
+        #expect(connection.hasOtherPairedHosts(excluding: "server"))
+        #expect(offline().map(\.id) == ["secondary"])
+        probe.verifyError = URLError(.timedOut)
+        await connection.reconnect(automatic: true)
+        let cached = try #require(connection.inventoryScope)
+        #expect(!connection.connected && !connection.canWriteWorkspace)
+        #expect(offline().map(\.id) == ["server", "secondary"])
+        #expect(offline().first?.route == .current)
+        connection.selectWorkspaceDevices(["secondary"])
+        #expect(offline().map(\.id) == ["secondary"])
+        probe.verifyError = nil
+        await connection.reconnect(automatic: true)
+        #expect(connection.connected && connection.inventoryScope == cached)
+        #expect(connection.visibleWorkspaceDevices.map(\.id) == ["secondary"])
+        connection.selectWorkspaceDevices(nil)
+        connection.disconnect()
+        #expect(!connection.canWriteWorkspace && connection.inventoryScope == nil)
+        #expect(offline().map(\.id) == ["secondary"])
     }
 
     @Test func expiredTokenRefreshesBeforeVerification() async throws {

@@ -2,14 +2,45 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+/// The project toolbar owns this row and reserves its full height, including
+/// wrapped status text at accessibility sizes.
+struct PadOfflineConnectionRow: View {
+    let restoring: Bool
+    let readOnly: Bool
+    let connect: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if restoring {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text("正在恢复上次连接…")
+                    .accessibilityIdentifier("workspace-restoring")
+            } else {
+                if readOnly {
+                    Label("离线只读", systemImage: "wifi.slash")
+                        .accessibilityIdentifier("workspace-read-only")
+                    Spacer(minLength: 0)
+                }
+                Button("连接设备", action: connect)
+                    .buttonStyle(.corptieActionRow)
+                    .accessibilityIdentifier("workspace-connect")
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+}
+
 /// Keep the device control outside the tab selection and its accessibility group.
-/// An offline iPad directory has a device selector but no application tabs.
+/// Keep the tabs' footprint during restore so the device button never moves.
 struct PadBottomControls<DeviceButton: View>: View {
-    let tabs: PadBottomTabBar?
+    var tabs: PadBottomTabBar
     @ViewBuilder let deviceButton: () -> DeviceButton
 
     var body: some View {
-        let phone = tabs?.isPhone == true
+        let phone = tabs.isPhone
         PlatformNavigationGlassContainer {
             HStack(spacing: 10) {
                 tabs
@@ -24,11 +55,17 @@ struct PadBottomControls<DeviceButton: View>: View {
 
 struct PadBottomTabBar: View {
     static let phoneHeight: CGFloat = 60
+    static let phoneTopPadding: CGFloat = 4
     static let tabletHeight: CGFloat = 48
     static let tabletVerticalPadding: CGFloat = 8
+    static func phoneBottomPadding(safeArea: CGFloat) -> CGFloat {
+        safeArea == 0 ? 4 : -PadPhoneNavigationLayout.bottomOverlap(safeArea: safeArea)
+    }
+
     @Binding var selection: PadTab
     let tabs: [PadTab]
     let isPhone: Bool
+    var showsTabs = true
     @Namespace private var highlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -73,6 +110,25 @@ struct PadBottomTabBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .accessibilityIdentifier(isPhone ? "phone-tab-bar" : "tablet-tab-bar")
+        .disabled(!showsTabs)
+        .opacity(showsTabs ? 1 : 0)
+        .allowsHitTesting(showsTabs)
+        .accessibilityHidden(!showsTabs)
+    }
+}
+
+struct PadBottomBarInset: View {
+    let isPhone: Bool
+    let bottomSafeArea: CGFloat
+    let keyboardVisible: Bool
+
+    var body: some View {
+        let phoneHeight = PadBottomTabBar.phoneHeight + PadBottomTabBar.phoneTopPadding
+            + PadBottomTabBar.phoneBottomPadding(safeArea: bottomSafeArea)
+        let tabletHeight = PadBottomTabBar.tabletHeight + 2 * PadBottomTabBar.tabletVerticalPadding
+        Color.clear.frame(height: isPhone ? (keyboardVisible ? 0 : phoneHeight) : tabletHeight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

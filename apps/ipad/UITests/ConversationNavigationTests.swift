@@ -251,12 +251,14 @@ final class ConversationNavigationTests: XCTestCase {
     @MainActor
     private func launchOutline(deviceRows: Bool = false, chatRows: Bool = false,
                                lostDeletion: Bool = false, notices: Bool = false,
-                               emptyBots: Bool = false, serverID: String? = nil, workbench: Bool = false) -> XCUIApplication {
+                               emptyBots: Bool = false, serverID: String? = nil, workbench: Bool = false,
+                               restoring: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
-        if workbench { app.launchEnvironment["CORPTIE_OUTLINE_WORKBENCH"] = "1" }
+        if workbench || restoring { app.launchEnvironment["CORPTIE_OUTLINE_WORKBENCH"] = "1" }
+        if restoring { app.launchEnvironment["CORPTIE_OUTLINE_RESTORE"] = "1" }
         if deviceRows { app.launchEnvironment["CORPTIE_OUTLINE_DEVICE_ROWS"] = "1" }
         if chatRows { app.launchEnvironment["CORPTIE_OUTLINE_CHAT_ROWS"] = "1" }
         if emptyBots { app.launchEnvironment["CORPTIE_OUTLINE_EMPTY_BOTS"] = "1" }
@@ -267,6 +269,81 @@ final class ConversationNavigationTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["project-outline-create"].waitForExistence(timeout: 10))
         return app
+    }
+
+    @MainActor
+    func testCachedWorkbenchKeepsConnectionStatusBelowToolbarAndOneDeviceSelector() {
+        let app = launchOutline(deviceRows: true, restoring: true)
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let selectorID = phone ? "phone-device-selector" : "project-outline-devices"
+        let devices = app.buttons[selectorID]
+        let bar = app.tabBars[phone ? "phone-tab-bar" : "tablet-tab-bar"]
+        let create = app.buttons["project-outline-create"]
+        let first = app.buttons["outline-chat-header"]
+        let restoring = app.staticTexts["workspace-restoring"]
+        let connect = app.buttons["workspace-connect"]
+        let next = app.buttons["fixture-advance-connection"]
+        XCTAssertTrue(restoring.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(devices.waitForExistence(timeout: 5))
+        let original = devices.frame
+        let toolbar = create.frame.union(app.buttons["outline-notifications"].frame)
+        XCTAssertGreaterThan(original.minY, app.windows.firstMatch.frame.midY)
+        XCTAssertLessThanOrEqual(app.windows.firstMatch.frame.maxY - original.maxY, 64)
+        XCTAssertLessThanOrEqual(toolbar.maxY, restoring.frame.minY)
+        XCTAssertLessThanOrEqual(restoring.frame.maxY, first.frame.minY)
+        XCTAssertFalse(create.isEnabled || connect.exists || bar.exists)
+        XCTAssertTrue(devices.isHittable)
+        XCTAssertEqual(app.buttons.matching(identifier: selectorID).count, 1)
+
+        next.tap()
+        XCTAssertTrue(connect.waitForExistence(timeout: 3))
+        let readOnly = app.descendants(matching: .any)["workspace-read-only"].firstMatch
+        XCTAssertTrue(readOnly.exists)
+        let offline = readOnly.frame.union(connect.frame)
+        XCTAssertLessThanOrEqual(toolbar.maxY, offline.minY)
+        XCTAssertLessThanOrEqual(offline.maxY, first.frame.minY)
+        XCTAssertFalse(restoring.exists || create.isEnabled || bar.exists)
+        XCTAssertEqual(devices.frame, original)
+        connect.tap()
+        let close = app.buttons["pairing.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 3))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(connect.isHittable)
+        devices.tap()
+        let menu = app.staticTexts["筛选设备"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3))
+        app.buttons["完成"].tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+
+        next.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertFalse(readOnly.exists || connect.exists || restoring.exists)
+        XCTAssertTrue(create.isEnabled && create.isHittable)
+        XCTAssertEqual(devices.frame, original)
+        let tabs = bar.frame
+        XCTAssertLessThanOrEqual(tabs.maxX, original.minX)
+        XCTAssertEqual(tabs.midY, original.midY, accuracy: 1)
+        for id in ["tab-1", "tab-2", "tab-4", phone ? "tab-5" : "navigation-settings", "tab-0"] {
+            let tab = bar.buttons[id]
+            tab.tap()
+            XCTAssertTrue(tab.isSelected, id)
+            XCTAssertEqual(bar.frame, tabs, id)
+            XCTAssertEqual(devices.frame, original, id)
+            XCTAssertTrue(devices.isHittable, id)
+            XCTAssertEqual(app.buttons.matching(identifier: selectorID).count, 1, id)
+        }
+        XCTAssertTrue(first.waitForExistence(timeout: 3))
+        if phone {
+            app.buttons["workbench-account"].tap()
+            let title = app.navigationBars["我的账号"]
+            XCTAssertTrue(title.waitForExistence(timeout: 3))
+            XCTAssertFalse(bar.exists || devices.exists)
+            title.buttons.firstMatch.tap()
+            XCTAssertTrue(devices.waitForExistence(timeout: 3))
+            XCTAssertEqual(devices.frame, original)
+        }
     }
 
     @MainActor

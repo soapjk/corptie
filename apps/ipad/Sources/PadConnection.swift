@@ -311,6 +311,21 @@ final class PadConnection {
         return devices.filter { selection.includes($0.id) }
     }
 
+    func hasOtherPairedHosts(excluding primaryServerID: String) -> Bool {
+        let primary = PadWorkspaceDevice.key(primaryServerID)
+        return pairedHosts.addresses.keys.contains { PadWorkspaceDevice.key($0) != primary }
+    }
+
+    // Before authentication only the scoped cache and independent pairings
+    // are available. Shared routes require a connected gateway.
+    func offlineWorkspaceDevices(primaryServerID: String) -> [PadWorkspaceDevice] {
+        let primary = PadWorkspaceDevice.key(primaryServerID)
+        return PadWorkspaceDevice.directory(serverID: inventoryScope == nil ? "" : serverID, name: address,
+                                             paired: pairedHosts.addresses, shared: []).filter {
+            ($0.route == .current || $0.id != primary) && includesDevice($0.id)
+        }
+    }
+
     var showsCurrentDevice: Bool { includesDevice(serverID) }
 
     func includesDevice(_ id: String) -> Bool {
@@ -690,7 +705,7 @@ final class PadConnection {
     /// Give the in-process UI fixture its own Detail scope, without pairing or opening a socket.
     convenience init(fixtureData: @escaping BackendTransport.DataHandler,
                      fixtureBytes: @escaping BackendTransport.ByteHandler, fixtureServerID: String = UUID().uuidString,
-                     fixtureWorkbench: Bool = false) {
+                     fixtureWorkbench: Bool = false, fixtureRestoring: Bool = false) {
         let endpoint = try! BackendEndpoint(URL(string: "http://127.0.0.1")!)
         let transport = BackendTransport(endpoint: endpoint, data: fixtureData, bytes: fixtureBytes)
         let identity = DeviceCredentials(serverId: fixtureServerID, deviceId: "composer-fixture",
@@ -700,7 +715,12 @@ final class PadConnection {
                   deviceScope: fixtureWorkbench ? PadWorkspaceDeviceScope(defaults: defaults) : nil, defaults: defaults)
         self.endpoint = endpoint
         serverID = identity.serverId
-        connected = true
+        restoringConnection = fixtureRestoring
+        if fixtureRestoring, let scope = Self.lanScope(identity) {
+            restoredInventory = (serverID, scope)
+        } else {
+            connected = true
+        }
     }
     #endif
 
