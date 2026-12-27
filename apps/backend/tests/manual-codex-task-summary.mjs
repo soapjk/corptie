@@ -28,6 +28,7 @@ const summary = {
   focus: "Synthetic summary integration",
   progress: "Synthetic fixture work is complete.",
   intervention: "attention",
+  disposition: "complete",
   reason: "Synthetic result is ready to read.",
   nextAction: "",
   sourceRefs: [messageID],

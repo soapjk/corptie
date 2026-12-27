@@ -5,6 +5,7 @@ import { resolveCreationParent } from "./clientTaskCreation.mjs";
 import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
 import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
+import { validateSessionAutomation } from "../domain/projectSessionAutomation.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
 import { isClientRequestId, projectCreationResult, wantsCreationResult } from "./clientEntityCommands.mjs";
 import { DESKTOP_TASK_CREATOR, isDirectTaskCreator } from "../contracts/projectSessionStartCommand.mjs";
@@ -284,7 +285,7 @@ export function handleEntityHttpRequest({
         desktopUserIdentity(request);
         if (!sessionCleanup) throw apiError("CAPABILITY_UNAVAILABLE", "Session cleanup is unavailable.", 503);
         const id = cleanupRoute[1];
-        const action = id === "preview" ? "preview" : id ? "status" : "submit";
+        const action = ["preview","protection"].includes(id) ? id : id ? "status" : "submit";
         if (url.search || request.method !== (action === "status" ? "GET" : "POST"))
           throw apiError("REQUEST_NOT_ALLOWED", "Invalid session cleanup request.", 400);
         const result = await sessionCleanup.handle(action, action === "status" ? id : await readJson(request), localMacUserActor());
@@ -866,6 +867,12 @@ export function handleEntityHttpRequest({
         if (request.method === "PATCH") {
           const current = await projectService.getProject(id);
           const input = await readJson(request);
+          let automation;
+          if (Object.hasOwn(input, "sessionAutomation")) {
+            desktopUserIdentity(request);
+            automation = validateSessionAutomation(input.sessionAutomation);
+            delete input.sessionAutomation;
+          }
           if (input.name === current.name) delete input.name;
           if (Object.prototype.hasOwnProperty.call(input, "name")) {
             validateEntityName(input.name, "name", "Project");
@@ -884,7 +891,7 @@ export function handleEntityHttpRequest({
               input.avatarPath = null;
             }
           }
-          return sendJson(response, 200, await projectService.updateProject(id, input));
+          return sendJson(response, 200, await projectService.updateProject(id, input, automation));
         }
         if (request.method === "DELETE") {
           await clearProjectAvatarFile(id, {

@@ -58,7 +58,7 @@ export const coordinationDomainServices = Object.freeze({
   continuations: Object.freeze({
     prefix: "ExecutionChecklistContinuation",
     read: Object.freeze(['owner','operationFact','coverage','resolveWait','manualChildWaits','validate','prepareEvent']),
-    write: Object.freeze(['changed','schedule','reconcile','drive','update','notice','publish','applyEvent','onDependencyChanged','bindInstructionResume','retargetOperation','bindDecisionAnswer','recordDeliveredChild','pauseTurn','recover'])
+    write: Object.freeze(['advanceProjectTaskSession','changed','schedule','reconcile','drive','update','notice','publish','applyEvent','onDependencyChanged','bindInstructionResume','retargetOperation','bindDecisionAnswer','recordDeliveredChild','pauseTurn','recover'])
   }),
   collaboration:Object.freeze({
     prefix:"SessionCollaboration",

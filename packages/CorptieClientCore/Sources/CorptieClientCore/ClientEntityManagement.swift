@@ -128,8 +128,38 @@ public enum TaskDeletionConfirmationPolicy {
     }
 }
 
+public struct ProjectSessionAutomation: Codable, Hashable, Sendable {
+    public var autoCleanupSessions: Bool
+    public var autoAdvanceSessions: Bool
+    public let revision: Int
+
+    public init(autoCleanupSessions: Bool, autoAdvanceSessions: Bool, revision: Int) {
+        self.autoCleanupSessions = autoCleanupSessions
+        self.autoAdvanceSessions = autoAdvanceSessions
+        self.revision = revision
+    }
+
+    public var enabled: Bool { autoCleanupSessions || autoAdvanceSessions }
+}
+
+public struct ProjectAutomationDraft: Equatable, Sendable {
+    public private(set) var saved: ProjectSessionAutomation?
+    public var value: ProjectSessionAutomation
+
+    public init(_ settings: ProjectSessionAutomation?) {
+        saved = settings
+        value = settings ?? ProjectSessionAutomation(autoCleanupSessions: false, autoAdvanceSessions: false, revision: 0)
+    }
+
+    public var change: ProjectSessionAutomation? {
+        guard let saved, saved != value else { return nil }
+        return value
+    }
+}
+
 public struct ClientProjectManagement: Decodable, Sendable {
     public struct ProjectDetail: Decodable, Sendable, Equatable {
+        public let sessionAutomation: ProjectSessionAutomation
         public let maintenanceBranch: String?
         public let maintenanceBranchIsMain: Bool?
         public let id: String
@@ -141,6 +171,7 @@ public struct ClientProjectManagement: Decodable, Sendable {
     public struct Actions: Decodable, Sendable, Equatable {
         public let edit: ClientEntityAction
         public let delete: ClientEntityAction
+        public let manageAutomation: ClientEntityAction
         public let repairLocalState: ClientEntityAction?
     }
     public let schemaVersion: Int
@@ -222,6 +253,7 @@ public struct ClientWorkerSessionDeletion: Codable, Sendable, Equatable {
     public init(requestId: String) { self.requestId = requestId }
 }
 public struct ClientProjectUpdate: Codable, Sendable, Equatable {
+    public var sessionAutomation: ProjectSessionAutomation?
     public let requestId: String?
     public var name: String?
     public var description: String?
@@ -237,7 +269,7 @@ public struct ClientProjectUpdate: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case requestId, name, description, profile, tags, workspaceId
+        case requestId, name, description, profile, tags, workspaceId, sessionAutomation
         case contributorRoleIds = "contributorAgentIds"
     }
 }

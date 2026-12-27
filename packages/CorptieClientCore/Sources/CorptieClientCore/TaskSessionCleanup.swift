@@ -69,7 +69,15 @@ struct CleanupRequest: Encodable, Sendable {
     var cursor: String? = nil
 }
 
+struct ProjectAutomationNotice: Decodable, Sendable {
+    enum Kind: String, Decodable, Sendable { case cleanup, advance, cleanupFailed, advanceFailed }
+    let id: String
+    let kind: Kind
+    let reason: String?
+}
+
 struct CleanupResponse: Decodable, Sendable {
+    var notices: [ProjectAutomationNotice]? = nil
     let requestId: String?
     let items: [TaskSessionCleanupItem]
     let next: String?
@@ -96,10 +104,26 @@ public struct TaskSessionCleanupClient: Sendable {
                     }, intent: value.intent, requestId: value.requestId, verify: value.verify, cursor: value.cursor)
             }
             let response = try await api.cleanup(input, id: id, paired: true)
-            return CleanupResponse(requestId: response.requestId,
+            return CleanupResponse(notices: response.notices, requestId: response.requestId,
                 items: response.items.map { TaskSessionCleanupItem($0, scope: scope) },
                 next: response.next, finished: response.finished)
         }
+    }
+
+    @MainActor
+    func checkAutomation(projectID: String, protect: TaskSessionCleanup.Protected) async throws -> [ProjectAutomationNotice] {
+        let first = try await request(CleanupRequest(projectId: projectID, targets: []), "protection")
+        guard !first.items.isEmpty else { return first.notices ?? [] }
+        let protected = try await protect(first.items)
+        try Task.checkCancellation()
+        let targets = first.items.compactMap { item -> CleanupRequest.Target? in
+            guard item.state == .eligible, !protected.contains(item.id), let stamp = item.stamp else { return nil }
+            return .init(workerSessionId: item.id, logicalSessionId: item.logicalSessionId, stamp: stamp)
+        }
+        if !targets.isEmpty {
+            _ = try await request(CleanupRequest(projectId: projectID, targets: targets), "protection")
+        }
+        return first.notices ?? []
     }
 
     init(request: @escaping @Sendable (CleanupRequest?, String?) async throws -> CleanupResponse) {

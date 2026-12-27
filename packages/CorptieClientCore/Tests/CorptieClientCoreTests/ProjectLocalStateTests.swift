@@ -16,10 +16,12 @@ struct ProjectLocalStateTests {
         #expect(try await api.localState(repositoryId: "repo:r", worktreeId: "tree:t").isReady)
         #expect(try await api.localState(repositoryId: "repo:r", worktreeId: "tree:t", repair: true).isReady)
     }
-    @Test func oldManagementDoesNotAdvertiseRepair() throws {
-        let body = Data(#"{"schemaVersion":1,"project":{"id":"project:w","name":"W","description":"","status":"active"},"actions":{"edit":{"available":true},"delete":{"available":true}}}"#.utf8)
+    @Test func managementDoesNotAdvertiseUnsupportedRepair() throws {
+        let body = Data(#"{"schemaVersion":1,"project":{"id":"project:w","name":"W","description":"","status":"active","sessionAutomation":{"autoCleanupSessions":false,"autoAdvanceSessions":false,"revision":4}},"actions":{"manageAutomation":{"available":true},"edit":{"available":true},"delete":{"available":true}}}"#.utf8)
         let value = try JSONDecoder().decode(ClientProjectManagement.self, from: body)
         #expect(value.actions.repairLocalState == nil)
+        #expect(value.actions.manageAutomation.available)
+        #expect(value.project.sessionAutomation.revision == 4)
         #expect(ClientProjectCommand.repairLocalState.kind == "project_repair-local-state")
     }
 

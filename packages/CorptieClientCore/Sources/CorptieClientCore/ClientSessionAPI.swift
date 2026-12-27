@@ -1492,7 +1492,7 @@ public struct ClientSessionAPI: Sendable {
     func cleanup(_ body: CleanupRequest?, id: String?, paired: Bool) async throws -> CleanupResponse {
         let base = (paired ? ["client", "v1"] : []) + ["session-cleanups"]
         if let body {
-            let path = body.requestId == nil ? base + ["preview"] : base
+            let path = id == "protection" ? base + ["protection"] : (body.requestId == nil ? base + ["preview"] : base)
             return try await read(postRequest(path: path, body: body))
         }
         guard let id else { throw ClientConnectionError.invalidResponse }

@@ -434,6 +434,8 @@ struct PadEditProjectSheet: View {
     @State private var commandNotice: String?
     @State private var localState: ClientProjectLocalState?
     @State private var supportsLocalState = false
+    @State private var automation: ProjectAutomationDraft
+    @State private var canManageAutomation = false
     @Environment(\.dismiss) private var dismiss
 
     init(connection: PadConnection, commands: PadEntityCommandState, project: ClientProject,
@@ -445,6 +447,7 @@ struct PadEditProjectSheet: View {
         self.onFinished = onFinished
         _name = State(initialValue: project.name)
         _projectDescription = State(initialValue: project.description ?? "")
+        _automation = State(initialValue: ProjectAutomationDraft(project.sessionAutomation))
     }
 
     var body: some View {
@@ -472,6 +475,10 @@ struct PadEditProjectSheet: View {
                     .id([connection.serverID, connection.address, connection.deviceID ?? "", project.id])
                     .disabled(submitting || commands.isBusy || !commands.matches(connection))
                 }
+                ProjectSessionAutomationSettings(name: name, draft: $automation,
+                    canManage: canManageAutomation && commands.matches(connection),
+                    online: connection.connected && connection.networkAvailable)
+                    .disabled(submitting || commands.isBusy)
                 if supportsLocalState {
                     Section("本地目录") {
                         Text(LocalizedStringKey(localState?.titleKey ?? "正在检查本地目录…"))
@@ -505,11 +512,15 @@ struct PadEditProjectSheet: View {
                 }
             }
             .navigationTitle("编辑项目")
-            .task(id: project.id) {
+            .task(id: connection.connected && connection.networkAvailable) {
+                guard connection.connected, connection.networkAvailable else { return }
                 do {
                     let api = ClientSessionAPI(transport: try await connection.transport())
                     let management = try await api.projectManagement(projectId: project.id)
                     guard !Task.isCancelled else { return }
+                    guard commands.matches(connection), management.project.id == project.id else { return }
+                    canManageAutomation = management.actions.manageAutomation.available
+                    if automation.change == nil { automation = ProjectAutomationDraft(management.project.sessionAutomation) }
                     supportsLocalState = management.actions.repairLocalState?.available == true
                     if supportsLocalState { localState = try await api.projectLocalState(projectId: project.id) }
                 } catch { /* Unsupported hosts keep the existing editing UI. */ }
@@ -527,8 +538,9 @@ struct PadEditProjectSheet: View {
                             let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
                             let detail = projectDescription == (project.description ?? "") ? nil : projectDescription
                             let receipt = await commands.run(connection, target: .project(project.id), kind: "project_update", label: "编辑项目") { api, requestID in
-                                let update = ClientProjectUpdate(requestId: requestID,
+                                var update = ClientProjectUpdate(requestId: requestID,
                                     name: title == project.name ? nil : title, description: detail)
+                                update.sessionAutomation = automation.change
                                 return try await api.projectCommand(projectId: project.id, command: .update, body: update)
                             }
                             submitting = false
@@ -541,8 +553,9 @@ struct PadEditProjectSheet: View {
                         }
                     }
                     .buttonStyle(.corptiePrimary)
-                    .disabled(submitting || commands.isBusy || !EntityTitlePolicy.isValid(name)
-                        || (name.trimmingCharacters(in: .whitespacesAndNewlines) == project.name
+                    .disabled(submitting || commands.isBusy || !connection.connected || !connection.networkAvailable
+                        || !commands.matches(connection) || !EntityTitlePolicy.isValid(name)
+                        || (automation.change == nil && name.trimmingCharacters(in: .whitespacesAndNewlines) == project.name
                             && projectDescription == (project.description ?? "")))
                 }
             }

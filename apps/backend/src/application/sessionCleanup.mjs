@@ -54,6 +54,14 @@ export class SessionCleanup {
   async handle(action, input, actor, authenticate = () => {}) {
     if (!isTaskDeletionUser(actor)) fail("TASK_DELETE_FORBIDDEN",403);
     authenticate();
+    if (action === "protection") {
+      if (!this.automation) fail("CAPABILITY_UNAVAILABLE",503);
+      if (!fields(input,["projectId","targets","intent"]) || !validId(input.projectId)
+          || input.intent!=="batch" || !Array.isArray(input.targets) || input.targets.length>500
+          || input.targets.some(t=>!fields(t,["workerSessionId","logicalSessionId","stamp"])
+            || !validId(t.workerSessionId) || t.workerSessionId!==t.logicalSessionId || !validId(t.stamp))) fail("CLEANUP_INVALID_SCOPE");
+      return this.automation.protect(actor,input,authenticate);
+    }
     if (action === "status") {
       if (!validRequest(input)) fail("INVALID_REQUEST_ID");
       return receipt(input, await this.store.readSessionCleanupBatch(actor.id,input));

@@ -31,7 +31,7 @@ const writes = {
 };
 const freshReads = new Set([
   // The background repair Worker can expire a batch outside the domain queues.
-  "readSessionCleanupBatch", "listSessionErasures", "pollAutomationNotifications", "channelMailboxShouldWake",
+  "readAutomaticCleanupCandidate", "readProjectAutomationPage", "readSessionCleanupBatch", "listSessionErasures", "pollAutomationNotifications", "channelMailboxShouldWake",
   "coordinationShadowCaptureAutomationOwner", "prepareStartupSessionInventory", "taskCoordinationValidateMailbox",
   // A shutdown decision must never be based on a cached idle snapshot.
   "readDataRootMigrationBlockers", "readBackendUpgradeBlockers",

@@ -419,6 +419,7 @@ struct MainWindowContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .top)
         }
+        .task { await DesktopTaskSessionDeletion.monitorAutomation() }
         .overlay(alignment: .topLeading) { MainSidebarHeading(selection: selection) }
         .overlay(alignment: .topTrailing) {
             TaskSessionCleanupNotices(cleanup: BackgroundTaskCenter.shared.taskSessionCleanup).padding(.top, 42)

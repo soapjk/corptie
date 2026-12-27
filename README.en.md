@@ -51,6 +51,13 @@ Permissions selected when creating a chat or task apply from the first message. 
 
 Project execution and artifacts stay on your Mac by default. Model requests and enabled external tools use the network according to their configuration.
 
+### Project task session automation
+
+Open **Edit Project → Task session automation** on Mac, iPhone or iPad and save either switch independently. Both default to off. The project host skips sessions without a reliable, current summary.
+
+- **Automatically clean up sessions** checks every 10 minutes. The dedicated worktree must be clean and merged into the project maintenance branch, all applicable checklists must be complete, and no work may remain. After 30 minutes and draft clearance from the Mac and paired devices, Corptie **permanently deletes the session history, dedicated worktree and local branch**. New messages or detected changes cancel cleanup. Pinned sessions, sessions with attached artifacts and sessions without draft clearance are retained.
+- **Automatically continue** checks every 2 minutes. If the model stops early and the next authorized step is clear, Corptie continues in the same task session at most once per step. It respects decisions awaiting user input, manual pauses and verification limits. A failed send is never automatically resent.
+
 ### Deleting a task session
 
 After confirming that the target branch contains the conflict resolution, Corptie automatically removes the temporary conflict resolution session. It stops processes under your account whose working directory is the dedicated worktree or a subfolder, then removes the temporary branch and worktree, including Git-ignored files. Keep important data elsewhere. Corptie preserves the worktree if another session shares it or if it contains uncommitted code changes or unmerged commits.

@@ -517,6 +517,7 @@ function refused(error) {
 }
 
 function validateExternal(store, { core, budget, continuations, decisions, shadow, dispatch }, row, authorization) {
+  if (authorization.purpose === "project_auto_advance") return continuations.validateProjectAdvance(row,authorization);
   if (authorization.purpose === "verification_continuation") {
     const operation = store.getAgentTask(row.operation_id), id = operation?.source?.verificationContinuation?.instructionId;
     const current = id && budget.read(id);

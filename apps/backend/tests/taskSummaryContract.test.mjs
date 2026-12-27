@@ -3,7 +3,7 @@ import test from "node:test";
 import { validateTaskSummaryOutput } from "../src/application/taskSummaryContract.mjs";
 
 const context = { allowedSources: new Set(["task-definition:session:worker:2", "message:1"]) };
-const example = { focus: "调整消息卡片", progress: "已实现边界约束，待用户查看。",
+const example = { disposition: "waiting_user", focus: "调整消息卡片", progress: "已实现边界约束，待用户查看。",
   intervention: "required", reason: "需要人工确认布局。", nextAction: "检查消息是否仍越界。", sourceRefs: ["message:1"] };
 
 test("latest reply classification is bound to its cited message", () => {
@@ -15,10 +15,10 @@ test("latest reply classification is bound to its cited message", () => {
   }
 });
 
-test("without an agent reply the result remains unknown", () => {
+test("without an agent reply there is insufficient evidence", () => {
   const output = { ...example, messageSummary: "", targetMessageId: "", sourceRefs: ["task-definition:session:worker:2"] };
   const result = validateTaskSummaryOutput(JSON.stringify(output), { ...context, targetMessageId: null });
-  assert.equal(result.intervention, "unknown");
+  assert.equal(result.intervention, "insufficient_evidence");
   assert.equal(result.nextAction, "");
 });
 
@@ -51,7 +51,20 @@ test("summary cannot smuggle goal, acceptance, lifecycle or arbitrary source upd
 
 test("partial context cannot certify no intervention", () => {
   const result = validateTaskSummaryOutput(JSON.stringify({ ...example, intervention: "not_required", nextAction: "", reason: "" }), { ...context, incomplete: true });
-  assert.equal(result.intervention, "unknown");
+  assert.equal(result.intervention, "insufficient_evidence");
+});
+
+test("automation requires a complete latest user and final answer pair with consistent evidence", () => {
+  const current = { allowedSources:new Set(["user:1","reply:2"]), targetMessageId:"reply:2", latestUserMessageId:"user:1" };
+  const result = { ...example, disposition:"advance", targetMessageId:"reply:2", messageSummary:"仍需验证", sourceRefs:["user:1","reply:2"] };
+  const decide = (patch={}, extra={}) => validateTaskSummaryOutput(JSON.stringify({...result,...patch}),{...current,...extra}).disposition;
+  assert.equal(decide(),"advance");
+  assert.equal(decide({disposition:"complete",intervention:"attention",nextAction:""}),"complete");
+  assert.equal(decide({sourceRefs:["reply:2"]}),"insufficient_evidence");
+  assert.equal(decide({}, {incomplete:true}),"insufficient_evidence");
+  assert.equal(decide({disposition:"complete"}),"insufficient_evidence");
+  for (const disposition of ["waiting_user","waiting_dependency","paused"]) assert.equal(decide({disposition}),disposition);
+  assert.throws(()=>decide({disposition:"continue_anyway"}),{code:"TASK_SUMMARY_INVALID_OUTPUT"});
 });
 
 test("required intervention needs a concrete next action", () => {

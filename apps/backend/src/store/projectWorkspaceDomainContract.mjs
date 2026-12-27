@@ -77,7 +77,7 @@ const reads=[
   "listProjectBranchChanges", "projectBranchImpact",
   "readWorkerSessionIntegrationGroupOrder",
   "assertWorkerSessionIntegrationGraphFresh",
-  "readSessionCleanupCandidates", "readSessionCleanupBatch", "listPendingSessionCleanups",
+  "readAutomaticCleanupCandidate", "readProjectAutomationPage", "readSessionCleanupCandidates", "readSessionCleanupBatch", "listPendingSessionCleanups",
   "readWorkerSessionDeletionAuthorization"
 ];
 const writes=[

@@ -1,3 +1,4 @@
+import { automationEvidence, automationKey, automationPlans, currentAutomationScope } from "./projectSessionAutomation.mjs";
 import { associateChecklistFailure } from "./storedTimelinePresentation.mjs";
 import { verificationPauseForPlan } from "./verificationBudgetDatabaseService.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -140,7 +141,64 @@ export class ExecutionChecklistContinuationDatabaseService {
       return {coordinationOutcome:'refused',error:{code:error.code??'CHECKLIST_CONTINUATION_FAILED',message:error.message,statusCode:error.statusCode??409}};
     }
   }
-  drive(planId) {
+  advanceProjectTaskSession(id) {
+    return this.store.runInTransaction(() => {
+      const evidence = automationEvidence(this.store,id,"advance");
+      if (!evidence || this.budget.read(id)?.admission.canStart === false) return { state:"skipped" };
+      const { pending, ...scope } = evidence;
+      delete scope.stamp;
+      let step;
+      if (pending) {
+        const { plan, runtime } = pending;
+        if (plan.closed || !runtime.enabled || runtime.responsibleSessionId !== id || plan.logicalSessionId !== id
+            || plan.steps.some(s=>s.assignment) || this.repository.waits(plan.planId).length
+            || !(runtime.state==="idle" || runtime.state==="needs_attention" && runtime.reason===NO_PROGRESS_REASON)) {
+          return { state:"skipped" };
+        }
+        const next=selectChecklistWork({plan,runtime:{...runtime,state:"idle"},operations:this.coverage(plan,runtime)});
+        if (next.kind!=="execute") return { state:"skipped" };
+        step=plan.steps.find(s=>s.stepId===next.stepIds[0]);
+      }
+      // A mailbox row outlives dispatch and process restarts, including failed sends.
+      const operationId = "project-advance:" + automationKey([id,scope.userId,pending?.plan.planId,step?.stepId,step?.executionRevision??0]);
+      if (this.store.selectOne("SELECT 1 FROM session_mailbox_messages WHERE message_id=?",["mailbox:"+operationId])
+          || this.store.getAgentTask(operationId)) return { state:"skipped" };
+      const permit = { scope, operationId, stepId:step?.stepId, planRevision:pending?.plan.revision };
+      if (pending) {
+        this.drive(pending.plan.planId,permit);
+        if (this.repository.runtime(pending.plan.planId).operationId!==operationId) return { state:"skipped" };
+      } else {
+        const receipt = this.mailbox.enqueueExternalOperation({
+          operationId,sessionId:id,kind:"user",priority:5,localVisibility:"status_only",
+          text:"项目已开启自动推进。只继续原用户已授权且明确未完成的下一步。遵守原范围、暂停、确认和验证预算。不得重发消息、重复已完成的操作或自行批准请求。没有可执行的下一步就停止。",
+          source:{type:"mailbox_event",coordinationPurpose:"project_auto_advance",projectAdvance:permit}
+        }, {sourceType:"system",authorization:{sourceId:operationId,purpose:"project_auto_advance",ownerLogicalSessionId:id}});
+        if (!receipt.inserted) return { state:"skipped" };
+      }
+      return { state:"queued",operationId };
+    });
+  }
+
+  validateProjectAdvance(row, authorization) {
+    const operation=this.store.getAgentTask(row.operation_id);
+    const permit=operation?.source?.projectAdvance;
+    const id=row.recipient_session_id;
+    if (!permit || permit.operationId!==row.operation_id || authorization.sourceId!==row.operation_id
+        || authorization.ownerLogicalSessionId!==id || operation.sessionId!==permit.scope.sessionId
+        || automationKey(permit.scope)!==automationKey(currentAutomationScope(this.store,id,"advance",row.operation_id))
+        || this.budget.read(id)?.admission.canStart===false) {
+      throw fault("PROJECT_ADVANCE_RETIRED","项目设置、授权、预算或任务会话已变化。");
+    }
+    const link=operation.source.checklistContinuation;
+    const plans=automationPlans(this.store,id);
+    if (plans.some(({plan,runtime})=>runtime.pauseReason || (plan.planId===link?.planId
+        ? plan.revision!==permit.planRevision || plan.closed || this.repository.waits(plan.planId).length>0
+        : plan.steps.some(step=>step.status!=="completed")))) {
+      throw fault("PROJECT_ADVANCE_RETIRED","执行清单已变化。");
+    }
+  }
+
+  drive(planId, projectAdvance = null) {
     let runtime=this.repository.runtime(planId);
     if(!runtime?.enabled)return null;
     const row=this.store.selectOne('SELECT worker_session_id FROM execution_checklist_plans WHERE plan_id=?',[planId]);
@@ -223,10 +281,11 @@ export class ExecutionChecklistContinuationDatabaseService {
       this.repository.saveRuntime(planId, runtime);
     });
     const coverage=this.coverage(plan,runtime).filter(fact=>!fact.stepIds?.some(id=>heldSteps.has(id)));
-    const selection=selectChecklistWork({plan,runtime,operations:coverage,waits:[...waits.filter(w=>w.outcome==='waiting'),...manualWaits],budgetPaused});
+    const selection=selectChecklistWork({plan,runtime:projectAdvance && stalled ? {...runtime,state:'idle'} : runtime,operations:coverage,waits:[...waits.filter(w=>w.outcome==='waiting'),...manualWaits],budgetPaused});
     if(selection.kind==='progress_only')return selection;
     if(selection.kind==='execute') {
       const next=plan.steps.find(s=>s.stepId===selection.stepIds[0]);
+      if (projectAdvance && (next.stepId!==projectAdvance.stepId || plan.revision!==projectAdvance.planRevision)) return null;
       const direct = next.stepId === runtime.goal?.acceptanceStepId || isParentFollowUp(plan, next);
       const source=this.store.getLogicalSession(runtime.responsibleSessionId);
       let target=owner.route;
@@ -256,10 +315,10 @@ export class ExecutionChecklistContinuationDatabaseService {
       if(inFlight&&inFlight.source?.checklistContinuation?.generation===runtime.generation
         &&['accepted','preparing','queued','waiting_dispatch','waiting_workspace','running'].includes(inFlight.status))return selection;
       const signature=progressKey(plan);
-      if(runtime.lastNoProgress===signature&&runtime.lastCompletedKey===signature) {
+      if(!projectAdvance&&runtime.lastNoProgress===signature&&runtime.lastCompletedKey===signature) {
         return this.update(plan,{...runtime,state:'needs_attention',reason:NO_PROGRESS_REASON,nextStepIds:selection.stepIds});
       }
-      const sequence=(runtime.sequence??0)+1,id=`checklist-run:${planId}:${runtime.generation}:${sequence}`;
+      const sequence=(runtime.sequence??0)+1,id=projectAdvance?.operationId ?? `checklist-run:${planId}:${runtime.generation}:${sequence}`;
       this.store.runInTransaction(()=>{
         const live=this.repository.runtime(planId);if(live.generation!==runtime.generation||live.pauseReason==='user')return;
         const instruction=[
@@ -270,7 +329,7 @@ export class ExecutionChecklistContinuationDatabaseService {
         ].filter(Boolean).join("\n");
         const result=this.mailbox.enqueueExternalOperation({operationId:id,sessionId:target.logicalSessionId,kind:'user',priority:5,localVisibility:'status_only',
           text:instruction,
-          source:{type:'mailbox_event',coordinationPurpose:'checklist_continuation',executionPlanId:planId,checklistContinuation:{planId,generation:runtime.generation,...(direct && {executeStep:next.stepId}),
+          source:{type:'mailbox_event',...(projectAdvance && {projectAdvance}),coordinationPurpose:'checklist_continuation',executionPlanId:planId,checklistContinuation:{planId,generation:runtime.generation,...(direct && {executeStep:next.stepId}),
             ...(runtime.goal?.deviceGrant && {deviceGrant:runtime.goal.deviceGrant}),
             stepIds:selection.stepIds,stepRevisions:Object.fromEntries(plan.steps.map(s=>[s.stepId,s.executionRevision??0])),instructionId:runtime.instructionId,sourceOperationId:runtime.sourceOperationId}}},
           {sourceType:'system',authorization:{sourceId:id,purpose:'checklist_continuation',ownerLogicalSessionId:target.logicalSessionId,planId,generation:runtime.generation}});
@@ -326,6 +385,7 @@ export class ExecutionChecklistContinuationDatabaseService {
   }
   validate(row,authorization) {
     const operation=this.store.getAgentTask(row.operation_id),link=operation?.source?.checklistContinuation;
+    if(operation?.source?.projectAdvance)this.validateProjectAdvance(row,authorization);
     const runtime=link&&this.repository.runtime(link.planId),plan=link&&this.store.selectOne('SELECT worker_session_id FROM execution_checklist_plans WHERE plan_id=?',[link.planId]);
     const logical=this.store.getLogicalSessionByLegacySessionId(operation?.sessionId);
     if(!runtime||!plan||!runtime.enabled||runtime.generation!==link.generation||runtime.pauseReason||runtime.operationId!==operation.operationId

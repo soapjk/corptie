@@ -26,4 +26,6 @@ export const migrations = Object.freeze([
     sha256: "d086b47d4b3126851a1d5df9004787e76709e790f0fea7094ea6d7d2aae2de94", load: () => require("./versions/0056-message-interactions.mjs") }),
   Object.freeze({ version: 57, id: "summary-error-codes", file: "./versions/0057-summary-error-codes.mjs",
     sha256: "15bd5b06606fac0f46b73841c1968fd6d5732fc3846ea5d77d50a3ed7e111da8", load: () => require("./versions/0057-summary-error-codes.mjs") }),
+  Object.freeze({ version: 58, id: "project-session-automation", file: "./versions/0058-project-session-automation.mjs",
+    sha256: "419f5953791432fa5c592dbf951bb64ca0ef12cd9043bc3a3a36e16728f1e127", load: () => require("./versions/0058-project-session-automation.mjs") }),
 ]);

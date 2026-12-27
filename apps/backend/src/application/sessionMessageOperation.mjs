@@ -213,6 +213,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     activeAdmission?.assertBindingCurrent();
     assertDeviceGrantCurrent(source);
     const grant=source.checklistContinuation?.deviceGrant;
+    const projectGrant=source.projectAdvance?.scope?.deviceGrant;
+    if (source.type==="mailbox_event" && projectGrant) assertDeviceGrantCurrent({type:"remote-client",...projectGrant});
     if (source.type==="mailbox_event" && grant) assertDeviceGrantCurrent({type:"remote-client",...grant});
   };
   assertDispatchCurrent();

@@ -1,0 +1,112 @@
+import { createHash } from "node:crypto";
+import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
+import { sessionArchiveBlocked } from "./sessionArchiveGuard.mjs";
+import { TaskSummaryRepository } from "./taskSummaryRepository.mjs";
+import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
+import { visibleItem } from "./memoryMessageSources.mjs";
+
+export const automationKey = values => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+
+// A project opt-in can authorize a specific, already requested step. It never
+// authorizes a new scope, the recovery of a failed send or a child dispatch.
+const eligible = `${primaryWorker} AND t.parent_logical_session_id IS NULL
+  AND t.processing_source IS NULL AND t.transition_state IS NULL AND t.creation_state='ready'
+  AND t.archived=0 AND t.deleted_at IS NULL AND t.deletion_status IS NULL AND t.canceled_at IS NULL
+  AND s.archived=0 AND s.deleted_at IS NULL AND s.session_kind='worker' AND s.active_choice_json IS NULL
+  AND NOT EXISTS (SELECT 1 FROM logical_sessions child WHERE child.parent_logical_session_id=t.logical_session_id
+    AND child.session_kind='worker' AND child.deleted_at IS NULL AND child.deletion_status IS NOT 'deleted')
+  AND NOT EXISTS (SELECT 1 FROM session_items i WHERE i.session_id=s.id
+    AND i.type IN ('userInput','approval','choice') AND i.status IN ('pending','dispatching'))
+  AND NOT EXISTS (SELECT 1 FROM agent_operations failed WHERE failed.session_id=s.id AND failed.status IN ('failed','cancelled')
+    AND failed.updated_at>=(SELECT COALESCE(ended_at,started_at,updated_at) FROM session_turns WHERE session_id=s.id
+      ORDER BY COALESCE(ended_at,started_at,updated_at) DESC,rowid DESC LIMIT 1))
+  AND NOT EXISTS (SELECT 1 FROM session_message_queues q WHERE q.session_id=s.id AND (q.paused=1 OR q.pending_count>0))
+  AND NOT EXISTS (SELECT 1 FROM session_mailbox_settings m WHERE m.recipient_session_id=t.logical_session_id AND m.paused=1)
+  AND NOT EXISTS (SELECT 1 FROM session_automations a WHERE a.logical_session_id=t.logical_session_id
+    AND (a.status IN ('active','paused','failed') OR a.pending_scheduled_for IS NOT NULL))
+  AND NOT EXISTS (SELECT 1 FROM verification_budgets b WHERE b.instruction_id=t.logical_session_id
+    AND (b.stopped=1 OR b.pause_reason IS NOT NULL OR EXISTS (SELECT 1 FROM verification_budget_charges c
+      WHERE c.instruction_id=b.instruction_id AND c.status IN ('running','reserved'))))`;
+
+const scope = `FROM projects p JOIN logical_sessions t ON p.id=t.project_id
+  JOIN sessions s ON t.legacy_session_id=s.id AND s.project_id=p.id
+  JOIN provider_thread_bindings b ON b.provider_thread_id=t.active_thread_id AND b.logical_session_id=t.logical_session_id AND b.state='active'`;
+
+export function readProjectAutomationPage(store, { advance, cleanup, cursor = "" }) {
+  const projects = store.selectAll(`SELECT id FROM projects WHERE status='active'
+    AND ((? AND auto_advance_sessions=1) OR (? AND auto_cleanup_sessions=1))`, [+advance,+cleanup]);
+  if (!projects.length) return { items: [], next: null };
+  const rows = store.selectAll(`SELECT t.logical_session_id AS id, p.id AS projectId, p.name AS projectName,
+      json_extract(t.user_summary_json,'$.content.disposition') AS disposition
+    FROM logical_sessions t JOIN projects p ON p.id=t.project_id
+    WHERE t.project_id IN (SELECT value FROM json_each(?)) AND t.logical_session_id>?
+      AND ${primaryWorker} AND t.parent_logical_session_id IS NULL AND t.archived=0 AND t.deleted_at IS NULL
+      AND t.deletion_status IS NULL AND t.processing_source IS NULL AND t.execution_status NOT IN ('running','queued','blocked')
+      AND json_valid(t.user_summary_json) AND json_extract(t.user_summary_json,'$.state')='ready'
+      AND ((? AND p.auto_advance_sessions=1 AND disposition='advance' AND t.lifecycle_state<>'done')
+        OR (? AND p.auto_cleanup_sessions=1 AND disposition='complete' AND t.pinned=0 AND t.active_workspace_id IS NOT NULL))
+    ORDER BY t.logical_session_id LIMIT 64`, [JSON.stringify(projects.map(p=>p.id)),cursor,+advance,+cleanup]);
+  return { items: rows, next: rows.length === 64 ? rows.at(-1).id : null };
+}
+
+export function currentAutomationScope(store, id, purpose, operationId = null) {
+  const row = store.selectOne(`SELECT p.id AS projectId, p.automation_revision AS revision,
+      s.id AS sessionId,t.active_thread_id AS thread,t.routing_version AS route,t.active_workspace_id AS workspace,
+      b.binding_id AS bindingId,t.coordination_enabled AS coordinated,t.revision AS taskRevision,
+      (SELECT id FROM session_items i WHERE i.session_id=s.id AND i.type='userMessage'
+        ORDER BY created_at DESC,id DESC LIMIT 1) AS userId
+    ${scope} WHERE p.status='active' AND t.logical_session_id=? AND ${eligible}
+      AND ${purpose === "advance" ? "p.auto_advance_sessions=1 AND t.lifecycle_state<>'done'" :
+        "p.auto_cleanup_sessions=1 AND t.pinned=0 AND s.pinned=0"}
+      AND NOT EXISTS (SELECT 1 FROM session_mailbox_messages m WHERE m.recipient_session_id=t.logical_session_id
+        AND m.disposition='pending' AND (m.intent IN ('action_required','response_required') OR m.manual_requested=1)
+        AND m.message_id<>?)
+      AND ${operationId ? `NOT EXISTS (SELECT 1 FROM agent_operations o WHERE o.session_id=s.id AND o.status IN ('queued','running') AND o.operation_id<>?)`
+        : `NOT ${sessionArchiveBlocked} AND t.execution_status NOT IN ('running','queued','blocked')`}`,
+    [id, operationId ? "mailbox:" + operationId : "", ...operationId ? [operationId] : []]);
+  if (!row?.userId) return null;
+  const turn = store.selectOne(`SELECT final_item_id,execution_status,binding_id,sync_health FROM session_turns
+    WHERE session_id=? ORDER BY COALESCE(ended_at,started_at,updated_at) DESC,rowid DESC LIMIT 1`,[row.sessionId]);
+  if (!turn?.final_item_id || turn.binding_id !== row.bindingId || turn.execution_status !== "completed" || turn.sync_health !== "healthy") return null;
+  const user = store.selectOne(`SELECT source_json FROM session_events WHERE event_id=? AND session_id=?
+    AND type='SessionUserMessageCreated' AND producer='user'`,["user-message:"+row.userId,row.sessionId]);
+  const source = user && JSON.parse(user.source_json);
+  if (!isDirectUserMessageSource(source?.type) || source.workerSessionId || source.automationId || source.scheduledTaskId) return null;
+  if (source.type === "remote-client") {
+    if (!source.deviceId || !Number.isInteger(source.messageGrantRevision)) return null;
+    row.deviceGrant = { deviceId: source.deviceId, messageGrantRevision: source.messageGrantRevision };
+  }
+  const last = store.selectOne(`SELECT id FROM session_items i WHERE i.session_id=? AND ${visibleItem}
+    ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[row.sessionId]);
+  if (last?.id !== turn.final_item_id) return null;
+  return { ...row, workerSessionId:id, replyId:last.id };
+}
+
+export function automationPlans(store, id) {
+  return store.selectAll(`SELECT p.body_json, r.body_json AS runtime, r.enabled, r.state, r.generation
+    FROM execution_checklist_plans p LEFT JOIN execution_checklist_runtime r USING(plan_id)
+    WHERE p.worker_session_id=? ORDER BY p.plan_id`,[id]).map(row=>({
+      plan:JSON.parse(row.body_json),runtime:{...JSON.parse(row.runtime),enabled:row.enabled===1,state:row.state,generation:row.generation}
+    })).filter(({runtime})=>!(runtime.state==="cancelled" && runtime.pauseReason==="superseded"));
+}
+
+export function automationEvidence(store, id, purpose) {
+  const current = currentAutomationScope(store,id,purpose);
+  if (!current) return null;
+  const summary = JSON.parse(store.getWorkerSession(id).user_summary_json ?? "null");
+  const content = summary?.content;
+  if (summary?.state !== "ready" || content?.disposition !== purpose || content.targetMessageId !== current.replyId
+      || !content.sourceRefs?.includes(current.userId) || !content.sourceRefs.includes(current.replyId)
+      || !content.basis?.hash || content.basis.hash !== new TaskSummaryRepository(store).basis(id)?.hash) return null;
+  const plans = automationPlans(store,id);
+  if (plans.some(({plan,runtime})=>!plan.steps?.length || runtime.pauseReason || !runtime.state
+      || ["cancelled","paused_user","paused_budget","waiting_user","waiting_dependency","running","queued"].includes(runtime.state)
+      || plan.steps.some(step=>step.status==="blocked" || step.requiresUser && step.status!=="completed"))) return null;
+  const remaining = plans.filter(({plan})=>plan.steps.some(step=>step.status!=="completed"));
+  if (purpose === "complete") {
+    if (!plans.length || remaining.length || plans.some(({runtime})=>runtime.state==="needs_attention") || !current.workspace || !["not_required","attention"].includes(content.intervention)) return null;
+  } else if (content.intervention !== "required" || !content.nextAction || remaining.length>1
+      || !remaining.length && plans.length || current.coordinated) return null;
+  return { ...current, pending:remaining[0] ?? null,
+    stamp:automationKey([current,content.basis.hash,plans.map(({plan,runtime})=>[plan.planId,plan.revision,runtime.generation])]) };
+}

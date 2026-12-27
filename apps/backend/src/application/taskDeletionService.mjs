@@ -165,7 +165,7 @@ export class TaskDeletionService {
       target.directoryIdentity = await deletionDirectoryIdentity(target.path);
       if (!target.directoryIdentity) throw coded("WORKTREE_UNAVAILABLE", "工作区不可访问。", 409);
     }
-    authenticate();
+    await authenticate();
     const operation = await this.store.claimSessionCleanupItem(actor, requestId, item, target);
     this.quick.authorizations.set(operation.operationId,{authenticate, release});
     const scheduled = this.#schedule(operation.operationId)
@@ -453,7 +453,12 @@ export class TaskDeletionService {
   async inspect(workerSessionId, actor = null, operationId = null, deleteWorktree = true, {item: candidate, preview} = {}) {
     const item = (await this.store.getWorkerSession(workerSessionId));
     if (!item) throw coded("TASK_NOT_FOUND", `Task not found: ${workerSessionId}`, 404);
-    if (await this.authorize({ actor, task: item, operation: "delete" }) !== true) {
+    // Project automation only inspects a batch candidate. Its permit is
+    // re-evaluated in the writer at claim time and cannot authorize request().
+    const automatic = actor?.type==="project_cleanup" && candidate?.intent==="batch" && !!preview
+      && actor.projectId===item.project_id && actor.workerSessionId===item.id && candidate.workerSessionId===item.id
+      && actor.proof && actor.proof===candidate.proof;
+    if (!automatic && await this.authorize({ actor, task: item, operation: "delete" }) !== true) {
       throw coded("TASK_DELETE_FORBIDDEN", "You do not have permission to delete this Task.", 403);
     }
     const inspectConflict = actor?.type === "user" && Boolean(item.processing_source);
@@ -618,7 +623,7 @@ export class TaskDeletionService {
     if (quickCleanup) {
       const auth = this.quick.authorizations.get(operationId);
       if (!resumeStage && actor.id !== "user:local-macos" && !auth) throw coded("DEVICE_AUTH_CHANGED","设备授权已过期。",403);
-      auth?.authenticate();
+      await auth?.authenticate();
     } else if (!resumeStage) {
       await this.backgroundProject?.cancelWakeups(workerSessionId);
       if (input.cancelIntegration) for (const id of target.jobIds ?? []) {

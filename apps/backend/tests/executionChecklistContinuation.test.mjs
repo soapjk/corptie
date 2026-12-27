@@ -1,4 +1,6 @@
 import {drainCoordinationTestEffects,committedProductEvents} from "./helpers/coordinationEffectsTest.mjs";
+import { TaskSummaryRepository } from "../src/store/taskSummaryRepository.mjs";
+import { automationEvidence } from "../src/store/projectSessionAutomation.mjs";
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -50,6 +52,132 @@ async function fixture(t,provider='codex-app-server'){
   });
   return {store,namedStore,agent,project,task,sessionId,logicalId,route,get events(){return committedProductEvents(store);},mailbox,checklists,repository,continuation,create,change,flush};
 }
+
+const automationSettings = { autoCleanupSessions:true,autoAdvanceSessions:true,revision:0 };
+
+function automationTurn(f, disposition="advance") {
+  const {store,sessionId:id,route}=f;
+  const binding=route.activeBinding.bindingId;
+  store.closeSession(id);
+  store.appendSessionEvent({eventId:"user-message:question",type:"SessionUserMessageCreated",sessionId:id,logicalSessionId:id,
+    producer:"user",source:{type:"desktop"},payload:{message:{id:"question",text:"Finish this"}}});
+  store.db.run(`INSERT INTO session_turns(session_id,binding_id,routing_version,turn_id,execution_status,final_item_id,ended_at,updated_at)
+    VALUES(?,?,1,'turn','completed','reply','2026-03-12','2026-03-12')`,[id,binding]);
+  for(const [key,type,role,date] of [["question","userMessage",null,"2026-03-11"],["reply","agentMessage","final_answer","2026-03-12"],
+    ["progress","agentMessage","commentary","2026-03-13"]]) {
+    store.db.run(`INSERT INTO session_items(session_id,id,binding_id,turn_id,turn_status,type,title,text,presentation_role,created_at)
+      VALUES(?,?,?,'turn','completed',?,'',?,?,?)`,[id,key,binding,type,key,role,date]);
+  }
+  const repository=new TaskSummaryRepository(store);
+  const basis=repository.basis(id);
+  assert.ok(basis);
+  repository.publish(id,"ready",{schemaVersion:1,basis,disposition,intervention:disposition==="advance"?"required":"attention",
+    nextAction:disposition==="advance"?"untrusted model wording":"",targetMessageId:"reply",sourceRefs:["question","reply"]});
+}
+
+test("project automation is opt-in, atomic, versioned, and separate from ordinary project fields",async t=>{
+  const f=await fixture(t);
+  const service=new ProjectApplicationService({store:f.namedStore});
+  const id=f.project.id;
+  assert.deepEqual(f.project.sessionAutomation,{autoCleanupSessions:false,autoAdvanceSessions:false,revision:0});
+  assert.throws(()=>f.store.updateProject(id,{sessionAutomation:automationSettings}));
+  const current=await service.updateProject(id,{description:"new"},automationSettings);
+  assert.deepEqual(current.sessionAutomation,{...automationSettings,revision:1});
+  await assert.rejects(service.updateProject(id,{description:"stale"},automationSettings),{code:"SESSION_AUTOMATION_CONFLICT"});
+  assert.equal((await service.getProject(id)).description,"new");
+  assert.deepEqual((await service.updateProject(id,{description:"other"})).sessionAutomation,current.sessionAutomation);
+});
+
+test("project advance stays in the original mailbox, is single-use and rechecks opt-in before dispatch",async t=>{
+  const f=await fixture(t);
+  const {namedStore,sessionId:id,store,project}=f;
+  const service=new ProjectApplicationService({store:namedStore});
+  automationTurn(f);
+  const page=()=>namedStore.readProjectAutomationPage({advance:true,cleanup:true});
+  assert.equal((await page()).items.length,0);
+  const enabled=await service.updateProject(project.id,{},automationSettings);
+  assert.equal((await page()).items[0].id,id);
+  assert.deepEqual((await namedStore.summaryContextMessages(id)).map(r=>r.id),["reply","question"]);
+  assert.ok(automationEvidence(store,id,"advance"));
+  const queued=await f.continuation.advanceProjectTaskSession(id);
+  assert.equal(queued.state,"queued");
+  const operation=store.getAgentTask(queued.operationId);
+  assert.equal(operation.sessionId,id);
+  assert.equal(operation.localVisibility,"status_only");
+  assert.ok(!operation.text.includes("untrusted model wording"));
+  await f.mailbox.validateOperation(operation);
+  assert.equal((await f.continuation.advanceProjectTaskSession(id)).state,"skipped");
+  await service.updateProject(project.id,{},{...enabled.sessionAutomation,autoAdvanceSessions:false});
+  await assert.rejects(f.mailbox.validateOperation(operation),{code:"PROJECT_ADVANCE_RETIRED"});
+  assert.equal(store.listAgentTasksForSession(id).length,1);
+});
+
+test("project advance honors budget, user and mailbox pauses, then uses the existing checklist step",async t=>{
+  const f=await fixture(t),plan=await f.create();
+  const {namedStore,store,project,sessionId:id}=f;
+  await namedStore.projectTaskUpdateProject(project.id,{},automationSettings);
+  const runtime={...await f.repository.runtime(plan.planId),state:"idle",enabled:true,responsibleSessionId:id};
+  await f.repository.saveRuntime(plan.planId,{...runtime,pauseReason:"user",state:"paused_user"});
+  automationTurn(f);
+  const advance=()=>f.continuation.advanceProjectTaskSession(id);
+  assert.equal((await advance()).state,"skipped");
+  await f.repository.saveRuntime(plan.planId,runtime);
+  store.db.run(`INSERT INTO verification_budgets(instruction_id,worker_session_id,session_id,limit_count,enabled,pause_reason,created_at)
+    VALUES(?,?,?,1,1,'budget','now')`,[id,id,id]);
+  assert.equal((await advance()).state,"skipped");
+  store.db.run("DELETE FROM verification_budgets WHERE instruction_id=?",[id]);
+  await f.mailbox.setPaused(id,true);
+  assert.equal((await advance()).state,"skipped");
+  await f.mailbox.setPaused(id,false);
+  const result=await advance();
+  assert.equal(result.state,"queued");
+  const op=store.getAgentTask(result.operationId);
+  assert.equal(op.source.checklistContinuation.planId,plan.planId);
+  assert.deepEqual(op.source.checklistContinuation.stepIds,[plan.steps[0].stepId]);
+  await f.mailbox.validateOperation(op);
+});
+
+test("automatic deletion requires the completed merge into the project branch and every checklist, including hidden plans",async t=>{
+  const f=await fixture(t),plan=await f.create();
+  const {store,namedStore,project,sessionId:id}=f;
+  await namedStore.projectTaskUpdateProject(project.id,{},automationSettings);
+  store.createWorkspace({workspaceId:"workspace:test",kind:"linkedLocal",ownership:"userManaged",rootPath:store.dataRoot});
+  store.db.run("INSERT INTO git_repositories VALUES('repo','workspace:test','/private/test/.git','now','now')");
+  for(const name of ["release","feature"])store.db.run(`INSERT INTO git_worktrees
+    (worktree_id,repository_id,path,canonical_path,is_main,availability,observed_at,inventory_version,dedicated,branch_name)
+    VALUES(?,'repo',?,?,0,'available','now','test',?,?)`,[name,"/"+name,"/"+name,+ (name==="feature"),name]);
+  store.db.run(`INSERT INTO project_git_bindings(project_id,repository_id,worktree_id,maintenance_ref,state)
+    VALUES(?,'repo','release','refs/heads/release','ready')`,[project.id]);
+  store.db.run("UPDATE logical_sessions SET active_workspace_id='feature',repository_id='repo' WHERE logical_session_id=?",[id]);
+  store.db.run("UPDATE provider_thread_bindings SET worktree_id='feature' WHERE logical_session_id=?",[id]);
+  await f.repository.saveRuntime(plan.planId,{enabled:true,state:"completed",generation:1,responsibleSessionId:id});
+  store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.closed',1)");
+  automationTurn(f,"complete");
+  const read=()=>namedStore.readAutomaticCleanupCandidate(project.id,id);
+  assert.equal(automationEvidence(store,id,"complete"),null);
+  store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.steps[0].status','completed')");
+  assert.ok(automationEvidence(store,id,"complete"));
+  assert.equal(await read(),null);
+  const details={plan:{operationType:"sync",targetWorktreeId:"release",targetBranchName:"release",
+    items:[{worktreeId:"feature",branchName:"feature",sourceHeadBefore:"abc",mergeStatus:"completed"}]}};
+  store.db.run(`INSERT INTO worktree_integration_jobs(id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
+    VALUES('merge','repo','completed','completed','test',?,'now','now')`,[JSON.stringify(details)]);
+  assert.equal(await read(),null);
+  store.db.run("UPDATE worktree_integration_jobs SET details_json=json_set(details_json,'$.plan.operationType','merge')");
+  const item=await read();
+  assert.equal(item?.head,"abc");
+  store.db.run("UPDATE logical_sessions SET pinned=1 WHERE logical_session_id=?",[id]);
+  assert.equal(await read(),null);
+  const actor={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:item.proof};
+  const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
+    branchName:"feature",headOid:"abc",artifactIds:[]};
+  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"request-stale",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
+  store.db.run("UPDATE logical_sessions SET pinned=0 WHERE logical_session_id=?",[id]);
+  const operation=await namedStore.claimSessionCleanupItem(actor,"request-safe",item,target);
+  assert.equal(operation.input.mode,"safe");
+  assert.equal(operation.input.deleteWorktree,true);
+  assert.equal(operation.input.quickCleanup,true);
+});
 
 test('startup only schedules the live owner when stale checklist rows survived deletion', async t => {
   const f = await fixture(t);

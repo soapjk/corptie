@@ -3419,3 +3419,8 @@
 "当前设备不支持新建 BOT 聊天" = "This device does not support starting a new BOT chat";
 "新建" = "New";
 "通知" = "Notifications";
+"Task session automation" = "Task session automation";
+"已自动清理任务会话" = "Task sessions automatically deleted";
+"已安排自动推进" = "Automatic continuation queued";
+"自动清理未完成" = "Automatic cleanup incomplete";
+"自动推进失败" = "Automatic continuation failed";
