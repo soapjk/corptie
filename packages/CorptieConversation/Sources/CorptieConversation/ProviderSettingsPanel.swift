@@ -1,8 +1,14 @@
 import SwiftUI
 import CorptieClientCore
 
+public extension EnvironmentValues {
+    /// The settings window selects one layout for the toolbar, content and sheets.
+    @Entry var phoneProviderSettings = false
+}
+
 struct ProviderSettingsHostPicker: View {
     @Environment(\.conversationStrings) private var strings
+    @Environment(\.phoneProviderSettings) private var phone
     @State private var presented = false
     let hosts: [ProviderSettingsHost]
     let host: ProviderSettingsHost?
@@ -11,7 +17,7 @@ struct ProviderSettingsHostPicker: View {
     var body: some View {
         ProviderSelectionDropdown(title: strings("目标设备"), value: host?.name ?? strings("选择设备"),
                                   compact: true, isPresented: $presented, showTitle: false, icon: "desktopcomputer",
-                                  longList: hosts.count > 6) {
+                                  longList: hosts.count > 6, capsule: phone) {
             ForEach(hosts) { item in
                 ProviderMenuItem(label: item.name, selected: host?.id == item.id,
                                  detail: item.isLocal ? strings("本机") : nil) {
@@ -26,12 +32,18 @@ struct ProviderSettingsHostPicker: View {
 struct ProviderSegments<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     let title: String
+    var expanded = false
     @ViewBuilder let content: Content
 
     var body: some View {
         HStack(spacing: 2) { content }
-            .padding(3)
-            .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.065), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 3)
+            .padding(.vertical, expanded ? 0 : 3)
+            .background {
+                RoundedRectangle(cornerRadius: expanded ? 22 : 8)
+                    .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.065))
+                    .padding(.vertical, expanded ? 2 : 0)
+            }
             .accessibilityElement(children: .contain).accessibilityLabel(title)
     }
 }
@@ -41,24 +53,27 @@ struct ProviderSegment: View {
     let title: String
     var icon: String? = nil
     let selected: Bool
+    var expanded = false
     let choose: () -> Void
 
     var body: some View {
         Button(action: choose) {
             Group {
                 if let icon { Image(systemName: icon) }
-                else { Text(title).lineLimit(1).minimumScaleFactor(0.8) }
+                else { Text(title).lineLimit(expanded ? 2 : 1).minimumScaleFactor(0.8) }
             }
-            .font(.callout.weight(selected ? .semibold : .medium))
-            .foregroundStyle(selected ? Color.primary : Color.secondary)
-            .padding(.horizontal, icon == nil ? 13 : 11)
+            .font((expanded ? Font.subheadline : .callout).weight(selected ? .semibold : .medium))
+            .foregroundStyle(selected || expanded ? Color.primary : Color.secondary)
+            .padding(.horizontal, expanded ? 5 : (icon == nil ? 13 : 11))
+            .frame(maxWidth: expanded ? .infinity : nil)
             #if os(iOS)
-            .frame(minWidth: 44, minHeight: 38)
+            .frame(minWidth: 44, minHeight: expanded ? 34 : 38)
             #else
             .frame(minHeight: 27)
             #endif
             .background(selected ? Color(white: scheme == .dark ? 0.28 : 1) : .clear,
-                        in: RoundedRectangle(cornerRadius: 6))
+                        in: RoundedRectangle(cornerRadius: expanded ? 19 : 6))
+            .padding(.vertical, expanded ? 5 : 0)
             .contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
@@ -69,6 +84,7 @@ struct ProviderSegment: View {
 
 public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     @Environment(\.conversationStrings) private var strings
+    @Environment(\.phoneProviderSettings) private var phone
     @Bindable private var model: ProviderSettingsState
     private let active: Bool
     private let showsUsage: Bool
@@ -110,7 +126,10 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
         GeometryReader { bounds in
             let compact = bounds.size.width < 560 || typeSize.isAccessibilitySize
             VStack(alignment: .leading, spacing: showsUsage && !compact ? 20 : 8) {
-                toolbar(compact: compact, current: current)
+                toolbar(compact: compact, width: bounds.size.width, current: current)
+                if showsUsage && phone {
+                    HStack { Spacer(); usageRefresh(compact: compact, current: current) }
+                }
                 if model.pendingHost != nil { pendingSwitch }
                 if showsUsage {
                     if request == nil {
@@ -137,50 +156,54 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     }
 
     // Both pages keep the same picker and host, including the pending-draft guard.
-    private func toolbar(compact: Bool, current: TokenUsageResult?) -> some View {
-        let layout = compact ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6))
+    private func toolbar(compact: Bool, width: CGFloat, current: TokenUsageResult?) -> some View {
+        let inline = phone && width >= 320 && typeSize <= .xLarge
+        let layout = compact && !inline ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6))
                              : AnyLayout(HStackLayout(spacing: 10))
         return layout {
             HStack(spacing: 0) {
                 if showsUsage {
-                    ProviderSegments(title: strings("统计范围")) {
+                    ProviderSegments(title: strings("统计范围"), expanded: phone) {
                         ForEach(TokenUsagePeriod.allCases, id: \.self) { item in
-                            ProviderSegment(title: strings(item.title), selected: item == period) { period = item }
+                            ProviderSegment(title: strings(item.title), selected: item == period, expanded: phone) { period = item }
                         }
                     }
                 } else {
-                    ProviderSegments(title: strings("执行引擎")) {
+                    ProviderSegments(title: strings("执行引擎"), expanded: phone) {
                         ForEach([ProviderSettingsState.Section.engines, .quotas], id: \.self) { section in
                             ProviderSegment(title: strings(section == .engines ? "引擎配置" : "用量与额度"),
-                                            selected: section == model.section) {
+                                            selected: section == model.section, expanded: phone) {
                                 if section != model.section { model.show(section) }
                             }
                         }
                     }.disabled(model.saving)
                 }
-                Spacer(minLength: 0)
+                if !phone { Spacer(minLength: 0) }
             }
             HStack(spacing: 10) {
-                if showsUsage {
-                    if case let .loaded(data) = current?.content {
-                        let report = data.report
-                        Text(strings("更新于") + " " + report.localDate(report.asOfMs, locale: locale, timeOnly: compact))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
-                    }
-                    Button { revision += 1 } label: {
-                        Image(systemName: "arrow.clockwise").frame(width: 16, height: 22)
-                    }
-                    .buttonStyle(.corptieAction)
-                    .accessibilityLabel(strings("刷新")).help(strings("刷新"))
-                    .disabled(!active || current == nil)
-                }
+                if showsUsage && !phone { usageRefresh(compact: compact, current: current) }
                 ProviderSettingsHostPicker(hosts: model.hosts, host: model.host, select: model.select)
-                    .frame(maxWidth: compact ? 172 : 220, alignment: .trailing)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(width: phone ? (inline ? min(122, width / 3) : min(240, width)) : nil)
+                    .frame(maxWidth: phone ? nil : (compact ? 172 : 220), alignment: .trailing)
+                    .fixedSize(horizontal: !phone, vertical: false)
                     .disabled(model.saving || model.hosts.isEmpty)
                     .accessibilityIdentifier("settings.provider.host")
             }
         }
+    }
+
+    @ViewBuilder private func usageRefresh(compact: Bool, current: TokenUsageResult?) -> some View {
+        if case let .loaded(data) = current?.content {
+            let report = data.report
+            Text(strings("更新于") + " " + report.localDate(report.asOfMs, locale: locale, timeOnly: compact))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        Button { revision += 1 } label: {
+            Image(systemName: "arrow.clockwise").frame(width: 16, height: 22)
+        }
+        .buttonStyle(.corptieAction)
+        .accessibilityLabel(strings("刷新")).help(strings("刷新"))
+        .disabled(!active || current == nil)
     }
 
     private var configuration: some View {
@@ -204,7 +227,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                     }
                 }
             }
-            Divider()
+            if !phone { Divider() }
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -213,7 +236,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                                 engines
                                 if let settings = model.common {
                                     common(settings).id(ObjectIdentifier(settings))
-                                        .disabled(model.loading || model.offline || model.saving)
+                                        .disabled(!active || model.loading || model.offline || model.saving)
                                         .padding(.top, 14)
                                 }
                             } else if active {

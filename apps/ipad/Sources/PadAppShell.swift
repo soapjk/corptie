@@ -996,8 +996,12 @@ private struct PadSettingsView: View {
                     PairedDefaultsModelButton(scene: scene, selection: selection, settings: settings, load: common.models)
                 }
             }
-            .padding(.horizontal, 14)
+            .environment(\.phoneProviderSettings, phone)
+            .padding(.horizontal, phone ? 16 : 14)
             .padding(.top, 8)
+            .background {
+                if phone { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
+            }
             .onAppear { installProviderDevices() }
             .onChange(of: connection.sharedHosts) { _, _ in installProviderDevices() }
             .onChange(of: connection.serverID) { _, _ in installProviderDevices() }

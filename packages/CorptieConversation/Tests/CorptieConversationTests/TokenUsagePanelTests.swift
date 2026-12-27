@@ -62,6 +62,69 @@ struct TokenUsagePanelTests {
     }
 
     #if os(macOS)
+    @Test func phoneKeepsTheSameDevicePickerAcrossEngineQuotaAndUsageRoundTrips() async throws {
+        _ = NSApplication.shared
+        let endpoint = try BackendEndpoint(URL(string: "https://host.example")!)
+        let report = sample
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            let bytes: Data
+            switch url.lastPathComponent {
+            case "engines": bytes = Data(#"{"serverId":"device","engines":[]}"#.utf8)
+            case "quotas": bytes = Data(#"{"serverId":"device","groups":[]}"#.utf8)
+            default:
+                #expect(url.path.hasSuffix("/token-usage/1"))
+                bytes = report
+            }
+            return (bytes, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw CancellationError() })
+        let model = ProviderSettingsState()
+        model.install([ProviderSettingsHost(id: "device", name: "brotao", expectedServer: "device") { transport }])
+        func panel(_ usage: Bool) -> some View {
+            ProviderSettingsPanel(model: model, active: true, showsUsage: usage, brand: { _, name in
+                Text(name)
+            }) { _ in EmptyView() }
+            .environment(\.phoneProviderSettings, true)
+            .environment(\.accessibilityEnabled, true)
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+        }
+        let view = NSHostingView(rootView: panel(false))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 361, height: 750),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        for width: CGFloat in [361, 288] {
+            window.setContentSize(NSSize(width: width, height: 750))
+            var original: NSObject?
+            var originalFrame: NSRect?
+            for section: ProviderSettingsState.Section? in [.engines, .quotas, nil, .quotas, .engines] {
+                if let section, model.section != section { model.show(section) }
+                view.rootView = panel(section == nil)
+                view.layoutSubtreeIfNeeded()
+                _ = view.accessibilityChildrenInNavigationOrder()
+                try await Task.sleep(for: .milliseconds(70))
+                view.layoutSubtreeIfNeeded()
+                let controls = conversationTestControls(view)
+                let pickers = controls.filter { $0.identifier == "settings.provider.host" && $0.role == .button }
+                try #require(pickers.count == 1, "Toolbar at \(width): \(controls.map { $0.identifier ?? $0.text })")
+                let picker = try #require(pickers.first)
+                #expect(model.host?.id == "device")
+                #expect(picker.text.contains("brotao"))
+                let frame = try #require((picker.element as AnyObject).accessibilityFrame?())
+                #expect(frame.width > 0 && frame.height >= 44)
+                if let original, let originalFrame {
+                    #expect(picker.element === original)
+                    #expect(frame == originalFrame)
+                } else {
+                    original = picker.element
+                    originalFrame = frame
+                }
+            }
+        }
+    }
+
     @Test func sharedPanelLoadsOnlyVisibleUsageAndFitsBothWidths() async throws {
         _ = NSApplication.shared
         let endpoint = try BackendEndpoint(URL(string: "https://host.example")!)

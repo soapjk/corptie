@@ -9,11 +9,12 @@ public struct ProviderSelectionDropdown<Rows: View>: View {
     private let showTitle: Bool
     private let icon: String?
     private let longList: Bool
+    private let capsule: Bool
     @Binding private var isPresented: Bool
     private let rows: () -> Rows
 
     public init(title: String, value: String, compact: Bool, isPresented: Binding<Bool>,
-                showTitle: Bool = true, icon: String? = nil, longList: Bool = false,
+                showTitle: Bool = true, icon: String? = nil, longList: Bool = false, capsule: Bool = false,
                 @ViewBuilder rows: @escaping () -> Rows) {
         self.title = title
         self.value = value
@@ -21,6 +22,7 @@ public struct ProviderSelectionDropdown<Rows: View>: View {
         self.showTitle = showTitle
         self.icon = icon
         self.longList = longList
+        self.capsule = capsule
         self._isPresented = isPresented
         self.rows = rows
     }
@@ -39,23 +41,34 @@ public struct ProviderSelectionDropdown<Rows: View>: View {
         #endif
     }
 
-    private var trigger: some View {
-        Button { isPresented.toggle() } label: {
-            HStack(spacing: 5) {
+    @ViewBuilder private var trigger: some View {
+        let button = Button { isPresented.toggle() } label: {
+            HStack(spacing: capsule ? 7 : 5) {
                 if let icon { Image(systemName: icon).foregroundStyle(.secondary) }
                 if showTitle { Text(title).fontWeight(.medium) }
                 Text(verbatim: value).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
             }
-            .font(.callout)
-            .padding(.horizontal, 5)
-            .padding(.vertical, compact ? 3 : 5)
+            .font(capsule ? .subheadline.weight(.medium) : .callout)
+            .padding(.horizontal, capsule ? 10 : 5)
+            .padding(.vertical, capsule ? 0 : (compact ? 3 : 5))
+            .frame(maxWidth: capsule ? .infinity : nil, minHeight: capsule ? 40 : nil)
+            #if os(iOS)
+            .background {
+                if capsule {
+                    Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                }
+            }
+            #endif
+            .frame(minHeight: capsule ? 44 : nil)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieAttribute)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel(title)
         .accessibilityValue(value)
+        if capsule { button.buttonStyle(.corptieShaped) }
+        else { button.buttonStyle(.corptieAttribute) }
     }
 
     @ViewBuilder private var choices: some View {
