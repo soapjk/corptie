@@ -160,6 +160,7 @@ final class DetachedChatWindowController: NSObject, NSWindowDelegate {
         // limits with the page's measurements (including its 700 pt fallback).
         // Let AppKit size the panel and have the page follow both axes.
         let container = NSView()
+        container.wantsLayer = true
         panel.contentView = container
         host.sizingOptions = []
         host.frame = container.bounds
@@ -168,6 +169,14 @@ final class DetachedChatWindowController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        if !panel.isVisible, !panel.isMiniaturized, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+           let layer = panel.contentView?.layer {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.12
+            layer.add(fade, forKey: "corptie.windowAppearance")
+        }
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
@@ -395,7 +404,7 @@ private struct DetachedChatWindowView: View {
                 help: L10n("Window size and position"),
                 action: { showsWindowPresets.toggle() }
             )
-            .conversationCard(isPresented: $showsWindowPresets, above: true) {
+            .conversationCard(isPresented: $showsWindowPresets, above: true, toggle: .circle) {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(DetachedChatWindowPreset.allCases, id: \.self) { preset in
                         Button {

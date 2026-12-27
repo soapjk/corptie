@@ -3,6 +3,7 @@ import CorptieConversation
 
 /// Renders the workspace rail; selection and sheet ownership remain in the console.
 struct ConsoleProjectRail: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let projects: [Project]
     let sessions: [TaskSession]
     let selectedProjectId: String?
@@ -153,8 +154,8 @@ struct ConsoleProjectRail: View {
         .accessibilityValue(
             isSelected ? L10n("Selected") : (hasUnread ? L10n("Unread Session") : "")
         )
-        .animation(.easeInOut(duration: 0.15), value: isSelected)
-        .animation(.easeInOut(duration: 0.15), value: hasUnread)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isSelected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hasUnread)
     }
 
     private func projectInitials(_ name: String) -> String {

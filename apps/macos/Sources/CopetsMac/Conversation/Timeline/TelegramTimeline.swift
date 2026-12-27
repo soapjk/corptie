@@ -624,6 +624,25 @@ struct TelegramTimeline: NSViewRepresentable {
                 } else {
                     table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements,
                         state: atBottom && disclosureRevision == state.disclosureRevision ? .down(false) : .saveVisible(.upper, false)))
+                    if !newSession, !presentationChanged, !preparingHistory, !navigating, !jump,
+                       !additions.isEmpty, additions.count <= 20, updated.count <= 20,
+                       disclosureRevision != state.disclosureRevision || updated.contains(where: { index, _ in
+                           old.indices.contains(index) && old[index].id == next[index].id &&
+                               !old[index].isExpanded && next[index].isExpanded && next[index].hasVirtualProcessChildren
+                       }),
+                       !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                        // Only a user's disclosure can reveal these rows. Do not
+                        // instantiate cells or run another layout to animate them.
+                        let steps = additions.compactMap { $0.1 as? TelegramTimelineItem }
+                            .filter { $0.row.processParentID != nil }
+                        if !steps.isEmpty {
+                            DispatchQueue.main.async { [weak table] in
+                                guard let table, table.window?.isVisible == true, !table.liveScrolling,
+                                      !table.clipView.isAnimateScrolling, !ConsoleNativeSplitView.isResizing(table) else { return }
+                                for step in steps { step.mountedCell?.revealStep(step) }
+                            }
+                        }
+                    }
                 }
             }
             if input.awaitsFirstSubmission,
@@ -1735,6 +1754,25 @@ private final class TelegramTimelineRow: TableRowView {
 /// NSTableView owns the row height. The mounted renderer supplies its natural
 /// height through its top and bottom constraints, including after text wraps.
 fileprivate final class TelegramMessageCell: NSTableCellView {
+    private static let revealKey = "corptie.processStep"
+
+    fileprivate func revealStep(_ step: TelegramTimelineItem) {
+        guard model === step, !visibleRect.isEmpty, let layer else { return }
+        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+        slide.fromValue = isFlipped ? -9 : 9
+        slide.toValue = 0
+        slide.duration = 0.22
+        slide.timingFunction = SidebarMotion.settle
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.105
+        let group = CAAnimationGroup()
+        group.animations = [slide, fade]
+        group.duration = slide.duration
+        layer.add(group, forKey: Self.revealKey)
+    }
+
     weak var timeline: TelegramTimelineTableView?
     fileprivate weak var model: TelegramTimelineItem?
     fileprivate var content: (NSTableCellView & AppKitChatRowRendering)?
@@ -1747,6 +1785,7 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
     fileprivate var defersLaneUntilVisible = false
 
     func bind(_ model: TelegramTimelineItem, width: CGFloat) {
+        if self.model?.row.processParentID != nil { layer?.removeAnimation(forKey: Self.revealKey) }
         defersLaneUntilVisible = false
         needsHeightCheck = false
         if self.model?.mountedCell === self { self.model?.mountedCell = nil }

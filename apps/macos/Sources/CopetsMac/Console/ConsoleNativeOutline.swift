@@ -289,6 +289,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                             && oldIDs.symmetricDifference(newIDs).count <= 20
                         NSAnimationContext.runAnimationGroup { context in
                             context.duration = animate ? SidebarMotion.reveal : 0
+                            if animate { context.timingFunction = SidebarMotion.settle }
                             outline.beginUpdates()
                             outline.removeItems(at: IndexSet(before.indices.filter { !newIDs.contains(before[$0]) }),
                                 inParent: node, withAnimation: animate ? .slideUp : [])
@@ -311,6 +312,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     let animateGroup = animated && !rootIDsChanged && node.children.count <= 20
                     NSAnimationContext.runAnimationGroup { context in
                         context.duration = animateGroup ? SidebarMotion.disclosure : 0
+                        if animateGroup { context.timingFunction = SidebarMotion.settle }
                         let target = animateGroup ? outline.animator() : outline
                         if expanded { target.expandItem(node) } else { target.collapseItem(node) }
                     }
@@ -345,7 +347,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     let motion = CABasicAnimation(keyPath: offset == nil ? "opacity" : "transform.translation.y")
                     motion.fromValue = offset.map { min(48, max(-48, $0)) } ?? 0
                     motion.toValue = offset == nil ? 1 : 0
-                    motion.duration = SidebarMotion.disclosure
+                    motion.duration = SidebarMotion.filter
                     motion.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     layer.add(motion, forKey: "sidebar.filter")
                 }
@@ -596,7 +598,7 @@ struct ConsoleDisclosureChevron: View {
             .font(.system(size: 10, weight: .regular))
             .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
             .rotationEffect(.degrees(isExpanded ? (pointsDown ? 180 : 90) : 0))
-            .animation(reduceMotion ? nil : .easeOut(duration: SidebarMotion.reveal), value: isExpanded)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: isExpanded)
             .accessibilityHidden(true)
     }
 }

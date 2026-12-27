@@ -121,6 +121,8 @@ final class ReplyActionBar: NSStackView {
     private let branchButton = ReplyActionIconButton()
     private var memoryButton: MessageSourceBrainButton?
     private var copyMessage: () -> Void = {}
+    private var copyIdentity: MessageTextSelectionIdentity?
+    private var copyReset: Task<Void, Never>?
     private var branch: () -> Void = {}
     private var timestamp = ""
 
@@ -172,8 +174,26 @@ final class ReplyActionBar: NSStackView {
         return 56 + (row.contextTimestamp.isEmpty ? 0 : timestampWidth) + (row.memoryMarkers.isEmpty ? 0 : 28)
     }
 
-    func configure(_ row: AppKitChatTimelineRow, copy: @escaping () -> Void, fork: @escaping () -> Void) {
-        copyMessage = copy
+    func configure(_ row: AppKitChatTimelineRow, fork: @escaping () -> Void) {
+        let identity = MessageTextSelectionIdentity(sessionID: row.sessionID, rowID: row.id)
+        if copyIdentity != identity || !row.showsReplyActions {
+            copyIdentity = row.showsReplyActions ? identity : nil
+            if let reset = copyReset {
+                reset.cancel()
+                copyReset = nil
+                setCopyIcon(false, animated: false)
+            }
+        }
+        if row.showsReplyActions {
+            copyMessage = { [weak self] in
+                MessageClipboard.copy(row) { [weak self] in
+                    guard let self, self.copyIdentity == identity, self.window != nil else { return }
+                    self.showCopyConfirmation()
+                }
+            }
+        } else {
+            copyMessage = {}
+        }
         branch = fork
         timestamp = row.contextTimestamp
         timeButton.title = timestamp
@@ -200,6 +220,29 @@ final class ReplyActionBar: NSStackView {
     }
 
     @objc private func copyReply() { copyMessage() }
+
+    private func showCopyConfirmation() {
+        if copyReset == nil { setCopyIcon(true, animated: true) }
+        copyReset?.cancel()
+        copyReset = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(950)) } catch { return }
+            self?.setCopyIcon(false, animated: true)
+            self?.copyReset = nil
+        }
+    }
+
+    private func setCopyIcon(_ confirmed: Bool, animated: Bool) {
+        if animated, window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.12
+            copyButton.layer?.add(fade, forKey: "corptie.copy")
+        } else {
+            copyButton.layer?.removeAnimation(forKey: "corptie.copy")
+        }
+        copyButton.image = NSImage(systemSymbolName: confirmed ? "checkmark" : "doc.on.doc",
+                                   accessibilityDescription: nil)
+    }
     @objc private func copyTimestamp() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(timestamp, forType: .string)
@@ -209,12 +252,11 @@ final class ReplyActionBar: NSStackView {
 
 private struct ReplyActions: NSViewRepresentable {
     let row: AppKitChatTimelineRow
-    let copy: () -> Void
     let performAction: (AppKitChatTimelineRow.Action) -> Void
     func makeNSView(context: Context) -> ReplyActionBar { ReplyActionBar(frame: .zero) }
     func updateNSView(_ view: ReplyActionBar, context: Context) {
         view.configureMemories(row, action: performAction)
-        view.configure(row, copy: copy, fork: {
+        view.configure(row, fork: {
             guard let itemID = row.forkItemID else { return }
             performAction(.init(id: "fork:" + itemID, label: L10n("Create Branch"),
                 isDestructive: false, kind: .forkMessage(itemID: itemID)))
@@ -415,7 +457,7 @@ struct MacSharedMessageTextCard: View {
                 .id(session + messageID + interaction.definitionKey)
             }
             if row.showsReplyActions {
-                ReplyActions(row: row, copy: copy, performAction: performAction)
+                ReplyActions(row: row, performAction: performAction)
                     .frame(width: min(ReplyActionBar.width(for: row), layout.cardWidth - 4), height: 22)
                     .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .topLeading)
                     .padding(.leading, ReplyLeadingLayout.cardLeading(for: row, skin: skin) + MessageCardMetrics.contentInset - ReplyActionBar.leadingImageInset)

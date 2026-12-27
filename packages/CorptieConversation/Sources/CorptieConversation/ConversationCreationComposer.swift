@@ -150,7 +150,7 @@ public struct ConversationModelButton<Picker: View>: View {
             .composerReasoningWheel(enabled: hovered && !showsPicker && step != nil) { step?($0) }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
             .conversationCard(isPresented: $showsPicker, above: true, mobileAlignment: .bottom,
-                              surface: .modelPicker, content: picker)
+                              surface: .modelPicker, toggle: .rectangle, content: picker)
     }
 
     public func trigger(highlighted: Bool) -> some View {

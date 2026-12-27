@@ -116,6 +116,7 @@ struct ConversationDisclosureButton<Label: View>: View {
 
 public struct ProcessCard<Details: View>: View {
     @Environment(\.conversationStrings) private var strings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var summarySize: CGFloat = 12
     @ScaledMetric(relativeTo: .caption) private var secondarySize: CGFloat = 12
@@ -169,8 +170,8 @@ public struct ProcessCard<Details: View>: View {
                         .lineLimit(1)
                 }
                 if toggle != nil {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: progressSize, weight: .medium)).foregroundStyle(.secondary)
+                    ProcessDisclosureChevron(expanded: expanded)
+                        .font(.system(size: progressSize, weight: .medium)).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: headerHeight, alignment: .leading)
@@ -196,7 +197,17 @@ public struct ProcessCard<Details: View>: View {
             } else {
                 header.accessibilityElement(children: .combine)
             }
+            #if os(macOS)
+            Group {
+                if expanded {
+                    details().transition(.asymmetric(insertion: .offset(y: -9).combined(with: .opacity),
+                                                     removal: .identity))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: expanded)
+            #else
             if expanded { details() }
+            #endif
         }
         .padding(.horizontal, 10)
         .padding(.top, expanded ? 3 : 4)
@@ -252,6 +263,23 @@ private struct ProcessCardLiveSummaryLabel: View {
     }
 }
 
+private struct ProcessDisclosureChevron: View {
+    let expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            #if os(macOS)
+            // Preserve each symbol's native layout. Only the outer rotation
+            // interpolates, starting from the previous symbol's direction.
+            .rotationEffect(.degrees(expanded ? -90 : 0))
+            .animation(reduceMotion ? nil : .smooth(duration: 0.22)) { symbol in
+                symbol.rotationEffect(.degrees(expanded ? 90 : 0))
+            }
+            #endif
+    }
+}
+
 public struct ExecutionPhaseButton: View {
     let title: String
     let expanded: Bool
@@ -266,7 +294,7 @@ public struct ExecutionPhaseButton: View {
     public var body: some View {
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                ProcessDisclosureChevron(expanded: expanded)
                     .font(.caption).foregroundStyle(.secondary)
                 Text(verbatim: title).font(.callout).multilineTextAlignment(.leading)
             }

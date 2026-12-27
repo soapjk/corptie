@@ -135,48 +135,77 @@ final class ProcessCardMigrationTests: XCTestCase {
         }
         _ = NSApplication.shared
         let rows = (0..<1000).map { row(expanded: $0.isMultiple(of: 4), turn: "turn-\($0)") }
-        func harness(shared: Bool) -> (NSWindow, NSTableView, AppKitChatTimelineView.Coordinator) {
-            let table = AppKitChatTimelineView.makeTableView()
-            let scroll = AppKitChatTimelineView.makeScrollView(tableView: table)
-            let coordinator = AppKitChatTimelineView.Coordinator(followsLatest: .constant(false),
-                useSharedProcessCards: shared, onToggleExpansion: { _ in })
-            coordinator.attach(tableView: table, scrollView: scroll)
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 480, height: 600),
-                styleMask: [.borderless], backing: .buffered, defer: false)
-            window.contentView = scroll
-            window.layoutIfNeeded()
-            coordinator.apply(rows: rows)
-            window.contentView?.layoutSubtreeIfNeeded()
-            return (window, table, coordinator)
+        let frame = CGRect(x: 0, y: 0, width: 480, height: 600)
+        // The legacy coordinator deliberately nils cell identifiers for its
+        // semantic cache. Keep it as the native reference only. Exercise the
+        // app's actual NSTableView reuse path on the shared-card side.
+        let native = AppKitChatTimelineView.makeTableView()
+        let scroll = AppKitChatTimelineView.makeScrollView(tableView: native)
+        let coordinator = AppKitChatTimelineView.Coordinator(followsLatest: .constant(false),
+            useSharedProcessCards: false, onToggleExpansion: { _ in })
+        coordinator.attach(tableView: native, scrollView: scroll)
+        let nativeWindow = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        nativeWindow.contentView = scroll
+        nativeWindow.layoutIfNeeded()
+        coordinator.apply(rows: rows)
+        scroll.layoutSubtreeIfNeeded()
+
+        let host = NSHostingView(rootView: AppKitChatTimelineView(sessionID: "process-scroll", rows: rows,
+            scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in },
+            initialPosition: .init(rowID: rows[0].id, offset: 0, absoluteScrollY: 0, followsLatest: false))
+            .frame(width: frame.width, height: frame.height))
+        let sharedWindow = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        sharedWindow.contentView = host
+        defer {
+            nativeWindow.contentView = nil
+            sharedWindow.contentView = nil
+            withExtendedLifetime(coordinator) {}
         }
-        let native = harness(shared: false), shared = harness(shared: true)
+        sharedWindow.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        host.layoutSubtreeIfNeeded()
+        let timeline = try XCTUnwrap(descendants(host, as: TelegramTimelineTableView.self).first)
+        let shared = try XCTUnwrap(descendants(timeline, as: NSTableView.self).first)
+        XCTAssertEqual(native.numberOfRows, rows.count)
+        // Row zero is the bottom clearance. Message rows are newest first.
+        XCTAssertEqual(shared.numberOfRows, rows.count + 1)
         var nativeTimes: [Double] = [], sharedTimes: [Double] = []
         var sharedCells = Set<ObjectIdentifier>()
+        var observedRows = Set<String>()
         for iteration in 0..<80 {
             let index = iteration * 37 % 1000
-            func measure(_ target: (NSWindow, NSTableView, AppKitChatTimelineView.Coordinator)) -> Double {
+            func measure(_ target: NSTableView) -> Double {
                 let start = ProcessInfo.processInfo.systemUptime
-                target.1.scrollRowToVisible(index)
-                target.0.contentView?.layoutSubtreeIfNeeded()
+                target.scrollRowToVisible(target === native ? index : rows.count - index)
+                target.window?.contentView?.layoutSubtreeIfNeeded()
                 return (ProcessInfo.processInfo.systemUptime - start) * 1_000
             }
             let a: Double, b: Double
             if iteration.isMultiple(of: 2) { a = measure(native); b = measure(shared) }
             else { b = measure(shared); a = measure(native) }
             if iteration >= 20 { nativeTimes.append(a); sharedTimes.append(b) }
-            let visible = shared.1.rows(in: shared.1.visibleRect)
-            XCTAssertNotEqual(visible.location, NSNotFound)
-            for index in visible.location..<(visible.location + visible.length) where rows.indices.contains(index) {
-                let cell = try XCTUnwrap(shared.1.view(atColumn: 0, row: index, makeIfNecessary: false) as? AppKitSharedMessageTextCell)
+            let visible = shared.rows(in: shared.visibleRect)
+            guard visible.location != NSNotFound, NSMaxRange(visible) <= rows.count + 1 else {
+                return XCTFail("Invalid production table range: \(visible)")
+            }
+            XCTAssertGreaterThan(visible.length, 0)
+            for index in visible.location..<NSMaxRange(visible) where index > 0 {
+                let wrapper = try XCTUnwrap(shared.view(atColumn: 0, row: index, makeIfNecessary: false))
+                let cell = try XCTUnwrap(wrapper.subviews.compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+                let card = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSHostingView<MacSharedMessageTextCard> }.first)
+                let model = rows[rows.count - index]
+                XCTAssertEqual(card.rootView.row.id, model.id)
+                XCTAssertEqual(card.rootView.row.isExpanded, model.isExpanded)
+                observedRows.insert(model.id)
                 sharedCells.insert(ObjectIdentifier(cell))
             }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
         }
         nativeTimes.sort(); sharedTimes.sort()
-        print("PROCESS_LIST n=60 native_p50=\(nativeTimes[30]) native_p95=\(nativeTimes[57]) shared_p50=\(sharedTimes[30]) shared_p95=\(sharedTimes[57]) observed_shared_cells=\(sharedCells.count)")
+        print("PROCESS_LIST n=60 native_p50=\(nativeTimes[30]) native_p95=\(nativeTimes[57]) shared_p50=\(sharedTimes[30]) shared_p95=\(sharedTimes[57]) observed_shared_cells=\(sharedCells.count) observed_rows=\(observedRows.count)")
+        XCTAssertGreaterThan(observedRows.count, 150, "The scroll samples must span more rows than the cell budget")
         XCTAssertLessThan(sharedCells.count, 150, "Do not materialize all 1000 rows")
         XCTAssertLessThanOrEqual(sharedTimes[57], nativeTimes[57] * 1.5 + 1)
-        native.0.orderOut(nil); shared.0.orderOut(nil)
     }
     private func row(expanded: Bool, revision: Int = 0, turn: String = "turn", raw: Bool = true, stepCount: Int = 1) -> AppKitChatTimelineRow {
         AppKitChatTimelineRow(id: "process:\(turn)", contentRevision: revision,

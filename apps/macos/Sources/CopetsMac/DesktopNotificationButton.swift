@@ -51,7 +51,7 @@ struct DesktopNotificationButton: View {
         .accessibilityLabel(L10n("通知"))
         .accessibilityValue(unread ? L10n("有未读通知") : "")
         .accessibilityIdentifier("outline-notifications")
-        .conversationCard(isPresented: $showing) { panel }
+        .conversationCard(isPresented: $showing, toggle: .circle) { panel }
     }
 
     private var panel: some View {

@@ -142,6 +142,7 @@ struct ComposerProviderModelPicker: View {
     @State private var loadedID: String?
     @State private var reload = 0
     @State private var applying = false
+    @State private var pendingModelID: String?
     @State private var note: String?
     @State private var loadError: String?
 
@@ -307,7 +308,9 @@ struct ComposerProviderModelPicker: View {
                                 .buttonStyle(.corptieLink)
                         }
                         ForEach(choices) { model in
-                            ConversationModelRow(model.name, selected: current && model.id == activeModelID) { apply(model) }
+                            let selected = current && model.id == activeModelID
+                            ConversationModelRow(model.name, selected: selected,
+                                highlighted: pendingModelID.map { $0 == model.id } ?? selected) { apply(model) }
                             .disabled(context.session != nil && (current ? context.session?.canSwitchModelNow != true :
                                 providers.first(where: { $0.id == target })?.supports("configuration.model.switch") != true))
                         }
@@ -386,10 +389,14 @@ struct ComposerProviderModelPicker: View {
         }
         guard let session = context.session else { return }
         let changesProvider = !current
+        pendingModelID = model?.id
         applying = true
         note = nil
         Task { @MainActor in
-            defer { applying = false }
+            defer {
+                pendingModelID = nil
+                applying = false
+            }
             var targetSession = session
             if changesProvider {
                 switch await backend.switchComposerProvider(session: session, to: provider, selectingModel: model != nil) {

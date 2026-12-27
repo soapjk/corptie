@@ -57,7 +57,7 @@ public struct GlobalDeviceSelector: View {
     }
 
     public var body: some View {
-        trigger.conversationCard(isPresented: $presented, above: true, circularToggle: true,
+        trigger.conversationCard(isPresented: $presented, above: true, toggle: .circle,
                                  onMobileDismiss: finishManagement) { menu }
     }
 

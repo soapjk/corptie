@@ -319,6 +319,7 @@ struct UnifiedConversationCreateView: View {
     @State private var screenshot = ComposerScreenshot()
     var onSent: (TaskSession, String) -> Void
     @State private var hasSendableText = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var parentWorkerSessionID: String? { draftState.parentWorkerSessionID }
     private var taskMode: Bool { draftState.taskMode }
     @Binding private var projectID: String?
@@ -380,7 +381,7 @@ struct UnifiedConversationCreateView: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if submissionStarted {
                 AdaptiveConversationColumns(isVisible: .constant(false)) {
                     CreationConversationTimeline(draft: draftState) {
@@ -388,6 +389,9 @@ struct UnifiedConversationCreateView: View {
                             ComposerInputTextView(controller: draftState.followupEditor,
                                 placeholder: L10n("Send an instruction"),
                                 font: WorkbenchTypography.nativeFont(for: .composerInput),
+                                onSendableTextChange: { [id = requestID] hasText in
+                                    if hasText { ComposerCreationTransition.shared.cancel(sessionID: id) }
+                                },
                                 onSubmit: { _ in })
                                 .frame(height: 60).padding(.horizontal, 10)
                         }
@@ -417,6 +421,7 @@ struct UnifiedConversationCreateView: View {
         .frame(maxWidth: submissionStarted ? .infinity : 760, maxHeight: submissionStarted ? .infinity : nil)
         .padding(submissionStarted ? 0 : 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .creationTransitionCanvas(requestID: requestID)
         .overlay(alignment: .topTrailing) {
             if !submissionStarted { MainWindowTaskSurfaceView().padding(.trailing, 12) }
         }
@@ -482,7 +487,7 @@ struct UnifiedConversationCreateView: View {
 
     private var draft: some View {
         ConversationCreationSurface {
-            creationTitle.background(ComposerTransitionAnchor(sessionID: nil, decoration: "title"))
+            creationTitle.background(ComposerTransitionAnchor(sessionID: nil, decoration: .title))
         } composer: {
             creationComposer {
                 CreationComposerContent(controller: draftState.editor, images: draftState.localDraftImages,
@@ -499,13 +504,14 @@ struct UnifiedConversationCreateView: View {
                         Task { try? await ComposerDraftImageStore.shared.remove(image) }
                     },
                     onSubmit: submit)
+                    .background(ComposerTransitionAnchor(sessionID: nil, decoration: .editor))
             }
             .composerAttachmentDrop(addAttachments)
             .disabled(busy)
-            .background(ComposerTransitionAnchor(sessionID: nil))
+            .background(ComposerTransitionAnchor(sessionID: nil, requestID: requestID))
         } destination: {
             creationDestination
-                .background(ComposerTransitionAnchor(sessionID: nil, decoration: "footer"))
+                .background(ComposerTransitionAnchor(sessionID: nil, decoration: .footer))
         } notice: {
             CreationOptionsNotice(error: error, optionsError: optionsError,
                                   validation: validation, reload: draftState.reloadOptions)
@@ -698,6 +704,8 @@ struct UnifiedConversationCreateView: View {
             error = L10n("请单独发送斜杠命令。")
             return
         }
+        guard !draftState.discardPending, draftState.submission == nil, draftState.stage != .completed else { return }
+        if !reduceMotion { ComposerCreationTransition.shared.begin(sessionID: requestID) }
         draftState.start(UnifiedCreationSubmission(requestID: requestID,
             text: prompt, images: draftState.localDraftImages, projectID: projectID, parentWorkerSessionID: parentWorkerSessionID,
             roleID: roleID, providerID: providerID, modelID: modelID,

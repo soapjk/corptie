@@ -168,7 +168,7 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
         return .wide
     }
 
-    static var railSlideDuration: Double { 0.20 }
+    static var railSlideDuration: Double { 0.30 }
 
     private var docked: Bool { canDock && isVisible }
     private var presented: Bool { canDock ? isVisible : temporaryVisible }
@@ -395,7 +395,7 @@ private final class DetailRailSlideView<Content: View>: WindowResizeViewport, De
     let host: NSHostingView<Content>
     private var pendingContent: Content?
     private var visible = true
-    private var onSlideOutFinished: (() -> Void)?
+    private var slideGeneration = 0
 
     var slideOffset: CGFloat { host.layer?.presentation()?.transform.m41 ?? 0 }
     var modelFrameIsStable: Bool {
@@ -449,10 +449,19 @@ private final class DetailRailSlideView<Content: View>: WindowResizeViewport, De
 
     func setVisible(_ value: Bool, duration: Double, onSlideOutFinished: @escaping () -> Void) {
         guard value != visible else { return }
+        // Removing a previous animation can still deliver its completion.
+        // Only the current slide out may unmount the content, even after
+        // a hide -> show -> hide reversal.
+        slideGeneration &+= 1
+        let generation = slideGeneration
         visible = value
-        self.onSlideOutFinished = onSlideOutFinished
+        let finish: @MainActor () -> Void = { [weak self] in
+            guard let self, self.slideGeneration == generation, !self.visible else { return }
+            self.isHidden = true
+            onSlideOutFinished()
+        }
         guard let layer = host.layer else {
-            finishSlideOutIfNeeded()
+            if !value { DispatchQueue.main.async { finish() } }
             return
         }
         // Resume from whatever is on screen right now. If a resize crosses
@@ -472,10 +481,10 @@ private final class DetailRailSlideView<Content: View>: WindowResizeViewport, De
 
         // A non-presented window has no compositor driving completion.
         // Finish on the next turn, outside the SwiftUI representable update.
-        guard duration > 0, window?.isVisible == true else {
+        guard duration > 0, window?.isVisible == true, !holdsLayout else {
             if !value {
                 isHidden = true
-                DispatchQueue.main.async { [weak self] in self?.finishSlideOutIfNeeded() }
+                DispatchQueue.main.async { finish() }
             }
             return
         }
@@ -484,25 +493,19 @@ private final class DetailRailSlideView<Content: View>: WindowResizeViewport, De
         animation.fromValue = from
         animation.toValue = to
         animation.duration = duration
-        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.timingFunction = SidebarMotion.settle
         // Hold the presentation value at the target until the content is
         // unmounted. The model transform is never written to follow it.
         animation.fillMode = .forwards
         animation.isRemovedOnCompletion = false
         CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            MainActor.assumeIsolated { self?.finishSlideOutIfNeeded() }
+        if !value {
+            CATransaction.setCompletionBlock {
+                MainActor.assumeIsolated { finish() }
+            }
         }
         layer.add(animation, forKey: Self.animationKey)
         CATransaction.commit()
-    }
-
-    private func finishSlideOutIfNeeded() {
-        guard !visible else { return }
-        isHidden = true
-        let finish = onSlideOutFinished
-        onSlideOutFinished = nil
-        finish?()
     }
 }
 

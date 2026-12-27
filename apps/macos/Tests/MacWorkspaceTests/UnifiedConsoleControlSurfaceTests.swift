@@ -808,10 +808,11 @@ struct UnifiedConsoleControlSurfaceTests {
         }
 
         let listHeight = slot.bounds.height
+        let searchSettled = Duration.seconds(SidebarMotion.searchDuration + 0.07)
         let button = try #require(searchButton)
         let pressed = (button as AnyObject).accessibilityPerformPress?()
         #expect(pressed == true)
-        try await Task.sleep(for: .milliseconds(220))
+        try await Task.sleep(for: searchSettled)
         host.layoutSubtreeIfNeeded()
         let fields = descendants(host).compactMap { $0 as? NSTextField }
         let editor = try #require(fields.first { $0.isEditable })
@@ -832,7 +833,7 @@ struct UnifiedConsoleControlSurfaceTests {
                                                  doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         #expect(handled == true)
         #expect(query.isEmpty)
-        try await Task.sleep(for: .milliseconds(220))
+        try await Task.sleep(for: searchSettled)
         #expect(!descendants(host).contains { $0 === editor })
         #expect(slot.bounds.height == listHeight)
 
@@ -842,14 +843,14 @@ struct UnifiedConsoleControlSurfaceTests {
         let toggle = try #require(searchButton)
         let reopened = (toggle as AnyObject).accessibilityPerformPress?()
         #expect(reopened == true)
-        try await Task.sleep(for: .milliseconds(220))
+        try await Task.sleep(for: searchSettled)
         #expect(descendants(host).contains { $0 === editor })
         var reopenedFrames: [String: NSRect] = [:]
         collectSwiftUIFrames(host, into: &reopenedFrames)
         let cancel = try #require(cancelButton)
         let cancelled = (cancel as AnyObject).accessibilityPerformPress?()
         #expect(cancelled == true)
-        try await Task.sleep(for: .milliseconds(220))
+        try await Task.sleep(for: searchSettled)
         #expect(!descendants(host).contains { $0 === editor })
         #expect(slot.bounds.height == listHeight)
     }

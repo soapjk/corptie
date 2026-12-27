@@ -220,6 +220,7 @@ struct BackgroundTaskStatusBar: View {
             HStack(spacing: 5) {
                 statusIcon(record.state)
                     .frame(width: 14, height: 14)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: record.state)
 
                 Group {
                     if inHeader && record.state == .failed {
