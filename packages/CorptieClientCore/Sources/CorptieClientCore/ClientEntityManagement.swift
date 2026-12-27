@@ -54,11 +54,10 @@ public struct ClientWorkerSessionManagement: Decodable, Sendable {
 /// Only identities cross the wire. The host resolves ownership and paths at admission.
 public struct ClientDeletionSelection: Codable, Sendable, Equatable {
     public let workerSessionId, projectId: String
-    public let sessionIds, childIds, jobIds, artifactIds, processKeys: [String]
+    public let sessionIds, childIds, jobIds, artifactIds: [String]
     public let worktreeId, branchName, headOid, directory: String?
 }
 
-/// Deletion confirmation includes process paths needed for an informed stop decision.
 public struct ClientWorkerSessionDeletionPlan: Decodable, Sendable {
     public var recoveryAvailable: Bool? = nil
     public let conflictCleanup: ClientWorktreeConflictCleanup?
@@ -74,7 +73,6 @@ public struct ClientWorkerSessionDeletionPlan: Decodable, Sendable {
         public let aheadOfMain: Int
     }
     public struct Risk: Decodable, Sendable, Equatable {
-        public var processes: [ClientDeletionProcess]? = nil
         public let code: String
         public let message: String
         public let files: [String]?
@@ -108,8 +106,7 @@ public enum TaskDeletionConfirmationPolicy {
     public static func isTaskLevelBlocker(_ code: String) -> Bool {
         switch code {
         case "MAIN_WORKTREE", "PROJECT_MAINTENANCE_WORKTREE", "SHARED_WITH_ACTIVE_TASK",
-             "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED",
-             "TASK_BACKGROUND_WORK_RUNNING", "TASK_BACKGROUND_IDENTITY_UNPROVEN":
+             "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED":
             false
         default:
             true
@@ -229,7 +226,6 @@ public struct ClientWorkerSessionDeletionOptions: Codable, Sendable, Equatable {
     public func resolves(_ code: String) -> Bool {
         switch code {
         case "SESSION_BUSY": return stopRunning
-        case "TASK_BACKGROUND_WORK_RUNNING": return true
         case "START_IN_PROGRESS": return cancelStartup
         case "ACTIVE_WORKTREE_INTEGRATION_JOB": return cancelIntegration
         case "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED": return true
@@ -529,24 +525,6 @@ public enum ClientProjectCommand: String, Sendable {
     case update, delete
     case repairLocalState = "repair-local-state"
     public var kind: String { "project_\(rawValue)" }
-}
-
-/// A point-in-time system observation, not an assertion of the process's purpose.
-public struct ClientDeletionProcess: Codable, Sendable, Equatable, Identifiable {
-    public var id: Int { pid }
-    public let pid: Int
-    public let processName: String?
-    public let applicationName: String?
-    public let applicationPath: String?
-    public let executablePath: String?
-    public let workingDirectory: String?
-    public let parentPid: Int?
-    public let elapsed: String?
-    public let state: String?
-    public let orphaned: Bool?
-    public let purpose: String?
-    public let detailError: String?
-    public let canStop: Bool?
 }
 
 extension ClientWorkerSessionManagement.WorkerSessionDetail {

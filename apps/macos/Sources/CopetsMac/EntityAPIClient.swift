@@ -442,7 +442,7 @@ final class EntityAPIClient: ObservableObject {
                 else { throw ClientConnectionError.invalidCredential }
                 let value = try await ClientSessionAPI(transport: route.transport).workerSessionDeletionPlan(logicalSessionID: route.owner)
                 func risk(_ row: ClientWorkerSessionDeletionPlan.Risk) -> CorptieWorkerSessionDeletionRisk {
-                    .init(processes: row.processes, code: row.code, message: row.message, files: row.files, commitCount: row.commitCount)
+                    .init(code: row.code, message: row.message, files: row.files, commitCount: row.commitCount)
                 }
                 errorMessage = nil
                 return .init(recoveryAvailable: value.recoveryAvailable,

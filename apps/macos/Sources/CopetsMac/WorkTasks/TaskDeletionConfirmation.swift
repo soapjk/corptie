@@ -107,9 +107,6 @@ struct CorptieTaskDeletionConfirmationView: View {
             VStack(alignment: .leading, spacing: 0) {
                 scope
                 resolutionOptions(review)
-                if review.controls.stopBackground || !review.processes.isEmpty {
-                    processSummary(review).padding(.top, 8)
-                }
             }
         }
         .padding(.horizontal, 25)
@@ -272,7 +269,7 @@ struct CorptieTaskDeletionConfirmationView: View {
 
     @ViewBuilder private func resolutionOptions(_ review: TaskDeletionReview) -> some View {
         if review.requiresSessionStop {
-            Toggle(deleteWorktree ? L10n("停止会话和占用工作区的进程后删除") : L10n("停止正在运行的会话后删除"), isOn: $options.stopRunning)
+            Toggle(L10n("停止正在运行的会话后删除"), isOn: $options.stopRunning)
                 .padding(.vertical, 6)
         }
         if review.controls.cancelStartup {
@@ -286,21 +283,6 @@ struct CorptieTaskDeletionConfirmationView: View {
             Label(messages[index], systemImage: "exclamationmark.circle")
                 .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 6)
-        }
-    }
-
-    @ViewBuilder private func processSummary(_ review: TaskDeletionReview) -> some View {
-        if review.processes.isEmpty {
-            Label(L10n("将停止后台进程，未保存的内容可能丢失。"), systemImage: "info.circle")
-                .foregroundStyle(.secondary)
-        } else {
-            let title = review.controls.stopBackground
-                ? L10nFormat("当前有 %d 个进程占用工作区。删除时将停止所有占用进程，未保存内容可能丢失。", review.processes.count)
-                : L10n("查看占用工作区的进程")
-            DeletionDetailsButton(title: title, isProcess: true) {
-                TaskDeletionProcessDetails(processes: review.processes)
-            }
-            .foregroundStyle(Color.primary.opacity(0.76))
         }
     }
 
@@ -416,27 +398,22 @@ private struct DeletionChoices<Value: Equatable>: View {
 
 private struct DeletionDetailsButton<Details: View>: View {
     let title: String
-    var isProcess = false
     @ViewBuilder let details: () -> Details
     @State private var isPresented = false
 
     var body: some View {
         Button { isPresented = true } label: {
-            HStack(spacing: isProcess ? 8 : 4) {
-                if isProcess { Image(systemName: "info.circle").accessibilityHidden(true) }
-                Text(title).fixedSize(horizontal: !isProcess, vertical: true)
-                if isProcess { Spacer(minLength: 0) }
+            HStack(spacing: 4) {
+                Text(title).fixedSize(horizontal: true, vertical: true)
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .medium))
                     .accessibilityHidden(true)
             }
-            .font(.system(size: 13, weight: isProcess ? .regular : .medium))
-            .frame(minHeight: isProcess ? 38 : 24)
-            .padding(.horizontal, isProcess ? 11 : 0)
-            .background(isProcess ? Color.primary.opacity(0.045) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .font(.system(size: 13, weight: .medium))
+            .frame(minHeight: 24)
             .contentShape(Rectangle())
         }
         .buttonStyle(.corptieShaped)
-        .conversationCard(isPresented: $isPresented, above: isProcess) {
+        .conversationCard(isPresented: $isPresented, above: false) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8, content: details)
                     .foregroundStyle(Color.primary)

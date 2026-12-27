@@ -44,7 +44,7 @@ test("merge and cleanup finish before deletion and shared worktrees are retained
   const f = fixture();
   const result = await deleteSessionWithOptionalMerge("public", { mergeWorktree: true }, f.dependencies);
   assert.deepEqual(f.calls.map(([name]) => name), ["plan", "merge", "cleanup", "delete"]);
-  assert.deepEqual(f.calls[2][1], { logicalSessionId: "logical", sourceWorktreeId: "tree", ignoreLogicalSessionIds: ["logical"], deleteBranch: true });
+  assert.deepEqual(f.calls[2][1], { logicalSessionId: "logical", sourceWorktreeId: "tree", ignoreLogicalSessionIds: ["logical"], safeOnly: true, deleteBranch: true });
   assert.equal(result.merge.cleanup.removed, true);
   f.calls.length = 0;
   f.dependencies.store.listLogicalSessionsByWorkspaceId = () => [{ logicalSessionId: "logical" }, { logicalSessionId: "other" }];

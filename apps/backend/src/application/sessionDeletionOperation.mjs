@@ -43,6 +43,7 @@ export async function deleteSessionWithOptionalMerge(rawId, { mergeWorktree = fa
             sourceWorktreeId: merge.sourceWorktreeId,
             ...(plan.projectGitBinding ? { projectGitBinding: plan.projectGitBinding } : {}),
             ignoreLogicalSessionIds: [logical.logicalSessionId],
+            safeOnly: true,
             deleteBranch: true
           });
     }

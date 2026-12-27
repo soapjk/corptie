@@ -14,7 +14,7 @@ import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { deletionDirectoryIdentity, directoryKey, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, lstat, stat, readdir, mkdtemp, rmdir, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, stat, mkdtemp, rmdir, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -113,6 +113,7 @@ export class GitWorkspaceManager {
     this.directCommits = new Set();
     this.prepareCommitProtection = options.prepareCommitProtection;
     this.onDirectCommitReleased = options.onDirectCommitReleased;
+    this.stopWorktreeOccupants = options.stopWorktreeOccupants;
     this.transitions = options.transitions;
     this.execFile = options.execFile ?? execFileAsync;
     this.inspectionConcurrency = options.inspectionConcurrency ?? 8;
@@ -2825,6 +2826,7 @@ export class GitWorkspaceManager {
     const logical = (await this.requireLogicalRoute(input.logicalSessionId));
     return (await this.removeWorktreeForRepository({
       ...input,
+      releaseOccupants: true,
       projectId: await logicalProjectId(this.store, logical),
       repositoryId: logical.repositoryId,
       workingDirectory: logical.activeBinding?.boundCwd
@@ -2886,21 +2888,32 @@ export class GitWorkspaceManager {
     return (await inspectTaskDeletionRecovery(this, operation));
   }
 
-  // Protect ignored files when cleaning ordinary worktrees in bulk.
-  async checkCleanupFiles(path) {
-    const ignored = await this.gitOutput(path,
-      ["ls-files","--others","--ignored","--exclude-standard","--directory","-z"]);
-    for (const entry of ignored.split("\0").filter(Boolean)) {
-      if (entry === ".corptie/" || entry === ".corptie/.gitignore") {
-        const root = resolve(path,".corptie");
-        if ((await lstat(root)).isDirectory() && (await readdir(root)).length === 1) {
-          const marker = resolve(root,".gitignore");
-          const stat = await lstat(marker);
-          if (stat.isFile() && stat.size <= 3 && (await readFile(marker,"utf8")).trim() === "*") continue;
-        }
+  async #releaseCheckout(tree, source, routes, input, binding, projectId) {
+    const { worktreeId, path } = tree;
+    const expected = directoryKey(await deletionDirectoryIdentity(path));
+    const selected = new Map(routes.map(route => [route.logicalSessionId, route.legacySessionId]));
+    const scopeChanged = () => deletionSafetyError("TASK_DELETE_SCOPE_INVALID", "工作区或关联会话已变化。");
+    if (!expected || (source.canonicalPath || source.path) !== path) throw scopeChanged();
+    const assertScope = async () => {
+      if (directoryKey(await deletionDirectoryIdentity(path)) !== expected) throw scopeChanged();
+      await assertTaskWorktree(this.store, input.repositoryId, tree, projectId);
+      await assertGitBindingCurrent(this.store, binding);
+      const live = await this.store.listLogicalSessionsByWorkspaceId(worktreeId);
+      if (live.length !== selected.size) throw scopeChanged();
+      for (const route of live) {
+        if (!route.legacySessionId || selected.get(route.logicalSessionId) !== route.legacySessionId) throw scopeChanged();
+        const session = await this.store.getSession(route.legacySessionId);
+        if (!session || input.requireArchivedSessions && !(route.archived && session.archived)) throw scopeChanged();
+        if (await readSessionCleanupReason(this.store, session)) throw deletionSafetyError("SESSION_BUSY", "会话仍在运行。");
       }
-      throw deletionSafetyError("IGNORED_FILES_PRESENT", "工作区有被 Git 忽略的文件，请检查后处理。");
-    }
+    };
+    await this.stopWorktreeOccupants(path, assertScope, [...selected.values()]);
+    await assertScope();
+    const [head, branch] = await Promise.all([
+      this.gitOutput(path, ["rev-parse", "--verify", "HEAD"]),
+      this.gitOutput(path, ["rev-parse", "--abbrev-ref", "HEAD"])
+    ]);
+    if (head.trim() !== tree.headOid || branch.trim() !== (tree.branchName || "HEAD")) throw scopeChanged();
   }
 
   async removeWorktreeForRepository(input, startupAllocation = null) {
@@ -2946,7 +2959,8 @@ export class GitWorkspaceManager {
       throw new Error("The selected worktree does not belong to this project.");
     }
     const ignoredLogicalSessionIds = new Set(input.ignoreLogicalSessionIds ?? []);
-    for (const route of await this.store.listLogicalSessionsByWorkspaceId(sourceWorktreeId)) {
+    const routes = await this.store.listLogicalSessionsByWorkspaceId(sourceWorktreeId);
+    for (const route of routes) {
       if (target) {
         if (target.sessionIds?.includes(route.legacySessionId)
             && (route.workerSessionId ?? (await this.store.getSession(route.legacySessionId))?.workerSessionId) === target.workerSessionId) continue;
@@ -3034,6 +3048,11 @@ export class GitWorkspaceManager {
     }
     await assertTaskWorktree(this.store, input.repositoryId, currentSource, projectId);
     await assertGitBindingCurrent(this.store, binding);
+    // Repository commands have no Task deletion claim. Only an explicit
+    // checkout removal can release its selected sessions, never startup rollback.
+    if (!operation && !startupAllocation && input.releaseOccupants && this.stopWorktreeOccupants) {
+      await this.#releaseCheckout(currentSource, source, routes, input, binding, projectId);
+    }
     const directoryIdentity = operation ? await deletionDirectoryIdentity(currentSource.path) : null;
     if (target?.directory && directoryKey(directoryIdentity) !== target.directory)
       throw deletionSafetyError("TASK_DELETE_SCOPE_INVALID","原工作区目录已更换。");
@@ -3044,9 +3063,6 @@ export class GitWorkspaceManager {
         throw deletionSafetyError("CLEANUP_SCOPE_CHANGED","工作区或分支已改变。");
       }
     }
-    const single = strictCleanup && operation.input.cleanupIntent === "single" && isTaskDeletionUser(operation.input.actor);
-    // The verified conflict checkout is temporary, including ignored build products.
-    if (target && !discard && !single && !conflictCleanup) await this.checkCleanupFiles(currentSource.path);
     if (operation) (await this.store.updateWorkerSessionDeletionOperation(operation.operationId, {
       stage: "worktree_cleanup", result: { ...operation.result, cleanup: { removalStarted: true,
         directoryIdentity, sourceHead: currentSource.headOid, sourceWorktreeId,
@@ -3055,7 +3071,7 @@ export class GitWorkspaceManager {
     }));
     try {
       await gitWriteBinding.run(binding, () => this.runGit(main.path, ["worktree", "remove",
-        ...(target && !discard || startupAllocation || binding && !requiresForceConfirmation ? [] : ["--force","--force"]), currentSource.path]));
+        ...(target && !discard || startupAllocation || (binding || input.releaseOccupants) && !requiresForceConfirmation ? [] : ["--force","--force"]), currentSource.path]));
     } catch (error) {
       if (childDelivery && !isWorkspaceOutcomeUnknown(error) && /contains modified or untracked files/i.test(error.stderr ?? error.message)) {
         throw deletionSafetyError("CHILD_DELIVERY_NEW_CHANGES", "Git 在删除前发现新增改动，已保留子工作树。");

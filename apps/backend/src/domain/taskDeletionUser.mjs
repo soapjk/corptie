@@ -22,7 +22,7 @@ export function canInspectInterruptedDeletion(operation) {
     && !!target.path && !!target.branchName && !!target.headOid && Array.isArray(target.sessionIds) && target.sessionIds.length > 0;
 }
 
-const lists = ["sessionIds","childIds","jobIds","artifactIds","processKeys"];
+const lists = ["sessionIds","childIds","jobIds","artifactIds"];
 const fields = new Set(["workerSessionId","projectId","worktreeId","branchName","headOid","directory", ...lists]);
 export function validDeletionSelection(value) {
   const id = v => typeof v === "string" && v.length > 0 && v.length <= 1024;

@@ -15,14 +15,10 @@ struct CorptieControlStyleTests {
         }
         let children = TaskDeletionOptionVisibility(blockerCodes: [], childCount: 2)
         #expect(children.hasContent && children.childCount == 2)
-        #expect(!children.stopRunning && !children.stopBackground)
+        #expect(!children.stopRunning)
 
         let running = TaskDeletionOptionVisibility(blockerCodes: ["SESSION_BUSY"], childCount: 0)
-        #expect(running.hasContent && running.stopRunning && !running.stopBackground)
-        let background = TaskDeletionOptionVisibility(blockerCodes: ["TASK_BACKGROUND_WORK_RUNNING"], childCount: 0)
-        #expect(!background.hasContent && !background.stopRunning && background.stopBackground)
-        let both = TaskDeletionOptionVisibility(blockerCodes: ["TASK_BACKGROUND_WORK_RUNNING", "SESSION_BUSY"], childCount: 0)
-        #expect(both.hasContent && both.stopRunning && both.stopBackground)
+        #expect(running.hasContent && running.stopRunning)
         #expect(!TaskDeletionOptionVisibility(blockerCodes: ["SHARED_WITH_ACTIVE_TASK"], childCount: 0).hasContent)
         for code in ["START_IN_PROGRESS", "ACTIVE_WORKTREE_INTEGRATION_JOB"] {
             let options = TaskDeletionOptionVisibility(blockerCodes: [code], childCount: 0)

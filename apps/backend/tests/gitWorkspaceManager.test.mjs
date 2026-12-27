@@ -1,7 +1,8 @@
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import { drainChildEffects } from "./helpers/drainChildEffects.mjs";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { lstat, readdir, mkdtemp, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -17,6 +18,7 @@ import {
 } from "../src/runtime/conflictResolutionWorkspacePermissions.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
+import { createTaskDeletionBackgroundWork } from "../src/application/taskDeletionBackgroundWork.mjs";
 import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
 import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
@@ -30,6 +32,7 @@ const execFileAsync = promisify(execFile);
 test("accepted automatic delivery removes the exact child Worktree and branch, with branch-only retry",async()=>{
   for(const interruptBranchCleanup of [false,true]) {
     const f=await createFixture("automatic-child-closeout");
+    let occupant;
     try {
       const manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store),transitions:{}});
       const agent=f.store.createAgent({name:"Delivery",role:"independentContributor"});
@@ -69,6 +72,9 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       }
       if (!interruptBranchCleanup) {
         const binding = f.store.getWorkerSessionDeliveryBinding(child.id);
+        // The delivery service invokes Git directly, outside this fixture's git() environment.
+        await git(["config", "user.name", "Corptie Tests"], f.repository);
+        await git(["config", "user.email", "tests@corptie.local"], f.repository);
         await git(["mv","feature.js","renamed.js"],childPath);
         await manager.prepareChildDeliveryCommit({
           workerSessionId: child.id, parentWorkerSessionId: parent.id, repositoryId: f.repositoryId,
@@ -82,6 +88,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       let delivery;
       const deletion=new TaskDeletionService({store:projectWorkspaceTestStore(f.store),
         authorize:({actor,task})=>actor?.type==="child_delivery" && delivery.authorizesCleanup(task.id,actor.id),
+        backgroundProject:createTaskDeletionBackgroundWork({store:manager.store}),
         inspectWorktree:ops.inspectWorkerSessionWorktree,removeWorktree:ops.removeWorkerSessionDeletionWorktree,
         deleteSession:async()=>assert.fail("no Sessions"),handleArtifacts:async()=>({disposition:"retain"})});
       delivery=new ChildTaskDeliveryService({store:projectWorkspaceTestStore(f.store),gitWorkspaces:manager,jobs:{
@@ -99,6 +106,11 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
         return run(path,args,...rest);
       };
       const mainBefore=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
+      if (!interruptBranchCleanup && ["darwin", "linux"].includes(process.platform)) {
+        occupant = spawn(process.execPath, ["-e", "console.log('ready');setInterval(()=>{},1000)"],
+          {cwd:childPath,stdio:["ignore","pipe","ignore"]});
+        await once(occupant.stdout, "data");
+      }
       const receipt=await completion.issueMacOSIntent(child.id,{requestId:"automatic:accept",interactionId:"automatic:click",uiSurface:"child_delivery_confirmation",
         displayedWorkerSessionId:child.id,displayedWorkerSessionTitle:child.title},{type:"user",id:"user:local-macos"});
       const accepted=await completion.approveFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"automatic:complete"});
@@ -111,11 +123,16 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       }
       const result=await delivery.read(id);
       assert.equal(result.state,"completed",result.errorMessage);
+      if (occupant) assert.ok(occupant.signalCode || occupant.exitCode !== null);
       assert.equal(f.store.getWorkerSession(child.id),null);assert.ok(f.store.getWorkerSession(parent.id));
       assert.equal(await manager.gitSucceeds(f.repository,["show-ref","--verify","refs/heads/delivery-child"]),false);
       assert.equal((await gitOutput(["rev-parse","HEAD"],f.repository)).trim(),mainBefore);
       assert.equal(await readFile(join(parentPath,interruptBranchCleanup ? "feature.js" : "renamed.js"),"utf8"),"export const delivered = true;\n");
-    } finally {await f.store.close();await rm(f.directory,{recursive:true,force:true});}
+    } finally {
+      if (occupant && occupant.exitCode === null && occupant.signalCode === null) occupant.kill("SIGKILL");
+      await f.store.close();
+      await rm(f.directory,{recursive:true,force:true});
+    }
   }
 });
 
@@ -484,7 +501,7 @@ test("uncommitted changes in the main worktree can be committed explicitly", asy
   }
 });
 
-test("quick cleanup uses Git status for single deletion, protects ignored data in batches and never forces removal", async t=>{
+test("single and batch cleanup use Git status, skip ignored files and never force removal", async t=>{
   const f=await createFixture("quick-cleanup",{activeFeatureWorktree:true});
   t.after(()=>f.close());
   const path=await realpath(f.activeWorktree);
@@ -518,11 +535,7 @@ test("quick cleanup uses Git status for single deletion, protects ignored data i
     sourceWorktreeId:source.worktreeId,taskDeletionOperationId:operation.operationId});
   await mkdir(join(path,".corptie"));
   await writeFile(join(path,".corptie",".gitignore"),"*\n");
-  const privateFile=join(path,".corptie","draft");
-  await writeFile(privateFile,"preserve");
-  await assert.rejects(remove(),{code:"IGNORED_FILES_PRESENT"});
-  assert.equal(await readFile(privateFile,"utf8"),"preserve");
-  await rm(privateFile);
+  await writeFile(join(path,".corptie","cache"),"ignored");
   await writeFile(join(f.repository,".git","info","exclude"),"node_modules/\n");
   await mkdir(join(path,"node_modules","lib"),{recursive:true});
   await writeFile(join(path,"node_modules","lib","index.js"),"dependency");
@@ -531,13 +544,13 @@ test("quick cleanup uses Git status for single deletion, protects ignored data i
   await writeFile(join(path,"native.node"),"binary");
   await writeFile(join(path,".env"),"local");
   await writeFile(join(path,"test.db"),"test data");
-  await assert.rejects(preview("batch"),{code:"IGNORED_FILES_PRESENT"});
-  await assert.rejects(remove(),{code:"IGNORED_FILES_PRESENT"});
-  operation.input.cleanupIntent="single";
+  operation.input.cleanupIntent="batch";
   const calls=[],run=manager.runGit.bind(manager);
   manager.runGit=async (cwd,args,...rest)=>{calls.push(args);return run(cwd,args,...rest);};
+  assert.equal((await preview("batch")).status,"safe");
   assert.equal((await preview("single")).status,"safe");
   await writeFile(join(path,"feature.swift"),"// untracked");
+  assert.equal((await preview("batch")).risks[0].code,"UNTRACKED_FILES");
   assert.equal((await preview("single")).risks[0].code,"UNTRACKED_FILES");
   await assert.rejects(remove(),{code:"UNCOMMITTED_CHANGES"});
   await git(["add","feature.swift"],path);
@@ -614,7 +627,6 @@ test("conflict cleanup follows the actual task branch as it advances, independen
     await assert.rejects(remove(), {code:"CONFLICT_CLEANUP_WORKTREE_CHANGED"});
     assert.equal(await readFile(draft,"utf8"), "work in progress");
     await rm(draft);
-    manager.checkCleanupFiles = assert.fail;
     const result = await remove();
     assert.equal(result.removed, true);
     assert.equal(result.forced, false);
@@ -1774,6 +1786,41 @@ test("a merged worktree can be synchronized with main as a separate operation", 
   } finally {
     await fixture.close();
   }
+});
+
+test("repository cleanup releases only idle routes on the selected worktree and rechecks them before Git", async t => {
+  const f = await createFixture("release-occupants", {activeFeatureWorktree:true});
+  t.after(() => f.close());
+  const path = await realpath(f.activeWorktree);
+  const sourceWorktreeId = (await inspectGitWorkspace(path)).worktreeId;
+  let busy = true, changed = false;
+  const routes = [{logicalSessionId:"logical:one",legacySessionId:"session:one",archived:true}];
+  const store = Object.create(projectWorkspaceTestStore(f.store), {
+    listLogicalSessionsByWorkspaceId: {value: async id => id === sourceWorktreeId ? routes : []},
+    getSession: {value: async id => ({id,archived:true,status:busy ? "running" : "complete"})}
+  });
+  const releases = [];
+  const manager = new GitWorkspaceManager({store, stopWorktreeOccupants:async(root, check, ids) => {
+    await check();
+    assert.equal(root,path);
+    releases.push(ids);
+    if (changed) routes.push({logicalSessionId:"logical:new",legacySessionId:"session:new"});
+  }});
+  const remove = () => manager.removeMergedWorktree({logicalSessionId:"logical:one",sourceWorktreeId,
+    safeOnly:true,deleteBranch:true,ignoreLogicalSessionIds:["logical:one"]});
+  await assert.rejects(remove(),{code:"SESSION_BUSY"});
+  busy = false;
+  await writeFile(join(path,"work.swift"),"// pending");
+  await assert.rejects(remove(),{code:"UNCOMMITTED_CHANGES"});
+  assert.deepEqual(releases,[]);
+  await rm(join(path,"work.swift"));
+  changed = true;
+  await assert.rejects(remove(),{code:"TASK_DELETE_SCOPE_INVALID"});
+  assert.equal((await inspectGitWorkspace(path)).worktreeId,sourceWorktreeId);
+  routes.pop();
+  changed = false;
+  assert.equal((await remove()).removed,true);
+  assert.deepEqual(releases,[["session:one"],["session:one"]]);
 });
 
 test("completed merge removes the worktree and its merged branch", async () => {

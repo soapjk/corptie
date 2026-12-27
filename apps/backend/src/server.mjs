@@ -1245,6 +1245,8 @@ const { clearCodexAppServerSession } = createCodexConversationClear({
 });
 const gitWorkspaces = new GitWorkspaceManager({
   store: domainStore,
+  stopWorktreeOccupants: (path, assertScope, sessionIds) =>
+    taskDeletionService.backgroundProject.stopOccupants(path, assertScope, sessionIds),
   onDirectCommitReleased: (repositoryId, reviewedWorktreeId) =>
     setImmediate(() => childTaskDeliveryService?.onRepositoryCommitReleased(repositoryId, reviewedWorktreeId)),
   transitions: workspaceTransitionManager,

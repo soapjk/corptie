@@ -31,29 +31,17 @@ struct TaskHierarchyTests {
         #expect(Set([queued.symbol, active.symbol, failure.symbol]).count == 3)
     }
 
-    @Test func deletionProcessDetailsDecodeWithoutConfusingOrphanAndZombie() throws {
-        let data = Data(#"{"code":"TASK_BACKGROUND_WORK_RUNNING","message":"running","processes":[{"pid":123,"state":"waiting","orphaned":true,"processName":"node","executablePath":"/opt/node","workingDirectory":"/project","canStop":true}]}"#.utf8)
-        let risk = try JSONDecoder().decode(ClientWorkerSessionDeletionPlan.Risk.self, from: data)
-        #expect(risk.processes?.first?.state == "waiting")
-        #expect(risk.processes?.first?.orphaned == true)
-        #expect(risk.processes?.first?.executablePath == "/opt/node")
-        let legacy = try JSONDecoder().decode(ClientWorkerSessionDeletionPlan.Risk.self, from: Data(#"{"code":"SESSION_BUSY","message":"busy"}"#.utf8))
-        #expect(legacy.processes == nil)
-    }
-
-    @Test func backgroundDeletionOnlyResolvesProvenOwnership() {
+    @Test func sessionStopOnlyResolvesActiveConversation() {
         var options = ClientWorkerSessionDeletionOptions()
-        #expect(options.resolves("TASK_BACKGROUND_WORK_RUNNING"))
         #expect(!options.resolves("SESSION_BUSY"))
         options.stopRunning = true
         #expect(options.resolves("SESSION_BUSY"))
+        #expect(!options.resolves("TASK_BACKGROUND_STOP_INCOMPLETE"))
         #expect(!options.resolves("TASK_BACKGROUND_IDENTITY_UNPROVEN"))
         #expect(!options.resolves("TASK_DELETE_SCOPE_INVALID"))
-        for code in ["TASK_BACKGROUND_WORK_RUNNING", "TASK_BACKGROUND_IDENTITY_UNPROVEN", "PROJECT_MAINTENANCE_WORKTREE"] {
-            #expect(!TaskDeletionConfirmationPolicy.isTaskLevelBlocker(code))
-        }
-        #expect(TaskDeletionConfirmationPolicy.isTaskLevelBlocker("TASK_BACKGROUND_INSPECTION_FAILED"))
+        #expect(!TaskDeletionConfirmationPolicy.isTaskLevelBlocker("PROJECT_MAINTENANCE_WORKTREE"))
     }
+
     @Test func childDeletionKeepsUnknownRisksAndAmbiguousTargetsBlocked() {
         #expect(TaskDeletionConfirmationPolicy.canForceDelete(riskCodes: ["NOT_DELIVERED_TO_PARENT", "UNTRACKED_FILES"], branchName: "task/child"))
         #expect(!TaskDeletionConfirmationPolicy.canForceDelete(riskCodes: ["FUTURE_RISK"], branchName: "task/child"))

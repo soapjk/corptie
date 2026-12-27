@@ -52,6 +52,7 @@ export function createRepositoryWorktreeOperations({
       ...(before.projectGitBinding ? { projectGitBinding: before.projectGitBinding } : {}),
       sourceWorktreeId,
       ignoreLogicalSessionIds: logicalSessionIds,
+      safeOnly: true,
       deleteBranch: input.deleteBranch !== false
     });
     const deletedSessionIds = await deleteWorktreeSessions(source, "worktreeCompleted");

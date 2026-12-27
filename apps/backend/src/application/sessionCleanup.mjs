@@ -1,4 +1,3 @@
-import { worktreeProcessPreview } from "../utils/worktreeProcesses.mjs";
 import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 
 const fail = (code,status = 400) => { throw Object.assign(new Error(code), {code,status,statusCode:status}); };
@@ -70,7 +69,7 @@ export class SessionCleanup {
     if ((!preview && action !== "submit") || !fields(input,preview ? ["intent","projectId","targets","verify","cursor"] : ["intent","projectId","targets","requestId"])
       || !validId(input.projectId) || !["single","batch"].includes(input.intent)) fail("CLEANUP_INVALID_SCOPE");
     const {projectId,targets,requestId,verify,cursor,intent} = input;
-    if (intent === "single" && (targets?.length !== 1 || (preview && verify !== true))) fail("CLEANUP_INVALID_SCOPE");
+    if (intent === "single" && (targets?.length !== 1 || (preview && verify === undefined))) fail("CLEANUP_INVALID_SCOPE");
     if ((verify !== undefined && typeof verify !== "boolean") || (cursor !== undefined && (!validId(cursor) || targets)))
       fail("CLEANUP_INVALID_SCOPE");
     if (!(preview && targets === undefined)) {
@@ -88,7 +87,6 @@ export class SessionCleanup {
       const byId = new Map(rows.map(row => [row.workerSessionId,row]));
       const items = [];
       const selectedRows = targets ?? rows;
-      const processPreview = verify ? worktreeProcessPreview() : null;
       let position = 0;
       const inspectNext = async () => {
         while (position < selectedRows.length) {
@@ -106,11 +104,11 @@ export class SessionCleanup {
           if (verify && !reason) {
             authenticate();
             try {
-              const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,{item:row,preview:processPreview});
+              const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,{item:row});
               reason = safePlanReason(plan,row);
               if (!reason && !await this.deletion.canEraseSelection(row)) reason = "PROVIDER_UNAVAILABLE";
             }
-            catch (error) { reason = error.code === "IGNORED_FILES_PRESENT" ? error.code : "INSPECTION_FAILED"; }
+            catch { reason = "INSPECTION_FAILED"; }
           }
           items[index] = {workerSessionId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
             reason,stamp:reason ? null : row.stamp,state:reason ? "retained" : "eligible"};

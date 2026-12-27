@@ -197,9 +197,9 @@ function cleanupService(f) {
     removeWorktree:()=>assert.fail("no checkout"),handleArtifacts:()=>assert.fail("no document disposal")});
 }
 
-function singleCleanup(api,actor,projectId,workerSessionId) {
+function singleCleanup(api,actor,projectId,workerSessionId,intent="single") {
   const target = {workerSessionId,logicalSessionId:workerSessionId};
-  const scope = {projectId,intent:"single"};
+  const scope = {projectId,intent};
   return {
     async preview() {
       const {items} = await api.handle("preview",{...scope,verify:true,targets:[target]},actor);
@@ -303,7 +303,7 @@ test("single deletion retires a stopped session's checklist, mailbox and idle sc
 });
 
 test("completed conflict cleanup stops only its occupants and removes ignored outputs, branch and session",
-  {skip:process.platform !== "darwin", timeout:30000}, async t => {
+  {skip:!["darwin", "linux"].includes(process.platform), timeout:30000}, async t => {
     const f = await fixture(t, {worker:true});
     const id = f.input.id, jobId = "worktree_integration:cleanup";
     const root = await realpath(f.directory);
@@ -349,7 +349,7 @@ test("completed conflict cleanup stops only its occupants and removes ignored ou
       const app = f.application();
       const service = new TaskDeletionService({store:f.store,
         authorize:({actor,task})=>f.store.readWorkerSessionDeletionAuthorization(actor,task.id),
-        backgroundProject:createTaskDeletionBackgroundWork({store:f.store,managedProcesses:assert.fail}),
+        backgroundProject:createTaskDeletionBackgroundWork({store:f.store}),
         inspectWorktree:ops.inspectWorkerSessionWorktree,removeWorktree:ops.removeWorkerSessionDeletionWorktree,
         deleteSession:(...args)=>app.deleteSessionForWorkerSessionDeletion(...args),
         handleArtifacts:({artifacts})=>assert.deepEqual(artifacts,[])});
@@ -377,7 +377,9 @@ async function occupiedCheckout(t, kind) {
   f.seed.db.run(`INSERT INTO workspaces(workspace_id,kind,ownership,created_at,updated_at)
     VALUES('space:one','linkedLocal','userManaged','now','now');
     INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at)
-    VALUES('repo:one','space:one','/one/.git','now','now')`);
+    VALUES('repo:one','space:one','/one/.git','now','now');
+    INSERT INTO git_worktrees(worktree_id,repository_id,path,canonical_path,is_main,availability,inventory_version,observed_at)
+    VALUES('tree:main','repo:one','/one','/one',1,'available','1','2001')`);
   f.seed.db.run(`INSERT INTO git_worktrees(worktree_id,repository_id,path,canonical_path,availability,dedicated,inventory_version,observed_at)
     VALUES('tree:one','repo:one',?,?,'available',1,'1','2001')`,[path,path]);
   f.seed.db.run("UPDATE logical_sessions SET active_workspace_id='tree:one' WHERE logical_session_id=?",[id]);
@@ -390,28 +392,29 @@ async function occupiedCheckout(t, kind) {
   let pids=kind==="managed" ? [101] : [101,102];
   const failure=code=>Object.assign(new Error(code),{code});
   service.backgroundProject=createTaskDeletionBackgroundWork({
-    store:f.store, groups:assert.fail, describe:async()=>[],
-    managedProcesses:async (worker,root,release)=>{
-      assert.equal(worker,id);
+    store:f.store,
+    releaseSession:async (session,root)=>{
+      assert.equal(session,id);
       assert.equal(root,path);
-      if (release) {
-        events.push("release");
-        pids=pids.filter(pid=>pid!==101);
-      }
-      return [101];
+      events.push("release");
+      pids=pids.filter(pid=>pid!==101);
     },
+    readStart:async()=>"start",
     probe:async (root,only)=>{
       assert.equal(root,path);
+      assert.equal(events[0],"release","preview must not scan processes");
       if (kind==="inspection") throw failure("TASK_BACKGROUND_INSPECTION_FAILED");
       return pids.filter(pid=>!only || only===pid).map(pid=>({pid,path}));
     },
     processOwner:async pid=>pid===102 && kind!=="foreign",
     supervisor:{
-      identity:async pid=>({pid,kernelStartTime:"start",
-        executableRealpathHash:kind==="replaced" && events.length ? "replacement" : "original"}),
-      terminate:async owner=>{
-        events.push(["terminate",owner.pid,owner.pgid]);
-        if (kind==="incomplete") return {status:"pidReused"};
+      terminateOccupant:async (owner,{inScope})=>{
+        assert.ok(await inScope(owner.pid));
+        assert.equal(owner.kernelStartTime,"start");
+        assert.equal(Object.hasOwn(owner,"pgid"),false);
+        events.push(["terminate",owner.pid]);
+        if (kind==="replaced") return {status:"pidReused"};
+        if (kind==="incomplete") return {status:"stillRunning"};
         pids=pids.filter(pid=>pid!==owner.pid);
         return {status:"matchedExited"};
       }
@@ -432,12 +435,12 @@ async function occupiedCheckout(t, kind) {
 
 for (const [kind,actions,kept] of [
   ["managed",["release","git"],false],
-  ["mixed",["release",["terminate",102,null],"git"],false],
-  ["foreign",[],true],
-  ["inspection",[],true],
-  ["replaced",["release"],true],
-  ["incomplete",["release",["terminate",102,null]],true],
-  ["late",["release",["terminate",102,null],"git"],true]
+  ["mixed",["release",["terminate",102],"git"],false],
+  ["foreign",["release"],true],
+  ["inspection",["release"],true],
+  ["replaced",["release",["terminate",102]],true],
+  ["incomplete",["release",["terminate",102]],true],
+  ["late",["release",["terminate",102],"git"],true]
 ]) test("single deletion handles checkout occupants only after submission: "+kind,async t=>{
   const {f,id,events,single}=await occupiedCheckout(t,kind);
   const preview=await single.preview();
@@ -452,12 +455,24 @@ for (const [kind,actions,kept] of [
   if (kept) assert.equal(f.seed.getGitWorktree("tree:one").availability,"available");
 });
 
-test("a new turn during undo prevents automatic release, an occupied batch item stays blocked",async t=>{
+test("batch cleanup releases managed and detached occupants only after claiming the checkout",async t=>{
+  const {f,id,events,service,actor,projectId}=await occupiedCheckout(t,"mixed");
+  const batch=singleCleanup(service.quick,actor,projectId,id,"batch");
+  const preview=await batch.preview();
+  assert.equal(preview.state,"eligible",JSON.stringify(preview));
+  assert.deepEqual(events,[]);
+  const result=await batch.submit(preview,"delete-batch");
+  assert.equal(result.state,"deleted",JSON.stringify(result));
+  assert.deepEqual(events,["release",["terminate",102],"git"]);
+  assert.deepEqual(f.calls,["native:occupied"]);
+});
+
+test("a new turn during undo prevents automatic release",async t=>{
   const {f,id,events,single,service,actor,projectId}=await occupiedCheckout(t,"mixed");
   const preview=await single.preview();
   const [item]=await f.store.readSessionCleanupCandidates(projectId,[{workerSessionId:id}]);
   const batch=await service.inspect(id,actor,null,true,{item});
-  assert.ok(batch.blockers.some(b=>b.code==="TASK_BACKGROUND_WORK_RUNNING"));
+  assert.equal(batch.status,"safe");
   f.seed.db.run("UPDATE session_turns SET execution_status='running' WHERE session_id=?",[id]);
   assert.equal((await single.submit(preview)).reason,"SESSION_BUSY");
   assert.deepEqual(events,[]);
@@ -475,34 +490,34 @@ test("process handling cannot bypass a code change at the final Git check",async
 test("reviewed deletion without explicit stop cannot signal a replacement process",async t=>{
   const {id,service,actor,events}=await occupiedCheckout(t,"replaced");
   const {selection}=await service.review(id,actor);
-  assert.deepEqual(selection.processKeys,["102@start@original"]);
+  assert.equal(Object.hasOwn(selection,"processKeys"),false);
   service.handleArtifacts=async()=>({});
   const {operation}=await service.request(id,{selection,mode:"safe",stopRunning:false},actor);
   await service.inFlight.get(operation.operationId);
   const result=await service.getOperation(operation.operationId);
   assert.equal(result.state,"failed",JSON.stringify(result));
-  assert.equal(result.errorCode,"TASK_BACKGROUND_IDENTITY_UNPROVEN");
-  assert.deepEqual(events,["release"]);
+  assert.equal(result.errorCode,"TASK_BACKGROUND_STOP_INCOMPLETE");
+  assert.deepEqual(events,["release",["terminate",102]]);
 });
 
 test("confirming code loss can release occupants without requesting a session stop",async t=>{
   const {f,id,single,service,actor,events}=await occupiedCheckout(t,"dirty");
   assert.equal((await single.preview()).reason,"UNCOMMITTED_CHANGES");
   const {selection}=await service.review(id,actor);
-  assert.deepEqual(selection.processKeys,["102@start@original"]);
+  assert.equal(Object.hasOwn(selection,"processKeys"),false);
   assert.deepEqual(events,[]);
   service.handleArtifacts=async()=>({});
   const {operation}=await service.request(id,{selection,mode:"force",acknowledgeDataLoss:true,stopRunning:false},actor);
   await service.inFlight.get(operation.operationId);
   const result=await service.getOperation(operation.operationId);
   assert.equal(result.state,"succeeded",JSON.stringify(result));
-  assert.deepEqual(events,["release",["terminate",102,null],"git"]);
+  assert.deepEqual(events,["release",["terminate",102],"git"]);
   assert.deepEqual(f.calls,["native:occupied"]);
 });
 
 test("single deletion keeps the shared checkout and the other owner intact",async t=>{
   const {f,api,add,actor,projectId}=await cleanupFixture(t);
-  api.deletion.backgroundProject={inspect:assert.fail,releaseManaged:assert.fail,stop:assert.fail};
+  api.deletion.backgroundProject={stopOccupants:assert.fail};
   const id=add("sharing"), other=add("staying");
   f.seed.db.run(`INSERT INTO workspaces(workspace_id,kind,ownership,created_at,updated_at)
     VALUES('space:shared','linkedLocal','userManaged','now','now');

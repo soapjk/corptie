@@ -76,13 +76,14 @@ struct DesktopWorkerSessionAPITests {
         for force in [false, true] {
             var options = ClientWorkerSessionDeletionOptions()
             options.selection = try JSONDecoder().decode(ClientDeletionSelection.self, from:
-                Data(#"{"workerSessionId":"session:a","projectId":"project:one","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[],"processKeys":[]}"#.utf8))
+                Data(#"{"workerSessionId":"session:a","projectId":"project:one","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[]}"#.utf8))
             _ = try await api("POST", "/sessions/session:a/actions/delete") { request in
                 let data = try #require(request.httpBody)
                 let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 #expect(body["deleteAssociatedWorkerSessions"] == nil)
                 let selection = try #require(body["selection"] as? [String: Any])
                 #expect(selection["workerSessionId"] as? String == "session:a")
+                #expect(selection["processKeys"] == nil)
                 #expect(body["deleteAssociatedTasks"] == nil)
                 #expect(body["expectedProjectId"] as? String == "project:one")
                 #expect(body["expectedWorkerSessionId"] as? String == "session:a")

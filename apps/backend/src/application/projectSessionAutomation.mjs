@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { worktreeProcessPreview } from "../utils/worktreeProcesses.mjs";
 import { safePlanReason } from "./sessionCleanup.mjs";
 
 const minute = 60_000;
@@ -47,7 +46,7 @@ export class ProjectSessionAutomation {
     const started=this.now();
     const cleanup=started>=this.nextCleanup;
     const seen=new Set();
-    let cursor="",preview;
+    let cursor="";
     do {
       const page=await this.store.readProjectAutomationPage({cursor,advance:true,cleanup});
       for (const candidate of page.items) {
@@ -63,7 +62,7 @@ export class ProjectSessionAutomation {
           await this.store.waitForSessionCleanupWindow?.();
           const item=await this.store.readAutomaticCleanupCandidate(projectId,id);
           if (!item) continue;
-          const plan=await this.inspect(item,preview??=worktreeProcessPreview());
+          const plan=await this.inspect(item);
           if (!plan || this.stopped) continue;
           const now=this.now(), old=this.windows.get(id);
           seen.add(id);
@@ -90,12 +89,12 @@ export class ProjectSessionAutomation {
       workerSessionId:item.workerSessionId, proof:item.proof, revision:item.revision };
   }
 
-  async inspect(item, preview) {
-    const plan=await this.cleanup.deletion.inspect(item.workerSessionId,this.actor(item),null,true,{item,preview});
+  async inspect(item) {
+    const plan=await this.cleanup.deletion.inspect(item.workerSessionId,this.actor(item),null,true,{item,preview:true});
     const tree=plan.inspection?.worktree;
     if (safePlanReason(plan,item) || !tree || tree.headOid!==item.head || tree.branchName!==item.branch
         || tree.worktreeId!==item.workspace || tree.mergedIntoMain!==true || plan.parentWorkerSessionId
-        || plan.inspection.repositoryId!==item.repositoryId || plan.inspection.processKeys?.length) return null;
+        || plan.inspection.repositoryId!==item.repositoryId) return null;
     return plan;
   }
 
@@ -151,7 +150,7 @@ export class ProjectSessionAutomation {
   async remove(w) {
     const item=await this.store.readAutomaticCleanupCandidate(w.projectId,w.id);
     if (!item || item.proof!==w.proof) return;
-    const plan=await this.inspect(item,worktreeProcessPreview());
+    const plan=await this.inspect(item);
     if (!plan) return;
     const authenticate=async ()=>{
       const settings=(await this.store.getProject(w.projectId))?.sessionAutomation;

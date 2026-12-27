@@ -14,18 +14,7 @@ export function createWorkerSessionExecutionComposition({
   const taskDeletionService = new TaskDeletionService({
     store,
     backgroundProject: createTaskDeletionBackgroundWork({ store,
-      managedProcesses: async (workerSessionId, path, release) => {
-        const sessions = await store.listSessionsByWorkerSession(workerSessionId);
-        const pids = [];
-        for (const session of sessions) {
-          try { pids.push(...await sessionApplicationService.worktreeProcesses(session.id, { path, release })); }
-          catch (error) {
-            // Legacy or already-erased bindings cannot prove ownership.
-            if (release && !["SESSION_NOT_FOUND", "AGENT_PROVIDER_NOT_FOUND"].includes(error.code)) throw error;
-          }
-        }
-        return pids;
-      }
+      releaseSession: (id, path) => sessionApplicationService.worktreeProcesses(id, { path, release: true })
     }),
     cancelStartup: cancelWorkerSessionStartup,
     cleanupExecutionSpaces: cleanupWorkerSessionExecutionSpaces,

@@ -11,8 +11,15 @@ test("owned adapter, CLI and collaboration MCP are recognized only as a verified
   const mcp = fileURLToPath(new URL("../src/mcp/collaborationMcpServer.mjs", import.meta.url));
   const rows = [`120 ${process.pid} 120 adapter`, "121 120 120 /bin/codex app-server",
     `122 121 120 ${process.execPath} ${mcp}`, "201 199 199 /bin/codex app-server"];
-  const inspect = path => managedAcpProcesses(attachment, path, async () => ({ stdout: rows.join("\n") }));
+  const inspect = path => managedAcpProcesses(attachment, path, async (file, args, options) => {
+    assert.equal(file, "ps");
+    assert.ok(options.env.PATH.split(":").includes("/bin"));
+    return { stdout: rows.join("\n") };
+  });
   assert.deepEqual(await inspect("/target"), [120,121,122]);
+  assert.deepEqual(await managedAcpProcesses(attachment, "/target", async () => {
+    throw Object.assign(new Error("ps missing"), { code: "ENOENT" });
+  }), []);
   assert.deepEqual(await inspect("/other"), []);
   rows.push("123 121 120 /usr/bin/vim");
   assert.deepEqual(await inspect("/target"), []);

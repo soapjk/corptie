@@ -8,10 +8,3 @@ export async function worktreeProcesses(path, pidFilter = null) {
   if (!path) return [];
   return (await processDirectories(pidFilter)).filter(entry => within(path,entry.path));
 }
-
-// A shared snapshot is only valid for advisory previews. Removal always
-// samples live processes again at the Git boundary.
-export function worktreeProcessPreview() {
-  let snapshot;
-  return async path => (await (snapshot ??= processDirectories(null))).filter(entry => within(path,entry.path));
-}

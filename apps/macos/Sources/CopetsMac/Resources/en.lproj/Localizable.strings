@@ -1060,11 +1060,7 @@
 "%d 个提交未合并" = "Unmerged commits (%d)";
 "有提交未交付到父分支" = "Commits not delivered to the parent branch";
 "%d 个提交未交付到父分支" = "Commits not delivered to the parent branch (%d)";
-"停止会话和占用工作区的进程后删除" = "Stop the session and processes using its workspace before deleting";
 "停止正在运行的会话后删除" = "Stop the running session before deleting";
-"将停止后台进程，未保存的内容可能丢失。" = "Stopping background processes may discard unsaved changes.";
-"当前有 %d 个进程占用工作区。删除时将停止所有占用进程，未保存内容可能丢失。" = "%d processes currently use the workspace. Deletion stops all processes still using it. Unsaved changes may be lost.";
-"查看占用工作区的进程" = "View processes using the workspace";
 "，" = ", ";
 "、" = ", ";
 "Artifact 处理" = "Artifact handling";

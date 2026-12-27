@@ -5,7 +5,6 @@ import CorptieConversation
 struct TaskDeletionReview {
     let controls: TaskDeletionOptionVisibility
     let requiresSessionStop: Bool
-    let processes: [ClientDeletionProcess]
     let blockers: [CorptieWorkerSessionDeletionRisk]
     let options: ClientWorkerSessionDeletionOptions
 
@@ -17,7 +16,6 @@ struct TaskDeletionReview {
                                                     childCount: plan.childWorkerSessionIds?.count ?? 0)
         self.controls = controls
         requiresSessionStop = controls.stopRunning
-        processes = active.flatMap { $0.processes ?? [] }
 
         // Only an explicit choice can interrupt a running conversation.
         var options = selection
@@ -31,8 +29,7 @@ struct TaskDeletionReview {
     var blockingMessages: [String] {
         blockers.compactMap { blocker in
             switch blocker.code {
-            case "SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING",
-                 "START_IN_PROGRESS", "ACTIVE_WORKTREE_INTEGRATION_JOB":
+            case "SESSION_BUSY", "START_IN_PROGRESS", "ACTIVE_WORKTREE_INTEGRATION_JOB":
                 nil
             default:
                 blocker.message

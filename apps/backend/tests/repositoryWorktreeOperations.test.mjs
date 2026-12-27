@@ -65,6 +65,7 @@ test("completion preserves protection, merge, cleanup, session retirement and re
     "protect", "merge", "remove", "retire", "erase", "restart", "event"
   ]);
   assert.deepEqual(result.deletedSessionIds, ["session:one"]);
+  assert.equal(f.calls[2][1].safeOnly, true);
   assert.deepEqual(f.calls[2][1].ignoreLogicalSessionIds, ["logical:one"]);
   assert.deepEqual(f.calls[3], ["retire", f.source.worktreeId, f.source.sessions, "worktreeCompleted"]);
   assert.deepEqual(f.calls[4], ["erase", "session:one"]);

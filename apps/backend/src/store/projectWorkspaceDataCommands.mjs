@@ -623,7 +623,7 @@ function confirmedDeletion(store, id, input, selection) {
   const target = {version:1,workerSessionId:id,projectId:task.project_id,parentWorkerSessionId:task.parent_logical_session_id ?? null,
     sessionIds,childIds,jobIds,artifactIds:selection.artifactIds,bindingRevision:binding?.binding_revision ?? null,
     ...(owned && {worktreeId,path:tree.canonicalPath || tree.path,repositoryId:tree.repositoryId,
-      branchName:selection.branchName, headOid:selection.headOid, directory:selection.directory, processKeys:selection.processKeys,
+      branchName:selection.branchName, headOid:selection.headOid, directory:selection.directory,
       projectGitBinding:projectGitHandlers.getProjectGitBinding(store,task.project_id)})};
   return {...input,target};
 }

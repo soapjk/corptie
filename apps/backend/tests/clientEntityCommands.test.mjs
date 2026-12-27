@@ -36,7 +36,7 @@ test("local directory diagnosis is path-free and repair is an exact-Project idem
 });
 
 const deletionSelection = workerSessionId => ({workerSessionId, projectId:"work:test", sessionIds:[workerSessionId],
-  childIds:[],jobIds:[],processKeys:[],artifactIds:["artifact:a"]});
+  childIds:[],jobIds:[],artifactIds:["artifact:a"]});
 
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), "corptie-device-entity-"));
@@ -217,6 +217,7 @@ test("task commands validate closed DTOs before any receipt is journaled", async
       ["archive", { requestId: "req_00000001", archived: "yes" }], ["archive", { requestId: "req_00000001" }],
       ["restart", { requestId: "req_00000001", force: true }],
       ["delete", { requestId: "req_00000001", mode: "hard" }], ["delete", { requestId: "req_00000001", artifactDisposition: "purge" }],
+      ["delete", { requestId: "req_00000001", selection:{...deletionSelection(f.task.id),processKeys:[]} }],
       ["delete", { requestId: "req_00000001", selection:deletionSelection(f.task.id),deleteAssociatedWorkerSessions: true }],
       ["delete", { requestId: "req_00000001", deleteAssociatedTasks: false }],
       ["delete", { requestId: "req_00000001", deleteAssociatedTasks: true, deleteAssociatedWorkerSessions: false }],
@@ -347,7 +348,7 @@ test("conflict cleanup receipts expose a safe reason without the host diagnostic
   } finally { await f.close(); }
 });
 
-test("deletion confirmation discloses only reviewed process fields to the paired client", async () => {
+test("deletion confirmation omits process information from the paired client", async () => {
   const f = await fixture();
   try {
     const api = f.make({ entityCommands: { inspectWorkerSessionDeletion: async () => ({
@@ -356,8 +357,7 @@ test("deletion confirmation discloses only reviewed process fields to the paired
           state: "waiting", parentPid: 1, orphaned: true, canStop: true, environment: "secret", arguments: "secret" }] }]
     }) } });
     const plan = await api.workerSessionDeletionPlan(workerSessions, f.task.id);
-    assert.deepEqual(plan.blockers[0].processes, [{ pid: 123, workingDirectory: "/work/backend", parentPid: 1,
-      state: "waiting", orphaned: true, executablePath: "/opt/node", canStop: true }]);
+    assert.equal(Object.hasOwn(plan.blockers[0], "processes"), false);
     assert.equal(JSON.stringify(plan).includes("secret"), false);
   } finally { await f.close(); }
 });
