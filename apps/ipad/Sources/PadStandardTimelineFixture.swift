@@ -22,6 +22,7 @@ struct PadStandardTimelineFixture: View {
 }
 
 private struct OutlineFixture: View {
+    private static let restoring = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_RESTORE"] == "1"
     private static var emptyBots: Bool { ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_EMPTY_BOTS"] == "1" }
     private static let server = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_SERVER_ID"] ?? UUID().uuidString
     @State private var navigation = PadMobileNavigation()
@@ -68,7 +69,8 @@ private struct OutlineFixture: View {
         return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
             headerFields: ["Content-Type": "application/json"])!)
     }, fixtureBytes: { _ in throw ClientConnectionError.invalidResponse }, fixtureServerID: OutlineFixture.server,
-       fixtureWorkbench: ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_WORKBENCH"] == "1")
+       fixtureWorkbench: ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_WORKBENCH"] == "1",
+       fixtureRestoring: OutlineFixture.restoring)
     @State private var workspace: PadWorkspace = {
         let workspace = PadWorkspace(defaults: UserDefaults(suiteName: OutlineFixture.server)!)
         workspace.sessions = [try! JSONDecoder().decode(ClientSession.self, from: Data("""
@@ -143,9 +145,19 @@ private struct OutlineFixture: View {
     }
 
     @ViewBuilder private var outline: some View {
-        if UIDevice.current.userInterfaceIdiom == .pad && !connection.additionalHost {
-            PadTabletTabs(connection: connection, workspace: workspace, controls: controls,
+        if !connection.additionalHost {
+            PadMobileTabs(connection: connection, workspace: workspace, controls: controls,
                           navigation: navigation, preferences: tabPreferences)
+                .overlay(alignment: .trailing) {
+                    // Drive the same workspace through each state without a timer or a network.
+                    if Self.restoring && !connection.connected {
+                        Button("Next") {
+                            if connection.restoringConnection { connection.restoringConnection = false }
+                            else { connection.connected = true }
+                        }
+                        .accessibilityIdentifier("fixture-advance-connection")
+                    }
+                }
         } else {
             WorkspaceView(connection: connection, workspace: workspace, workbench: navigation.workbench,
                           compactOpenSessionRequest: 0, onOpenWorktrees: {}, openAutomation: { _, _ in })

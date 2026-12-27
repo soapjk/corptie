@@ -177,12 +177,20 @@ struct PadControlTests {
         let source = try String(contentsOf: url, encoding: .utf8)
         #expect(source.contains("WorkbenchActionRow(openSearch: beginSearch)"))
         #expect(source.contains("if isSearching { searchEditor } else { tabletToolbar }"))
+        let toolbar = try #require(source.components(separatedBy: "private var outlineToolbar:").dropFirst().first)
+            .components(separatedBy: "private var tabletIdentity:")[0]
+        let phone = try #require(toolbar.range(of: "phoneToolbar"))
+        let tablet = try #require(toolbar.range(of: "tabletToolbar"))
+        let status = try #require(toolbar.range(of: "PadOfflineConnectionRow("))
+        #expect(phone.upperBound < status.lowerBound && tablet.upperBound < status.lowerBound)
         #expect(!source.contains("PadWorkspaceDeviceButton("))
         #expect(!source.contains("PadTabletDeviceButton("))
         let shell = try String(contentsOf: url.deletingLastPathComponent()
             .appendingPathComponent("PadAppShell.swift"), encoding: .utf8)
         #expect(shell.contains("PadBottomControls(tabs: tabs)"))
-        #expect(shell.contains("PadWorkspaceDeviceButton(connection: connection"))
+        #expect(shell.components(separatedBy: "PadWorkspaceDeviceButton(").count == 2)
+        #expect(shell.components(separatedBy: "PadMobileBottomBar(").count == 2)
+        #expect(shell.contains("!navigation.workbench.compactPath.isEmpty"))
         #expect(source.contains("style: .workbench"))
         #expect(!source.contains("PadOutlineToolbarControlStyle"))
     }
@@ -279,16 +287,58 @@ struct PadControlTests {
         }
     }
 
-    @Test func offlineTabletShowsOnlyTheDeviceButtonWithTheSameBottomInset() throws {
+    @Test func offlineRowReservesSpaceBelowActionsAtNarrowWidths() throws {
         _ = NSApplication.shared
-        let bar = PadBottomControls(tabs: nil) {
-            GlobalDeviceSelector(devices: [], selection: .constant(nil),
-                                 diameter: PadBottomTabBar.tabletHeight, manageDevices: {})
+        for width in [274, 288, 361] {
+            for (restoring, readOnly) in [(true, true), (false, true), (false, false)] {
+                let row = PadOfflineConnectionRow(restoring: restoring, readOnly: readOnly, connect: {})
+                for size in [DynamicTypeSize.large, .accessibility3] {
+                    let renderer = ImageRenderer(content: row.environment(\.dynamicTypeSize, size))
+                    renderer.proposedSize = .init(width: CGFloat(width), height: nil)
+                    let image = try #require(renderer.cgImage)
+                    #expect(image.width == width)
+                    #expect(image.height >= 44)
+                }
+            }
         }
-        let renderer = ImageRenderer(content: bar)
-        renderer.proposedSize = .init(width: PadWorkspaceLayoutPolicy.outlineWidth, height: nil)
-        let image = try #require(renderer.cgImage)
-        #expect(image.width == 60 && image.height == 64)
+    }
+
+    @Test func offlineBottomControlsKeepOnlineDevicePositionWithoutShowingTabs() throws {
+        _ = NSApplication.shared
+        for (phone, width, height) in [(false, 294, 64), (false, 368, 64), (true, 320, 60), (true, 393, 60)] {
+            let side = phone ? PadBottomTabBar.phoneHeight : PadBottomTabBar.tabletHeight
+            for visible in [false, true] {
+                let tabs = PadBottomTabBar(selection: .constant(.workspace), tabs: PadTab.allCases,
+                                           isPhone: phone, showsTabs: visible)
+                let bar = PadBottomControls(tabs: tabs) {
+                    // Use an opaque marker for the selector's hit area. The
+                    // system label color can be translucent on the Mac host.
+                    Color.black.frame(width: side, height: side)
+                }
+                let renderer = ImageRenderer(content: bar.frame(width: CGFloat(width)))
+                let image = try #require(renderer.cgImage)
+                #expect(image.width == width)
+                #expect(image.height == height)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                let trailing = width - (phone ? 16 : 6)
+                let leading = trailing - Int(side)
+                for x in [leading, leading + Int(side / 2), trailing - 1] {
+                    let device = try #require(bitmap.colorAt(x: x, y: height / 2))
+                    #expect(device.alphaComponent > 0.9, "width \(width), visible \(visible), x \(x)")
+                }
+                let margin = try #require(bitmap.colorAt(x: trailing, y: height / 2))
+                #expect(margin.alphaComponent == 0, "width \(width), visible \(visible)")
+                if !visible {
+                    let tab = try #require(bitmap.colorAt(x: 40, y: height / 2))
+                    #expect(tab.alphaComponent == 0)
+                }
+            }
+        }
+        for (phone, bottom, height) in [(false, 0, 64), (true, 0, 68), (true, 21, 61), (true, 34, 48)] {
+            let inset = PadBottomBarInset(isPhone: phone, bottomSafeArea: CGFloat(bottom), keyboardVisible: false)
+            let image = try #require(ImageRenderer(content: inset.frame(width: 320)).cgImage)
+            #expect(image.height == height)
+        }
     }
 
     @Test func bottomTabsRouteEveryVisibleButtonInTheNarrowestTabletList() throws {
@@ -298,7 +348,7 @@ struct PadControlTests {
         var deviceTaps = 0
         let tabs = PadBottomTabBar(selection: Binding(get: { selection }, set: { selection = $0 }),
                                    tabs: PadTab.allCases, isPhone: false)
-        let bar = PadBottomControls(tabs: tabs) {
+        var bar = PadBottomControls(tabs: tabs) {
             Button { deviceTaps += 1 } label: {
                 Image(systemName: "desktopcomputer")
                     .frame(width: PadBottomTabBar.tabletHeight, height: PadBottomTabBar.tabletHeight)
@@ -332,6 +382,13 @@ struct PadControlTests {
         try click(width - 30)
         #expect(deviceTaps == 1)
         #expect(selection == .workspace)
+        bar.tabs.showsTabs = false
+        host.rootView = bar.environment(\.layoutDirection, .leftToRight)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try click(8 + 1.5 * 44)
+        #expect(selection == .workspace)
+        try click(width - 30)
+        #expect(deviceTaps == 2)
     }
 
     @Test func botHeaderKeepsBothIconsVisibleAndDimsOnlyCollapse() throws {

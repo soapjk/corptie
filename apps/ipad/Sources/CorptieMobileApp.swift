@@ -35,10 +35,6 @@ struct CorptieMobileApp: App {
     // A new pairing may stage a different server ID before approval. Only a committed
     // primary host should change the root view while its sheet is on screen.
     @AppStorage("serverID") private var primaryServerID = ""
-    private var otherPairedHostIDs: [String] {
-        let primary = PadWorkspaceDevice.key(primaryServerID)
-        return PadPairedHosts.shared.addresses.keys.filter { PadWorkspaceDevice.key($0) != primary }.sorted()
-    }
     var body: some Scene {
         WindowGroup {
             ZStack {
@@ -62,8 +58,9 @@ struct CorptieMobileApp: App {
                     #else
                     Color.clear
                     #endif
-                } else if connection.connected || connection.inventoryScope != nil || !otherPairedHostIDs.isEmpty {
-                    PadHostWorkspace(connection: connection, hostIDs: otherPairedHostIDs)
+                } else if connection.connected || connection.inventoryScope != nil ||
+                            connection.hasOtherPairedHosts(excluding: primaryServerID) {
+                    PadHostWorkspace(connection: connection)
                         .id(connection.inventoryScope)
                 } else if connection.restoringConnection {
                     VStack(spacing: 20) {
@@ -186,77 +183,22 @@ private final class AccountFixtureProtocol: URLProtocol, @unchecked Sendable {
 /// Retain the same local state during a reconnect, never across identities.
 private struct PadHostWorkspace: View {
     let connection: PadConnection
-    let hostIDs: [String]
     @State private var workspace = PadWorkspace()
-
-    var body: some View {
-        if connection.connected {
-            PadAppShell(connection: connection, workspace: workspace)
-        } else {
-            PadOfflineProjects(workspace: workspace, primary: connection, hostIDs: hostIDs)
-        }
-    }
-}
-
-private struct PadOfflineProjects: View {
-    let workspace: PadWorkspace
-    @State private var workbench = PadWorkbench()
-    @State private var showDevices = false
-    let primary: PadConnection
-    let hostIDs: [String]
-    @State private var pairing = false
     @State private var browsingProjects = false
 
     var body: some View {
-        if primary.disconnectedHost != nil && !browsingProjects {
-            PairingView(connection: primary, showProjects: { browsingProjects = true })
+        if connection.disconnectedHost != nil && !browsingProjects {
+            PairingView(connection: connection, showProjects: { browsingProjects = true })
         } else {
-            projects
-        }
-    }
-
-    @State private var controls = PadControlStore()
-
-    private var tabletBar: PadBottomControls<PadWorkspaceDeviceButton>? {
-        guard UIDevice.current.userInterfaceIdiom == .pad, primary.deviceScope != nil else { return nil }
-        return PadBottomControls(tabs: nil) {
-            PadWorkspaceDeviceButton(connection: primary, workspace: workspace, workbench: workbench)
-        }
-    }
-
-    private var projects: some View {
-        WorkspaceView(connection: primary, workspace: workspace, workbench: workbench, compactOpenSessionRequest: 0,
-                      tabletBar: tabletBar, onOpenWorktrees: {}, openAutomation: { _, _ in }, offlineHostIDs: hostIDs)
-            .environment(controls)
-            .task(id: primary.inventoryScope) { await workspace.restoreInventory(primary) }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack {
-                    if primary.restoringConnection {
-                        ProgressView("正在恢复上次连接…")
-                    } else {
-                        if primary.inventoryScope != nil {
-                            Label("离线只读", systemImage: "wifi.slash").font(.footnote).foregroundStyle(.secondary)
-                        }
-                        Button("连接设备") { pairing = true }.buttonStyle(.corptieActionRow)
-                    }
-                    Spacer()
-                    if UIDevice.current.userInterfaceIdiom == .phone, primary.deviceScope != nil {
-                        PadWorkspaceDeviceButton(connection: primary, workspace: workspace, workbench: workbench) { showDevices = true }
-                    }
-                }.padding(.horizontal)
-            }
-            .sheet(isPresented: $showDevices) {
-                NavigationStack {
-                    PadDeviceSettingsView(connection: primary, workspace: workspace) { showDevices = false }
-                        .navigationTitle("设备管理")
-                        .navigationBarTitleDisplayMode(.inline)
+            PadAppShell(connection: connection, workspace: workspace)
+                .onChange(of: connection.connected) { _, connected in
+                    if connected { browsingProjects = false }
                 }
-            }
-            .sheet(isPresented: $pairing) { PairingView(connection: primary, close: { pairing = false }) }
+        }
     }
 }
 
-private enum CompactWorkspacePage: Hashable {
+enum CompactWorkspacePage: Hashable {
     case account
     case conversation(UUID, String)
     case detail(UUID, String)
@@ -265,22 +207,25 @@ private enum CompactWorkspacePage: Hashable {
 struct WorkspaceView: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
-    let workbench: PadWorkbench
+    @Bindable var workbench: PadWorkbench
     let compactOpenSessionRequest: Int
-    var tabletBar: PadBottomControls<PadWorkspaceDeviceButton>? = nil
-    var phoneBar: ((CGFloat) -> PadPhoneBottomBar)? = nil
+    var isMainWorkspace = false
     let onOpenWorktrees: () -> Void
     let openAutomation: (String, ClientControlItem?) -> Void
     var navigationGesturesEnabled = true
     var focusedProject: ClientProject?
-    var offlineHostIDs: [String]?
+    @AppStorage("serverID") private var primaryServerID = ""
+    @Environment(\.padKeyboardViewport) private var keyboardViewport
     @State private var expandedProjectIDs = Set<String>()
     @State private var isChatExpanded = PadProjectExpansionStore().loadChat()
     @State private var creationTarget: PadOutlineDevice?
     @State private var creationParent: ClientWorkerSession?
     @State private var creationProjectID: String?
     @State private var chatPreset: PadChatPreset?
-    @State private var compactPath: [CompactWorkspacePage] = []
+    private var compactPath: [CompactWorkspacePage] {
+        get { workbench.compactPath }
+        nonmutating set { workbench.compactPath = newValue }
+    }
     @State private var showingInspector = false
     @State private var projectAvatars = PadProjectAvatarStore()
     @Environment(PadControlStore.self) private var controls
@@ -291,18 +236,10 @@ struct WorkspaceView: View {
     private var primary: PadOutlineDevice? { workbench.devices.first(where: \.isPrimary) }
     private var current: PadOutlineDevice? { workbench.selected ?? primary }
     private var visibleDevices: [PadWorkspaceDevice] {
-        guard let offlineHostIDs else { return connection.visibleWorkspaceDevices }
-        let addresses = PadPairedHosts.shared.addresses
-        var devices: [PadWorkspaceDevice] = []
-        if connection.inventoryScope != nil, connection.showsCurrentDevice {
-            devices.append(PadWorkspaceDevice(id: PadWorkspaceDevice.key(connection.serverID),
-                name: connection.address, route: .current))
+        if isMainWorkspace && !connection.connected {
+            return connection.offlineWorkspaceDevices(primaryServerID: primaryServerID)
         }
-        return devices + offlineHostIDs.compactMap { id in
-            guard let address = addresses[id], connection.includesDevice(id) else { return nil }
-            return PadWorkspaceDevice(id: PadWorkspaceDevice.key(id), name: address,
-                                      route: .paired(serverID: id, fallback: nil))
-        }
+        return connection.visibleWorkspaceDevices
     }
 
     private struct Directory: Equatable {
@@ -310,15 +247,12 @@ struct WorkspaceView: View {
         let devices: [PadWorkspaceDevice]
     }
 
-    // Preserve the scroll inset when covered, without a second live device selector.
-    @ViewBuilder private var listBottomBar: some View {
-        if let tabletBar {
-            if navigationGesturesEnabled && creationTarget == nil {
-                tabletBar
-            } else {
-                Color.clear.frame(height: PadBottomTabBar.tabletHeight)
-                    .padding(.vertical, PadBottomTabBar.tabletVerticalPadding)
-            }
+    // Reserve space only on the list and creation pages. A pushed conversation
+    // owns the full viewport, while the window keeps its single device selector.
+    @ViewBuilder private func bottomInset(safeArea: CGFloat) -> some View {
+        if isMainWorkspace {
+            PadBottomBarInset(isPhone: UIDevice.current.userInterfaceIdiom == .phone,
+                              bottomSafeArea: safeArea, keyboardVisible: keyboardViewport.isVisible)
         }
     }
 
@@ -333,7 +267,11 @@ struct WorkspaceView: View {
                     if let layout { columns(layout) }
                     else {
                         compactWorkspace(bottomSafeArea: geometry.safeAreaInsets.bottom)
-                            .safeAreaInset(edge: .bottom, spacing: 0) { listBottomBar }
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                if UIDevice.current.userInterfaceIdiom == .pad {
+                                    bottomInset(safeArea: geometry.safeAreaInsets.bottom)
+                                }
+                            }
                     }
                 }
                 .allowsHitTesting(creationTarget == nil)
@@ -350,8 +288,7 @@ struct WorkspaceView: View {
                         })
                         .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            if let tabletBar, navigationGesturesEnabled { tabletBar }
-                            else { phoneBar?(geometry.safeAreaInsets.bottom) }
+                            bottomInset(safeArea: geometry.safeAreaInsets.bottom)
                         }
                         .background(Color(uiColor: .systemBackground).ignoresSafeArea())
                 }
@@ -420,7 +357,7 @@ struct WorkspaceView: View {
     private func columns(_ layout: PadWorkspaceLayoutPolicy.Columns) -> some View {
         HStack(spacing: 0) {
             projectColumn(wide: true)
-                .safeAreaInset(edge: .bottom, spacing: 0) { listBottomBar }
+                .safeAreaInset(edge: .bottom, spacing: 0) { bottomInset(safeArea: 0) }
                 .frame(width: layout.listWidth)
                 .background(PadNavigationColors.sidebar)
             Divider()
@@ -450,9 +387,11 @@ struct WorkspaceView: View {
     }
 
     private func compactWorkspace(bottomSafeArea: CGFloat) -> some View {
-        NavigationStack(path: $compactPath) {
+        NavigationStack(path: $workbench.compactPath) {
             projectColumn(wide: false)
-                .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(bottomSafeArea) }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if UIDevice.current.userInterfaceIdiom == .phone { bottomInset(safeArea: bottomSafeArea) }
+                }
                 .toolbar(.hidden, for: .navigationBar)
                 .modifier(CompactPageSwipe(onBack: nil, onOpenDetail: {
                     guard compactPath.isEmpty, let source = workbench.last ?? primary, source.ready,
