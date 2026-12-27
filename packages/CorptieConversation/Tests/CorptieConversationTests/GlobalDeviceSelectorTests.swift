@@ -122,16 +122,16 @@ struct GlobalDeviceSelectorTests {
         #expect(missing.remaining == 1)
     }
 
-    @Test func workbenchIdentityKeepsItsOwnRow() throws {
-        #expect(AccountIdentityLabel.Style.workbench.avatarSize == 32)
+    @Test func workbenchIdentityFitsAlongsideActions() throws {
+        #expect(AccountIdentityLabel.Style.workbench.avatarSize == 36)
         for scheme in [ColorScheme.light, .dark] {
             let row = AccountIdentityLabel(signedIn: false, style: .workbench, needsLogin: false)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .environment(\.colorScheme, scheme)
             let renderer = ImageRenderer(content: row)
-            renderer.proposedSize = ProposedViewSize(width: 218, height: nil)
+            renderer.proposedSize = ProposedViewSize(width: 138, height: nil)
             let image = try #require(renderer.cgImage)
-            #expect(image.width == 218 && image.height == 44)
+            #expect(image.width == 138 && image.height == 44)
         }
     }
 

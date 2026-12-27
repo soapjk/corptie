@@ -381,7 +381,8 @@ struct PadMobileTabs: View {
                 .overlay(alignment: .bottomLeading) {
                     PadMobileBottomBar(navigation: navigation, preferences: preferences, connection: connection,
                                        workspace: workspace, isPhone: !isTablet, bottomSafeArea: bottom)
-                        .frame(width: layout?.listWidth ?? geometry.size.width)
+                        .frame(maxWidth: .infinity)
+                        .modifier(PadWorkspaceColumnFrame(layout: layout, width: navigation.workbench.columnWidth))
                 }
         }
         .onChange(of: connection.connected) { _, connected in

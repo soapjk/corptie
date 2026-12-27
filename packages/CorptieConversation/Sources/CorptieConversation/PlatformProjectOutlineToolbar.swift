@@ -159,67 +159,84 @@ public extension View {
     }
 }
 
-/// On iPad the workbench action row and its search editor occupy the same space.
+/// The account actions use the same circle and strokes on iPad and Mac.
+@MainActor
+public enum WorkbenchActionGlyph {
+    public static var bell: some View { accountAction(bellPath) }
+    public static var plus: some View { accountAction(plusPath) }
+
+    private static func accountAction(_ path: Path) -> some View {
+        let diameter = PlatformProjectOutlineLayout.controlSurfaceDiameter
+        return path
+            .stroke(style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round))
+            .foregroundStyle(.primary)
+            .frame(width: 20, height: 20)
+            .frame(width: diameter, height: diameter)
+            .background {
+                Circle().fill(WorkbenchCanvasSurface.defaultColor)
+                    .overlay { Circle().strokeBorder(.primary.opacity(0.1), lineWidth: 0.8) }
+            }
+    }
+
+    private static let plusPath = Path { path in
+        path.move(to: CGPoint(x: 10, y: 3.8))
+        path.addLine(to: CGPoint(x: 10, y: 16.2))
+        path.move(to: CGPoint(x: 3.8, y: 10))
+        path.addLine(to: CGPoint(x: 16.2, y: 10))
+    }
+
+    private static let bellPath = Path { path in
+        path.move(to: CGPoint(x: 15.2, y: 8.5))
+        path.addCurve(to: CGPoint(x: 11.3, y: 3.4), control1: CGPoint(x: 15.2, y: 5.8), control2: CGPoint(x: 13.6, y: 3.9))
+        path.addQuadCurve(to: CGPoint(x: 8.7, y: 3.4), control: CGPoint(x: 10, y: 0.8))
+        path.addCurve(to: CGPoint(x: 4.8, y: 8.5), control1: CGPoint(x: 6.4, y: 3.9), control2: CGPoint(x: 4.8, y: 5.8))
+        path.addCurve(to: CGPoint(x: 3.1, y: 13.2), control1: CGPoint(x: 4.8, y: 11), control2: CGPoint(x: 4.1, y: 11.9))
+        path.addQuadCurve(to: CGPoint(x: 4, y: 14.6), control: CGPoint(x: 2.4, y: 14.6))
+        path.addLine(to: CGPoint(x: 16, y: 14.6))
+        path.addQuadCurve(to: CGPoint(x: 16.9, y: 13.2), control: CGPoint(x: 17.6, y: 14.6))
+        path.addCurve(to: CGPoint(x: 15.2, y: 8.5), control1: CGPoint(x: 15.9, y: 11.9), control2: CGPoint(x: 15.2, y: 11))
+        path.closeSubpath()
+        path.move(to: CGPoint(x: 8, y: 16.3))
+        path.addCurve(to: CGPoint(x: 12, y: 16.3), control1: CGPoint(x: 8.7, y: 18.2), control2: CGPoint(x: 11.3, y: 18.2))
+    }
+}
+
 public struct WorkbenchActionRow<Notifications: View, Options: View, Creation: View>: View {
-    private let openSearch: () -> Void
+    private let openSearch: (() -> Void)?
+    private let searching: Bool
     private let notifications: Notifications
     private let options: Options
     private let creation: Creation
 
-    public init(openSearch: @escaping () -> Void, @ViewBuilder notifications: () -> Notifications,
+    public init(openSearch: (() -> Void)?, searching: Bool,
+                @ViewBuilder notifications: () -> Notifications,
                 @ViewBuilder options: () -> Options, @ViewBuilder creation: () -> Creation) {
         self.openSearch = openSearch
+        self.searching = searching
         self.notifications = notifications()
         self.options = options()
         self.creation = creation()
     }
 
     public var body: some View {
-        HStack(spacing: 4) {
-            notifications
-                .frame(width: 44, height: 44)
-                .background { Circle().fill(WorkbenchCanvasSurface.defaultColor).frame(width: 36, height: 36)
-                    .overlay { Circle().strokeBorder(.primary.opacity(0.1), lineWidth: 0.7) } }
-            HStack(spacing: 0) {
+        let edge = PlatformProjectOutlineLayout.controlSize
+        HStack(spacing: 0) {
+            if let openSearch {
                 Button(action: openSearch) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(searching ? Color.primary : Color.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(Color.primary.opacity(searching ? 0.08 : 0), in: Circle())
+                        .frame(width: edge, height: edge).contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieInline)
                 .accessibilityLabel(Text("搜索项目和会话", bundle: .module))
                 .accessibilityIdentifier("project-outline-search")
-                options.frame(width: 44, height: 44)
             }
-            .background {
-                Capsule().fill(WorkbenchCanvasSurface.defaultColor)
-                    .overlay { Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 0.7) }
-                    .frame(height: 36)
-            }
-            Spacer(minLength: 0)
-            creation
+            options.frame(width: edge, height: edge)
+            notifications.frame(width: edge, height: edge)
+            creation.frame(width: edge, height: edge)
         }
-        .frame(height: 44)
-    }
-}
-
-public struct WorkbenchCreateLabel: View {
-    private let title: String
-    @Environment(\.colorScheme) private var scheme
-
-    public init(_ title: String) { self.title = title }
-
-    public var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "plus")
-            Text(title).lineLimit(1).minimumScaleFactor(0.8)
-        }
-        .font(.system(size: 14, weight: .semibold))
-        .padding(.horizontal, 12)
-        .frame(minWidth: 70, minHeight: 36)
-        .foregroundStyle(scheme == .dark ? Color.black : Color.white)
-        .background(scheme == .dark ? Color.white : Color.black, in: Capsule())
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
     }
 }
 

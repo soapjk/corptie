@@ -175,8 +175,10 @@ struct PadControlTests {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/PadProjectOutline.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
-        #expect(source.contains("WorkbenchActionRow(openSearch: beginSearch)"))
-        #expect(source.contains("if isSearching { searchEditor } else { tabletToolbar }"))
+        #expect(source.contains("WorkbenchActionRow(openSearch: openSearch, searching: isSearching)"))
+        #expect(source.contains("searchInMenu ? nil : { beginSearch() }"))
+        #expect(source.contains("if searchInMenu {"))
+        #expect(source.contains("if isSearching { searchEditor.padding(.leading, 4) }"))
         let toolbar = try #require(source.components(separatedBy: "private var outlineToolbar:").dropFirst().first)
             .components(separatedBy: "private var tabletIdentity:")[0]
         let phone = try #require(toolbar.range(of: "phoneToolbar"))
@@ -241,21 +243,28 @@ struct PadControlTests {
 
     @Test func workbenchActionsFitTheMinimumTabletColumnInBothAppearances() throws {
         _ = NSApplication.shared
-        for width in [CGFloat(238 - 20), PadWorkspaceLayoutPolicy.outlineWidth - 20] {
+        for width in [PadWorkspaceLayoutPolicy.outlineWidth, 349, 350, 368, 502] {
             for scheme in [ColorScheme.light, .dark] {
-                let row = WorkbenchActionRow(openSearch: {}) {
-                    PadOutlineNotificationButton(isPhone: false, hasUnread: { true }, open: {})
-                        .buttonStyle(.corptieInline)
-                } options: {
-                    Image(systemName: "ellipsis")
-                } creation: {
-                    WorkbenchCreateLabel("新建")
+                let search: (() -> Void)? = width < 350 ? nil : {}
+                let row = HStack(spacing: 0) {
+                    AccountIdentityLabel(signedIn: false, style: .workbench)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.leading, 4)
+                    WorkbenchActionRow(openSearch: search, searching: false) {
+                        PadOutlineNotificationButton(isPhone: false, hasUnread: { true }, open: {})
+                            .buttonStyle(.corptieShaped)
+                    } options: {
+                        Image(systemName: "ellipsis")
+                    } creation: {
+                        WorkbenchActionGlyph.plus
+                    }
                 }
+                .padding(.horizontal, 10).padding(.vertical, 8)
                 .environment(\.colorScheme, scheme)
                 let renderer = ImageRenderer(content: row)
                 renderer.proposedSize = .init(width: width, height: nil)
                 let image = try #require(renderer.cgImage)
-                #expect(image.width == Int(width) && image.height == 44)
+                #expect(image.width == Int(width) && image.height == 60)
             }
         }
     }
@@ -469,6 +478,58 @@ struct PadControlTests {
         }
     }
 
+    @Test func tabletDividerResizesFromTheLineAwayFromTheRestingGrip() throws {
+        _ = NSApplication.shared
+        let suite = "corptie-ipad-drag-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let width = PadWorkspaceColumnWidth(defaults: defaults)
+        let layout = try #require(PadWorkspaceLayoutPolicy.columns(isRegularWidth: true, width: 920))
+        let host = NSHostingView(rootView: HStack(spacing: 0) {
+            Color.white.modifier(PadWorkspaceColumnFrame(layout: layout, width: width))
+            PadWorkspaceDivider(layout: layout, width: width)
+            Color.white
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .environment(\.colorScheme, .light))
+        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 920, height: 400),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        func send(_ type: NSEvent.EventType, x: CGFloat) throws {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: x, y: 100),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: type == .leftMouseUp ? 0 : 1))
+            window.sendEvent(event)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+        }
+        func gripBrightness() throws -> (touch: CGFloat, middle: CGFloat) {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+            let x = Int((width.width(in: layout) + 1) * scale)
+            let touch = try #require(bitmap.colorAt(x: x, y: bitmap.pixelsHigh * 3 / 4)?.usingColorSpace(.sRGB))
+            let middle = try #require(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            return (touch.redComponent, middle.redComponent)
+        }
+        try send(.leftMouseDown, x: 364)
+        try send(.leftMouseDragged, x: 324)
+        #expect(width.width(in: layout) == 328)
+        #expect(PadWorkspaceColumnWidth(defaults: defaults).width(in: layout) == 368)
+        let dragging = try gripBrightness()
+        #expect(dragging.touch < dragging.middle)
+        try send(.leftMouseDragged, x: 310)
+        try send(.leftMouseUp, x: 310)
+        #expect(width.width(in: layout) == 314)
+        #expect(PadWorkspaceColumnWidth(defaults: defaults).width(in: layout) == 314)
+        let released = try gripBrightness()
+        #expect(released.middle < released.touch)
+    }
+
     @Test func tabletSessionOwnsIndentationButDoesNotOpenOnDisclosureOrCancellation() throws {
         _ = NSApplication.shared
         let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true, tablet: true,
@@ -486,6 +547,7 @@ struct PadControlTests {
             .buttonStyle(.corptieInline)
         }
         .modifier(layout)
+        .padGroupGuide(phone: false)
         .background(Color.white)
         .environment(\.colorScheme, .light)
         .environment(\.layoutDirection, .leftToRight))
@@ -509,23 +571,28 @@ struct PadControlTests {
         func edgeBrightness() throws -> (left: CGFloat, right: CGFloat) {
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            let left = try #require(bitmap.colorAt(x: 3, y: 5)?.usingColorSpace(.sRGB))
-            let right = try #require(bitmap.colorAt(x: bitmap.pixelsWide - 4, y: 5)?.usingColorSpace(.sRGB))
+            let scale = bitmap.pixelsWide / 320
+            let y = bitmap.pixelsHigh / 2
+            let left = try #require(bitmap.colorAt(x: 37 * scale, y: y)?.usingColorSpace(.sRGB))
+            let right = try #require(bitmap.colorAt(x: 314 * scale, y: y)?.usingColorSpace(.sRGB))
             return (left.redComponent, right.redComponent)
         }
         let idle = try edgeBrightness()
-        try send(.leftMouseDown, x: 2)
+        try send(.leftMouseDown, x: 20)
+        try send(.leftMouseUp, x: 20)
+        #expect(opens == 0)
+        try send(.leftMouseDown, x: 37)
         #expect(opens == 0)
         let pressed = try edgeBrightness()
         #expect(idle.left - pressed.left > 0.08)
         #expect(pressed.left == pressed.right)
-        try send(.leftMouseDragged, x: 2, y: 120)
-        try send(.leftMouseUp, x: 2, y: 120)
+        try send(.leftMouseDragged, x: 37, y: 120)
+        try send(.leftMouseUp, x: 37, y: 120)
         #expect(opens == 0)
         let cancelled = try edgeBrightness()
         #expect(cancelled.left == idle.left && cancelled.right == idle.right)
-        try send(.leftMouseDown, x: 2)
-        try send(.leftMouseUp, x: 2)
+        try send(.leftMouseDown, x: 37)
+        try send(.leftMouseUp, x: 37)
         #expect(opens == 1)
         try send(.leftMouseDown, x: 300)
         let accessory = try edgeBrightness()
@@ -665,16 +732,17 @@ struct PadControlTests {
             (.dark, 3, true, false, false, 0, 1, 62),
             (.light, 2, true, false, false, 1, 0, 46),
             (.dark, 3, false, false, false, 0, 0, 30),
-            (.light, 2, true, true, false, 0, 0, 37),
+            (.light, 2, true, true, false, 0, 0, 41),
             (.dark, 3, false, false, true, 0, 0, 56)
         ] {
             let rows = VStack(spacing: 0) {
                 ForEach(0..<2) { index in
-                    Color.clear.frame(height: 44)
+                    let row = Color.clear.frame(height: 44)
                         .modifier(PadSessionListRow(grouped: grouped, selected: false, showsSeparator: index == 0,
                                                     tablet: tablet, branch: (index == 0 ? depth : nextDepth) == 0
                                                         ? nil : .child(of: nil, title: "父任务", hasNext: false),
                                                     showsProjectAvatar: showsAvatar, nextDepth: nextDepth))
+                    if tablet { row.padGroupGuide(phone: false) } else { row }
                 }
             }
             .frame(width: 180)
@@ -700,7 +768,35 @@ struct PadControlTests {
         }
     }
 
-    @Test func selectedSessionUsesAFlatHighlightAcrossTheRow() throws {
+    @Test func tabletSelectionLeavesAnUninterruptedGuideAndClearGutter() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let row = Color.clear.frame(height: 48)
+                .modifier(PadSessionListRow(grouped: true, selected: true, showsSeparator: true, tablet: true))
+                .padGroupGuide(phone: false, last: false)
+                .padding(.horizontal, ConsoleProjectOutlineMetrics.groupHorizontalInset)
+                .frame(width: 320)
+                .environment(\.layoutDirection, .leftToRight)
+                .environment(\.colorScheme, scheme)
+                .environment(\.displayScale, 2)
+            let renderer = ImageRenderer(content: row)
+            renderer.scale = 2
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            func alpha(_ x: Int, _ y: Int) -> CGFloat {
+                bitmap.colorAt(x: x, y: y)?.alphaComponent ?? -1
+            }
+            #expect(bitmap.pixelsWide == 640 && bitmap.pixelsHigh == 96)
+            #expect((0..<96).allSatisfy { alpha(52, $0) > 0.15 })
+            #expect((53..<78).allSatisfy { alpha($0, 48) == 0 })
+            let fill = alpha(78, 48)
+            #expect(abs(fill - ProjectOutlineMetrics.selectionOpacity) < 0.005)
+            #expect(alpha(623, 48) == fill && alpha(624, 48) == 0)
+            #expect(alpha(78, 4) == 0 && alpha(623, 91) == 0)
+            #expect(alpha(300, 4) == fill && alpha(300, 91) == fill)
+            #expect(alpha(300, 3) == 0 && alpha(300, 95) == 0)
+        }
+    }
+
+    @Test func selectedPhoneSessionUsesAFlatHighlightAcrossTheRow() throws {
         for scheme in [ColorScheme.light, .dark] {
             let row = Color.clear.frame(height: 44)
                 .modifier(PadSessionListRow(grouped: true, selected: true, showsSeparator: false))

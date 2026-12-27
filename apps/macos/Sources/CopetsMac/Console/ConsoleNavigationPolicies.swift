@@ -71,7 +71,7 @@ struct ConsoleSessionCardSurface: ViewModifier {
     func body(content: Content) -> some View {
         let card = content
             .environment(\.consoleSessionCardHandlesFeedback, true)
-            .projectOutlineRowFeedback(selected: isSelected, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .projectOutlineSessionFeedback(selected: isSelected)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isSelected)
         if position.isChild {
             // Keep all row feedback and hit testing outside the tree gutter.

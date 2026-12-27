@@ -118,6 +118,7 @@ final class PadOutlineDevice: Identifiable {
 
 @MainActor @Observable
 final class PadWorkbench {
+    let columnWidth = PadWorkspaceColumnWidth()
     var devices: [PadOutlineDevice] = []
     var compactPath: [CompactWorkspacePage] = []
     var creationFocus = PadCreationFocus()
@@ -737,11 +738,15 @@ struct PadProjectOutline: View {
             .background(isPhone ? phoneBackground : WorkbenchCanvasSurface.color)
     }
 
+    private func showsSelection(in source: PadOutlineDevice) -> Bool {
+        showsPersistentSelection && (workbench.selected.map { $0 === source } ?? source.isPrimary)
+    }
+
     private func items(_ source: PadOutlineDevice, _ row: PadOutlineRow.Content) -> some View {
         PadOutlineRow(source: source, content: row, compactCounts: compactCounts, isActive: isActive, viewMode: viewMode,
             hasSearch: hasSearch, showingArchived: showingArchived, activeSwipeID: $activeSwipeID,
             expandedProjectIDs: $expandedProjectIDs,
-            showsPersistentSelection: showsPersistentSelection && (workbench.selected.map { $0 === source } ?? source.isPrimary),
+            showsPersistentSelection: showsSelection(in: source),
             onOpenSession: { openSession(source, $0) },
             onProjectExpansion: { id, expanded in
                 if source.directoryOnly == nil {
@@ -838,11 +843,13 @@ struct PadProjectOutline: View {
            let group = source.rows.workersByProject[projectID] {
             let rows = group.rows(showsAll: source.fullyExpanded.contains(projectID) || hasSearch || showingArchived,
                                   selection: source.workspace.selection, unreadIDs: source.workspace.unreadSessionIDs)
+            let selected = showsSelection(in: source) ? source.workspace.selection : nil
             ForEach(rows.items.enumerated(), id: \.element.id) { index, session in
                 let next = rows.items.startIndex + index + 1
-                let depth = next < rows.items.endIndex
-                    ? source.rows.branches[rows.items[next].id]?.depth ?? 0 : 0
-                items(source, .groupedWorker(session, next < rows.items.endIndex || (isPhone && rows.hiddenCount > 0), depth))
+                let nextID = next < rows.items.endIndex ? rows.items[next].id : nil
+                let depth = nextID.flatMap { source.rows.branches[$0]?.depth } ?? 0
+                let separator = nextID.map { $0 != selected } ?? (isPhone && rows.hiddenCount > 0)
+                items(source, .groupedWorker(session, separator, depth))
                     .padGroupGuide(phone: isPhone, last: next == rows.items.endIndex && rows.hiddenCount == 0)
             }
             if rows.hiddenCount > 0 {
@@ -859,14 +866,14 @@ struct PadProjectOutline: View {
             }
         } label: {
             Label("展开其余 \(hiddenCount) 个会话", systemImage: "chevron.down")
-                .font(isPhone ? .caption : .system(size: 10, weight: .medium))
+                .font(isPhone ? .caption : .footnote)
                 .foregroundStyle(.secondary)
-                .padding(.vertical, isPhone ? 8 : ProjectOutlineMetrics.rowPadding)
-                .frame(maxWidth: isPhone ? .infinity : nil, minHeight: isPhone ? 44 : nil)
+                .padding(.vertical, isPhone ? 8 : 0)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: isPhone ? .center : .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
-        .padding(.leading, isPhone ? 0 : ConsoleProjectOutlineMetrics.childIndent + 24)
+        .padding(.leading, isPhone ? 0 : PadOutlineMetrics.tabletTextInset)
         .accessibilityLabel("展开全部会话，还剩 \(hiddenCount) 个")
     }
 
@@ -1077,7 +1084,8 @@ struct PadProjectOutline: View {
             if isPhone {
                 PadAddIcon()
             } else {
-                WorkbenchCreateLabel(PadL10n("新建"))
+                WorkbenchActionGlyph.plus
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
         }
         .disabled(creationSource?.ready != true)
@@ -1181,13 +1189,18 @@ struct PadProjectOutline: View {
                 phoneToolbar
                 if isSearching { searchEditor.padding(.horizontal, 16) }
             } else {
-                VStack(spacing: 2) {
-                    if focusedProject == nil && !connection.additionalHost {
-                        tabletIdentity
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        if showsTabletAccount {
+                            tabletIdentity.padding(.leading, 4)
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        tabletToolbar
                     }
-                    if isSearching { searchEditor } else { tabletToolbar }
+                    if isSearching { searchEditor.padding(.leading, 4) }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 5)
+                .padding(.horizontal, 10).padding(.vertical, 8)
             }
             if !connection.connected && !connection.additionalHost {
                 PadOfflineConnectionRow(restoring: connection.restoringConnection,
@@ -1195,12 +1208,14 @@ struct PadProjectOutline: View {
                     .padding(.horizontal, isPhone ? 16 : 10)
                     .sheet(isPresented: $pairing) { PairingView(connection: connection, close: { pairing = false }) }
             }
-            if !isPhone { Divider().padding(.horizontal, 10) }
+            if !isPhone { Divider().padding(.horizontal, 14) }
         }
         .buttonStyle(.corptieInline)
         .environment(\.layoutDirection, .leftToRight)
         .background(isPhone ? phoneBackground : PadNavigationColors.sidebar)
     }
+
+    private var showsTabletAccount: Bool { focusedProject == nil && !connection.additionalHost }
 
     private var tabletIdentity: some View {
         Button { showingAccount = true } label: {
@@ -1227,30 +1242,42 @@ struct PadProjectOutline: View {
     }
 
     private var tabletToolbar: some View {
-        WorkbenchActionRow(openSearch: beginSearch) {
-            notificationButton
+        let searchInMenu = showsTabletAccount && (compactCounts || dynamicTypeSize.isAccessibilitySize)
+        let openSearch: (() -> Void)? = searchInMenu ? nil : { beginSearch() }
+        return WorkbenchActionRow(openSearch: openSearch, searching: isSearching) {
+            notificationButton.buttonStyle(.corptieShaped)
         } options: {
-            Menu {
-                deviceIssueOption
-                viewOptions
-                Divider()
-                sortOptions
-                Divider()
-                Button(showingArchived ? PadL10n("返回活动会话") : PadL10n("查看归档会话"),
-                       systemImage: "archivebox") { showingArchived.toggle() }
-                    .accessibilityIdentifier("project-outline-archive")
-            } label: {
-                Image(systemName: showingArchived ? "archivebox.fill" : "ellipsis")
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .corptieIconMenuStyle()
-            .modifier(PadMoreIndicator(deviceIssue: hasDeviceIssue))
-            .accessibilityLabel("更多")
-            .accessibilityValue(viewTitle + " · " + PadL10n(sort.title))
-            .accessibilityIdentifier("project-outline-more")
+            tabletOptions(searchInMenu: searchInMenu)
         } creation: {
             creationButton.buttonStyle(.corptieShaped)
         }
+    }
+
+    private func tabletOptions(searchInMenu: Bool) -> some View {
+        Menu {
+            if searchInMenu {
+                Button("搜索项目和会话", systemImage: "magnifyingglass") { beginSearch() }
+                    .accessibilityIdentifier("project-outline-search")
+                Divider()
+            }
+            deviceIssueOption
+            viewOptions
+            Divider()
+            sortOptions
+            Divider()
+            Button(showingArchived ? PadL10n("返回活动会话") : PadL10n("查看归档会话"),
+                   systemImage: "archivebox") { showingArchived.toggle() }
+                .accessibilityIdentifier("project-outline-archive")
+        } label: {
+            Image(systemName: showingArchived ? "archivebox.fill" : "ellipsis")
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .corptieIconMenuStyle()
+        .modifier(PadMoreIndicator(deviceIssue: hasDeviceIssue))
+        .accessibilityLabel("更多")
+        .accessibilityValue(viewTitle + " · " + PadL10n(sort.title))
+        .accessibilityIdentifier("project-outline-more")
     }
 
     // MARK: Chat group (independent Sessions)
@@ -1367,8 +1394,11 @@ struct PadProjectOutline: View {
         let extra = !full && selectedChat?.isPersonalChat == true && selectedChat?.roleId == key.roleID
             ? group.rows.dropFirst(preview.count).first { chats[$0].id == selected } : nil
         let remaining = group.rows.count - preview.count - (extra == nil ? 0 : 1)
+        let highlighted = showsSelection(in: source) ? selected : nil
         ForEach(preview.lazy.map { chats[$0] }.enumerated(), id: \.element.id) { index, session in
-            items(source, .chat(session, index + 1 < preview.count || extra != nil))
+            let separator = index + 1 < preview.count ? chats[preview[index + 1]].id != highlighted
+                : extra != nil && highlighted == nil
+            items(source, .chat(session, separator))
                 .padGroupGuide(phone: isPhone, last: index + 1 == preview.count && extra == nil && remaining == 0)
         }
         if let extra { items(source, .chat(chats[extra], false)).padGroupGuide(phone: isPhone, last: remaining == 0) }
@@ -1377,9 +1407,11 @@ struct PadProjectOutline: View {
                 source.fullBotGroups.insert(key)
             } label: {
                 Label("展开其余 \(remaining) 个会话", systemImage: "chevron.down")
-                    .font(.caption).frame(maxWidth: .infinity, minHeight: 44)
+                    .font(isPhone ? .caption : .footnote)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: isPhone ? .center : .leading)
             }
             .buttonStyle(.corptieInline)
+            .padding(.leading, isPhone ? 0 : PadOutlineMetrics.tabletTextInset)
             .accessibilityIdentifier("outline-more-" + source.key(key.outlineID) + "-history")
             .padGroupGuide(phone: isPhone)
         }
@@ -1410,7 +1442,9 @@ struct PadProjectOutline: View {
                        device: devices.count > 1 ? source.titleDevice : nil,
                        identifier: "outline-" + source.key(key.outlineID),
                        deviceIdentifier: "bot-device-" + source.key(key.outlineID),
-                       action: empty ? create : toggle) { size in
+                       firstRowSelected: expanded && showsSelection(in: source) && group.rows.first.map {
+                           chats[$0].id == source.workspace.selection
+                       } == true, action: empty ? create : toggle) { size in
             if let roleID = key.roleID {
                 PadRoleAvatar(roleID: roleID, reference: source.controls.roleAvatars[roleID], size: size)
             } else {
@@ -1447,6 +1481,7 @@ struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
     let identifier: String
     let deviceIdentifier: String
     var directoryOnly = false
+    var firstRowSelected = false
     let action: (() -> Void)?
     @ViewBuilder let avatar: (CGFloat) -> Avatar
     @ViewBuilder let title: () -> Title
@@ -1471,9 +1506,9 @@ struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
     }
 
     var body: some View {
-        let edge: CGFloat = phone ? 31 : 26
+        let edge: CGFloat = phone ? 31 : PadOutlineMetrics.tabletAvatar
         let height: CGFloat = phone ? 55 : 48
-        let leading: CGFloat = phone ? 9 : 6
+        let leading: CGFloat = phone ? 9 : PadOutlineMetrics.tabletHeaderLeading
         let titleSpacing: CGFloat = 10
         ProjectOutlineHeaderRow(minimumHeight: height, toggleExpanded: action) {
             Button { action?() } label: {
@@ -1513,8 +1548,10 @@ struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
         .padding(.leading, leading)
         .padding(.trailing, phone ? 16 : 12)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(.primary.opacity(0.10)).frame(height: pixel)
-                .padding(.leading, leading + edge + titleSpacing).allowsHitTesting(false)
+            if !firstRowSelected {
+                Rectangle().fill(.primary.opacity(0.10)).frame(height: pixel)
+                    .padding(.leading, leading + edge + titleSpacing).allowsHitTesting(false)
+            }
         }
     }
 }
@@ -2036,7 +2073,10 @@ private struct PadOutlineRow: View {
                               compact: compactCounts, unread: !isExpanded && workspace.unreadProjectIDs.contains(project.id),
                               device: source.titleDevice, identifier: "project-header-\(project.id)",
                               deviceIdentifier: "project-device-\(project.id)",
-                              directoryOnly: source.directoryOnly != nil, action: toggle) { size in
+                              directoryOnly: source.directoryOnly != nil,
+                              firstRowSelected: isExpanded && isSelected && showsPersistentSelection &&
+                                  workersByProject[project.id]?.firstSessionID == workspace.selection,
+                              action: toggle) { size in
             PadProjectAvatar(project: project, size: size, image: projectAvatars.image(for: project), style: .project)
         } title: {
             ProjectTitleLabel(project.projectTitle, isWorking: workspace.processingProjectIDs.contains(project.id),
@@ -2209,7 +2249,7 @@ private struct PadOutlineRow: View {
             if let parentID = hierarchyProjection.footerParentByRowID[task.id],
                let parentTask = hierarchyProjection.taskByID[parentID] {
                 childrenFooter(parentTask)
-                    .padding(.leading, 64)
+                    .padding(.leading, isPhone ? 64 : 64 - PadOutlineMetrics.tabletGroupInset)
             }
         }
     }

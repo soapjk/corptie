@@ -166,6 +166,11 @@ public extension View {
     func projectOutlineRowFeedback<S: Shape>(selected: Bool, in shape: S = Rectangle()) -> some View {
         modifier(OutlineFeedbackSurface(selected: selected, shape: shape))
     }
+
+    func projectOutlineSessionFeedback(selected: Bool, inset: CGFloat = 0) -> some View {
+        projectOutlineRowFeedback(selected: selected,
+            in: RoundedRectangle(cornerRadius: 9 + inset, style: .continuous).inset(by: inset))
+    }
 }
 
 public struct TaskReclaimingLabel: View {
