@@ -1092,6 +1092,112 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(table.rect(ofRow: 0).height, 72, accuracy: 1)
         XCTAssertEqual(table.rect(ofRow: 1).minY - scroll.contentView.bounds.minY, 72, accuracy: 1)
     }
+
+    func testPendingAnswerTakesFirstClickWithoutSelectingTheTimelineRow() async throws {
+        // Exercise AppKit's real responder chain without taking the foreground window.
+        final class AnswerWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        _ = NSApplication.shared
+        var question = row(id: "question", showsHeader: false)
+        let request = """
+        {"schemaVersion":1,"isBlocking":true,"canCancel":true,"questions":[
+          {"id":"name","header":"","question":"如何登录？","isOther":false,"isSecret":false}
+        ]}
+        """
+        question.userInput = try JSONDecoder().decode(ConversationUserInput.self, from: Data(request.utf8))
+        question.userInputStatus = "pending"
+        let page = AppKitChatTimelineView(sessionID: "answer-focus", rows: [question],
+            scrollToBottomRevision: 0, followsLatest: .constant(true), onToggleExpansion: { _ in })
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+        let host = NSHostingView(rootView: page)
+        host.sizingOptions = []
+        let window = AnswerWindow(contentRect: .init(x: -10000, y: -10000, width: 520, height: 420),
+                                  styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        await settleTimeline(in: window)
+        window.makeFirstResponder(nil)
+        window.displayIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+
+        func find<T: NSView>(_ type: T.Type, in root: NSView, where matches: (T) -> Bool = { _ in true }) -> T? {
+            if let view = root as? T, matches(view) { return view }
+            for child in root.subviews {
+                if let match = find(type, in: child, where: matches) { return match }
+            }
+            return nil
+        }
+        let table = try XCTUnwrap(find(NSTableView.self, in: host))
+        let cell = try XCTUnwrap(find(AppKitSharedMessageTextCell.self, in: table))
+        let field = try XCTUnwrap(find(NSTextField.self, in: cell) { $0.isEditable })
+        let updates = cell.hostUpdateCount
+
+        var number = 0
+        func click(_ point: NSPoint, dragTo end: NSPoint? = nil) async throws {
+            number += 1
+            func event(_ type: NSEvent.EventType, at location: NSPoint) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: number, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+            }
+            // Dequeue through the app so currentEvent is the click. The field
+            // editor can consume the rest of the gesture synchronously.
+            let down = try event(.leftMouseDown, at: point)
+            NSApp.postEvent(try event(.leftMouseUp, at: end ?? point), atStart: true)
+            if let end { NSApp.postEvent(try event(.leftMouseDragged, at: end), atStart: true) }
+            NSApp.postEvent(down, atStart: true)
+            while let next = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp],
+                                             until: .distantPast, inMode: .default, dequeue: true) {
+                if next.type == .leftMouseDown, let editor = field.currentEditor() {
+                    // An inactive test app skips tracking in an existing field editor.
+                    // Use the actual hit view for selection, never for initial focus.
+                    let hit = try XCTUnwrap(host.hitTest(host.superview?.convert(point, from: nil) ?? point))
+                    XCTAssertTrue(hit === editor)
+                    hit.mouseDown(with: next)
+                } else {
+                    NSApp.sendEvent(next)
+                }
+                if next.type == .leftMouseUp { break }
+            }
+            await settleTimeline(in: window)
+        }
+
+        let frame = field.convert(field.bounds, to: nil)
+        XCTAssertGreaterThan(frame.width, 100)
+        // Directly over the placeholder, empty space on its line, then the padded edge.
+        for x in [frame.minX + 16, frame.midX, frame.minX - 6] {
+            XCTAssertFalse(window.firstResponder is NSTextView)
+            XCTAssertNil(field.currentEditor())
+            XCTAssertEqual(table.selectedRow, -1)
+            try await click(.init(x: x, y: frame.midY))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView, "First click at x=\(x) in \(frame)")
+            XCTAssertTrue(editor.isEditable)
+            XCTAssertTrue(field.currentEditor() === editor)
+            XCTAssertEqual(editor.string, "")
+            XCTAssertEqual(table.selectedRow, -1)
+            editor.insertText("0123456789", replacementRange: editor.selectedRange())
+            await settleTimeline(in: window)
+            XCTAssertEqual(editor.string, "0123456789")
+            func caret(_ index: Int) -> NSPoint {
+                let rect = window.convertFromScreen(editor.firstRect(forCharacterRange: .init(location: index, length: 0),
+                                                                      actualRange: nil))
+                return .init(x: rect.minX, y: rect.midY)
+            }
+            try await click(caret(3))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0), "Caret after focus at x=\(x)")
+            try await click(caret(2), dragTo: caret(7))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 5), "Drag after focus at x=\(x)")
+            editor.selectAll(nil)
+            editor.deleteBackward(nil)
+            window.makeFirstResponder(nil)
+            await settleMainQueue()
+        }
+        XCTAssertEqual(cell.hostUpdateCount, updates)
+    }
+
     func testTelegramImageReplyKeepsFooterBelowWrappedBody() async throws {
         var reply = row(id: "wide-image-reply", text: String(repeating: "模型回复正文需要随消息列的宽度换行。", count: 35), showsHeader: false)
         reply.images = [.init(managedPath: "diagram.png", displayURL: nil, originalPath: nil,

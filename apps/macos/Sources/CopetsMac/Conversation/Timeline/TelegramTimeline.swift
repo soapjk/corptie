@@ -1655,6 +1655,7 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
     }
     override var accessibilityLabel: String? { row.title.isEmpty ? row.nativeText : row.title }
     override var accessibilityIncludesChildren: Bool { true }
+    override var allowsEditingWithoutSelection: Bool { row.userInputStatus == "pending" }
     override func viewClass() -> AnyClass { TelegramTimelineRow.self }
 
     @MainActor init(row: AppKitChatTimelineRow, width: CGFloat, input: AppKitChatTimelineView,
