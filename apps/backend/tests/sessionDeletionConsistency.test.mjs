@@ -3,6 +3,12 @@ import { hasArtifactAccess } from "../src/application/artifactAuthorization.mjs"
 import { ClientResourceDatabase } from "../src/store/clientResourceDatabase.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { createTaskDeletionBackgroundWork } from "../src/application/taskDeletionBackgroundWork.mjs";
+import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
+import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
+import { createGitWorkspaceSnapshot } from "../src/utils/gitWorktreeInventory.mjs";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { promisify } from "node:util";
 import { ManagedSandboxStartupCoordinator } from "../src/application/managedSandboxStartupCoordinator.mjs";
 import { pruneSessionCleanupReceipts, RECEIPT_RETENTION_MS } from "../src/store/storeWriteReceipts.mjs";
 import { setTimeout as waitForCleanup } from "node:timers/promises";
@@ -295,6 +301,74 @@ test("single deletion retires a stopped session's checklist, mailbox and idle sc
   assert.deepEqual(f.seed.selectAll("SELECT * FROM session_mailbox_messages WHERE message_id='note'"),[]);
   assert.deepEqual(f.seed.selectAll("SELECT * FROM execution_checklist_plans WHERE plan_id='open'"),[]);
 });
+
+test("completed conflict cleanup stops only its occupants and removes ignored outputs, branch and session",
+  {skip:process.platform !== "darwin", timeout:30000}, async t => {
+    const f = await fixture(t, {worker:true});
+    const id = f.input.id, jobId = "worktree_integration:cleanup";
+    const root = await realpath(f.directory);
+    const mainPath = join(root, "main"), path = join(root, "conflict");
+    const exec = promisify(execFile);
+    const git = async (cwd, ...args) => (await exec("git", ["-C", cwd, "-c", "user.name=Fixture",
+      "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args])).stdout.trim();
+    await mkdir(mainPath);
+    await git(mainPath, "init", "-b", "main");
+    await writeFile(join(mainPath, ".gitignore"), ".build/\n*.node\n");
+    await git(mainPath, "add", ".gitignore");
+    await git(mainPath, "commit", "-m", "initial");
+    await git(mainPath, "worktree", "add", "-b", "integration/resolve", path);
+    await git(path, "commit", "--allow-empty", "-m", "resolution");
+    await git(mainPath, "merge", "--ff-only", "integration/resolve");
+    const head = await git(mainPath, "rev-parse", "HEAD");
+    await mkdir(join(path, ".build"));
+    await writeFile(join(path, ".build", "cache"), "build cache");
+    await writeFile(join(path, "corptie_native.node"), "binary");
+    const snapshot = await createGitWorkspaceSnapshot(mainPath);
+    f.seed.upsertGitWorkspaceSnapshot(snapshot);
+    const source = snapshot.worktrees.find(tree => !tree.isMain);
+    const main = snapshot.worktrees.find(tree => tree.isMain);
+    f.seed.db.run("UPDATE sessions SET status='complete',cwd=? WHERE id=?", [path,id]);
+    f.seed.db.run(`UPDATE logical_sessions SET active_workspace_id=?,repository_id=?,processing_source='worktree_management',
+      processing_job_id=? WHERE logical_session_id=?`, [source.worktreeId,snapshot.repository.id,jobId,id]);
+    const job = await f.store.createWorktreeIntegrationJob({id:jobId,repositoryId:snapshot.repository.id,
+      status:"completed",phase:"completed",planFingerprint:"pin",details:{
+        plan:{targetWorktreeId:main.worktreeId,targetBranchName:main.branchName,items:[]},
+        conflictAutomation:{workerSessionId:id,sessionId:id,workspaceId:source.worktreeId,workspaceBranch:source.branchName}
+      }});
+
+    const children = [];
+    try {
+      for (const cwd of [path, join(path, ".build"), mainPath]) {
+        const child = spawn(process.execPath, ["-e", "console.log('ready');setInterval(()=>{},1000)"],
+          {cwd,stdio:["ignore","pipe","ignore"]});
+        children.push(child);
+        await once(child.stdout, "data");
+      }
+      const ops = createTaskWorktreeOperations({store:f.store,gitWorkspaces:new GitWorkspaceManager({store:f.store}),
+        repositoryApplicationService:{requireRepository:async()=>({mainPath})}});
+      const app = f.application();
+      const service = new TaskDeletionService({store:f.store,
+        authorize:({actor,task})=>f.store.readWorkerSessionDeletionAuthorization(actor,task.id),
+        backgroundProject:createTaskDeletionBackgroundWork({store:f.store,managedProcesses:assert.fail}),
+        inspectWorktree:ops.inspectWorkerSessionWorktree,removeWorktree:ops.removeWorkerSessionDeletionWorktree,
+        deleteSession:(...args)=>app.deleteSessionForWorkerSessionDeletion(...args),
+        handleArtifacts:({artifacts})=>assert.deepEqual(artifacts,[])});
+      const receipt = await service.requestConflictCleanup(job);
+      assert.equal(receipt.state, "succeeded");
+      assert.equal(receipt.result.cleanup.forced, false);
+      assert.equal(receipt.result.cleanup.branchDeleted, true);
+      assert.deepEqual(f.calls, ["native:delete"]);
+      assert.equal(await f.store.getWorkerSession(id), null);
+      assert.equal(await git(mainPath, "rev-parse", "HEAD"), head);
+      assert.equal(await git(mainPath, "branch", "--list", source.branchName), "");
+      await assert.rejects(realpath(path), {code:"ENOENT"});
+      assert.ok(children.slice(0,2).every(child => child.signalCode || child.exitCode !== null));
+      assert.equal(children[2].signalCode, null);
+      assert.equal(children[2].exitCode, null);
+    } finally {
+      for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+  });
 
 async function occupiedCheckout(t, kind) {
   const {f,api,add,actor,projectId}=await cleanupFixture(t);

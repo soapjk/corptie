@@ -2886,7 +2886,7 @@ export class GitWorkspaceManager {
     return (await inspectTaskDeletionRecovery(this, operation));
   }
 
-  // Bulk and unattended cleanup must also protect files outside Git's status.
+  // Protect ignored files when cleaning ordinary worktrees in bulk.
   async checkCleanupFiles(path) {
     const ignored = await this.gitOutput(path,
       ["ls-files","--others","--ignored","--exclude-standard","--directory","-z"]);
@@ -2988,7 +2988,7 @@ export class GitWorkspaceManager {
       const owner = cleanupJob.details.conflictAutomation;
       const goal = snapshot.worktrees.find(tree => tree.worktreeId === destination.worktreeId && tree.availability === "available");
       if (owner?.workerSessionId !== target.workerSessionId || owner.workspaceId !== sourceWorktreeId ||
-          currentSource.headOid !== target.headOid || currentSource.branchName !== target.branchName ||
+          currentSource.path !== target.path || currentSource.headOid !== target.headOid || currentSource.branchName !== target.branchName ||
           dirty || operationState || currentSource.isLocked || conflicts.length || !goal ||
           (destination.branchName && goal.branchName !== destination.branchName)) {
         throw deletionSafetyError("CONFLICT_CLEANUP_WORKTREE_CHANGED","目标分支或临时工作树已变化，已保留现场。");
@@ -3045,7 +3045,8 @@ export class GitWorkspaceManager {
       }
     }
     const single = strictCleanup && operation.input.cleanupIntent === "single" && isTaskDeletionUser(operation.input.actor);
-    if (target && !discard && !single) await this.checkCleanupFiles(currentSource.path);
+    // The verified conflict checkout is temporary, including ignored build products.
+    if (target && !discard && !single && !conflictCleanup) await this.checkCleanupFiles(currentSource.path);
     if (operation) (await this.store.updateWorkerSessionDeletionOperation(operation.operationId, {
       stage: "worktree_cleanup", result: { ...operation.result, cleanup: { removalStarted: true,
         directoryIdentity, sourceHead: currentSource.headOid, sourceWorktreeId,

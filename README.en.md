@@ -53,6 +53,8 @@ Project execution and artifacts stay on your Mac by default. Model requests and 
 
 ### Deleting a task session
 
+After confirming that the target branch contains the conflict resolution, Corptie automatically removes the temporary conflict resolution session. It stops processes under your account whose working directory is the dedicated worktree or a subfolder, then removes the temporary branch and worktree, including Git-ignored files. Keep important data elsewhere. Corptie preserves the worktree if another session shares it or if it contains uncommitted code changes or unmerged commits.
+
 Once Corptie accepts a deletion request, the session disappears from lists and search. Open windows can no longer send messages. If cleanup fails, the session stays closed and you can retry the deletion.
 
 Save your work before choosing **Stop processes and delete**. Corptie checks which processes under your account use the dedicated worktree or a subfolder as their current working directory. This includes processes started by other apps and those that enter after confirmation. Corptie requests a normal exit first, then forces remaining occupants to stop. It keeps the worktree if it cannot verify the directory, process start time, or permission to stop the process.

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { deletionDirectoryIdentity, directoryKey } from "../src/runtime/taskDeletionRecovery.mjs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { taskLifecycleDispatchBlocker } from "../src/application/taskLifecycleDispatchBlocker.mjs";
@@ -473,12 +473,14 @@ test("confirmed user cleanup uses the live dedicated directory even with an empt
   }
 });
 
-test("conflict cleanup uses the live destination even when recovery recorded no resolution head", async () => {
+test("conflict cleanup uses the live destination even when recovery recorded no resolution head", async t => {
+  const path = await realpath(await mkdtemp(join(tmpdir(), "corptie-conflict-destination-")));
+  t.after(() => rm(path, {recursive:true, force:true}));
   const job = { status: "completed", details: {
     conflictAutomation: { workspaceId: "tree", workspaceBranch: "integration/one" },
     plan: { targetWorktreeId: "goal", items: [{ mergeStatus: "recovered", mergeMainHead: "earlier" }] }
   } };
-  const worktree = { worktreeId: "tree", headOid: "merged", path: "/integration",
+  const worktree = { worktreeId: "tree", headOid: "merged", path,
     branchName: "integration/one", dirty: false, mergedIntoMain: true };
   const f = fixture({ sessions: [{ id: "resolver", status: "complete" }] });
   f.service.store.getWorktreeIntegrationJob = () => job;
@@ -612,31 +614,60 @@ test("artifact disposition precedes detaching the runtime projection",async()=>{
   assert.deepEqual(f.calls.map(([name])=>name),["mark","artifacts","deleteSession","finalize"]);
 });
 
-test("conflict cleanup releases only proven managed resources and repeats the live preflight",async()=>{
-  for (const mode of ["external","changed","unproven"]) {
-    const worktree={path:"/integration",worktreeId:"tree",headOid:"merged",branchName:"integration/one",mergedIntoMain:true,dirty:false};
-    const f=fixture({inspection:{status:"available",worktree},sessions:[{id:"resolver",status:"complete"}]});
-    let released=0;
-    f.service.store.getWorktreeIntegrationJob=()=>({id:"job",status:"completed",details:{
-      conflictAutomation:{workspaceId:"tree",workspaceBranch:"integration/one"},
-      plan:{targetWorktreeId:"goal",items:[{mergeStatus:"completed",resolutionHead:"merged",mergeMainHead:"destination"}]}}});
-    f.service.backgroundProject={
-      inspect:async()=>({canStop:mode!=="unproven",processes:released && mode==="changed"?[]:[{pid:released?456:123}]}),
-      releaseManaged:async(id,path)=>{
-        assert.equal(id,"session:worker-one");
-        assert.equal(path,worktree.path);
-        released++;
-        if (mode==="changed") worktree.dirty=true;
-        return [123];
-      },
-      stop:assert.fail
+test("only a claimed conflict checkout can stop current occupants, with the same scope on retry", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "corptie-conflict-occupants-")));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const actor = {type:"conflict_cleanup",id:"job"};
+  const id = "session:worker-one";
+  for (const mode of ["external","shared","replaced","unproven","unmerged","busy","retry","retryChanged"]) {
+    const path = join(root, mode);
+    await mkdir(path);
+    const worktree = {path,worktreeId:"tree",headOid:"merged",branchName:"integration/one",
+      mergedIntoMain:mode !== "unmerged",dirty:false};
+    const f = fixture({inspection:{status:"available",worktree},
+      sessions:[{id:"resolver",status:mode === "busy" ? "running" : "complete"}]});
+    const store = f.service.store;
+    store.getWorktreeIntegrationJob = () => ({id:"job",status:"completed",details:{
+      conflictAutomation:{workspaceId:"tree",workspaceBranch:worktree.branchName}}});
+    store.readWorkerSessionDeletionRecoveryScope = target => {
+      assert.equal(target.path, path);
+      if (mode === "shared") throw Object.assign(new Error("shared"),{code:"SHARED_WITH_ACTIVE_TASK"});
+      return {source:worktree};
     };
-    const code={external:"TASK_BACKGROUND_WORK_RUNNING",changed:"CONFLICT_CLEANUP_WORKTREE_CHANGED",
-      unproven:"TASK_BACKGROUND_IDENTITY_UNPROVEN"}[mode];
-    await assert.rejects(f.service.request("session:worker-one",{deleteWorktree:true,stopRunning:false},
-      {type:"conflict_cleanup",id:"job"}),{code});
-    assert.equal(released,mode==="unproven"?0:1);
-    assert.deepEqual(f.calls,[]);
+    const retry = mode.startsWith("retry");
+    const begin = store.beginAuthorizedWorkerSessionDeletion;
+    store.beginAuthorizedWorkerSessionDeletion = (worker, input) => {
+      const operation = begin(worker, input);
+      if (retry) operation.attempt = 2;
+      if (mode === "retryChanged") worktree.headOid = "different";
+      return operation;
+    };
+    f.service.stopSession = assert.fail;
+    f.service.backgroundProject = {
+      inspect:assert.fail, releaseManaged:assert.fail, stop:assert.fail, cancelWakeups() {},
+      async stopOccupants(directory, check) {
+        assert.equal(directory,path);
+        assert.equal(store.getWorkerSessionDeletionOperation().state,"running");
+        if (mode === "replaced") {
+          await rename(path, path + "-old");
+          await mkdir(path);
+        }
+        await check();
+        if (mode === "unproven") throw Object.assign(new Error("pid"),{code:"TASK_BACKGROUND_IDENTITY_UNPROVEN"});
+        f.calls.push(["stop"]);
+      }
+    };
+    const result = remove(f.service,id,{deleteWorktree:true,stopRunning:false},actor);
+    const code = {shared:"SHARED_WITH_ACTIVE_TASK",replaced:"TASK_DELETE_SCOPE_INVALID",
+      unproven:"TASK_BACKGROUND_IDENTITY_UNPROVEN",unmerged:"CONFLICT_CLEANUP_WORKTREE_CHANGED",
+      busy:"SESSION_BUSY",retryChanged:"TASK_DELETE_SCOPE_INVALID"}[mode];
+    if (code) {
+      await assert.rejects(result, {code});
+      assert.ok(!f.calls.some(([name]) => ["stop","remove","deleteSession"].includes(name)));
+    } else {
+      assert.equal((await result).ok,true);
+      assert.deepEqual(f.calls.map(([name])=>name),["mark","stop","remove","removed","deleteSession","finalize"]);
+    }
   }
 });
 

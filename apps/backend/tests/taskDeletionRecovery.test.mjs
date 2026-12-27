@@ -125,6 +125,22 @@ test('recovery keeps new or edited files in the original directory without touch
   assert.equal((await f.git(f.main, ['rev-parse', 'task/child'])).trim(), f.operation.input.target.headOid);
 });
 
+test('partial conflict cleanup skips ignored outputs but protects other new files', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.main, '.git', 'info', 'exclude'), '*.node\n');
+  await writeFile(join(f.path, 'binary.node'), 'build product');
+  await f.partiallyRemove();
+  const recovery = await inspectTaskDeletionRecovery(f.manager, f.operation);
+  const resume = () => resumeTaskDeletionCleanup(f.manager, f.operation, recovery);
+  await assert.rejects(resume(), {code:'TASK_DELETE_USER_CONFIRMATION_REQUIRED'});
+  f.operation.input.actor = {type:'conflict_cleanup', id:'job'};
+  await writeFile(join(f.path, 'draft'), 'keep');
+  await assert.rejects(resume(), {code:'TASK_DELETE_USER_CONFIRMATION_REQUIRED'});
+  await unlink(join(f.path, 'draft'));
+  assert.equal((await resume()).worktreeRemoved, true);
+  await assert.rejects(access(f.path), {code:'ENOENT'});
+});
+
 test('recovery cannot switch workers or reuse another checkout receipt', async t => {
   const f=await fixture(t);
   await f.partiallyRemove();
