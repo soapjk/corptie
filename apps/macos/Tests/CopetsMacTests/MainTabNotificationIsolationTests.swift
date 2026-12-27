@@ -48,6 +48,8 @@ struct MainTabNotificationIsolationTests {
         #expect(!tabSurface.contains("BackgroundTaskStatusBar"))
         #expect(!tabSurface.contains("backgroundTasks.records"))
         #expect(!tabSurface.contains("Connecting to the server…"))
+        #expect(tabSurface.components(separatedBy: "MainWindowTaskNotifications(center: .shared)").count == 2)
+        #expect(!tabSurface.contains("taskSessionCleanup.notices"))
     }
 
     @Test

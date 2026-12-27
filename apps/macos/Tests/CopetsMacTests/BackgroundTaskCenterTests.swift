@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class BackgroundTaskCenterTests: XCTestCase {
     func testStatusActionsUseReadableHitTargetsAndAccessibleNames() throws {
-        XCTAssertEqual(BackgroundTaskStatusBar.actionHitSize, CGSize(width: 24, height: 22))
+        XCTAssertEqual(WindowTaskCard.actionHitSize, CGSize(width: 24, height: 22))
         let source = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -16,7 +16,7 @@ final class BackgroundTaskCenterTests: XCTestCase {
         XCTAssertTrue(contents.contains(".accessibilityLabel(L10n(\"重试\"))"))
         XCTAssertTrue(contents.contains(".accessibilityLabel(L10n(\"关闭\"))"))
         XCTAssertTrue(contents.contains(".accessibilityElement(children: .contain)"))
-        let closeButton = try XCTUnwrap(contents.range(of: "center.dismiss(id: record.id)"))
+        let closeButton = try XCTUnwrap(contents.range(of: "center.notifications.close(notice.id"))
         XCTAssertNotNil(contents.range(
             of: "in: Circle()",
             range: closeButton.lowerBound..<contents.endIndex
