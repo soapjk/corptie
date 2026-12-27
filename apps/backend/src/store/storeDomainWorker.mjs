@@ -163,7 +163,7 @@ handlers = {
   ...abilityHandlers,
   ...productEvents,
   ...coordination.handlers,
-  ...createProjectWorkspaceDomain(store),
+  ...createProjectWorkspaceDomain(store, coordination.services.childDelivery),
   ...createEntityPresentationDomain(store),
   ...knowledge.handlers,
   ...createMemoryUserDomain(store),

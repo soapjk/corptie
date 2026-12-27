@@ -165,8 +165,10 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   };
   childReclamation.onPurged = workerSessionId => {
     progress.scheduleWorkerSession(workerSessionId);
-    const receipt=store.selectOne("SELECT parent_worker_session_id FROM child_reclamation_receipts WHERE worker_session_id=? AND completed_at IS NOT NULL",[workerSessionId]);
-    if (receipt) dispatch.resumeAfterDelivery(receipt.parent_worker_session_id,workerSessionId);
+    const receipt=store.selectOne("SELECT parent_worker_session_id,operation_id,completed_at FROM child_reclamation_receipts WHERE worker_session_id=?",[workerSessionId]);
+    if (receipt?.operation_id) store.db.run(`UPDATE session_cleanup_items SET completed_at=?
+      WHERE operation_id=? AND completed_at IS NULL`,[receipt.completed_at ?? new Date().toISOString(),receipt.operation_id]);
+    if (receipt?.completed_at) dispatch.resumeAfterDelivery(receipt.parent_worker_session_id,workerSessionId);
   };
   mailbox.onDispatchFailure = operation => {
     const id = operation.source?.coordinationDispatchId;
