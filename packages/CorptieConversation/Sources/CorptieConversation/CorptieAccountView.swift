@@ -37,7 +37,8 @@ public struct AccountIdentityLabel: View {
         var avatarSize: CGFloat {
             switch self {
             case .phoneWorkbench: 44
-            case .desktopWorkbench, .workbench: 32
+            case .desktopWorkbench: 32
+            case .workbench: 36
             case .settings: 34
             case .avatar: 36
             }
@@ -86,11 +87,6 @@ public struct AccountIdentityLabel: View {
         switch style {
         case .avatar:
             avatar
-        case .workbench:
-            HStack(spacing: 7) {
-                avatar
-                Text(name).font(.system(size: 15, weight: .semibold))
-            }
         case .phoneWorkbench, .settings:
             HStack(spacing: 10) {
                 avatar
@@ -100,7 +96,7 @@ public struct AccountIdentityLabel: View {
                     Text(name).font(.body.weight(.medium))
                 }
             }
-        case .desktopWorkbench:
+        case .desktopWorkbench, .workbench:
             let email = store.phase == .needsLogin ? nil : Self.displayEmail(profile?.email)
             let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = displayName.isEmpty || Self.displayEmail(displayName) != nil ? "我的账号" : displayName
@@ -113,17 +109,28 @@ public struct AccountIdentityLabel: View {
                         HStack(spacing: 4) {
                             Text(title)
                                 .font(.system(size: 15, weight: .semibold))
-                            Image(systemName: "chevron.forward")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .opacity(hovered ? 1 : 0)
-                                .accessibilityHidden(true)
+                            if style == .desktopWorkbench {
+                                Image(systemName: "chevron.forward")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .opacity(hovered ? 1 : 0)
+                                    .accessibilityHidden(true)
+                            }
                         }
                         if let email {
-                            Text(verbatim: email)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .truncationMode(.middle)
+                            if style == .workbench, let at = email.firstIndex(of: "@") {
+                                HStack(spacing: 0) {
+                                    Text(verbatim: String(email[..<at]))
+                                    Text(verbatim: String(email[at...])).layoutPriority(1)
+                                }
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                                .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: email))
+                            } else {
+                                Text(verbatim: email)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .truncationMode(.middle)
+                            }
                         }
                     }
                 }

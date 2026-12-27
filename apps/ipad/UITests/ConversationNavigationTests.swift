@@ -265,10 +265,20 @@ final class ConversationNavigationTests: XCTestCase {
         if let serverID { app.launchEnvironment["CORPTIE_OUTLINE_SERVER_ID"] = serverID }
         if lostDeletion { app.launchEnvironment["CORPTIE_OUTLINE_LOST_DELETE"] = "1" }
         if notices { app.launchEnvironment["CORPTIE_OUTLINE_NOTICES"] = "1" }
-        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-corptie.ipad.workbench.listWidth", "368"]
         app.launch()
         XCTAssertTrue(app.buttons["project-outline-create"].waitForExistence(timeout: 10))
         return app
+    }
+
+    @MainActor
+    private func openOutlineSearch(in app: XCUIApplication) {
+        let search = app.buttons["project-outline-search"]
+        if !search.exists {
+            app.buttons["project-outline-more"].tap()
+            XCTAssertTrue(search.waitForExistence(timeout: 3))
+        }
+        search.tap()
     }
 
     @MainActor
@@ -361,20 +371,26 @@ final class ConversationNavigationTests: XCTestCase {
         let others = ["search", "more", "create"]
         for id in others {
             let control = app.buttons["project-outline-" + id]
+            if !phone && id == "search" && !control.exists { continue }
             XCTAssertTrue(control.isHittable, id)
-            XCTAssertLessThanOrEqual(frame.maxX, control.frame.minX, id)
+            if phone || id == "create" {
+                XCTAssertLessThanOrEqual(frame.maxX, control.frame.minX, id)
+            } else {
+                XCTAssertLessThanOrEqual(control.frame.maxX, frame.minX, id)
+            }
             XCTAssertEqual(frame.midY, control.frame.midY, accuracy: 1, id)
         }
 
         app.scrollViews["project-outline-scroll"].swipeUp()
         XCTAssertEqual(bell.frame, frame)
-        app.buttons["project-outline-search"].tap()
+        openOutlineSearch(in: app)
         let field = app.textFields["搜索项目和会话"]
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         field.typeText("fixture")
         if !phone {
-            XCTAssertFalse(bell.exists)
-            XCTAssertEqual(field.frame.midY, frame.midY, accuracy: 1)
+            XCTAssertTrue(bell.isHittable)
+            XCTAssertEqual(bell.frame, frame)
+            XCTAssertGreaterThanOrEqual(field.frame.minY, frame.maxY)
             app.buttons["关闭搜索"].tap()
             XCTAssertTrue(field.waitForNonExistence(timeout: 3))
             XCTAssertTrue(bell.waitForExistence(timeout: 3))
@@ -514,7 +530,7 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testTabletIdentityStaysVisibleAndSearchDoesNotMoveTheList() throws {
+    func testTabletSearchExpandsBelowTheStableAccountAndActions() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layout") }
         let app = launchOutline(workbench: true)
         let account = app.buttons["workbench-account"]
@@ -525,22 +541,35 @@ final class ConversationNavigationTests: XCTestCase {
         let bot = app.buttons["outline-chat-header"]
         XCTAssertTrue(account.waitForExistence(timeout: 3) && account.isHittable)
         assertTabletDeviceButton(in: app, beside: tabs)
-        XCTAssertLessThanOrEqual(account.frame.maxY, create.frame.minY)
+        let more = app.buttons["project-outline-more"]
+        let bell = app.buttons["outline-notifications"]
+        let accountFrame = account.frame
+        let createFrame = create.frame
+        let compact = app.scrollViews["project-outline-scroll"].frame.width < 350
+        XCTAssertEqual(search.exists, !compact)
+        XCTAssertEqual(accountFrame.midY, createFrame.midY, accuracy: 1)
+        XCTAssertLessThanOrEqual(accountFrame.maxX, (compact ? more : search).frame.minX)
+        XCTAssertLessThanOrEqual(more.frame.maxX, bell.frame.minX)
+        XCTAssertLessThanOrEqual(bell.frame.maxX, createFrame.minX)
+        XCTAssertEqual(createFrame.width, 44, accuracy: 1)
+        XCTAssertEqual(createFrame.height, 44, accuracy: 1)
         XCTAssertLessThan(create.frame.maxY, devices.frame.minY)
         let start = bot.frame
         let original = devices.frame
         XCTAssertFalse(app.textFields["搜索项目和会话"].exists)
-        search.tap()
+        openOutlineSearch(in: app)
         let field = app.textFields["搜索项目和会话"]
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         // A software keyboard can lift the whole bottom bar.
         XCTAssertEqual(devices.frame.minX, original.minX, accuracy: 1)
         assertTabletDeviceButton(in: app, beside: tabs)
         XCTAssertTrue(account.isHittable && devices.isHittable)
-        XCTAssertEqual(bot.frame.minY, start.minY, accuracy: 1)
+        XCTAssertEqual(account.frame, accountFrame)
+        XCTAssertEqual(create.frame, createFrame)
+        XCTAssertEqual(bot.frame.minY, start.minY + 44, accuracy: 1)
         field.typeText("fixture")
         app.buttons["关闭搜索"].tap()
-        XCTAssertTrue(create.waitForExistence(timeout: 3))
+        XCTAssertTrue(field.waitForNonExistence(timeout: 3))
         XCTAssertEqual(bot.frame.minY, start.minY, accuracy: 1)
         devices.tap()
         XCTAssertTrue(app.staticTexts["筛选设备"].waitForExistence(timeout: 3))
@@ -562,7 +591,47 @@ final class ConversationNavigationTests: XCTestCase {
         account.tap()
         XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 3))
         app.buttons["完成"].tap()
-        XCTAssertTrue(search.isHittable)
+        XCTAssertTrue((compact ? more : search).isHittable)
+    }
+
+    @MainActor
+    func testTabletDividerResizesOutlineAndBottomBarWithoutCollapsing() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layout") }
+        let app = launchOutline(deviceRows: true, workbench: true)
+        let outline = app.scrollViews["project-outline-scroll"]
+        guard outline.frame.width > 294, !app.descendants(matching: .any)["compact-workspace"].firstMatch.exists
+        else { throw XCTSkip("Requires room for a resizable outline") }
+        let divider = app.descendants(matching: .any)["workbench-column-divider"].firstMatch
+        let bar = app.tabBars["tablet-tab-bar"]
+        let devices = app.buttons["project-outline-devices"]
+        XCTAssertTrue(divider.waitForExistence(timeout: 3))
+        XCTAssertEqual(divider.frame.midX, outline.frame.maxX, accuracy: 1)
+        let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: -140, dy: 0)))
+        XCTAssertEqual(outline.frame.width, 294, accuracy: 1)
+        XCTAssertTrue(divider.isHittable)
+        XCTAssertEqual(divider.frame.midX, outline.frame.maxX, accuracy: 1)
+        XCTAssertFalse(app.buttons["project-outline-search"].exists)
+        XCTAssertTrue(app.buttons["project-outline-create"].isHittable)
+        assertTabletDeviceButton(in: app, beside: bar)
+        let bottom = bar.frame.union(devices.frame)
+        XCTAssertEqual(bottom.midX, outline.frame.midX, accuracy: 1)
+        openOutlineSearch(in: app)
+        let field = app.textFields["搜索项目和会话"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        app.buttons["关闭搜索"].tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 3))
+        bar.buttons["navigation-settings"].tap()
+        XCTAssertTrue(outline.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(bar.frame.union(devices.frame), bottom)
+        bar.buttons["tab-0"].tap()
+        XCTAssertTrue(outline.waitForExistence(timeout: 3))
+        XCTAssertEqual(outline.frame.width, 294, accuracy: 1)
+        XCTAssertEqual(bar.frame.union(devices.frame), bottom)
+        let grip = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grip.press(forDuration: 0.15, thenDragTo: grip.withOffset(CGVector(dx: 74, dy: 0)))
+        XCTAssertGreaterThan(outline.frame.width, 294)
+        XCTAssertEqual(bar.frame.union(devices.frame).midX, outline.frame.midX, accuracy: 1)
     }
 
     @MainActor
@@ -799,7 +868,7 @@ final class ConversationNavigationTests: XCTestCase {
         let app = launchOutline(chatRows: true)
         let header = app.buttons["outline-chat-header"]
         if header.value as? String != "已展开" { header.tap() }
-        app.buttons["project-outline-search"].tap()
+        openOutlineSearch(in: app)
         let field = app.textFields["搜索项目和会话"]
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         field.typeText("24")

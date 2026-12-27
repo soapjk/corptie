@@ -633,8 +633,12 @@ enum PadWorkspaceLayoutPolicy {
     static let minimumConversationWidth: CGFloat = 440
 
     struct Columns: Equatable {
-        let listWidth: CGFloat
+        let maximumListWidth: CGFloat
         let showsDetails: Bool
+
+        func listWidth(for preferred: CGFloat) -> CGFloat {
+            min(max(preferred, outlineWidth), maximumListWidth)
+        }
     }
 
     // The tabs sit inside the list. Use the full safe width for the columns.
@@ -642,9 +646,45 @@ enum PadWorkspaceLayoutPolicy {
         let available = width - minimumConversationWidth - 1
         guard isRegularWidth, available >= outlineWidth else { return nil }
         let hasDetails = available >= outlineWidth + detailsWidth + 1
-        return Columns(listWidth: min(preferredOutlineWidth, available - (hasDetails ? detailsWidth + 1 : 0)),
+        return Columns(maximumListWidth: available - (hasDetails ? detailsWidth + 1 : 0),
                        showsDetails: hasDetails)
     }
+}
+
+/// The visible width may be constrained by a narrow window. Keep the user's
+/// preferred width until a drag actually changes it, even across rotations.
+@MainActor @Observable
+final class PadWorkspaceColumnWidth {
+    private static let key = "corptie.ipad.workbench.listWidth"
+    private let defaults: UserDefaults
+    private var preferred: CGFloat
+    private var preview: CGFloat?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let stored = defaults.double(forKey: Self.key)
+        preferred = stored > 0 ? stored : PadWorkspaceLayoutPolicy.preferredOutlineWidth
+    }
+
+    func width(in layout: PadWorkspaceLayoutPolicy.Columns) -> CGFloat {
+        layout.listWidth(for: preview ?? preferred)
+    }
+
+    func resize(by translation: CGFloat, in layout: PadWorkspaceLayoutPolicy.Columns, commit: Bool) {
+        let start = layout.listWidth(for: preferred)
+        let width = layout.listWidth(for: start + translation.rounded())
+        if commit {
+            if width != start {
+                preferred = width
+                defaults.set(Double(width), forKey: Self.key)
+            }
+            preview = nil
+        } else if preview != width {
+            preview = width
+        }
+    }
+
+    func cancel() { preview = nil }
 }
 
 enum PadStatusBarBackdropLayout {
@@ -750,6 +790,7 @@ extension ProjectOutlineSort {
 struct PadProjectWorkerGroup {
     let count: Int
     private let workers: [ClientSession]
+    var firstSessionID: String? { workers.first?.id }
     private var previewEnd: Int
     private var overflowCount = 0
     private var integrations: [Range<Int>] = []

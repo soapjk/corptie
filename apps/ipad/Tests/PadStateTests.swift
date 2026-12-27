@@ -788,17 +788,17 @@ struct PadStateTests {
         typealias Layout = PadWorkspaceLayoutPolicy
         #expect(Layout.columns(isRegularWidth: false, width: 1_200) == nil)
         #expect(Layout.columns(isRegularWidth: true, width: 734) == nil)
-        #expect(Layout.columns(isRegularWidth: true, width: 735) == Layout.Columns(listWidth: 294, showsDetails: false))
-        #expect(Layout.columns(isRegularWidth: true, width: 985) == Layout.Columns(listWidth: 368, showsDetails: false))
-        #expect(Layout.columns(isRegularWidth: true, width: 986) == Layout.Columns(listWidth: 294, showsDetails: true))
-        #expect(Layout.columns(isRegularWidth: true, width: 1_060) == Layout.Columns(listWidth: 368, showsDetails: true))
+        #expect(Layout.columns(isRegularWidth: true, width: 735) == Layout.Columns(maximumListWidth: 294, showsDetails: false))
+        #expect(Layout.columns(isRegularWidth: true, width: 985) == Layout.Columns(maximumListWidth: 544, showsDetails: false))
+        #expect(Layout.columns(isRegularWidth: true, width: 986) == Layout.Columns(maximumListWidth: 294, showsDetails: true))
+        #expect(Layout.columns(isRegularWidth: true, width: 1_060) == Layout.Columns(maximumListWidth: 368, showsDetails: true))
     }
 
     @Test func workbenchReturnsTheFormerRailWidthToTheListInBothOrientations() throws {
         for (window, previousList, details) in [(744, 247, false), (768, 271, false), (820, 312, false),
                                                 (1_024, 276, true), (1_194, 312, true), (1_366, 312, true)] {
             let columns = try #require(PadWorkspaceLayoutPolicy.columns(isRegularWidth: true, width: CGFloat(window)))
-            #expect(columns.listWidth == CGFloat(previousList + 56))
+            #expect(columns.listWidth(for: PadWorkspaceLayoutPolicy.preferredOutlineWidth) == CGFloat(previousList + 56))
             #expect(columns.showsDetails == details)
         }
     }
@@ -807,9 +807,38 @@ struct PadStateTests {
         for width in [CGFloat(735), 744, 768, 809, 820, 985, 986, 1_024, 1_060, 1_194] {
             let columns = try #require(PadWorkspaceLayoutPolicy.columns(isRegularWidth: true, width: width))
             let other = columns.showsDetails ? PadWorkspaceLayoutPolicy.detailsWidth + 2 : 1
-            #expect(width - columns.listWidth - other >= PadWorkspaceLayoutPolicy.minimumConversationWidth)
-            #expect((294...368).contains(columns.listWidth))
+            #expect(width - columns.listWidth(for: 2_000) - other == PadWorkspaceLayoutPolicy.minimumConversationWidth)
+            #expect(columns.listWidth(for: 0) == 294)
+            #expect((294...368).contains(columns.listWidth(for: PadWorkspaceLayoutPolicy.preferredOutlineWidth)))
         }
+    }
+
+    @Test func workbenchResizeUsesTotalTranslationAndOnlySavesOnRelease() throws {
+        let suite = "corptie-ipad-divider-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let width = PadWorkspaceColumnWidth(defaults: defaults)
+        let wide = try #require(PadWorkspaceLayoutPolicy.columns(isRegularWidth: true, width: 1_194))
+        let narrow = try #require(PadWorkspaceLayoutPolicy.columns(isRegularWidth: true, width: 1_024))
+        let two = try #require(PadWorkspaceLayoutPolicy.columns(isRegularWidth: true, width: 920))
+        #expect(width.width(in: wide) == 368)
+        width.resize(by: 20, in: wide, commit: false)
+        width.resize(by: 50, in: wide, commit: false)
+        #expect(width.width(in: wide) == 418)
+        #expect(PadWorkspaceColumnWidth(defaults: defaults).width(in: wide) == 368)
+        width.cancel()
+        #expect(width.width(in: wide) == 368)
+        width.resize(by: 500, in: wide, commit: true)
+        #expect(width.width(in: wide) == 502)
+        #expect(width.width(in: two) == 479)
+        #expect(width.width(in: narrow) == 332)
+        width.resize(by: 0, in: narrow, commit: true)
+        #expect(PadWorkspaceColumnWidth(defaults: defaults).width(in: wide) == 502)
+        width.resize(by: -10, in: narrow, commit: false)
+        #expect(width.width(in: narrow) == 322)
+        width.resize(by: -500, in: narrow, commit: true)
+        #expect(width.width(in: narrow) == 294)
+        #expect(PadWorkspaceColumnWidth(defaults: defaults).width(in: wide) == 294)
     }
 
     @Test func compactSettingsNavigateIntoDetailsInsteadOfSelectingAnInvisibleSplitColumn() {

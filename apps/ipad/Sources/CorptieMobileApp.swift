@@ -358,9 +358,9 @@ struct WorkspaceView: View {
         HStack(spacing: 0) {
             projectColumn(wide: true)
                 .safeAreaInset(edge: .bottom, spacing: 0) { bottomInset(safeArea: 0) }
-                .frame(width: layout.listWidth)
+                .modifier(PadWorkspaceColumnFrame(layout: layout, width: workbench.columnWidth))
                 .background(PadNavigationColors.sidebar)
-            Divider()
+            PadWorkspaceDivider(layout: layout, width: workbench.columnWidth)
             if let current, let id = current.workspace.selection {
                 conversation(current, id, compact: false, inspectorButton: !layout.showsDetails)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

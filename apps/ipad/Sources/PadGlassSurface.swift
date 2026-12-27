@@ -2,6 +2,91 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+/// Observe live width only at the outline and the window's bottom bar. The
+/// pages, device projections and navigation state don't depend on the drag.
+struct PadWorkspaceColumnFrame: ViewModifier {
+    let layout: PadWorkspaceLayoutPolicy.Columns?
+    let width: PadWorkspaceColumnWidth
+
+    func body(content: Content) -> some View {
+        content.frame(width: layout.map { width.width(in: $0) })
+    }
+}
+
+struct PadWorkspaceDivider: View {
+    let layout: PadWorkspaceLayoutPolicy.Columns
+    let width: PadWorkspaceColumnWidth
+    @GestureState private var touchY: CGFloat?
+    @FocusState private var focused: Bool
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        Divider()
+            .frame(width: 1)
+            .overlay {
+                if layout.maximumListWidth > PadWorkspaceLayoutPolicy.outlineWidth {
+                    GeometryReader { proxy in
+                        handle(height: proxy.size.height)
+                            .gesture(drag(in: proxy))
+                    }
+                    .frame(width: 44)
+                    .focusable()
+                    .focused($focused)
+                    .focusEffectDisabled()
+                    .onKeyPress(.leftArrow) { move(-8); return .handled }
+                    .onKeyPress(.rightArrow) { move(8); return .handled }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("workbench-column-divider")
+                    .accessibilityLabel("调整导航栏宽度")
+                    .accessibilityValue(Text(verbatim: "\(Int(width.width(in: layout))) pt"))
+                    .accessibilityAdjustableAction { change in
+                        width.resize(by: change == .increment ? 8 : -8, in: layout, commit: true)
+                    }
+                    .onChange(of: touchY) { _, y in if y == nil { width.cancel() } }
+                    .onDisappear { width.cancel() }
+                }
+            }
+            .zIndex(1)
+    }
+
+    private func handle(height: CGFloat) -> some View {
+        let active = touchY != nil
+        let y = min(max(touchY ?? height / 2, 44), height - 44)
+        return ZStack {
+            // Only the grip needs the full 44 pt hit area. Leave the adjacent
+            // toolbar buttons, row actions and the device selector reachable.
+            Color.clear.frame(width: 22).contentShape(Rectangle())
+            Capsule()
+                .fill(Color.primary.opacity(active || focused ? 0.8 : 0.32))
+                .frame(width: active ? 4 : 3, height: active ? 34 : 28)
+                .frame(width: 20, height: 84)
+                .background {
+                    if active {
+                        Capsule().fill(WorkbenchCanvasSurface.defaultColor)
+                            .overlay { Capsule().strokeBorder(.primary.opacity(0.22), lineWidth: 1) }
+                    }
+                }
+                .frame(width: 44).contentShape(Rectangle())
+                .offset(y: y - height / 2)
+        }
+    }
+
+    private func drag(in proxy: GeometryProxy) -> some Gesture {
+        // Measuring translation in the window avoids feeding the moving
+        // divider's own offset back into the gesture.
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($touchY) { event, y, _ in
+                if y == nil { y = event.startLocation.y - proxy.frame(in: .global).minY }
+            }
+            .onChanged { move($0.translation.width, commit: false) }
+            .onEnded { move($0.translation.width) }
+    }
+
+    private func move(_ dx: CGFloat, commit: Bool = true) {
+        width.resize(by: direction == .rightToLeft ? -dx : dx, in: layout, commit: commit)
+    }
+}
+
 /// The project toolbar owns this row and reserves its full height, including
 /// wrapped status text at accessibility sizes.
 struct PadOfflineConnectionRow: View {
@@ -166,6 +251,12 @@ struct PadPhoneTypography {
 
 /// Tablet project headers and session names scale together with Dynamic Type.
 enum PadOutlineMetrics {
+    static let tabletHeaderLeading: CGFloat = 7
+    static let tabletAvatar: CGFloat = 26
+    static let tabletCardInset: CGFloat = 2
+    static let tabletGuideCenter = tabletHeaderLeading + tabletAvatar / 2
+    static let tabletGroupInset = tabletHeaderLeading + tabletAvatar - tabletCardInset
+    static let tabletTextInset: CGFloat = 10
     static let projectTitle = Font.subheadline.weight(.medium)
     static let sessionTitle = Font.subheadline
     static let avatarSize: CGFloat = 24
@@ -239,7 +330,7 @@ struct PadOutlineNotificationButton: View {
             if isPhone {
                 Image(systemName: "bell").frame(width: 44, height: 44).contentShape(Rectangle())
             } else {
-                PlatformProjectOutlineToolbarGlyph(symbol: "bell")
+                WorkbenchActionGlyph.bell
                     .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }
         }
@@ -307,7 +398,7 @@ struct PadSessionListRow: ViewModifier {
 
     private func leadingInset(for depth: Int) -> CGFloat {
         let nesting = CGFloat(min(depth, PadSessionBranch.maximumIndent)) * (tablet ? 14 : 16)
-        if grouped { return (tablet ? 37 : 46) + nesting }
+        if grouped { return (tablet ? PadOutlineMetrics.tabletTextInset : 46) + nesting }
         return ProjectOutlineMetrics.rowSpacing + nesting
     }
 
@@ -335,7 +426,8 @@ struct PadSessionListRow: ViewModifier {
         let fonts = PadPhoneTypography(dynamicTypeSize)
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
-                .font(tablet ? .subheadline : .system(size: fonts.previewSize, weight: .medium))
+                .font(tablet ? .subheadline.weight(selected ? .semibold : .regular)
+                             : .system(size: fonts.previewSize, weight: .medium))
                 .multilineTextAlignment(.leading).lineLimit(!tablet && dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             Spacer(minLength: 0)
             time().font(.caption).layoutPriority(1)
@@ -371,9 +463,16 @@ struct PadSessionListRow: ViewModifier {
         .padding(.trailing, tablet ? 12 : Self.phoneGroupInset)
     }
 
+    @ViewBuilder private func feedback(_ content: Content) -> some View {
+        if tablet {
+            content.projectOutlineSessionFeedback(selected: selected, inset: PadOutlineMetrics.tabletCardInset)
+        } else {
+            content.projectOutlineRowFeedback(selected: selected)
+        }
+    }
+
     func body(content: Content) -> some View {
-        content
-            .projectOutlineRowFeedback(selected: selected)
+        feedback(content)
             .overlay(alignment: .topLeading) {
                 if grouped, let branch {
                     PadBranchGuide(branch: branch, step: tablet ? 14 : 16)
@@ -383,7 +482,7 @@ struct PadSessionListRow: ViewModifier {
                 }
             }
             .overlay(alignment: .bottom) {
-                if showsSeparator {
+                if showsSeparator && !(tablet && selected) {
                     Rectangle()
                         .fill(.primary.opacity(phoneGroup ? 0.11 : 0.15))
                         .frame(height: pixelLength)
@@ -423,11 +522,14 @@ private struct PadBranchGuide: Shape {
 
 extension View {
     func padGroupGuide(phone: Bool, last: Bool = true) -> some View {
-        background(alignment: .leading) {
-            Rectangle().fill(.primary.opacity(0.20)).frame(width: 1)
-                .padding(.leading, phone ? 24 : 19).padding(.bottom, last ? 8 : 0)
-                .allowsHitTesting(false).accessibilityHidden(true)
-        }
+        // The tablet card and its hit area start after the avatar column.
+        padding(.leading, phone ? 0 : PadOutlineMetrics.tabletGroupInset)
+            .background(alignment: .leading) {
+                Rectangle().fill(.primary.opacity(0.20)).frame(width: 1)
+                    .padding(.leading, phone ? 24 : PadOutlineMetrics.tabletGuideCenter - 0.5)
+                    .padding(.bottom, last ? 8 : 0)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
     }
 }
 
