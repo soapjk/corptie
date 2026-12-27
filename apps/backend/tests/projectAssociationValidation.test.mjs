@@ -35,10 +35,10 @@ function registerRepository(store, repositoryId) {
 test("Project input exposes only the clean Project schema", async () => {
   const f = await fixture();
   try {
-    for (const field of ["idealState", "priority", "targetDate", "workspaceIds", "relatedProjectIds"]) {
+    for (const field of ["idealState", "priority", "targetDate", "workspaceIds", "relatedProjectIds", "contributorAgentIds", "primaryAgentId"]) {
       await assert.rejects(
         () => f.service.createProject({
-          name: "Legacy payload", contributorAgentIds: [f.contributor.agentId],
+          name: "Legacy payload",
           [field]: field.endsWith("Ids") ? [] : "legacy"
         }),
         { code: "UNKNOWN_FIELD", field }
@@ -59,7 +59,6 @@ test("Git repository is an optional capability of a Workspace", async () => {
     assert.equal(f.store.getWorkspace(repository.workspaceId).kind, "linkedLocal");
     const project = await f.service.createProject({
       name: "Software_Project", profile: "software", workspaceId: repository.workspaceId,
-      contributorAgentIds: [f.contributor.agentId]
     });
     const task = await f.service.createWorkerSession({
       projectId: project.id, title: "Valid_task",
@@ -77,22 +76,25 @@ test("Git repository is an optional capability of a Workspace", async () => {
   }
 });
 
-test("Project contributor associations remain available and in scope", async () => {
+test("automation saves independently of TaskSession roles", async () => {
   const f = await fixture();
   try {
-    const assistant = f.store.createAgent({ name: "Assistant", role: "assistant" });
-    const legacyRoleProject = await f.service.createProject({
-      name: "Legacy_role_contributor", contributorAgentIds: [assistant.agentId]
-    });
-    assert.deepEqual(legacyRoleProject.contributorAgentIds, [assistant.agentId]);
-    const project = await f.service.createProject({ name: "Scoped", contributorAgentIds: [f.contributor.agentId] });
-    await f.service.createWorkerSession({ projectId: project.id, title: "Owned_task", mainAgentId: f.contributor.agentId });
-    await assert.rejects(
-      () => f.service.updateProject(project.id, { contributorAgentIds: [] },
-        { autoAdvanceSessions:true, autoCleanupSessions:true, revision:0 }),
-      { code: "PROJECT_SCOPE_CONFLICT", field: "contributorAgentIds" }
-    );
-    assert.deepEqual((await f.service.getProject(project.id)).sessionAutomation, project.sessionAutomation);
+    const project = await f.service.createProject({ name: "Scoped" });
+    const other = f.store.createAgent({ name: "Other" });
+    for (const agent of [f.contributor, other]) {
+      await f.service.createWorkerSession({ projectId: project.id, title: agent.name, mainAgentId: agent.agentId });
+    }
+    const settings = { autoAdvanceSessions: true, autoCleanupSessions: true, revision: 0 };
+    const updated = await f.service.updateProject(project.id, {}, settings);
+    assert.deepEqual(updated.sessionAutomation, { ...settings, revision: 1 });
+    for (const field of ["contributorAgentIds", "primaryAgentId"]) {
+      await assert.rejects(f.service.updateProject(project.id, { [field]: null }),
+        { code: "UNKNOWN_PATCH_FIELD", field });
+    }
+    assert.deepEqual(await f.service.getProject(project.id), updated);
+    assert.deepEqual(f.store.auditProjectWorkerSessionAssociations(), []);
+    await assert.rejects(f.service.createWorkerSession({ projectId: project.id, title: "Missing", mainAgentId: "gone" }),
+      { code: "AGENT_NOT_FOUND" });
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });

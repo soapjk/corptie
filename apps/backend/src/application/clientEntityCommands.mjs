@@ -1,3 +1,4 @@
+import { creationRoles, requireAvailableRole } from "./creationRoles.mjs";
 import { canManageSessionAutomation, validateSessionAutomation } from "../domain/projectSessionAutomation.mjs";
 import { validDeletionSelection } from "../domain/taskDeletionUser.mjs";
 import { projectDirectoryRoots, resolveProjectDirectory } from "./clientProjectDirectories.mjs";
@@ -40,10 +41,6 @@ function requireSupport(api) {
 }
 function action(available, reason = null) {
   return { available: available === true, reason: available === true ? null : reason };
-}
-async function contributors(api, project) {
-  return (await Promise.all((project?.contributorAgentIds ?? []).map(id => api.store.getAgent(id)))).filter(Boolean)
-    .map(agent => ({ id: agent.agentId, name: agent.name }));
 }
 function text(value, code, { limit = TEXT_LIMIT, required = false } = {}) {
   if (typeof value !== "string" || value.length > limit || (required && !value.trim())) throw deviceError(code, 400);
@@ -106,8 +103,8 @@ export async function workerSessionActions(api, task) {
 export async function clientWorkerSessionManagement(api, identity, workerSessionId) {
   requireSupport(api);
   const task = await requireWorkerSession(api, workerSessionId);
-  const project = await api.store.getProject(task.project_id);
-  return { schemaVersion: 1, workerSession: projectWorkerSession(task), agents: await contributors(api, project),
+  await requireProject(api, task.project_id);
+  return { schemaVersion: 1, workerSession: projectWorkerSession(task), agents: (await creationRoles(api.store)).agents,
     actions: await workerSessionActions(api, task) };
 }
 
@@ -182,8 +179,7 @@ export async function clientProjectLocalState(api, identity, projectId) {
 export async function clientProjectCreationOptions(api, identity) {
   const commands = requireSupport(api);
   if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  return { schemaVersion: 1, directoryBrowsing: true, directoryRoots: await projectDirectoryRoots(api.store, identity),
-    agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })) };
+  return { schemaVersion: 1, directoryBrowsing: true, directoryRoots: await projectDirectoryRoots(api.store, identity) };
 }
 
 // Older clients read the bare entity or receipt. Select the representation on
@@ -204,16 +200,12 @@ export async function createClientProject(api, identity, input, revalidateIdenti
   const commands = requireSupport(api);
   if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const code = "INVALID_PROJECT_COMMAND";
-  knownFields(input, ["requestId", "name", "description", "contributorAgentIds", "directoryPath","maintenance"], code);
+  knownFields(input, ["requestId", "name", "description", "directoryPath","maintenance"], code);
   if (input.maintenance!=null && (!input.directoryPath || typeof input.maintenance!=="object" || Array.isArray(input.maintenance))) throw deviceError(code,400);
   const fields = { ...(input.maintenance!=null && {maintenance:Object.fromEntries(Object.entries(input.maintenance).sort(([a],[b])=>a.localeCompare(b)))}),
     ...(input.name!=null && (typeof input.name!=="string" || input.name.trim()) && {name:name(input.name,"name","Project",code).trim()}),
     description: text(input.description ?? "", code) };
-  if (!Array.isArray(input.contributorAgentIds) || !input.contributorAgentIds.length
-      || input.contributorAgentIds.length > 100) throw deviceError(code, 400);
-  fields.contributorAgentIds = [...new Set(input.contributorAgentIds.map(id => entityId(id, code)))].sort();
   if (input.directoryPath !== undefined) fields.directoryPath = (await resolveProjectDirectory(input.directoryPath, api.store, identity)).path;
-  for (const id of fields.contributorAgentIds) if (!(await api.store.getAgent(id))) throw deviceError("AGENT_NOT_FOUND", 404);
   return execute(api, identity, revalidateIdentity, { kind: "project_create", entityId: "projects",
     requestId: input.requestId, fields, uncertainCode: "PROJECT_CREATE_OUTCOME_UNCERTAIN",
     run: async fingerprint => {
@@ -313,9 +305,7 @@ async function validateWorkerSessionCommand(api, task, command, input) {
       }
       if ("mainAgentId" in input) {
         entityId(input.mainAgentId, code);
-        const project = await api.store.getProject(task.project_id);
-        if (!(project?.contributorAgentIds ?? []).includes(input.mainAgentId)) throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
-        if (!(await api.store.getAgent(input.mainAgentId))) throw deviceError("AGENT_NOT_FOUND", 404);
+        await requireAvailableRole(api.store, input.mainAgentId);
         fields.mainAgentId = input.mainAgentId;
       }
       if (Object.keys(fields).length === 0) throw deviceError(code, 400);

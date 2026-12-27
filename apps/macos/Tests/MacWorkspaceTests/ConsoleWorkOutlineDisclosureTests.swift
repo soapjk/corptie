@@ -482,7 +482,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let groups = (0..<80).map { index -> ConsoleNativeOutlineGroup<RefreshProbeRow> in
             let project = Project(maintenanceBranch: "main", maintenanceBranchIsMain: false,
                 id: "project:\(index)", workspaceId: "workspace:test", name: "生产流程识别-factory-process-recognition-\(index)",
-                description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
+                description: "", status: "active", profile: "general", tags: [],
                 createdAt: "", updatedAt: "")
             let header = ConsoleProjectOutlineHeader(project: project, device: index.isMultiple(of: 2) ? device : nil,
                 isExpanded: true, isSelected: false, isWorking: true, hasUnread: false, toggleExpanded: {}, createTask: {})
@@ -754,7 +754,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         func project(_ id: String) -> Project {
             Project(id: id, workspaceId: "workspace:test", name: id, description: "", status: "active",
-                profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
+                profile: "", tags: [], createdAt: "", updatedAt: "")
         }
         let projects = [project("project:a"), project("project:b"), project("project:c")]
         let store = ConsoleOutlineProjectionStore(defaults: defaults)
@@ -781,7 +781,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let session = try motionSession(), store = ConsoleOutlineProjectionStore()
         func project(_ id: String) -> Project {
             Project(id: id, workspaceId: "workspace:test", name: id, description: "", status: "active",
-                profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
+                profile: "", tags: [], createdAt: "", updatedAt: "")
         }
         let projects = [project("project:motion"), project("project:b"), project("project:c")]
         let tasks = motionTasks(count: 1_000, session: session)
@@ -811,7 +811,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let session = try motionSession(), store = ConsoleOutlineProjectionStore()
         func project(_ id: String, _ name: String) -> Project {
             Project(id: id, workspaceId: "workspace:test", name: name, description: "", status: "active",
-                profile: "", tags: [], contributorRoleIds: [], createdAt: "2026-01-01", updatedAt: "2026-01-01")
+                profile: "", tags: [], createdAt: "2026-01-01", updatedAt: "2026-01-01")
         }
         let first = project("project:motion", "Zulu"), second = project("project:other", "Alpha")
         let added = project("project:new", "Aardvark")

@@ -31,7 +31,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
   const api = new ClientResourceAPI({ store: projectWorkspaceTestStore(store), artifacts }), identity = { deviceId: "test-user" };
   const core = new CollaborationCore(store);
   const agent = store.createAgent({ name: "Resource Session", provider: "claude-sdk" });
-  for (const projectId of ["work:a", "work:b"]) store.createProject({ id: projectId, name: projectId.replace(":", "-"), contributorAgentIds: [agent.agentId] });
+  for (const projectId of ["work:a", "work:b"]) store.createProject({ id: projectId, name: projectId.replace(":", "-") });
   store.createWorkerSession({ id: "session:a", projectId: "work:a", title: "SDK", mainAgentId: agent.agentId });
   store.upsertSession({ id: "session:a", title: "SDK Session", provider: "claude-sdk", status: "running", sessionKind: "worker", agentId: agent.agentId, projectId: "work:a", workerSessionId: "session:a" });
   store.bindSessionToWorkerSession("session:a", "session:a", "work:a");
@@ -192,7 +192,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.equal(artifacts.userReadCoordinator.limits.maxUniqueBytesPerTurn, 2097152);
     });
     await t.test("1000-row catalog is summary-only, indexed and bounded without per-row Session reads", async () => {
-      store.createProject({ id: "work:bulk", name: "Bulk", contributorAgentIds: [agent.agentId] });
+      store.createProject({ id: "work:bulk", name: "Bulk" });
       store.runInTransaction(() => {
         for (let i = 0; i < 1000; i++) {
           const artifactId = `artifact:bulk-${String(i).padStart(4, "0")}`;

@@ -1,3 +1,4 @@
+import { creationRoles } from "./creationRoles.mjs";
 import { reconcileIntegrationMergeEffect } from "../runtime/integrationMergeRecovery.mjs";
 import { creationSelection } from "../utils/newSessionDefaults.mjs";
 import { RepositoryBranches } from "../runtime/repositoryBranches.mjs";
@@ -27,13 +28,13 @@ async function conflictAgentContext(store, plan, item) {
   ]);
   if (context) return context;
   // An explicitly selected local branch need not have a Task or Session.
-  // Use only the reviewed destination project's own available primary Agent.
   const binding = plan.projectGitBinding;
   if (!binding || !plan.orchestration?.requestedWorktreeIds?.includes(item.worktreeId)
     || await store.getWorktreeProjectId(item.worktreeId) !== null) return null;
   const project = await store.getProject(binding.projectId);
-  if (!project?.primaryAgentId || !project.contributorAgentIds?.includes(project.primaryAgentId)) return null;
-  const agent = await store.getAgent(project.primaryAgentId);
+  if (!project || project.status !== "active") return null;
+  const { defaultRoleId } = await creationRoles(store);
+  const agent = defaultRoleId && await store.getAgent(defaultRoleId);
   return agent?.status === "available" ? { project, agent } : null;
 }
 
@@ -274,7 +275,7 @@ export function createWorktreeIntegrationServices({
         : await conflictAgentContext(store, job.plan, item);
       if (!hasExistingPlanSession && !recoverableStartup && !context) {
         const error = new Error(
-          "No Agent is available for conflict resolution. Check the plan's assigned Tasks and the target project's primary Agent."
+          "No Agent is available for conflict resolution. Select an available Role for this operation."
         );
         error.code = "CONFLICT_AGENT_UNAVAILABLE";
         throw error;

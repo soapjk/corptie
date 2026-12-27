@@ -40,7 +40,6 @@ async function setup(store, directory, options) {
     store.createProject({
       id: "work:bound",
       name: "Bound_Work",
-      contributorAgentIds: [agent.agentId]
     });
     store.createWorkerSession({
       id: "session:current",
@@ -293,7 +292,6 @@ test("five Project Chat Sessions sharing one Agent route independently and dedup
       f.store.createProject({
         id: projectId,
         name: `Batch_Work_${index}`,
-        contributorAgentIds: [f.agent.agentId]
       });
       f.store.upsertSession({
         id: sessionId,

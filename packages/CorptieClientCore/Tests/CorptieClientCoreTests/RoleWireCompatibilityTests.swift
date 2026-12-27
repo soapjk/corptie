@@ -3,16 +3,19 @@ import Testing
 @testable import CorptieClientCore
 
 struct RoleWireCompatibilityTests {
-    @Test func roleSelectionEncodesOnlyLegacyWireKeys() throws {
+    @Test func onlySessionCreationEncodesRoleSelection() throws {
         let chat = ClientChatCreation(requestId: "request:chat", title: "Chat", roleId: "agent:stable", providerId: "codex-app-server", model: "selected-model")
         let chatWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as! [String: Any]
         #expect(chatWire["agentId"] as? String == "agent:stable")
         #expect(chatWire["roleId"] == nil)
         #expect(chatWire["model"] as? String == "selected-model")
-        let project = ClientProjectCreation(requestId: "request:project", name: "Project", description: "", contributorRoleIds: ["agent:stable"])
+        let project = ClientProjectCreation(requestId: "request:project", name: "Project", description: "")
         let projectWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as! [String: Any]
-        #expect(projectWire["contributorAgentIds"] as? [String] == ["agent:stable"])
-        #expect(projectWire["contributorRoleIds"] == nil)
+        #expect(projectWire["contributorAgentIds"] == nil)
+        #expect(projectWire["primaryAgentId"] == nil)
+        let update = ClientProjectUpdate(description: "Edited")
+        let updateWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(update)) as! [String: Any]
+        #expect(Set(updateWire.keys) == ["description"])
         let task = ClientWorkerSessionCreation(requestId: "request:task", projectId: "project:one", title: "Task", mainRoleId: "agent:stable", providerId: "codex-app-server")
         let taskWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as! [String: Any]
         #expect(taskWire["mainAgentId"] as? String == "agent:stable")
@@ -26,10 +29,10 @@ struct RoleWireCompatibilityTests {
         #expect(items[2].sourceType == "local")
     }
 
-    @Test func roleCollectionsDecodeOldOptionsAndKeepControlRouteStable() throws {
-        let data = Data(#"{"agents":[{"id":"agent:stable","name":"Writer"}]}"#.utf8)
+    @Test func projectOptionsOnlyNeedDirectoriesAndRoleControlRouteStaysStable() throws {
+        let data = Data(#"{"directoryBrowsing":true,"directoryRoots":["/repo"]}"#.utf8)
         let options = try JSONDecoder().decode(ClientProjectCreationOptions.self, from: data)
-        #expect(options.roles.first?.id == "agent:stable")
+        #expect(options.directoryRoots == ["/repo"])
         #expect(ClientControlKind.roles.rawValue == "agents")
     }
 }

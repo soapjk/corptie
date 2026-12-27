@@ -19,7 +19,6 @@ function tool(name, description, properties, required = [], schemaExtensions = {
 
 const id = (description) => ({ type: "string", minLength: 1, description });
 const openObject = { type: "object", additionalProperties: true };
-const nullableString = { type: ["string", "null"] };
 const stringArray = { type: "array", items: { type: "string" } };
 const artifactVisibility = { type: "string", enum: ["project_private", "session_private", "repository_tracked"] };
 const artifactRelation = { type: "string", enum: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"] };
@@ -30,9 +29,7 @@ const projectPatch = {
     description: { type: "string" },
     status: { type: "string", enum: ["active", "archived"] },
     profile: { type: "string", enum: ["general", "software", "office", "data", "design"] },
-    tags: stringArray,
-    contributorAgentIds: stringArray,
-    primaryAgentId: nullableString
+    tags: stringArray
   },
   additionalProperties: false
 };
@@ -60,7 +57,7 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_projects_manage",
-    "Manage Projects. Create requires contributorAgentIds, directory strategy and idempotency_key; atomically initializes a real local Workspace and Project Chat or compensates on failure. profile defaults to general. Project Chat Role defaults to primaryAgentId or first contributor; Provider defaults to the registry default (create/delete capability required). Git defaults to detect; never assumes software requires Git. Success includes directory, workspace and projectChat.logicalSessionId.",
+    "Manage Projects. Create requires a directory strategy and idempotency_key; atomically initializes a real local Workspace and Project Chat or compensates on failure. profile defaults to general. The initial discussion may use a Role independent of the Project. Provider defaults to the registry default (create/delete capability required). Git defaults to detect; never assumes software requires Git. Success includes directory, workspace and projectChat.logicalSessionId.",
     {
       action: { type: "string", enum: ["list", "get", "create", "update", "delete"] },
       project_id: id("Project id for get, update, or delete."),
@@ -83,13 +80,13 @@ export const platformDynamicTools = Object.freeze([
           branch: { type: "string", minLength: 1, description: "clone only." }, commit: { type: "string", minLength: 1, description: "clone only: optional detached commit." } },
         required: ["mode"]
       },
-      agent_id: id("Project Chat Role, must be a contributor. Defaults to primary or first contributor."),
+      agent_id: id("Optional Role for the initial discussion Session."),
       provider_id: id("Project Chat Provider; defaults to registry default."),
       idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
     },
     ["action"],
     { allOf: [{ if: { properties: { action: { const: "create" } }, required: ["action"] },
-      then: { required: ["patch", "directory", "idempotency_key"], properties: { patch: { required: ["contributorAgentIds"], properties: { contributorAgentIds: { minItems: 1 } } } } } }] }
+      then: { required: ["directory", "idempotency_key"] } }] }
   ),
   tool(
     "corptie_platform_worker_sessions_manage",
@@ -103,7 +100,7 @@ export const platformDynamicTools = Object.freeze([
       target_worker_session_id: id("Dependency target TaskSession id."),
       project_id: id("Owning Project id for create or list filtering."),
       title: { type: "string", minLength: 1 },
-      agent_id: id("Assigned Independent Contributor for create."),
+      agent_id: id("Role for the new TaskSession."),
       provider_id: id("Optional Provider for the companion Worker Session."),
 
       logical_session_id: id("Authoritative logical Session from the current direct-user evidence block."),

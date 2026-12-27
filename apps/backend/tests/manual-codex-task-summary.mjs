@@ -143,7 +143,7 @@ async function main() {
     store = new CorptieStore(storeOptions);
     await store.initialize();
     const agent = store.createAgent({ id: "agent:synthetic-summary", name: "SyntheticSummary", workDir: workspace });
-    store.createProject({ id: "work:synthetic-summary", name: "SyntheticSummary", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "work:synthetic-summary", name: "SyntheticSummary" });
     store.createTask({ id: taskID, projectId: "work:synthetic-summary", mainAgentId: agent.agentId,
       title: "SyntheticSummary"});
     store.createSession({ id: sessionID, title: "SyntheticSummary", provider: CODEX_ACP_PROVIDER_ID,

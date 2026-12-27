@@ -300,7 +300,7 @@ struct UnifiedConsoleControlSurfaceTests {
             systemPrompt: "", capabilities: [], avatarPath: nil, createdAt: "", updatedAt: "")])
         let project = Project(maintenanceBranch: "release/2.x", maintenanceBranchIsMain: false,
             id: "project:hit-test", workspaceId: "workspace:test", name: "Project",
-            description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
+            description: "", status: "active", profile: "general", tags: [],
             createdAt: "", updatedAt: "")
         @ViewBuilder func header() -> some View {
             if bot {
@@ -379,7 +379,7 @@ struct UnifiedConsoleControlSurfaceTests {
         _ = NSApplication.shared
         let project = Project(maintenanceBranch: "main", maintenanceBranchIsMain: false,
             id: "project:resize", workspaceId: "workspace:test", name: "factory-process-recognition",
-            description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
+            description: "", status: "active", profile: "general", tags: [],
             createdAt: "", updatedAt: "")
         func header(working: Bool, narrow: Bool = false, active: Bool = true) -> some View {
             ConsoleProjectOutlineHeader(project: project,
@@ -1154,27 +1154,21 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!unifiedSource.contains("outlineGroupEmptyRow(L10n(\"No Tasks\"))"))
     }
 
-    @Test func projectRoleSummaryCountsOnlyAdditionalContributors() {
-        #expect(projectRoleSummary(first: "分配 BOT", count: 0) == "分配 BOT")
-        #expect(projectRoleSummary(first: "长者", count: 1) == "长者")
-        #expect(projectRoleSummary(first: "长者", count: 3) == "长者 +2")
-    }
-
     @Test
-    func projectCreationRequiresAnAgentAndDoesNotOfferATargetDate() throws {
+    func projectFormsDoNotBindRolesOrOfferATargetDate() throws {
         let createSource = try source(named: "WorkCreateView.swift")
 
         #expect(createSource.contains("ProjectGitCreationFields(source: gitSource, state: $gitState, compact: true)"))
         #expect(createSource.contains("DirectoryPathLabel(path)"))
         #expect(createSource.contains("if directory.includesLocal && remoteHost == nil && showAdvanced"))
         #expect(createSource.contains(".disabled(!canCreate)"))
-        #expect(createSource.contains("!isCreating && (usesDefaultName || EntityNamePolicy.isValid(name)) && !contributorRoleIds.isEmpty"))
+        #expect(createSource.contains("!isCreating && (usesDefaultName || EntityNamePolicy.isValid(name))"))
         #expect(createSource.contains("&& workspaceSupportsExecution && gitState.isReady(for: gitSource)"))
         #expect(createSource.contains("guard canCreate, let route, let remotePath else { return }"))
         #expect(createSource.contains("guard canCreate else { return }"))
         #expect(createSource.contains("guard canCreate else { return false }"))
-        #expect(createSource.contains("contributorAgentIds: contributorRoleIds.sorted()"))
-        #expect(createSource.contains("请至少选择一个 Contributor BOT"))
+        #expect(!createSource.contains("contributorRoleIds"))
+        #expect(!createSource.contains("options.roles"))
         #expect(createSource.contains("Button(L10n(\"选择头像\"))"))
         #expect(createSource.contains("avatarPath: avatarSourcePath"))
         #expect(!createSource.contains("targetDate"))
@@ -1183,12 +1177,14 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!createSource.contains("requestProfile"))
 
         let resourcesSource = try source(named: "WorkResourcesEditor.swift")
+        #expect(!resourcesSource.contains("RolePickerView"))
         #expect(resourcesSource.contains("case .success(let registration) where registration.gitCapability == \"ready\":"))
         #expect(resourcesSource.contains("if let owner = client.projects.first(where:"))
         #expect(resourcesSource.contains("$0.workspaceId == registration.workspace.workspaceId && $0.id != editingProjectId"))
         #expect(resourcesSource.contains("该普通文件夹已属于项目"))
 
         let detailSource = try source(named: "WorkDetailView.swift")
+        #expect(!detailSource.contains("contributorRoleIds"))
         #expect(detailSource.contains("client.setProjectAvatar"))
         #expect(detailSource.contains("client.clearProjectAvatar"))
         #expect(!detailSource.contains("hasTargetDate"))

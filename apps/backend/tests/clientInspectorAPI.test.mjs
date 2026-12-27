@@ -57,7 +57,7 @@ async function fixture(historyId) {
   await store.initialize({ performMigrations: !historyId, initializeRuntimeIndexes: !historyId });
   const historical = historyId && migrateWorkerFixture(store, { sessionId: historyId, provider: "codex-app-server" });
   store.createAgent({ id: "agent:test", name: "Test" });
-  store.createProject({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
+  store.createProject({ id: "work:test", name: "Test" });
   store.createSession({ id: "s", projectId: "work:test", title: "Test", sessionKind: "projectChat", agentId: "agent:test" });
   const calls = [];
   const inspector = new ClientInspectorAPI({ store, databaseStore: projectWorkspaceTestStore(store), resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }),
@@ -150,7 +150,7 @@ test("commands share durable receipts, reject field injection and never replay s
 test("reads validate ownership and keep one immutable per-document paging identity", async () => {
   const f = await fixture();
   try {
-    f.store.createProject({id:"other",name:"Other",contributorAgentIds:["agent:test"]});
+    f.store.createProject({id:"other",name:"Other"});
     for (const [artifactId,projectId] of [["own","work:test"],["outside","other"]])
       f.store.createArtifactMetadata({artifactId,projectId,title:artifactId,visibility:"project_private",actorId:"fixture",createdAt:new Date().toISOString()});
     await assert.rejects(() => f.inspector.read(identity, "s", "artifact", { id: "outside" }), { code: "ARTIFACT_NOT_FOUND" });

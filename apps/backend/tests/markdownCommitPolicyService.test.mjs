@@ -25,7 +25,7 @@ async function fixture(t,{owner=true}={}) {
   const repository=store.getGitRepository(snapshot.repository.id),workspace=store.listGitWorktrees(repository.id).find(tree=>tree.isMain);
   if(owner) {
     const agent=store.createAgent({name:"Fixture",role:"independentContributor"});
-    store.createProject({name:"Fixture",workspaceId:repository.workspaceId,contributorAgentIds:[agent.agentId]});
+    store.createProject({name:"Fixture",workspaceId:repository.workspaceId});
   }
   const artifactService=new ArtifactService({store,contentRoot:join(directory,"artifacts")});
   await artifactService.initialize();

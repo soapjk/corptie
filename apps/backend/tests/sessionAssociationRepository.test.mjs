@@ -7,9 +7,12 @@ test("binding a Session and WorkerSession rolls back both projections before a s
   try {
     await store.initialize({ resolveDataPath: false });
     const agent = store.createAgent({ name: "Worker" });
-    const project = store.createProject({ name: "Project", contributorAgentIds: [agent.agentId] });
+    const project = store.createProject({ name: "Project" });
     const workerSession = store.createWorkerSession({ title: "WorkerSession", projectId: project.id });
-    const session = store.createSession({ id: "session:binding", title: "Unbound", provider: "test" });
+    // An unbound projection adopted for the reservation must have its public ID.
+    store.db.run("INSERT INTO sessions(id,title,agent,agent_id,provider,status,created_at,updated_at) VALUES(?,'Unbound','Worker',?,'test','idle','then','now')",
+      [workerSession.id, agent.agentId]);
+    const session = store.getSession(workerSession.id);
     const revision = store.stateRevision();
     let notifications = 0;
     store.setStateDirtyListener(() => { notifications += 1; });
@@ -44,13 +47,13 @@ test("reservation scope is immutable across projection creation, refresh and exp
   await store.initialize({resolveDataPath:false});
   const agent = store.createAgent({name:"Owner"});
   const otherAgent = store.createAgent({name:"Other"});
-  const project = store.createProject({name:"Project",contributorAgentIds:[agent.agentId,otherAgent.agentId]});
-  const other = store.createProject({name:"Other",contributorAgentIds:[agent.agentId]});
+  const project = store.createProject({name:"Project"});
+  const other = store.createProject({name:"Other"});
   const input = {title:"Reserved",projectId:project.id,mainAgentId:agent.agentId};
   const parent = store.createWorkerSession(input);
   const worker = store.createWorkerSession({...input,title:"Child",parentWorkerSessionId:parent.id});
   const binding = {workerSessionId:worker.id,projectId:project.id,agentId:agent.agentId,
-    id:"public:worker",sessionKind:"worker",title:"Provider",status:"idle",provider:"test"};
+    id:worker.id,sessionKind:"worker",title:"Provider",status:"idle",provider:"test"};
   for (const bad of [
     {projectId:other.id}, {agentId:otherAgent.agentId}, {parentWorkerSessionId:null},
     {parentLogicalSessionId:worker.id}, {logicalSessionId:parent.id}, {id:parent.id}, {sessionKind:"projectChat"}
@@ -66,7 +69,7 @@ test("reservation scope is immutable across projection creation, refresh and exp
   assert.equal(session.id,binding.id);
   assert.equal(session.parentLogicalSessionId,parent.id);
   assert.equal(store.getWorkerSessionBySessionId(session.id).id,worker.id);
-  assert.equal(store.getWorkerSession(session.id),null);
+  assert.equal(store.getWorkerSession(session.id).id,worker.id);
   assert.throws(()=>store.bindSessionToWorkerSession(session.id,parent.id,project.id),{code:"SESSION_BINDING_CHANGED"});
   assert.throws(()=>store.setSessionKind(session.id,"assistantChat"),{code:"SESSION_BINDING_CHANGED"});
   assert.throws(()=>store.bindSessionToProject(session.id,project.id),{code:"SESSION_BINDING_CHANGED"});
@@ -85,7 +88,7 @@ test("a chat with history stays private even before its first Provider route", a
   t.after(() => store.close());
   await store.initialize({resolveDataPath:false});
   const agent = store.createAgent({name:"Owner"});
-  const project = store.createProject({name:"Project", contributorAgentIds:[agent.agentId]});
+  const project = store.createProject({name:"Project"});
   const worker = store.createWorkerSession({title:"Reserved", projectId:project.id});
   const chat = store.createSession({id:"session:chat", sessionKind:"assistantChat", title:"Private", provider:"test"});
   store.upsertTimelineItemProjection(chat.id, {id:"item:private", type:"agentMessage",

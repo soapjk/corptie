@@ -33,7 +33,7 @@ async function fixture(t,provider='codex-app-server'){
   store.testDefaultProviderId=provider;
   t.after(async()=>{await tick();await store.close();await rm(directory,{recursive:true,force:true});});
   const namedStore=projectWorkspaceTestStore(store);
-  const agent=store.createAgent({name:'Worker'}),project=await new ProjectApplicationService({store:namedStore}).createProject({name:'Plans',contributorAgentIds:[agent.agentId]});
+  const agent=store.createAgent({name:'Worker'}),project=await new ProjectApplicationService({store:namedStore}).createProject({name:'Plans'});
   const task=store.createWorkerSession({projectId:project.id,title:'Plan',mainAgentId:agent.agentId});
   const sessionId=task.id,logicalId=task.id;
   store.createSession({id:sessionId,agentId:agent.agentId,title:'Plan',provider,projectId:project.id,workerSessionId:task.id,sessionKind:'worker'});

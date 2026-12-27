@@ -323,7 +323,7 @@ final class PadTaskCreationState {
             guard matches(connection), result == nil else { return }
             // Only codes guaranteed to precede dispatch permit another submission.
             let rejectedCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_CREATION", "INVALID_MESSAGE", "INVALID_CONFIGURATION", "BODY_TOO_LARGE",
-                "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "AGENT_OUTSIDE_PROJECT", "AGENT_OUTSIDE_WORK",
+                "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "AGENT_NOT_ASSIGNABLE",
                 "AGENT_NOT_FOUND", "SOURCE_SESSION_CHANGED", "SOURCE_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE",
                 "PROVIDER_CAPABILITY_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
             if let error = error as? ClientServiceFailure, rejectedCodes.contains(error.code) {

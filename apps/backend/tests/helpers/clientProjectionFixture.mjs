@@ -15,7 +15,7 @@ export async function clientProjectionFixture(t){
  await seed.initialize();const store=projectWorkspaceTestStore(seed);
  t.after(async()=>{await seed.close();await rm(directory,{recursive:true,force:true});});
  const agent=seed.createAgent({id:'agent:projection',name:'Projection',role:'independentContributor'});
- const project=seed.createProject({id:'work:projection',name:'Projection',contributorAgentIds:[agent.agentId]});
+ const project=seed.createProject({id:'work:projection',name:'Projection'});
  const task=seed.createWorkerSession({id:'session:projection',projectId:project.id,title:'Projection',mainAgentId:agent.agentId});
  const addSession=(id='session:projection',options={})=>{
   const sessionKind = options.sessionKind ?? 'worker';

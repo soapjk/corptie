@@ -1481,7 +1481,6 @@ private func makeProject(id: String, name: String) -> Project {
         status: "active",
         profile: "general",
         tags: [],
-        contributorRoleIds: [],
         createdAt: "2026-08-12T00:00:00Z",
         updatedAt: "2026-08-12T00:00:00Z"
     )

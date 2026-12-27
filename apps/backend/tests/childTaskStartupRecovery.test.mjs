@@ -47,7 +47,7 @@ async function fixture(t, providerId = "codex-app-server") {
   const port = projectWorkspaceTestStore(store);
   const core = new CollaborationCore(store), projectService = new ProjectApplicationService({ store:port });
   const role = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const project = await projectService.createProject({ name: "Recovery", contributorAgentIds: [role.agentId],
+  const project = await projectService.createProject({ name: "Recovery",
     workspaceId: store.getGitRepository(repositoryId).workspaceId });
   const parent = store.createWorkerSession({ projectId: project.id, title: "Parent", mainAgentId: role.agentId });
   let sessions = 0;

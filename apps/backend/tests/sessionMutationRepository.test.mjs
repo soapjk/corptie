@@ -49,7 +49,7 @@ test("chat refresh keeps public links and cannot adopt a worker reservation or r
   t.after(()=>store.close());
   await store.initialize({resolveDataPath:false});
   const agent=store.createAgent({name:"Chat"});
-  const project=store.createProject({name:"Chat",contributorAgentIds:[agent.agentId]});
+  const project=store.createProject({name:"Chat"});
   const worker=store.createWorkerSession({title:"Worker",projectId:project.id});
   assert.throws(()=>store.createSession({id:worker.id,sessionKind:"assistantChat"}), {code:"SESSION_BINDING_CHANGED"});
   for (const kind of ["assistantChat","projectChat"]) {

@@ -15,7 +15,7 @@ async function fixture(t,{fault=null}={}){
   const directory=await mkdtemp(join(tmpdir(),'coordination-domain-worker-'));
   const paths={dbPath:join(directory,'database.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory};
   const seed=new CorptieStore({...paths,manageProcessEnvironment:false});await seed.initialize({resolveDataPath:false});
-  const agent=seed.createAgent({id:'agent:one',name:'Worker'}),work=seed.createProject({id:'work:one',name:'Coordination',contributorAgentIds:[agent.agentId]});
+  const agent=seed.createAgent({id:'agent:one',name:'Worker'}),work=seed.createProject({id:'work:one',name:'Coordination'});
   const task=seed.createWorkerSession({id:'session:one',projectId:work.id,title:'Parent',mainAgentId:agent.agentId});
   seed.createSession({id:'session:one',provider:'codex-app-server',title:'Parent',agentId:agent.agentId,projectId:work.id,workerSessionId:task.id,sessionKind:'worker',status:'idle'});
   seed.createLogicalSessionRoute({logicalSessionId:'session:one',legacySessionId:'session:one',providerId:'codex-app-server',providerSessionId:'native:one',providerThreadId:'native:one',boundCwd:directory,sessionName:'Parent'});

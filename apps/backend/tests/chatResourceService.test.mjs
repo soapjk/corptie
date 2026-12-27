@@ -290,7 +290,7 @@ test('deleted child cleanup uses the real database scope and retains resources f
  const {messageResourceTestStore}=await import('./helpers/messageResourceTestStore.mjs');
  const f=await messageResourceTestStore(t);
  const agent=f.seed.createAgent({name:'Contributor',role:'independentContributor'});
- const project=f.seed.createProject({name:'Cleanup',contributorAgentIds:[agent.agentId]}),parent=f.seed.createWorkerSession({projectId:project.id,title:'Parent',mainAgentId:agent.agentId}),child=f.seed.createWorkerSession({projectId:project.id,title:'Child',parentWorkerSessionId:parent.id,mainAgentId:agent.agentId});
+ const project=f.seed.createProject({name:'Cleanup'}),parent=f.seed.createWorkerSession({projectId:project.id,title:'Parent',mainAgentId:agent.agentId}),child=f.seed.createWorkerSession({projectId:project.id,title:'Child',parentWorkerSessionId:parent.id,mainAgentId:agent.agentId});
  const service=new ChatResourceService({store:f.store,environmentRoot:f.directory});await service.initialize();
  const reference={sessionId:'cleanup',metadata:{session:{workerSessionId:child.id}}};
  const image=await service.importImageData(reference,PNG,'image.png');

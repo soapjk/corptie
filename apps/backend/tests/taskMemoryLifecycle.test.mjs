@@ -15,7 +15,7 @@ async function fixture() {
   await store.initialize();
   const agent = store.createAgent({ id: "agent:memory", name: "Memory", role: "independentContributor" });
   store.createProject({
-    id: "work:memory", name: "Memory_lifecycle", contributorAgentIds: [agent.agentId]
+    id: "work:memory", name: "Memory_lifecycle"
   });
   for (const workerSessionId of ["session:one", "session:two"]) {
     store.createWorkerSession({

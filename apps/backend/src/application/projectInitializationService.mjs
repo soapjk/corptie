@@ -1,3 +1,4 @@
+import { creationRoles } from "./creationRoles.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { ProjectMaintenanceBranches, checkedProjectTree, directoryName, projectBranchDigest } from "./projectMaintenanceBranches.mjs";
 import { resolveProjectDirectory } from "./clientProjectDirectories.mjs";
@@ -142,9 +143,9 @@ export class ProjectInitializationService {
   async initialize(input, commit) {
     const {normalized,useDefaultName} = validateProjectDraft(input.project);
     if (normalized.id || normalized.workspaceId) throw fail("PROJECT_INITIALIZATION_INPUT_INVALID", "Use directory binding; preexisting Project/Workspace IDs cannot be supplied to create.");
-    for (const agentId of normalized.contributorAgentIds) (await this.store.assertAssignableAgent(agentId, "contributorAgentIds"));
-    const agentId = input.agentId ?? normalized.primaryAgentId ?? normalized.contributorAgentIds[0];
-    if (!normalized.contributorAgentIds.includes(agentId)) throw fail("AGENT_OUTSIDE_PROJECT", "Project Chat Agent must be a Project contributor.");
+    // This optional Role belongs to the initial discussion only.
+    const agentId = input.agentId ?? (await creationRoles(this.store)).defaultRoleId;
+    if (input.agentId != null) await this.store.assertAssignableAgent(agentId, "agent_id");
     const providerId = this.resolveProviderId(input.providerId);
     if (!providerId) throw fail("PROVIDER_UNSUPPORTED", "A supported Project Chat Provider is required.");
     const directory = input.directory;
@@ -271,7 +272,7 @@ export class ProjectInitializationService {
       const providerCleanup = [];
       // Include Sessions persisted by a launch that threw before returning.
       for (const session of (await this.store.listSessionsByProject(projectId))) {
-        if (session.sessionKind !== "projectChat" || session.agentId !== agentId) {
+        if (session.sessionKind !== "projectChat" || (session.agentId ?? null) !== agentId) {
           cleanupErrors.push({ sessionId: session.id, code: "ROLLBACK_CONCURRENT_SESSION" });
           continue;
         }

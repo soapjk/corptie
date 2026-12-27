@@ -3,7 +3,7 @@ import test from "node:test";
 import { ProjectDiscussionApplicationService } from "../src/application/projectDiscussionApplicationService.mjs";
 
 function fixture(launchOverride) {
-  const projects = new Map(["one", "two"].map(id => [id, { id, name: id, contributorAgentIds: ["agent"] }]));
+  const projects = new Map(["one", "two"].map(id => [id, { id, name: id }]));
   const sessions = new Map();
   const calls = [];
   const projectService = {
@@ -12,7 +12,9 @@ function fixture(launchOverride) {
       return projects.get(id);
     },
     store: {
-      getAgent: async id => ["agent", "outsider"].includes(id) ? { agentId: id, name: id } : null,
+      listAgents: async () => [],
+      getAgent: async id => ["agent", "other", "disabled"].includes(id)
+        ? { agentId: id, name: id, status: id === "disabled" ? "inactive" : "available" } : null,
       getProjectChatSession: async id => sessions.get(id)
     }
   };
@@ -46,8 +48,9 @@ test("concurrent clients and startup repair share one launch, without replaying 
 test("validation is enforced even when a discussion already exists", async () => {
   const { service, calls } = fixture();
   await service.open(input);
+  assert.equal((await service.open({ ...input, agentId: "other" })).created, false);
   for (const [change, code] of [
-    [{ agentId: "outsider" }, "AGENT_OUTSIDE_PROJECT"],
+    [{ agentId: "disabled" }, "AGENT_NOT_ASSIGNABLE"],
     [{ agentId: "missing" }, "AGENT_NOT_FOUND"],
     [{ agentId: "" }, "INVALID_INPUT"],
     [{ providerId: "" }, "INVALID_INPUT"],
@@ -63,10 +66,10 @@ test("joining callers are revalidated after asynchronous creation", async () => 
   const first = service.open(input);
   const second = service.open(input);
   while (!calls.length) await new Promise(resolve => setImmediate(resolve));
-  projects.get("one").contributorAgentIds = [];
+  projects.delete("one");
   release();
   await first;
-  await assert.rejects(second, { code: "AGENT_OUTSIDE_PROJECT" });
+  await assert.rejects(second, { code: "PROJECT_NOT_FOUND" });
   assert.equal(service.pending.size, 0);
 });
 
@@ -91,11 +94,11 @@ test("failed concurrent requests never auto-relaunch and release the in-memory g
   assert.equal(service.pending.size, 0);
 });
 
-test("startup requires a valid Contributor only if a discussion is missing", async () => {
-  const { service, projects, sessions, calls } = fixture();
-  projects.get("one").contributorAgentIds = ["deleted"];
-  await assert.rejects(service.ensure("one", "any-provider"), { code: "PROJECT_CONTRIBUTOR_REQUIRED" });
+test("startup can initialize a discussion without a Role and reuses existing discussions", async () => {
+  const { service, sessions, calls } = fixture();
+  await service.ensure("one", "any-provider");
+  assert.equal(calls[0].agent, null);
   sessions.set("one", { id: "existing" });
   assert.equal((await service.ensure("one", "any-provider")).id, "existing");
-  assert.equal(calls.length, 0);
+  assert.equal(calls.length, 1);
 });

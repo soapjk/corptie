@@ -3,7 +3,7 @@ import CorptieConversation
 import CorptieClientCore
 import UniformTypeIdentifiers
 
-// Project 创建弹窗：可选名称、Workspace、维护分支与 Contributor Agent。
+// Project 创建弹窗：可选名称、Workspace 与维护分支。
 
 struct ProjectCreateView: View {
     var isFirstRun = false
@@ -13,8 +13,6 @@ struct ProjectCreateView: View {
     var onCreated: (Project) -> Void = { _ in }
     @State private var route: BackendTransport?
     @State private var options: ClientProjectCreationOptions?
-    @State private var remoteRoles: Set<String> = []
-    @State private var pickingRemoteRoles = false
     @State private var remotePath: String?
     @State private var directoryError: String?
     @State private var pickingDirectory = false
@@ -36,7 +34,6 @@ struct ProjectCreateView: View {
     @State private var showAdvanced = false
     @State private var workspaceId: String?
     @State private var remoteHost: ProjectDevice?
-    @State private var editedRoleIds: Set<String>?
     @State private var avatarSourcePath: String?
     @State private var creationId = "project:\(UUID().uuidString.lowercased())"
 
@@ -75,16 +72,6 @@ struct ProjectCreateView: View {
         return EntityTitlePolicy.generatedDefault(String(folder), fallback: "Project")
     }
 
-    private var contributorRoleIds: Set<String> {
-        if remoteHost != nil { return remoteRoles }
-        if let editedRoleIds { return editedRoleIds }
-        let available = client.roles.filter { $0.status == "available" }
-        if available.count == 1, let role = available.first {
-            return [role.roleId]
-        }
-        return []
-    }
-
     var body: some View {
         projectForm
             .task(id: attempt) {
@@ -99,9 +86,6 @@ struct ProjectCreateView: View {
                     try Task.checkCancellation()
                     options = result
                     route = connection
-                    if result.roles.count == 1, let role = result.roles.first {
-                        remoteRoles = [role.id]
-                    }
                 } catch {
                     if !Task.isCancelled { remoteError = error.localizedDescription }
                 }
@@ -110,8 +94,6 @@ struct ProjectCreateView: View {
 
     private func changeDevice(_ host: ProjectDevice?) {
         remoteHost = host
-        remoteRoles = []
-        pickingRemoteRoles = false
         remotePath = nil
         directoryError = nil
         route = nil
@@ -145,24 +127,6 @@ struct ProjectCreateView: View {
                         creationError = nil
                     }
                 }
-                if options.roles.isEmpty {
-                    Text(L10n("此设备没有可用 BOT")).foregroundStyle(.red)
-                } else {
-                    let first = options.roles.first { remoteRoles.contains($0.id) }?.name ?? L10n("项目 BOT")
-                    Button { pickingRemoteRoles = true } label: {
-                        Label(projectRoleSummary(first: first, count: remoteRoles.count),
-                              systemImage: "person").lineLimit(1).frame(height: 25)
-                    }
-                    .buttonStyle(.corptieAttribute)
-                    .conversationCard(isPresented: $pickingRemoteRoles) {
-                        List(options.roles) { role in
-                            Toggle(role.name, isOn: Binding(get: { remoteRoles.contains(role.id) }, set: { enabled in
-                                if enabled { remoteRoles.insert(role.id) } else { remoteRoles.remove(role.id) }
-                            }))
-                        }
-                        .frame(width: 260, height: CGFloat(min(options.roles.count, 8)) * 32 + 16)
-                    }
-                }
             }
         } else {
             ProgressView(L10n("正在连接设备…")).controlSize(.small)
@@ -182,7 +146,6 @@ struct ProjectCreateView: View {
                         if next != workspaceId { gitState = .init(); creationError = nil }
                         workspaceId = next
                     }),
-                    contributorRoleIds: Binding(get: { contributorRoleIds }, set: { editedRoleIds = $0 }),
                     compact: true
                 )
             } else {
@@ -211,10 +174,6 @@ struct ProjectCreateView: View {
                 Text(L10n("远端执行尚未验证，暂不能创建项目。")).foregroundStyle(.red)
             }
             SSHWorkspaceInspectionView(workspaceId: workspaceId, location: location).id(workspaceId)
-        }
-        if contributorRoleIds.isEmpty && (remoteHost == nil || options?.roles.isEmpty == false) {
-            Text(L10n("请至少选择一个 Contributor BOT；创建项目时会由其中一个 BOT 建立项目讨论。"))
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -360,7 +319,7 @@ struct ProjectCreateView: View {
     private func createRemote(_ host: ProjectDevice) {
         guard canCreate, let route, let remotePath else { return }
         let input = ClientProjectCreation.retrying(remoteRequest, name: submittedName, detail: detail,
-            roles: remoteRoles, path: remotePath, maintenance: gitState.maintenance(for: gitSource))
+            path: remotePath, maintenance: gitState.maintenance(for: gitSource))
         remoteRequest = input
         isCreating = true
         directoryError = nil
@@ -383,7 +342,7 @@ struct ProjectCreateView: View {
     }
 
     private var canCreate: Bool {
-        includesDestination && !isCreating && (usesDefaultName || EntityNamePolicy.isValid(name)) && !contributorRoleIds.isEmpty
+        includesDestination && !isCreating && (usesDefaultName || EntityNamePolicy.isValid(name))
             && workspaceSupportsExecution && gitState.isReady(for: gitSource)
     }
 
@@ -392,7 +351,7 @@ struct ProjectCreateView: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let input = DesktopProjectCreation(id: creationId, name: submittedName, description: detail.isEmpty ? nil : detail,
             avatarPath: avatarSourcePath, tags: tags.isEmpty ? nil : tags, workspaceId: workspaceId,
-            contributorAgentIds: contributorRoleIds.sorted(), maintenance: gitState.maintenance(for: gitSource))
+            maintenance: gitState.maintenance(for: gitSource))
             .retrying(localRequest)
         localRequest = input
         return input

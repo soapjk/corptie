@@ -35,7 +35,7 @@ final class ConsoleProjectOrderDropTests: XCTestCase {
         let remoteID = "workspace:\(UUID()):\(UUID()):a"
         let projects = ["a", "b", remoteID].map {
             Project(id: $0, workspaceId: "workspace:test", name: $0, description: "", status: "active",
-                profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
+                profile: "", tags: [], createdAt: "", updatedAt: "")
         }
         let remote = [projects[2]]
         await store.prepare(key: .init(entityRevision: 1, sessionRevision: 0, search: "", sort: .standard),
@@ -109,7 +109,7 @@ final class ConsoleProjectOrderDropTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         func project(_ id: String) -> Project {
             Project(id: id, workspaceId: "workspace:test", name: id, description: "", status: "active",
-                profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
+                profile: "", tags: [], createdAt: "", updatedAt: "")
         }
         let local = [project("a"), project("b")]
         let x = "workspace:\(UUID()):\(UUID()):a"

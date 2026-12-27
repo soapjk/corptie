@@ -149,7 +149,7 @@ async function fixture() {
   const store = new CorptieStore({ dbPath, configPath });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:deletion", name: "Deletion", role: "independentContributor" });
-  store.createProject({ id: "work:delete", name: "Deletion", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "work:delete", name: "Deletion" });
   store.createWorkerSession({ id: "session:worker-delete", projectId: "work:delete", title: "Deleteme", mainAgentId: agent.agentId });
   const changed = [];
   const deletion = new TaskDeletionService({

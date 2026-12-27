@@ -237,7 +237,7 @@ export class SessionCollaborationDatabaseService {
       throw coded("COLLABORATION_CREATE_FORBIDDEN", "A bound Project Chat or Worker Session is required to create a collaboration Task.");
     }
     const targetAgentId = optional(input.agentId);
-    if (targetAgentId) this.#requireContributor(scope.session.projectId, targetAgentId);
+    if (targetAgentId) this.#requireRole(targetAgentId);
     const idempotencyKey = required(input.idempotencyKey, "idempotency_key");
     if (input.artifactReference != null && input.fileReference != null) {
       throw coded("TASK_REFERENCE_CONFLICT", "Choose either artifactReference or fileReference, not both.", 400);
@@ -334,7 +334,7 @@ export class SessionCollaborationDatabaseService {
     if (input.providerId != null && (typeof input.providerId !== "string" || !input.providerId.trim())) throw coded("INVALID_PROVIDER_ID", "Provider override must be an explicit nonempty identifier.", 400);
     if (!scope.session.projectId || !["projectChat", "worker"].includes(scope.session.sessionKind)) throw coded("COLLABORATION_CREATE_FORBIDDEN", "A bound Project Session is required.", 403);
     const agentId = required(input.agentId, "agentId");
-    this.#requireContributor(scope.session.projectId, agentId);
+    this.#requireRole(agentId);
     const taskInput = validateWorkerSessionInput({ projectId: scope.session.projectId, title: validateEntityName(input.title, "title", "Task"),
       mainAgentId: agentId, parentWorkerSessionId: input.parentWorkerSessionId ?? null });
     if (input.artifactReference != null && input.fileReference != null) throw coded("TASK_REFERENCE_CONFLICT", "Choose one creation reference.", 400);
@@ -514,7 +514,7 @@ export class SessionCollaborationDatabaseService {
       const creation = item.creation ?? {};
       assertKnown(creation, ["title", "roleId", "providerId", "artifactReference", "fileReference"]);
       const roleId = required(creation.roleId ?? scope.parent.role_id, "roleId");
-      if (!replay) this.#requireContributor(scope.session.projectId, roleId);
+      if (!replay) this.#requireRole(roleId);
       const normalized = validateWorkerSessionInput({ title: creation.title, projectId: scope.parent.project_id, mainAgentId: roleId });
       if (!replay && creation.artifactReference != null) this.#prepareArtifactReference(scope, creation.artifactReference);
       if (!replay && creation.fileReference != null) this.#prepareFileReference(scope, creation.fileReference);
@@ -719,7 +719,7 @@ export class SessionCollaborationDatabaseService {
     }
     const request = channelRequest.request ?? {};
     const targetProjectId = required(request.targetProjectId, "target_project_id");
-    const agent = this.#requireContributor(targetProjectId, required(request.sessionAgentId, "session_agent_id"));
+    const agent = this.#requireRole(required(request.sessionAgentId, "session_agent_id"));
     this.projectService.getProject(targetProjectId);
     const workerSessionId = request.workerSessionId ?? request.reservedWorkerSessionId;
     let task = workerSessionId && this.store.getWorkerSession(workerSessionId);
@@ -775,13 +775,10 @@ export class SessionCollaborationDatabaseService {
     return resolveCollaborationSession(this.store, sessionId);
   }
 
-  #requireContributor(projectId, agentId) {
+  #requireRole(agentId) {
     const agent = this.store.getAgent(agentId);
     if (!agent) throw coded("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
-    const project = this.projectService.getProject(projectId);
-    if (!(project.contributorAgentIds ?? []).includes(agentId)) {
-      throw coded("AGENT_OUTSIDE_PROJECT", "Target Agent must be attached to the authenticated Project.");
-    }
+    if (agent.status !== "available") throw coded("AGENT_NOT_ASSIGNABLE", "Target Role is unavailable.");
     return agent;
   }
 

@@ -170,7 +170,6 @@ test("deleting a Logical Session tombstones its route when startup audit retains
     const agent = store.createAgent({ id: "agent:delete-audit", name: "Delete audit" });
     store.createProject({
       id: "project:delete-audit", name: "Delete-audit",
-      contributorAgentIds: [agent.agentId]
     });
     store.createWorkerSession({
       id: "task:delete-audit", projectId: "project:delete-audit",
@@ -228,7 +227,6 @@ test("Project description persists across store restart under the current Projec
     initialStore.createProject({
       id: "project:legacy", name: "Long-lived-project",
       description: "The system continuously becomes easier to evolve.",
-      contributorAgentIds: [agent.agentId]
     });
     await initialStore.close();
 
@@ -1270,7 +1268,7 @@ test("conflict-resolution launch finalizes all visible bindings in one transacti
     await store.initialize();
     const agent = store.createAgent({ id: "agent:conflict", name: "Conflict Agent", role: "independentContributor" });
     store.createProject({
-      id: "project:conflict", name: "Resolve-conflict", contributorAgentIds: [agent.agentId]
+      id: "project:conflict", name: "Resolve-conflict"
     });
     store.createWorkerSession({
       id: "session:conflict",
@@ -1378,7 +1376,7 @@ test("Session kind persists explicitly and Task binding classifies worker sessio
       status: "complete"
     });
     const agent = store.createAgent({ id: "agent:session-kind", name: "Session Kind" });
-    store.createProject({ id: "project:1", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "project:1", name: "Project" });
     store.createWorkerSession({ id: "task:1", projectId: "project:1", title: "Project-item" });
     store.bindSessionToWorkerSession("worker-session", "task:1", "project:1");
     const worker = store.getSession("worker-session");
@@ -1413,7 +1411,7 @@ test("workspace route replacement preserves the stable Project Session and Task 
       status: "complete"
     });
     const agent = store.createAgent({ id: "agent:route-replacement", name: "Route Replacement" });
-    store.createProject({ id: "project:one", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "project:one", name: "Project" });
     store.createWorkerSession({ id: "logical:worker", projectId: "project:one", title: "Project-item" });
     store.bindSessionToWorkerSession("worker-session", "logical:worker", "project:one");
     store.createLogicalSessionRoute({
@@ -1491,7 +1489,7 @@ test("retiring a Worktree preserves the Project Session while making its workspa
       rawStatus: { capabilities: { canSend: true, canInterrupt: true } }
     });
     const agent = store.createAgent({ id: "agent:retired", name: "Retired" });
-    store.createProject({ id: "project:retired", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "project:retired", name: "Project" });
     store.createWorkerSession({
       id: "logical:retired",
       projectId: "project:retired",
@@ -1719,7 +1717,7 @@ test("Worker and Task share a title while Project Chat keeps its name across Pro
     await store.initialize();
     const agent = store.createAgent({ id: "agent:derived", name: "DerivedAgent" });
     store.createProject({
-      id: "project:derived", name: "InitialProject", contributorAgentIds: [agent.agentId]
+      id: "project:derived", name: "InitialProject"
     });
     store.createWorkerSession({
       id: "logical:worker-derived", projectId: "project:derived", title: "InitialWorkerSession", mainAgentId: agent.agentId
@@ -1980,7 +1978,7 @@ test("a recreated Worktree releases ownership held by a terminal startup operati
     const agent = store.createAgent({ id: "agent:worker", name: "Worker" });
     store.createProject({
       id: "project:one", name: "One",
-      workspaceId: registeredRepository.workspaceId, contributorAgentIds: [agent.agentId]
+      workspaceId: registeredRepository.workspaceId
     });
     store.createWorkerSession({
       id: "task:one", projectId: "project:one", title: "One",

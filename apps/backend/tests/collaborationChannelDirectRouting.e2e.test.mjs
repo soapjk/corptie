@@ -146,10 +146,10 @@ async function fixture(sessionKind = "worker") {
   const source = store.createAgent({ id: "agent:source", name: "Source", role: "independentContributor" });
   const target = store.createAgent({ id: "agent:target", name: "Target", role: "independentContributor" });
   const sourceProject = await projects.createProject({
-    id: "work:source", name: "Source", contributorAgentIds: [source.agentId]
+    id: "work:source", name: "Source"
   });
   const targetProject = await projects.createProject({
-    id: "work:target", name: "Target", contributorAgentIds: [target.agentId]
+    id: "work:target", name: "Target"
   });
   bind(store, core, directory, {
     logicalSessionId: "logical:source", providerSessionId: "provider:source",

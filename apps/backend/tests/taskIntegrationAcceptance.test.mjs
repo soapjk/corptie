@@ -77,7 +77,7 @@ async function fixture(t) {
     (worktree_id,repository_id,path,canonical_path,availability,inventory_version,observed_at,branch_name,is_main)
     VALUES (?,?,?,?,?,?,?,?,1)`, [mainWorktreeId,repositoryId,mainPath,mainPath,"available","fixture:1",now,"main"]);
   const agent = store.createAgent({ name: "Integration", role: "independentContributor" });
-  const project = store.createProject({ name: "Integration", workspaceId: "workspace:integration", contributorAgentIds: [agent.agentId] });
+  const project = store.createProject({ name: "Integration", workspaceId: "workspace:integration" });
   const parent = store.createWorkerSession({ projectId: project.id, title: "Parent"});
   const children = ["Child_one", "Child_two"].map(title => store.createWorkerSession({ projectId: project.id, title, parentWorkerSessionId: parent.id }, {}, {
     expectedParentResourceVersion: store.getWorkerSession(parent.id).ownership_revision
@@ -750,8 +750,7 @@ test("Markdown ownership follows the source Session or an explicitly reviewed pr
   const { jobs: { store }, binding } = await projectIntegrationJobs(f);
   const other = await addStandalone(f, "other");
   const workspace = f.store.createWorkspace({ kind: "linkedLocal", ownership: "userManaged", rootPath: other.path });
-  const sibling = f.store.createProject({ name: "Other", workspaceId: workspace.workspaceId,
-    contributorAgentIds: f.store.getProject(binding.projectId).contributorAgentIds });
+  const sibling = f.store.createProject({ name: "Other", workspaceId: workspace.workspaceId });
   await store.registerProjectGitBinding({ projectId: sibling.id, repositoryId: f.repositoryId,
     worktreeId: other.worktreeId, branchName: "other", workspaceId: workspace.workspaceId });
   const external = await addStandalone(f, "external");

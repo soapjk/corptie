@@ -33,7 +33,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
     try {
       const manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store),transitions:{}});
       const agent=f.store.createAgent({name:"Delivery",role:"independentContributor"});
-      const project=f.store.createProject({name:"Delivery",workspaceId:f.store.getGitRepository(f.repositoryId).workspaceId,contributorAgentIds:[agent.agentId]});
+      const project=f.store.createProject({name:"Delivery",workspaceId:f.store.getGitRepository(f.repositoryId).workspaceId});
       const parent=f.store.createWorkerSession({projectId:project.id,title:"Parent"});
       const parentPath=join(f.directory,"parent"),childPath=join(f.directory,"child");
       await git(["worktree","add","-b","delivery-parent",parentPath],f.repository);
@@ -126,7 +126,7 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
       const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store), transitions: {} });
       const agent = f.store.createAgent({ name: "Delete_worker", role: "independentContributor" });
       const project = f.store.createProject({ name: "Delete_children", workspaceId: f.store.getGitRepository(f.repositoryId).workspaceId,
-        contributorAgentIds: [agent.agentId] });
+        });
       const parent = f.store.createWorkerSession({ id: "session:parent", projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
       const parentPath = join(f.directory, "parent");
       await git(["worktree", "add", "-b", "parent-development", parentPath], f.repository);
@@ -1426,7 +1426,7 @@ test("child Worktree starts from the parent's current files without a Git effect
   const manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(store),transitions:{switchWorkspace:async()=>assert.fail("must not switch")}});
   try {
     const agent=store.createAgent({name:"Worker",role:"independentContributor"});
-    const project=store.createProject({name:"Parent_tree",workspaceId:store.getGitRepository(f.repositoryId).workspaceId,contributorAgentIds:[agent.agentId]});
+    const project=store.createProject({name:"Parent_tree",workspaceId:store.getGitRepository(f.repositoryId).workspaceId});
     const parent=store.createWorkerSession({id:"session:parent",projectId:project.id,title:"Parent",mainAgentId:agent.agentId});
     const workspace=await manager.ensureWorkerSessionWorktreeForRepository({repositoryId:f.repositoryId,workerSessionId:parent.id,workingDirectory:f.repository});
     await writeFile(join(workspace.path,"parent.txt"),"parent\n");

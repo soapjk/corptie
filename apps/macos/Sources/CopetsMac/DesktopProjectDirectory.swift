@@ -702,7 +702,7 @@ final class DesktopProjectDirectory: ObservableObject {
         let key = scope.scopedID(id)
         let project = Project(maintenanceBranch: source.maintenanceBranch, maintenanceBranchIsMain: source.maintenanceBranchIsMain,
             id: key, workspaceId: scope.key, name: source.name, description: "",
-            status: "active", profile: "general", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
+            status: "active", profile: "general", tags: [], createdAt: "", updatedAt: "")
         if hostIDs[key] != host {
             if let old = hostIDs[key] { projectIDs[old]?.removeAll { $0 == key } }
             if first { projectIDs[host, default: []].insert(key, at: 0) }

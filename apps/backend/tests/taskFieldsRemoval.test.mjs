@@ -18,7 +18,7 @@ test("fresh and reopened stores never persist retired Task fields and keep Proje
   try {
     await store.initialize();
     const agent=store.createAgent({name:"Task field worker"});
-    const project=store.createProject({name:"Field_removal",description:"Project scope survives",contributorAgentIds:[agent.agentId]});
+    const project=store.createProject({name:"Field_removal",description:"Project scope survives"});
     const task=store.createTask({projectId:project.id,title:"New_Task"});
     const assessment=buildAcceptanceAssessment(task,{sourceSessionId:"session:report",results:[
       {criterion:"The requested behavior was verified",verdict:"passed",evidence:[{summary:"Verified",reference:"test log"}]}]});

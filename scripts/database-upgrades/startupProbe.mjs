@@ -21,7 +21,7 @@ try {
   store.db.run(`INSERT INTO git_repositories(repository_id, workspace_id, common_git_dir, discovered_at, last_validated_at)
     VALUES('repository:probe', 'workspace:probe', ?, ?, ?)`, [join(paths.dataRoot, ".git"), now, now]);
   const project = store.createProject({
-    name: "Upgrade_check", workspaceId: "workspace:probe", contributorAgentIds: [agent.agentId]
+    name: "Upgrade_check", workspaceId: "workspace:probe"
   });
   const allocate = command => projectSessionStartupDomainHandlers.allocateProjectSessionStartup(
     store, { now, leaseOwner: "upgrade-probe" }, command

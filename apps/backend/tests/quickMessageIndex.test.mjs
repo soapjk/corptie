@@ -27,7 +27,7 @@ async function fixture() {
   await store.initialize();
   await store.quickMessageBuild;
   const agent = store.createAgent({ name: "Test" });
-  store.createProject({ id: "project", name: "Project", contributorAgentIds: [agent.agentId] });
+  store.createProject({ id: "project", name: "Project" });
   for (const id of ["one", "two", "other"]) {
     store.createWorkerSession({ id, projectId: "project", title: id, mainAgentId: agent.agentId });
     store.createSession({ id, workerSessionId: id, agentId: agent.agentId, projectId: "project", title: id, sessionKind: "worker" });

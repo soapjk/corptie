@@ -16,7 +16,6 @@ struct ProjectDetailView: View {
     @State private var tagsText: String
     @State private var showAdvanced = false
     @State private var workspaceId: String?
-    @State private var contributorRoleIds = Set<String>()
     @State private var isSaving = false
     @State private var saveError: String?
     @State private var showDeleteConfirm = false
@@ -37,7 +36,6 @@ struct ProjectDetailView: View {
         _detail = State(initialValue: project.description)
         _tagsText = State(initialValue: project.tags.joined(separator: ", "))
         _workspaceId = State(initialValue: project.workspaceId)
-        _contributorRoleIds = State(initialValue: Set(project.contributorRoleIds))
     }
 
     var body: some View {
@@ -81,7 +79,6 @@ struct ProjectDetailView: View {
                     if !scoped {
                         ProjectResourcesEditor(
                             workspaceId: $workspaceId,
-                            contributorRoleIds: $contributorRoleIds,
                             editingProjectId: project.id
                         )
                     }
@@ -239,7 +236,6 @@ struct ProjectDetailView: View {
                 description: detail,
                 tags: tags,
                 workspaceId: workspaceId == project.workspaceId ? nil : workspaceId,
-                contributorRoleIds: scoped ? nil : Array(contributorRoleIds),
                 sessionAutomation: automation.change
             )
             isSaving = false

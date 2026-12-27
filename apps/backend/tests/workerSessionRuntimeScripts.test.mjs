@@ -16,7 +16,7 @@ test("offline cleanup requires an erased worker, a retired projection and the ex
   try {
     createCodeTaskObservabilityRecords(seed).createSchema();
     const agent = seed.createAgent({ name: "Owner" });
-    const project = seed.createProject({ name: "Offline", contributorAgentIds: [agent.agentId] });
+    const project = seed.createProject({ name: "Offline" });
     for (const title of ["retired", "keep"]) {
       const worker = seed.createWorkerSession({ id: "session:" + title, projectId: project.id, title, mainAgentId: agent.agentId });
       seed.createSession({ id: worker.id, workerSessionId: worker.id, title, projectId: project.id,

@@ -28,7 +28,7 @@ async function fixture() {
   core.registerAgent({ agentId: "agent:a", name: "Agent A" });
   core.registerAgent({ agentId: "agent:b", name: "Agent B" });
   const project = store.createProject({
-    id: "work:channel", name: "Channel", contributorAgentIds: ["agent:a", "agent:b"]
+    id: "work:channel", name: "Channel"
   });
   for (const endpoint of [
     { provider: "provider:a", logical: "session:a", agent: "agent:a", item: "session:a" },
@@ -305,7 +305,7 @@ test("siblings reuse a Channel, cross-Project Sessions send directly and archive
   assert.equal(f.service.resolveDeliveryRoute("delivery:old").sessionId, "session:sibling");
   assert.equal(f.service.requestChannel(siblings).channel.channelId, "channel:old");
   assert.equal(f.service.requestChannel(f.input).status, "sent");
-  f.store.createProject({ id: "work:other", name: "Other", contributorAgentIds: ["agent:b"] });
+  f.store.createProject({ id: "work:other", name: "Other" });
   f.store.createWorkerSession({ id: "session:other", projectId: "work:other", title: "Other", mainAgentId: "agent:b" });
   f.store.createSession({ id: "session:other", title: "Other", agentId: "agent:b", sessionKind: "worker",
     projectId: "work:other", workerSessionId: "session:other", cwd: f.directory });

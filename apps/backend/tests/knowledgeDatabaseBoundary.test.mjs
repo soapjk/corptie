@@ -31,7 +31,7 @@ async function fixture({ memories = [], bindWorker = false, extraMessages = [], 
   try {
     await seed.initialize({ initializeRuntimeIndexes: false });
     const agent = seed.createAgent({ id: "agent:knowledge", name: "Knowledge", role: "independentContributor" });
-    for (const id of ["work:one", "work:two"]) seed.createProject({ id, name: id.replace(":", "_"), contributorAgentIds: [agent.agentId] });
+    for (const id of ["work:one", "work:two"]) seed.createProject({ id, name: id.replace(":", "_") });
     if (attachmentOwners.length) {
       for (const logicalSessionId of attachmentOwners) {
         seed.createOwnedSession({ logicalSessionId, projectId: "work:one", title: "Private attachment",

@@ -97,11 +97,11 @@ test("platform operations depend on the session grant, even with the same role",
       tool: "corptie_platform_projects_manage",
       arguments: {
         action: "create", name: "平台事件目标",
-        patch: { contributorAgentIds: [created.result.agentId] }
+        patch: { }
       }
     }), { code: "PROJECT_INITIALIZATION_UNAVAILABLE" });
     assert.equal(store.listProjects().length, 0, "metadata-only fallback must be forbidden");
-    const project = { result: await projectService.createProject({ name: "平台事件目标", contributorAgentIds: [created.result.agentId] }) };
+    const project = { result: await projectService.createProject({ name: "平台事件目标" }) };
     await assert.rejects(
       service.execute({
         actorId: userAgent.agentId, sessionId: "session:assistant",

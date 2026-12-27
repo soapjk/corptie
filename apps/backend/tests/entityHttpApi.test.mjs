@@ -139,20 +139,10 @@ async function createServices() {
 
 async function callApi({ method, pathname, search = "", body, headers, ...services }) {
   let requestBody = body;
-  if (method === "POST" && pathname === "/projects"
-    && !Object.hasOwn(body ?? {}, "contributorAgentIds")) {
-    let contributor = services.store.listAgents().find((agent) => agent.status === "available");
-    contributor ??= services.store.createAgent({
-      name: "Project Test Contributor",
-      role: "independentContributor"
-    });
-    requestBody = { ...(body ?? {}), contributorAgentIds: [contributor.agentId] };
-  }
   const requestHeaders = { ...(headers ?? {}) };
   if (method === "POST" && pathname === "/worker-sessions") {
-    const project = services.store.getProject(requestBody.projectId);
-    const mainAgentId = requestBody.mainAgentId ?? project?.contributorAgentIds?.[0]
-      ?? project?.contributor_agent_ids?.[0];
+    const mainAgentId = requestBody.mainAgentId ?? services.store.listAgents()[0]?.agentId
+      ?? services.store.createAgent({ name: "TaskRole" }).agentId;
     const sourceSessionId = requestBody.sourceSessionId ?? `session:test-task-create:${randomUUID()}`;
     requestBody = {
       ...requestBody,
@@ -219,9 +209,10 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
   const ensureProjectChatSession = services.ensureProjectChatSession ?? (async project => {
     const existing = services.store.getProjectChatSession(project.id);
     if (existing) return existing;
-    const agent = services.store.getAgent(project.contributorAgentIds[0]);
+    const roles = services.store.listAgents();
+    const agent = roles.length === 1 ? roles[0] : null;
     const sessionId = `project-chat:${project.id}`;
-    services.store.createSession({ id: sessionId, title: `${project.name}_Chat`, agentId: agent.agentId,
+    services.store.createSession({ id: sessionId, title: `${project.name}_Chat`, agentId: agent?.agentId ?? null,
       sessionKind: "projectChat", projectId: project.id });
     return services.store.bindSessionToProject(sessionId, project.id);
   });
@@ -623,7 +614,6 @@ test("Session restore endpoint delegates workspace recovery", async () => {
       projectId: (await services.projectService.createProject({
         name: "Recovery_project",
 
-        contributorAgentIds: [agent.agentId]
       })).id,
       title: "Recover_me",
       lifecycleState: "in_progress"
@@ -1210,7 +1200,7 @@ test("POST /projects → 创建，GET /projects → 列表", async () => {
   }
 });
 
-test("POST /projects requires a Contributor Agent before creating Project or Project Chat", async () => {
+test("POST /projects rejects retired role fields before creating a Project or Project Chat", async () => {
   const services = await createServices();
   try {
     const rejected = await callApi({
@@ -1220,7 +1210,7 @@ test("POST /projects requires a Contributor Agent before creating Project or Pro
       ...services
     });
     assert.equal(rejected.statusCode, 400);
-    assert.equal(rejected.body.code, "PROJECT_CONTRIBUTOR_REQUIRED");
+    assert.equal(rejected.body.code, "UNKNOWN_FIELD");
     assert.equal(services.store.listProjects().length, 0);
     assert.equal(services.store.listSessions().length, 0);
   } finally {
@@ -1243,7 +1233,6 @@ test("Project create and edit persist a managed avatar", async () => {
         id: "work:avatar-test",
         name: "头像目标",
         avatarPath: source,
-        contributorAgentIds: [contributor.agentId]
       },
       saveProjectAvatarFile: async () => {
         await copyFile(source, managed);
@@ -1370,7 +1359,7 @@ test("Project/Task HTTP validation returns structured errors without SQLite deta
     const contributor = services.store.createAgent({ name: "Valid contributor", role: "independentContributor" });
     const project = await callApi({
       method: "POST", pathname: "/projects",
-      body: { name: "Valid", contributorAgentIds: [contributor.agentId] }, ...services
+      body: { name: "Valid" }, ...services
     });
     const invalidPatch = await callApi({
       method: "PATCH",
@@ -1440,7 +1429,6 @@ test("Project, Task, and Agent HTTP writes reject names containing spaces or pun
     const contributor = services.store.createAgent({ name: "Contributor" });
     const project = await services.projectService.createProject({
       name: "ValidProject",
-      contributorAgentIds: [contributor.agentId]
     });
     const invalidWorkerSession = await callApi({
       method: "POST",
@@ -1475,7 +1463,6 @@ test("POST /projects/:id/sessions creates at most one Project Chat and rejects i
     const outsider = services.store.createAgent({ name: "Outsider", role: "independentContributor" });
     const project = await services.projectService.createProject({
       name: "Work_Chat",
-      contributorAgentIds: [planner.agentId, builder.agentId]
     });
     const calls = [];
     const launchProjectChatSession = async (input) => {
@@ -1514,15 +1501,15 @@ test("POST /projects/:id/sessions creates at most one Project Chat and rejects i
     assert.deepEqual(calls.map((call) => call.agent.agentId), [planner.agentId]);
     assert.equal(calls[0].project.id, project.id);
 
-    const rejected = await callApi({
+    const reopened = await callApi({
       method: "POST",
       pathname: `/projects/${project.id}/sessions`,
-      body: { agentId: outsider.agentId },
+      body: { agentId: outsider.agentId, providerId: "codex-app-server" },
       launchProjectChatSession,
       ...services
     });
-    assert.equal(rejected.statusCode, 403);
-    assert.equal(rejected.body.code, "AGENT_OUTSIDE_PROJECT");
+    assert.equal(reopened.statusCode, 200);
+    assert.equal(reopened.body.session.id, created.body.session.id);
     assert.equal(calls.length, 1);
 
     const invalidProvider = await callApi({
@@ -1651,7 +1638,7 @@ test("Skill deletion HTTP failure returns audit operation and never reports succ
   }
 });
 
-test("Project uniquely owns one Workspace and normalized contributors", async () => {
+test("Project uniquely owns one Workspace without project roles", async () => {
   const services = await createServices();
   try {
     const repositoryRoot = join(services.directory, "repository");
@@ -1668,23 +1655,19 @@ test("Project uniquely owns one Workspace and normalized contributors", async ()
       body: {
         name: "目标A",
         workspaceId: services.store.getGitRepository(repositoryId).workspaceId,
-        contributorAgentIds: [agentId],
-        primaryAgentId: agentId
       },
       ...services
     });
     assert.equal(a.statusCode, 201);
     assert.equal(a.body.workspaceId, services.store.getGitRepository(repositoryId).workspaceId);
-    assert.deepEqual(a.body.contributorAgentIds, [agentId]);
-    assert.equal(a.body.primaryAgentId, agentId);
-    assert.equal(services.store.listProjectContributors(a.body.id).length, 1);
+    assert.equal("contributorAgentIds" in a.body, false);
+    assert.equal("primaryAgentId" in a.body, false);
 
     const duplicate = await callApi({
       method: "POST", pathname: "/projects",
       body: {
         name: "目标B",
         workspaceId: a.body.workspaceId,
-        contributorAgentIds: [agentId]
       },
       ...services
     });
@@ -1758,7 +1741,7 @@ test("Task revision HTTP atomically snapshots the previous problem definition", 
   try {
     const contributor = services.store.createAgent({ name: "Evolving agent", role: "independentContributor" });
     const project = await services.projectService.createProject({
-      name: "Evolving_project", contributorAgentIds: [contributor.agentId]
+      name: "Evolving_project"
     });
     const task = await services.projectService.createWorkerSession({
       projectId: project.id,
@@ -1830,7 +1813,6 @@ test("binding a valid Workspace is persisted and immediately visible to Task sta
     const project = await services.projectService.createProject({
       name: "Immediate_binding",
       workspaceId: services.store.getGitRepository(repositoryId).workspaceId,
-      contributorAgentIds: [agent.agentId]
     });
     const item = await services.projectService.createWorkerSession({
       projectId: project.id,
@@ -2242,7 +2224,7 @@ test("POST /memories/extract 从 Session 提炼记忆（主路径）", async () 
   const services = await createServices();
   try {
     const agent = services.store.createAgent({ id: "a1", name: "Memory agent", role: "independentContributor" });
-    services.store.createProject({ id: "o1", name: "Project", contributorAgentIds: [agent.agentId] });
+    services.store.createProject({ id: "o1", name: "Project" });
     services.store.createWorkerSession({ id: "session:memory", projectId: "o1", title: "Task" });
     services.store.createSession({
       id: "session:memory", title: "t", provider: "codex-app-server", status: "complete",
@@ -2315,7 +2297,7 @@ test("Task memory HTTP lifecycle validates start, source binding, unknown fields
   try {
     const agent = services.store.createAgent({ id: "agent:http", name: "HTTP memory agent", role: "independentContributor" });
     services.store.createProject({
-      id: "work:memory-http", name: "Memory_HTTP", contributorAgentIds: [agent.agentId]
+      id: "work:memory-http", name: "Memory_HTTP"
     });
     for (const id of ["session:http-one", "session:http-two"]) {
       services.store.createWorkerSession({ id, projectId: "work:memory-http", title: id.replace(":", "_") });
@@ -2616,7 +2598,7 @@ test("a role named Corptie can edit its configuration and be deleted", async () 
   }
 });
 
-test("POST /assistant/chat directs Project creation to the contributor-aware form", async () => {
+test("POST /assistant/chat directs Project creation to the project form", async () => {
   const services = await createServices();
   try {
     const chat = await callApi({
@@ -2627,7 +2609,8 @@ test("POST /assistant/chat directs Project creation to the contributor-aware for
     });
     assert.equal(chat.statusCode, 200, JSON.stringify(chat.body));
     assert.equal(chat.body.messages.length, 2);
-    assert.match(chat.body.messages[1].content, /Contributor Agent/);
+    assert.match(chat.body.messages[1].content, /新建项目/);
+    assert.doesNotMatch(chat.body.messages[1].content, /Contributor|BOT/);
     assert.equal(services.store.listProjects().length, 0);
 
     // 缺 content → 400
@@ -2869,7 +2852,6 @@ test("Task creation atomically persists the selected Agent and launches its Sess
     });
     const project = await services.projectService.createProject({
       name: "Explicit_execution_mode",
-      contributorAgentIds: [agent.agentId]
     });
     let launchCount = 0;
     const launchSession = async ({ agent: launchedAgent, task, observePerformance }) => {
@@ -2929,7 +2911,6 @@ test("execution failure is explicit and retrying the existing Task does not crea
     const agent = services.store.createAgent({ name: "Retry contributor" });
     const project = await services.projectService.createProject({
       name: "Retry_without_duplicate",
-      contributorAgentIds: [agent.agentId]
     });
     const taskBody = {
       id: "session:ffd45a61-2443-4679-869e-22bc99bfcbb1",
@@ -2997,7 +2978,7 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
     });
     const project = await callApi({
       method: "POST", pathname: "/projects",
-      body: { name: "目标", contributorAgentIds: [contributor.body.agent.agentId] },
+      body: { name: "目标" },
       ...services
     });
     const task = await callApi({

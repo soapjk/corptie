@@ -25,7 +25,7 @@ async function fixture(t, providerId = "codex-app-server", dbPath = ":memory:", 
     ({ task } = migrateWorkerFixture(store, { sessionId, provider: providerId, turnId: "initial" }));
   } else {
     const role = store.createAgent({ name: "Worker" });
-    const project = store.createProject({ name: "Checklists", contributorAgentIds: [role.agentId] });
+    const project = store.createProject({ name: "Checklists" });
     task = store.createWorkerSession({ projectId: project.id, title: "Finite_project", mainAgentId: role.agentId });
     sessionId = task.id;
     store.createSession({ id: sessionId, agentId: role.agentId, title: "Checklist", provider: providerId, projectId: project.id, workerSessionId: task.id, raw: { activeTurnId: "initial" }, sessionKind: "worker" });

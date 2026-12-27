@@ -26,7 +26,7 @@ async function createStore() {
 }
 
 async function createProject(service, input) {
-  return (await service.createProject({ ...input, contributorAgentIds: ["agent:test-worker"] }));
+  return (await service.createProject({ ...input }));
 }
 
 test("Project CRUD：创建 / 列表 / 更新 / 删除", async () => {

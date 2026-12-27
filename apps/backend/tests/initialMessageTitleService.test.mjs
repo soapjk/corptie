@@ -72,7 +72,7 @@ async function workerFixture(t, { rejectProjection = false, fault = false, stand
   t.after(async () => { await store?.close(); await seed.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
   await seed.initialize();
   seed.createAgent({ id: 'agent:title', name: 'Title', role: 'independentContributor' });
-  seed.createProject({ id: 'work:title', name: 'Title', contributorAgentIds: ['agent:title'] });
+  seed.createProject({ id: 'work:title', name: 'Title' });
   if (!standalone) seed.createWorkerSession({ id: 'session:title', projectId: 'work:title', title: '新任务_abc123', mainAgentId: 'agent:title' });
   seed.createSession({ id: 'session:title', title: standalone ? '新对话_abc123' : '新任务_abc123',
     provider: 'provider:test', agentId: 'agent:title', sessionKind: standalone ? 'assistantChat' : 'worker',

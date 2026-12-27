@@ -76,7 +76,7 @@ export const collaborationDynamicTools = Object.freeze([
     items: { type: "array", minItems: 1, maxItems: 100, items: {
       type: "object", additionalProperties: false,
       properties: {
-        title: { type: "string", minLength: 1 }, role_id: { ...agentIdSchema, description: "Optional contributor Role. Defaults to the parent TaskSession role." },
+        title: { type: "string", minLength: 1 }, role_id: { ...agentIdSchema, description: "Optional Role. Defaults to the parent TaskSession role." },
         text: instructionSchema, idempotency_key: requestKeySchema,
         provider_id: { type: "string", minLength: 1 },
         artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema,

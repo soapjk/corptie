@@ -1,4 +1,3 @@
-import { workerSessionSQL } from "../storedSessionProjection.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { associationError, validateProjectInput } from "../../domain/projectTaskValidation.mjs";
@@ -30,11 +29,10 @@ export function projectMaintenanceFields(row) {
 }
 
 export class ProjectRepository {
-  constructor({ getDatabase, selectAll, selectOne, assertAssignableAgent, getWorkspace, createWorkspace, runInTransaction, scheduleSave }) {
+  constructor({ getDatabase, selectAll, selectOne, getWorkspace, createWorkspace, runInTransaction, scheduleSave }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
-    this.assertAssignableAgent = assertAssignableAgent;
     this.getWorkspace = getWorkspace;
     this.createWorkspace = createWorkspace;
     this.runInTransaction = runInTransaction;
@@ -48,9 +46,6 @@ export class ProjectRepository {
   createProject(input = {}, options = {}) {
     const normalized = validateProjectInput(input, "create", options);
     const id = normalized.id ?? `project:${randomUUID()}`;
-    for (const [index, agentId] of normalized.contributorAgentIds.entries()) {
-      this.assertAssignableAgent(agentId, `contributorAgentIds[${index}]`);
-    }
     const workspace = normalized.workspaceId
       ? this.getWorkspace(normalized.workspaceId)
       : this.createWorkspace();
@@ -82,12 +77,6 @@ export class ProjectRepository {
           now,
         ]
       );
-      this.replaceProjectContributors(
-        id,
-        normalized.contributorAgentIds,
-        normalized.primaryAgentId ?? normalized.contributorAgentIds[0],
-        now
-      );
     });
     this.scheduleSave();
     return this.getProject(id);
@@ -95,7 +84,7 @@ export class ProjectRepository {
 
   listProjects() {
     return this.selectAll(`${projectSelect} ORDER BY p.created_at DESC`)
-      .map((row) => projectFromRow(row, this.listProjectContributors(row.id)));
+      .map(projectFromRow);
   }
 
   listClientProjectPage({ limit, cursor }) {
@@ -110,67 +99,18 @@ export class ProjectRepository {
 
   getProject(id) {
     const row = this.selectOne(`${projectSelect} WHERE p.id = ?`, [id]);
-    return row ? projectFromRow(row, this.listProjectContributors(id)) : null;
-  }
-
-  listProjectContributors(projectId) {
-    return this.selectAll(
-      `SELECT project_id, agent_id, role, is_primary, created_at
-       FROM project_contributors
-       WHERE project_id = ?
-       ORDER BY is_primary DESC, created_at ASC, agent_id ASC`,
-      [projectId]
-    ).map((row) => ({
-      projectId: row.project_id,
-      agentId: row.agent_id,
-      role: row.role,
-      isPrimary: row.is_primary === 1,
-      createdAt: row.created_at
-    }));
-  }
-
-  replaceProjectContributors(projectId, agentIds, primaryAgentId, timestamp = createdAtFromOrNow()) {
-    const uniqueAgentIds = [...new Set(agentIds ?? [])];
-    if (uniqueAgentIds.length === 0) {
-      throw associationError(
-        "PROJECT_CONTRIBUTOR_REQUIRED", "contributorAgentIds", "at least one assignable Agent ID", agentIds,
-        "A Project requires at least one contributor Agent."
-      );
-    }
-    const primary = primaryAgentId && uniqueAgentIds.includes(primaryAgentId)
-      ? primaryAgentId
-      : uniqueAgentIds[0];
-    this.db.run("DELETE FROM project_contributors WHERE project_id = ?", [projectId]);
-    for (const agentId of uniqueAgentIds) {
-      this.db.run(
-        `INSERT INTO project_contributors (project_id, agent_id, role, is_primary, created_at)
-         VALUES (?, ?, 'contributor', ?, ?)`,
-        [projectId, agentId, agentId === primary ? 1 : 0, timestamp]
-      );
-    }
+    return row ? projectFromRow(row) : null;
   }
 
   updateProject(id, patch = {}) {
     const current = this.getProject(id);
     if (!current) return null;
     const normalized = validateProjectInput(patch, "update");
-    const prospectiveContributorIds = normalized.contributorAgentIds ?? current.contributorAgentIds;
-    const prospectivePrimaryAgentId = Object.prototype.hasOwnProperty.call(normalized, "primaryAgentId")
-      ? normalized.primaryAgentId
-      : prospectiveContributorIds.includes(current.primaryAgentId)
-        ? current.primaryAgentId
-        : prospectiveContributorIds[0] ?? null;
-    const prospective = {
-      ...current,
-      ...normalized,
-      contributorAgentIds: prospectiveContributorIds,
-      primaryAgentId: prospectivePrimaryAgentId
-    };
-
+    const prospective = { ...current, ...normalized };
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
     const now = createdAtFromOrNow();
     this.runInTransaction(() => {
-      this.assertProjectAssociations(prospective, { projectId: id, validateWorkerSessionScope: true });
+      this.assertProjectAssociations(prospective, { projectId: id });
       if (prospective.workspaceId !== current.workspaceId) {
         if (this.selectOne("SELECT 1 FROM project_git_bindings WHERE project_id=?", [id])) {
           throw associationError("PROJECT_SCOPE_CONFLICT", "workspaceId", "maintenance branch change", id,
@@ -212,13 +152,6 @@ export class ProjectRepository {
           id,
         ]
       );
-      if (has("contributorAgentIds") || has("primaryAgentId")) {
-        const contributorAgentIds = has("contributorAgentIds")
-          ? normalized.contributorAgentIds
-          : current.contributorAgentIds;
-        const primaryAgentId = prospectivePrimaryAgentId;
-        this.replaceProjectContributors(id, contributorAgentIds, primaryAgentId, now);
-      }
     });
     this.scheduleSave();
     return this.getProject(id);
@@ -243,7 +176,6 @@ export class ProjectRepository {
   assertProjectAssociations(input, options = {}) {
     const projectId = options.projectId ?? input.id ?? null;
     const workspaceId = input.workspaceId ?? null;
-    const contributorAgentIds = input.contributorAgentIds ?? [];
     if (!workspaceId || !this.getWorkspace(workspaceId)) {
       throw associationError(
         "WORKSPACE_NOT_FOUND", "workspaceId", "existing Workspace ID", workspaceId,
@@ -260,32 +192,10 @@ export class ProjectRepository {
         `Workspace is already bound to Project ${workspaceOwner.id}.`
       );
     }
-    for (const [index, agentId] of contributorAgentIds.entries()) {
-      this.assertAssignableAgent(agentId, `contributorAgentIds[${index}]`);
-    }
-    if (input.primaryAgentId && !contributorAgentIds.includes(input.primaryAgentId)) {
-      throw associationError(
-        "PRIMARY_AGENT_OUTSIDE_PROJECT", "primaryAgentId", "Agent in Project contributors",
-        input.primaryAgentId, "Project primaryAgentId must identify one of its contributors."
-      );
-    }
-
-    if (!options.validateWorkerSessionScope || !projectId) return;
-    const assigned = this.selectOne(`SELECT w.logical_session_id, w.role_id FROM logical_sessions w
-      WHERE w.project_id=? AND ${workerSessionSQL("w")} AND w.deleted_at IS NULL
-      AND w.deletion_status IS NOT 'deleted' AND w.creation_state IN ('ready','pending')
-      AND w.role_id IS NOT NULL AND w.role_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1`,
-    [projectId, JSON.stringify(contributorAgentIds)]);
-    if (assigned) {
-      throw associationError(
-        "PROJECT_SCOPE_CONFLICT", "contributorAgentIds", "must include every assigned worker role",
-        assigned.role_id, `Role is still assigned to Session ${assigned.logical_session_id}.`
-      );
-    }
   }
 }
 
-function projectFromRow(row, contributors = []) {
+function projectFromRow(row) {
   return {
     id: row.id,
     workspaceId: row.workspace_id,
@@ -296,8 +206,6 @@ function projectFromRow(row, contributors = []) {
     status: row.status,
     profile: row.profile ?? "general",
     tags: parseJson(row.tags_json, []),
-    contributorAgentIds: contributors.map((item) => item.agentId),
-    primaryAgentId: contributors.find((item) => item.isPrimary)?.agentId ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

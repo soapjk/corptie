@@ -788,13 +788,6 @@ export function handleEntityHttpRequest({
         const {normalized,useDefaultName} = validateProjectDraft(draft);
         if (useDefaultName) delete normalized.name;
         if (maintenance != null) normalized.maintenance = maintenance;
-        if (!normalized.contributorAgentIds?.length) {
-          throw apiError(
-            "PROJECT_CONTRIBUTOR_REQUIRED",
-            "创建项目时必须至少选择一个 Contributor Agent。",
-            400
-          );
-        }
         if (typeof createProject !== "function") {
           throw apiError("CAPABILITY_UNAVAILABLE", "Complete Project creation is unavailable; metadata-only creation is forbidden.", 503);
         }

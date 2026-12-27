@@ -47,8 +47,8 @@ async function fixture() {
   const worker = store.createAgent({ name: "Worker", provider: "claude-sdk" });
   const peer = store.createAgent({ name: "Peer Worker", provider: "codex-app-server" });
   const outsider = store.createAgent({ name: "Outsider", provider: "openclacky" });
-  store.createProject({ id: "work:one", name: "One", contributorAgentIds: [manager.agentId, worker.agentId, peer.agentId] });
-  store.createProject({ id: "work:two", name: "Two", contributorAgentIds: [outsider.agentId] });
+  store.createProject({ id: "work:one", name: "One" });
+  store.createProject({ id: "work:two", name: "Two" });
   store.createWorkerSession({ id: "session:one", projectId: "work:one", title: "One", mainAgentId: worker.agentId });
   store.createWorkerSession({ id: "session:peer-owner", projectId: "work:one", title: "Peer", mainAgentId: peer.agentId });
   store.createWorkerSession({ id: "session:two", projectId: "work:two", title: "Two", mainAgentId: outsider.agentId });

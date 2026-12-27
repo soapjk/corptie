@@ -18,7 +18,7 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
   const store = new CorptieStore({ dbPath, configPath });
   await store.initialize();
   store.createAgent({ id: "agent:upgrade", name: "Upgrade" });
-  store.createProject({ id: "work:upgrade", name: "Upgrade", contributorAgentIds: ["agent:upgrade"] });
+  store.createProject({ id: "work:upgrade", name: "Upgrade" });
   store.createWorkerSession({ id: "session:upgrade", projectId: "work:upgrade", title: "Upgrade", mainAgentId: "agent:upgrade" });
   store.createSession({ id: "session:upgrade", title: "Upgrade", provider: "codex-app-server",
     status: "running", sessionKind: "worker", agentId: "agent:upgrade",

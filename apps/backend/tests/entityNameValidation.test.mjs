@@ -13,7 +13,7 @@ test("Project, Task, and Agent names accept the unified title whitelist", () => 
     assert.equal(validateEntityName(value, "name", "Agent"), value);
   }
   assert.equal(
-    validateProjectInput({ name: "Project甲1", contributorAgentIds: ["agent:one"] }).name,
+    validateProjectInput({ name: "Project甲1" }).name,
     "Project甲1"
   );
   assert.equal(
@@ -40,10 +40,10 @@ test("backend and all Swift clients share the same Unicode and punctuation corpu
     assert.equal(isValidEntityTitle(value), valid, JSON.stringify(value));
     if (valid) {
       assert.equal(validateTaskInput({ projectId: "project:test", title: value }).title, value);
-      assert.equal(validateProjectInput({ name: value, contributorAgentIds: ["agent:test"] }).name, value);
+      assert.equal(validateProjectInput({ name: value }).name, value);
     } else {
       assert.throws(() => validateTaskInput({ projectId: "project:test", title: value }));
-      assert.throws(() => validateProjectInput({ name: value, contributorAgentIds: ["agent:test"] }));
+      assert.throws(() => validateProjectInput({ name: value }));
     }
   }
   for (const value of ["123 project", "Task。", "%", "name.with space", "旧标题（测试）"]) {

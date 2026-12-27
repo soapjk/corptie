@@ -242,11 +242,8 @@ export class RepositoryWorktreeIntegrationService {
         "Select an Agent to resolve the conflicts."
       );
     }
-    if (!(scope.project.contributorAgentIds ?? []).includes(agent.agentId)) {
-      throw new RepositoryWorktreeIntegrationError(
-        "INTEGRATION_AGENT_OUT_OF_SCOPE",
-        "The selected Agent is not a contributor to this Project."
-      );
+    if (agent.status !== "available") {
+      throw new RepositoryWorktreeIntegrationError("AGENT_NOT_ASSIGNABLE", "The selected Role is unavailable.");
     }
 
     const sourceSessionId = await this.store.readIntegrationProjectChatAuthority(scope.project.id);
@@ -426,8 +423,8 @@ export class RepositoryWorktreeIntegrationService {
     const tasks = new Map(
       (await this.store.listWorkerSessionsByProject(scope.project.id)).map((item) => [item.id, item])
     );
-    const agents = (await asyncMap(scope.project.contributorAgentIds ?? [],async (agentId) => (await this.store.getAgent(agentId))))
-      .filter(Boolean)
+    const agents = (await this.store.listAgents())
+      .filter(agent => agent.status === "available")
       .map((agent) => ({
         agentId: agent.agentId,
         name: agent.name

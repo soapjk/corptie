@@ -1,4 +1,4 @@
-import { creationRoles } from "./creationRoles.mjs";
+import { creationRoles, requireAvailableRole } from "./creationRoles.mjs";
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
@@ -19,7 +19,7 @@ export async function clientDiscussionOptions(api, identity, projectId) {
     available: row.available === true, reason: row.available === true ? null : "PROVIDER_CAPABILITY_UNAVAILABLE"
   }));
   const result = { schemaVersion: 1, project: { id: current.id, name: current.name },
-    ...(await creationRoles(api.store, current)), providers,
+    ...(await creationRoles(api.store)), providers,
     defaultProviderId: providers.some(row => row.id === catalog.defaultProviderId && row.available) ? catalog.defaultProviderId : null };
   if (Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024) throw deviceError("CATALOG_TOO_LARGE", 413);
   return result;
@@ -50,8 +50,8 @@ export async function openClientDiscussion(api, identity, projectId, input, reva
     identity = current;
   }
   if (!options.providers.some(row => row.id === input.providerId && row.available)) throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
-  if (!((await project(api, projectId)).contributorAgentIds ?? []).includes(input.agentId)) throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
-  if (!(await api.store.getAgent(input.agentId))) throw deviceError("AGENT_NOT_FOUND", 404);
+  await project(api, projectId);
+  await requireAvailableRole(api.store, input.agentId);
   const claim = await api.messageStore.claimClientCommandReceipt({ principal: identity.deviceId, requestId: input.requestId,
     sessionId: "", kind: "open_project_discussion", fingerprint });
   if (!claim.inserted) return api.receipt(identity, input.requestId);

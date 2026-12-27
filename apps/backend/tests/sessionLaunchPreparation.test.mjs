@@ -33,7 +33,7 @@ async function fixture(t,{lostAck=false}={}){
   seed.db.run(`INSERT INTO git_worktrees(worktree_id,repository_id,path,canonical_path,git_dir,is_main,availability,head_oid,branch_ref,branch_name,detached,inventory_version,observed_at,raw_json)
     VALUES(?,?,?,?,?,0,'available',?,'refs/heads/task','task',0,'inventory:one',?,'{}')`,
     ['worktree:prepared','repository:one',directory,directory,join(directory,'.git/worktrees/prepared'),'a'.repeat(40),now]);
-  const project=seed.createProject({id:'work:one',name:'Integration',workspaceId:'workspace:one',contributorAgentIds:[agent.agentId]});
+  const project=seed.createProject({id:'work:one',name:'Integration',workspaceId:'workspace:one'});
   const task=seed.createWorkerSession({id:'session:one',projectId:project.id,title:'Prepared_task',mainAgentId:agent.agentId});
   seed.createSession({id:'source:chat',sessionKind:'projectChat',projectId:project.id,agentId:agent.agentId,cwd:directory});
   seed.createLogicalSessionRoute({logicalSessionId:'session:source',legacySessionId:'source:chat',providerThreadId:'thread:source',

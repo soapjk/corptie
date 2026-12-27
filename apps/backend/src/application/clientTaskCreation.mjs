@@ -65,7 +65,7 @@ export async function clientWorkerSessionCreationCatalog(api, identity, sourceID
     reasoningLevels: Array.isArray(row.reasoningLevels) ? row.reasoningLevels.filter(value => typeof value === "string") : [],
     defaultReasoningLevel: typeof row.defaultReasoningLevel === "string" ? row.defaultReasoningLevel : null
   }));
-  const roles = await creationRoles(api.store, currentProject, projectID !== null && identity.desktopOwner === true);
+  const roles = await creationRoles(api.store);
   const result = { schemaVersion: 1, sourceSessionId: sessionId, taskHierarchyCapabilities,
     project: { id: currentProject.id, name: currentProject.name }, ...roles, providers, providerId,
     ...(projectID !== null && options.permissionDefaults && { permissionDefaults: {
@@ -145,7 +145,7 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   // Recheck scope after asynchronous preflight, before claiming or dispatching.
   if (direct) {
     const current = await api.store.getProject(projectID);
-    if (!current || (!identity.desktopOwner && !current.contributorAgentIds?.includes(taskInput.mainAgentId))) throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
+    if (!current) throw deviceError("TASK_OUTSIDE_PROJECT", 403);
   } else {
     const currentSession = await api.session(sourceID);
     if (currentSession.sessionId !== sessionId || currentSession.session.projectId !== taskInput.projectId) {

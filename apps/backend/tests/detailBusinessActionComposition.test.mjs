@@ -22,7 +22,7 @@ async function fixture(t, { rich = false, writes = false } = {}) {
   const store = new CorptieStore({ dbPath: join(dir, "db.sqlite"), configPath: join(dir, "config.json") }); await store.initialize();
   t.after(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
   store.createAgent({ id: "agent:test", name: "Test" });
-  store.createProject({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
+  store.createProject({ id: "work:test", name: "Test" });
   store.createSession({ id: "session", projectId: "work:test", title: "Test" });
   const references = new AsyncSessionContextReferenceService({ store: projectWorkspaceTestStore(store) });
   const schedules = { list: () => [] };

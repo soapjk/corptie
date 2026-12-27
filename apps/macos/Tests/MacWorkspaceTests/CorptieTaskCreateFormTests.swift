@@ -3,18 +3,17 @@ import XCTest
 
 @MainActor
 final class CorptieTaskCreateFormTests: XCTestCase {
-    func testAvailableAgentsIncludeEveryAgentAssignedToTheProject() {
+    func testAvailableAgentsIncludeEveryAvailableHostRole() {
         let available = agent(id: "agent:available", status: "available")
         let secondAvailable = agent(id: "agent:second", status: "available")
         let unavailable = agent(id: "agent:unavailable", status: "unavailable")
         let outside = agent(id: "agent:outside", status: "available")
 
         let result = CorptieTaskCreateFormPolicy.availableAgents(
-            from: [available, unavailable, secondAvailable, outside],
-            allowedAgentIds: [available.roleId, unavailable.roleId, secondAvailable.roleId]
+            from: [available, unavailable, secondAvailable, outside]
         )
 
-        XCTAssertEqual(result.map(\.roleId), [available.roleId, secondAvailable.roleId])
+        XCTAssertEqual(result.map(\.roleId), [available.roleId, secondAvailable.roleId, outside.roleId])
     }
 
     func testMissingAgentHasExplicitValidationAndCannotSubmit() {

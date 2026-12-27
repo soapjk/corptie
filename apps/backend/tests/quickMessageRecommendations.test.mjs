@@ -70,7 +70,7 @@ test("real SQLite read worker isolates workers across Providers and matches mobi
   try {
     await store.initialize();
     const agent = store.createAgent({ id: "agent:quick", name: "Quick messages" });
-    store.createProject({ id: "w", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "w", name: "Project" });
     for (const id of ["a", "b", "c"]) store.createWorkerSession({ id, projectId: "w", title: id });
     for (const [id, provider, workerSessionId] of [["a1", "codex-app-server", "a"], ["c1", "claude-code", "c"], ["b1", "openclacky", "b"]]) {
       store.upsertSession({ id, title: id, agent: "Agent", provider, status: "complete", sessionKind: "worker", workerSessionId, projectId: "w" });

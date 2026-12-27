@@ -270,7 +270,6 @@
 "原图已加载" = "Original loaded";
 "原操作可能已经执行。这只解除本地操作锁，不撤销、不重发，也不将未知结果标记为成功。请先在实际数据中核对结果。" = "The operation may have run. Check the actual result first. Unlocking locally will not undo, resend or mark the operation as successful.";
 "原生管理" = "Native management";
-"参与 BOT（至少选择一个）" = "Participating BOTs (choose at least one)";
 "双击发送快捷消息" = "Double-tap to send a quick message";
 "发布新版本" = "Publish new version";
 "发送测试通知" = "Send test notification";
@@ -852,7 +851,6 @@
 "设置过期时间" = "Set expiration";
 "详情连接中断，保留上次数据" = "Disconnected from details. Showing last known data.";
 "语言与系统设置" = "Language and system settings";
-"请先在目标设备配置 BOT。" = "Configure BOTs on the target device first.";
 "请先处理工作区状态" = "Resolve the workspace state first";
 "请先处理当前或主 Worktree 的未提交修改" = "Resolve uncommitted changes in the current or main Worktree first.";
 "请在 Mac 上登录同一账号并开启远程连接。" = "Sign in to the same account on your Mac and enable remote access.";
@@ -1039,7 +1037,6 @@
 "知道了" = "Got it";
 "未绑定 BOT" = "Unassigned BOT";
 "此 BOT 已不可用，请重新选择。" = "This BOT is no longer available. Choose another BOT.";
-"此项目没有可用 BOT。" = "No BOTs are available for this project.";
 "没有可用的 BOT 或执行引擎。" = "No BOT or provider is available.";
 
 "离线只读" = "Offline · Read only";
@@ -1085,3 +1082,4 @@
 "已安排自动推进" = "Automatic continuation queued";
 "自动清理未完成" = "Automatic cleanup incomplete";
 "自动推进失败" = "Automatic continuation failed";
+"此设备没有可用 BOT。" = "No BOTs are available on this device.";

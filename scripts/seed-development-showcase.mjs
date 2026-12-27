@@ -68,7 +68,7 @@ async function createSampleRepository(root, spec) {
   }));
 }
 
-async function createProject(store, root, spec, roles) {
+async function createProject(store, root, spec) {
   const changes = await createSampleRepository(root, spec);
   const localState = await ensureRepositoryLocalState(root, { scope: "projectShared" });
   const snapshot = await createGitWorkspaceSnapshot(root);
@@ -79,7 +79,7 @@ async function createProject(store, root, spec, roles) {
   const { workspaceId } = store.getGitRepository(repositoryId);
   const project = store.createProject({
     id: "work:showcase-" + spec.file, name: spec.name, description: spec.description, profile: "software",
-    workspaceId, contributorAgentIds: spec.team.map(key => roles[key].roleId)
+    workspaceId
   });
   projectGitHandlers.registerProjectGitBinding(store, {
     projectId: project.id, workspaceId, repositoryId, worktreeId: tree.worktreeId, branchName: tree.branchName
@@ -190,9 +190,9 @@ async function seed(dataRoot) {
     const projectsRoot = join(dataRoot, "projects");
     await mkdir(projectsRoot);
     for (const spec of projects.toReversed()) {
-      const project = await createProject(store, join(projectsRoot, spec.name), spec, roles);
+      const project = await createProject(store, join(projectsRoot, spec.name), spec);
       const [title, question, answer] = spec.discussion;
-      histories.push({ key: "discussion-" + spec.file, bot: spec.team[0], title, turns: [[question, answer]],
+      histories.push({ key: "discussion-" + spec.file, bot: spec.discussionBot, title, turns: [[question, answer]],
         sessionKind: "projectChat", ...project });
       for (const task of spec.tasks) histories.push({ ...task, ...project, sessionKind: "worker" });
     }

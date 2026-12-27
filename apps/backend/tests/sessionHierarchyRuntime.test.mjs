@@ -48,7 +48,7 @@ test('three levels of native workers preserve Work, paginate scoped children and
   assert.deepEqual(search.workerSessions.map(row => row.logicalSessionId),[leaf.logicalSessionId]);
   assert.deepEqual(new Set(search.ancestors.map(row => row.logicalSessionId)),new Set([root.logicalSessionId,child.logicalSessionId]));
   assert.deepEqual(new Set(deepest.ancestors.map(row => row.logicalSessionId)),new Set([root.logicalSessionId,child.logicalSessionId]));
-  const other = seed.createProject({id:'work:other',name:'Other',contributorAgentIds:[f.agent.agentId]});
+  const other = seed.createProject({id:'work:other',name:'Other'});
   assert.throws(() => worker(f,'cross',root,{projectId:other.id}),/SESSION_PARENT/);
   assert.throws(() => worker(f,'bad',discussion),/SESSION_PARENT/);
   assert.throws(() => worker(f,'self',{logicalSessionId:'logical:self'}),/SESSION_PARENT/);

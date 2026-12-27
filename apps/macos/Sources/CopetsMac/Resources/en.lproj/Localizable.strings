@@ -183,7 +183,6 @@
 "%d Worktrees require conflict resolution" = "%d Worktrees require conflict resolution";
 "Resolve Conflicts…" = "Resolve Conflicts…";
 "Open Conflict CorptieTask" = "Open Conflict Session";
-"Add an IC BOT to this Project before creating the resolution CorptieTask" = "Add an IC BOT to this project before creating the conflict resolution session.";
 "Create and immediately start a CorptieTask to resolve these merge conflicts" = "Create and immediately start a Session to resolve these merge conflicts";
 "Create Conflict-Resolution CorptieTask" = "Create Conflict-Resolution Session";
 "This CorptieTask will be created under Project %@ and start immediately." = "This Session will be created under Project %@ and start immediately.";
@@ -191,7 +190,6 @@
 "CorptieTask title" = "Session title";
 "Resolve completed Worktree merge conflicts" = "Resolve completed Worktree merge conflicts";
 "After confirmation, Corptie will bind this CorptieTask to BOT %@ and start its Project Session in a dedicated Integration Worktree." = "After confirmation, BOT %@ will resolve conflicts in a dedicated integration Worktree.";
-"This Project has no available IC BOT." = "This Project has no available IC BOT.";
 "Create and Start CorptieTask" = "Create and Start CorptieTask";
 "Connecting to the server…" = "Connecting to the server…";
 "Click to copy Session title" = "Click to copy Session title";
@@ -520,7 +518,6 @@
 "负责 BOT" = "Responsible BOT";
 "请选择 BOT" = "Select a BOT";
 "请选择负责该 CorptieTask 的 BOT。" = "Select the BOT responsible for this CorptieTask.";
-"当前项目没有可用的 Independent Contributor BOT。" = "This Project has no available Independent Contributor BOT.";
 "仅创建不执行" = "Create Without Running";
 "创建后立即执行" = "Create and Run";
 "重试执行" = "Retry Execution";
@@ -621,7 +618,6 @@
 "来源" = "Source";
 "标签（逗号分隔）" = "Tags (comma-separated)";
 "设置目标日期" = "Set Target Date";
-"Contributor BOT" = "Contributor BOT";
 "WORKSPACE" = "WORKSPACE";
 "Select a Session" = "Select a Session";
 "Unable to Load CorptieTask" = "Unable to Load CorptieTask";
@@ -1085,7 +1081,6 @@
 "Project Chat" = "Project Discussion";
 "Start Project Chat" = "Start Project Discussion";
 "Open Project Chat" = "Open Project Discussion";
-"请至少选择一个 Contributor BOT；创建项目时会由其中一个 BOT 建立项目讨论。" = "Select at least one Contributor BOT to start the project's discussion.";
 "项目讨论必须绑定一个项目。" = "Project Discussion must be linked to a project.";
 "引用内容" = "References";
 "已安装 Skill" = "Installed Skills";
@@ -1835,7 +1830,6 @@
 
 "加载中…" = "Loading…";
 
-"当前项目没有可用 BOT，请先在项目详情中添加 BOT。" = "No BOTs are available in this Project. Add a BOT in Project details.";
 
 "执行配置尚未就绪，请检查后重试。" = "Execution settings are not ready. Check the settings and try again.";
 
@@ -2779,11 +2773,9 @@
 "无法确认可访问的主工作树路径，请选择其他目录。" = "No accessible main worktree could be confirmed. Choose another folder.";
 "前往主工作树" = "Open Main Worktree";
 "Git 项目只能选择主工作树的根目录。请在目标设备上运行 git worktree list 查看主工作树路径。" = "Select the root of the main Git worktree. Run git worktree list on the target device to find its path.";
-"项目 BOT" = "Project BOTs";
 "此设备没有可用 BOT" = "No BOTs are available on this device.";
 "正在连接设备…" = "Connecting to device…";
 "正在读取远端配置…" = "Loading remote settings…";
-"远端项目需要可用的 BOT 和 Provider" = "This project needs an available agent and provider.";
 "暂无项目" = "No projects";
 "搜索项目" = "Search projects";
 "没有匹配的项目" = "No matching projects";
@@ -2808,7 +2800,6 @@
 "远端不支持此操作，请检查后端更新。" = "The remote device doesn’t support this operation. Check for a backend update.";
 "远端权限由目标设备管理。" = "The remote device manages permissions.";
 "未能读取远端项目配置。" = "Couldn’t load the remote project settings.";
-"此项目没有可用 BOT。" = "No BOTs are available for this project.";
 "此设备没有可用的执行引擎。" = "No providers are available on this device.";
 "正在校验数据库备份" = "Checking database backup";
 "本地数据准备时间较长" = "Local data is taking longer to prepare";
@@ -3296,7 +3287,6 @@
 "设备「%@」无法读取 %@ 模型。请检查该设备的 Provider 程序和工作目录。" = "Device “%@” cannot load models for %@. Check its provider executable and working directory.";
 "设置失败：%@" = "Could not apply settings — %@";
 "请先在 BOT 管理页创建 BOT。" = "Create a BOT in BOT management first.";
-"请先在项目详情中分配 BOT。" = "Assign BOTs in project details first.";
 "请只扫描你自己的 Mac 显示的二维码，并核对待批准设备。" = "Only scan codes displayed on your own Mac. Verify each device before approval.";
 "请在工作台加载对应设备的项目或会话后再打开。" = "Load the device's projects or sessions in the workspace before opening.";
 "请在底部设备筛选中选择本机。" = "Select this device in the device filter below.";
@@ -3334,7 +3324,6 @@
 "选择版本" = "Select version";
 "选择 BOT" = "Choose BOT";
 "选择项目使用的文件夹" = "Choose project folder";
-"选择项目 BOT" = "Choose project BOTs";
 "通过互联网访问这台 Mac" = "Access this Mac over the internet";
 "配对新设备" = "Pair new device";
 "重新检查文件" = "Recheck file";
@@ -3362,7 +3351,6 @@
 "项目与会话" = "Projects and sessions";
 "项目创建失败，可重试。" = "Could not create project. Try again.";
 "项目或技术关键词，逗号分隔" = "Project or technology keywords, separated by commas";
-"项目暂无可用 BOT" = "No BOTs available in this project";
 "项目画布，滚轮缩放，拖动空白处平移" = "Project canvas. Scroll to zoom and drag empty space to pan.";
 "项目记忆" = "Project memories";
 "驳回重规划" = "Reject and replan";
@@ -3424,3 +3412,4 @@
 "已安排自动推进" = "Automatic continuation queued";
 "自动清理未完成" = "Automatic cleanup incomplete";
 "自动推进失败" = "Automatic continuation failed";
+"此设备没有可用 BOT。" = "No BOTs are available on this device.";

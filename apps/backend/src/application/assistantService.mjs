@@ -104,10 +104,12 @@ export class AssistantService {
     const text = String(content ?? "").trim();
     if (!text) return { tool: "none", args: {} };
 
-    if (/建|创建|新建/.test(text) && /项目|目标|project/i.test(text)) {
+    // A task title can mention its project, e.g. “创建 Task 已有项目”.
+    const entity = /建/.test(text) && text.match(/项目|目标|project|工作项|任务|task|work.?item/i)?.[0];
+    if (entity && /项目|目标|project/i.test(entity)) {
       return { tool: "project.create", args: { name: this.extractName(text) } };
     }
-    if (/建|创建|新建/.test(text) && /工作项|任务|task|work.?item/i.test(text)) {
+    if (entity) {
       return { tool: "workerSession.create", args: { title: this.extractName(text) } };
     }
     if (/建|创建|新建/.test(text) && /agent|智能体|助手/i.test(text)) {
@@ -144,13 +146,13 @@ export class AssistantService {
           { role: "user", content },
           {
             role: "assistant",
-            content: "创建项目必须先选择至少一个 Contributor BOT。请使用“新建项目”表单完成创建。"
+            content: "请使用“新建项目”表单完成创建。"
           }
         ];
       }
       case "workerSession.create": {
         if (!(await this.projectService.listProjects()).length) return [{ role: "user", content },
-          { role: "assistant", content: "请先新建项目并选择 Contributor BOT，然后新建任务会话。" }];
+          { role: "assistant", content: "请先新建项目，然后新建任务会话。" }];
         return [{ role: "user", content }, { role: "assistant", content: "请使用“新建任务会话”表单创建。" }];
       }
       case "agent.create": {

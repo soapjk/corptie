@@ -352,7 +352,6 @@ struct UnifiedConversationCreateView: View {
 
     private var project: Project? { projectID.flatMap { backend.appState.project($0) } }
     private var roles: [Role] {
-        // Local roles are global. A paired host owns its project membership.
         if draftState.usesWorkspace { return catalog?.roles ?? [] }
         return client.roles.filter { $0.status == "available" }
     }
@@ -370,9 +369,9 @@ struct UnifiedConversationCreateView: View {
             return draftState.projectCatalog == nil ? L10n("正在读取远端配置…") : ProjectAccessIssue.denied.message
         }
         if taskMode && project == nil { return L10n("请选择项目。") }
-        if roles.isEmpty { return taskMode ? L10n("此项目没有可用 BOT。") : L10n("此设备没有可用 BOT。") }
+        if roles.isEmpty { return L10n("此设备没有可用 BOT。") }
         if draftState.destination.requestedRoleID != nil && roleID == nil {
-            return L10n("所选 BOT 在当前目标不可用，请重新选择 BOT 或项目。")
+            return L10n("请选择可用的 BOT。")
         }
         if providers.isEmpty { return L10n("此设备没有可用的执行引擎。") }
         if !roles.contains(where: { $0.roleId == roleID }) { return L10n("请选择可用的 BOT。") }
@@ -448,12 +447,6 @@ struct UnifiedConversationCreateView: View {
             await draftState.loadDraftModels(from: catalog)
         }
         .onChange(of: client.roles) { _, _ in
-            if !draftState.usesWorkspace && draftState.localOptionsReady { draftState.reloadOptions() }
-        }
-        .onChange(of: project?.primaryAgentId) { _, _ in
-            if !draftState.usesWorkspace && draftState.localOptionsReady { draftState.reloadOptions() }
-        }
-        .onChange(of: project?.contributorRoleIds) { _, _ in
             if !draftState.usesWorkspace && draftState.localOptionsReady { draftState.reloadOptions() }
         }
         .onChange(of: catalog?.agentProviders) { _, _ in reconcile() }
@@ -582,18 +575,10 @@ struct UnifiedConversationCreateView: View {
         for host in hosts where parentWorkerSessionID == nil || active == host.id {
             if active == host.id && !draftState.awaitingProject {
                 let scope = directory.creationRoute(active)?.workspaceScope
-                let allowed = roles
-                for role in allowed {
+                for role in roles {
                     let remote = scope.flatMap { directory.role(BotChatKey(roleID: role.roleId, workspace: $0)) }
                     result.append(.init(host: host, roleID: role.roleId, name: role.name,
                                         avatar: remote?.avatarReference ?? role.avatarPath))
-                }
-                if let scope, projectID != nil, catalog != nil {
-                    let ids = Set(allowed.map(\.roleId))
-                    for role in directory.roles(on: scope) where role.status == "available" && !ids.contains(role.id) {
-                        result.append(.init(host: host, roleID: role.id, name: role.name,
-                                            avatar: role.avatarReference, issue: L10n("此项目不可用")))
-                    }
                 }
             } else if host.id == DesktopProjectDirectory.localID {
                 for role in client.roles where role.status == "available" {

@@ -71,7 +71,6 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       runInTransaction: (...args) => ports.runInTransaction(...args),
       listProjects: (...args) => ports.listProjects(...args),
       getWorkspace: (...args) => ports.getWorkspace(...args),
-      getAgent: (...args) => ports.getAgent(...args),
       listWorkerSessions: (...args) => ports.listWorkerSessions(...args),
       getProject: (...args) => ports.getProject(...args),
     });
@@ -156,7 +155,6 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       getDatabase: () => getDatabase(),
       selectAll: (...args) => ports.selectAll(...args),
       selectOne: (...args) => ports.selectOne(...args),
-      assertAssignableAgent: (...args) => ports.assertAssignableAgent(...args),
       getWorkspace: (...args) => ports.getWorkspace(...args),
       createWorkspace: (...args) => ports.createWorkspace(...args),
       runInTransaction: (...args) => ports.runInTransaction(...args),

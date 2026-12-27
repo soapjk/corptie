@@ -106,7 +106,7 @@ struct RepositoryIntegrationConflictCorptieTaskConfirmationView: View {
                 .foregroundStyle(CorptiePalette.secondaryText)
             } else if status.eligibleAgents.isEmpty {
                 Label(
-                    L10n("This Project has no available IC BOT."),
+                    L10n("此设备没有可用 BOT。"),
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.system(size: 11, weight: .semibold))

@@ -16,7 +16,7 @@ test("real Store inventory is paginated and excludes private implementation fiel
     await store.initialize();
     const agent = store.createAgent({ id: "agent:test", name: "TestAgent" });
     for (const suffix of ["One", "Two"]) {
-      const project = store.createProject({ id: `work:${suffix}`, name: `Project${suffix}`, contributorAgentIds: [agent.agentId] });
+      const project = store.createProject({ id: `work:${suffix}`, name: `Project${suffix}` });
       const task = store.createWorkerSession({ id: `session:${suffix}`, projectId: project.id, title: `Task${suffix}`,
         mainAgentId: agent.agentId});
       store.createSession({ id: `session:${suffix}`, title: `Session${suffix}`, sessionKind: "worker",
@@ -63,9 +63,9 @@ test("projects advertise avatar availability only; bytes resolve solely from the
     const stray = join(directory, "secret.png");
     await writeFile(stray, "PRIVATE");
     const agent = store.createAgent({ id: "agent:test", name: "TestAgent" });
-    store.createProject({ id: "work:managed", name: "Managed", contributorAgentIds: [agent.agentId], avatarPath: managed });
-    store.createProject({ id: "work:stray", name: "Stray", contributorAgentIds: [agent.agentId], avatarPath: stray });
-    store.createProject({ id: "work:plain", name: "Plain", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "work:managed", name: "Managed", avatarPath: managed });
+    store.createProject({ id: "work:stray", name: "Stray", avatarPath: stray });
+    store.createProject({ id: "work:plain", name: "Plain" });
     const api = new ClientReadAPI(projectWorkspaceTestStore(store), { avatarsRoot });
     const items = (await api.list("projects", new URLSearchParams())).items;
     const byId = Object.fromEntries(items.map(item => [item.id, item]));

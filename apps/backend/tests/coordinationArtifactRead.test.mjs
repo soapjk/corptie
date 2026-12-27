@@ -44,7 +44,7 @@ async function fixture(t, provider = "codex-app-server", Service = AsyncArtifact
   });
   artifacts = new Service({ store: Service === AsyncArtifactService ? port : store, contentRoot: store.layout.artifactsDirectory });
   const agent = store.createAgent({ name: "Reader", provider });
-  const project = store.createProject({ name: "Documents", contributorAgentIds: [agent.agentId] });
+  const project = store.createProject({ name: "Documents" });
   const core = new CollaborationCore(store);
   function open(name) {
     const sessionId = `session:${name}`;
@@ -330,7 +330,7 @@ test("local Session creation rolls back on lost grant or owner change before com
   finally { artifacts.createDatabaseSteps = original; }
   for (const table of ["artifacts", "artifact_versions", "artifact_references"])
     assert.equal(store.db.get("SELECT COUNT(*) AS n FROM " + table).n, 0);
-  const other = store.createProject({ name: "Foreign", contributorAgentIds: [store.getSession(main.sessionId).agentId] });
+  const other = store.createProject({ name: "Foreign" });
   await assert.rejects(artifacts.create({ ...local, projectId: other.id }, input), { code: "ARTIFACT_REFERENCE_TARGET_FORBIDDEN" });
   await assert.rejects(artifacts.create(local, { ...input, boundSessionId: f.main.sessionId }), { code: "ARTIFACT_SCOPE_INVALID" });
   const [created, replay] = await Promise.all([artifacts.create(local, input), artifacts.create(local, input)]);

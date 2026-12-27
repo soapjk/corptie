@@ -629,8 +629,7 @@ export class CoordinationTurnDatabaseService {
     this.live(execution);const {reference,task,request,shadow,ownerId,reportBatchId,originalSource,saved,rootTurnId,message}=execution;
     const reads=saved?.readResults??[];
       const session = this.store.getSession(reference.sessionId);
-      const project = this.store.getProject(task.project_id);
-      const contributors = (project?.contributorAgentIds ?? []).map(id => this.store.getAgent(id)).filter(Boolean)
+      const roles = this.store.listAgents().filter(role => role.status === "available")
         .map(role => ({ agentId: role.agentId, name: role.name }));
       const history = this.store.readContextConversationPage(reference.sessionId, { limit: 12 }).items ?? [];
       const requestContext = request ? { requestId: request.request_id,
@@ -651,7 +650,7 @@ export class CoordinationTurnDatabaseService {
       const assigned=new Set(executionContext?.plan.steps.map(step=>step.assignment?.dispatchId).filter(Boolean)??[]);
       const dispatchIds=deliveryBlock ? [blockedDispatchId,deliveryBlock.repair?.dispatchId].filter(Boolean)
         : this.dispatch.progress?.reportDispatches(originalSource) ?? (planId ? [...assigned] : null);
-      const payload = { requestContext, task: { id: task.id, title: task.title}, contributors, children,
+      const payload = { requestContext, task: { id: task.id, title: task.title}, roles, children,
         shadowSummary: this.dispatch.shadow && (planId || reportBatchId) ? this.store.selectOne(`SELECT report_id,body,decision_json,requirement_revision,created_at
           FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id IN (?,?) ORDER BY created_at DESC LIMIT 1`,
           [ownerId, planId && `summary-plan:${planId}` || null, reportBatchId && `summary-batch:${reportBatchId}:${shadow?.requirement_revision}` || null]) : null,

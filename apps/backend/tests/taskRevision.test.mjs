@@ -18,7 +18,6 @@ test("evolving a Task atomically freezes its prior revision as an immutable snap
     const agent = store.createAgent({ name: "Revision worker", role: "independentContributor" });
     const project = store.createProject({
       name: "Continuous_project",
-      contributorAgentIds: [agent.agentId]
     });
     const task = store.createTask({
       projectId: project.id,

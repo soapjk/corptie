@@ -21,7 +21,7 @@ async function fixture(options = {}) {
   await store.initialize();
   const agent = store.createAgent({ id: "agent:migration", name: "Migration", role: "independentContributor" });
   const project = store.createProject({
-    id: "project:migration", name: "Migration", contributorAgentIds: [agent.agentId]
+    id: "project:migration", name: "Migration"
   });
   store.upsertSession({
     id: "session:migration", title: "Migration", provider: "codex-app-server",

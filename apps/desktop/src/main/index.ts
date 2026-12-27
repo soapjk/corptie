@@ -12,7 +12,6 @@ import { Connection, decodeInvite } from './connection'
 import { chooseInvitation } from './invitation'
 import { WindowsHost } from './windowsHost'
 import { Preview } from './preview'
-import { roleName } from '../bridge/roleName'
 import { abilityChange, preferenceAction } from './preferences'
 import { Remote } from './remote'
 import { fitBounds, WindowBounds } from './bounds'
@@ -230,10 +229,8 @@ register('codex', z.tuple([z.enum(['account','login','select','cancelLogin']), i
 register('sharing', z.tuple([shareScope, z.enum(['status','enable','disable'])]),
   ({ win }, scope, action) => desktop().sharing(win, scope, action))
 register('invitation', z.tuple([shareScope]), (_, scope) => desktop().invitation(scope))
-register('localRoles', z.tuple([]), () => desktop().roles())
-register('localRole', z.tuple([key.regex(roleName)]), (_, name) => desktop().addRole(name))
-register('localProject', z.tuple([key.trim().min(1).max(100), id]), async ({ win, hub }, name, role) => {
-  const project = await desktop().project(win, name, role)
+register('localProject', z.tuple([key.trim().min(1).max(100)]), async ({ win, hub }, name) => {
+  const project = await desktop().project(win, name)
   if (project) broadcast({ kind: 'inventoryChanged', scope: hub.source.host.scope })
   return project
 })

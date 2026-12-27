@@ -160,7 +160,6 @@ struct PadCreateProjectSheet: View {
     @State private var name = PadProjectNameDraft()
     @State private var gitState = ProjectGitCreationState()
     @State private var description = ""
-    @State private var selectedRoles: Set<String> = []
     @State private var directory: String?
     @State private var browsing = false
     @State private var options: ClientProjectCreationOptions?
@@ -180,7 +179,7 @@ struct PadCreateProjectSheet: View {
     private var canCreate: Bool {
         options != nil && loadedHost == hostKey && name.canSubmit && host.connected && journal.matches(host)
             && connection.includesDevice(host.serverID)
-            && !selectedRoles.isEmpty && !journal.isBusy && !submitted
+            && !journal.isBusy && !submitted
             && (options?.directoryBrowsing != true || directory != nil) && gitState.isReady(for: gitSource)
     }
 
@@ -233,17 +232,6 @@ struct PadCreateProjectSheet: View {
                     TextField("描述（可选）", text: $description, axis: .vertical)
                 }
                 .disabled(journal.isBusy || submitted)
-                if let options {
-                    Section("参与 BOT（至少选择一个）") {
-                        if options.roles.isEmpty { Text("请先在目标设备配置 BOT。").foregroundStyle(.secondary) }
-                        ForEach(options.roles) { agent in
-                            Toggle(agent.name, isOn: Binding(get: { selectedRoles.contains(agent.id) }, set: {
-                                if $0 { selectedRoles.insert(agent.id) } else { selectedRoles.remove(agent.id) }
-                            }))
-                        }
-                    }
-                    .disabled(journal.isBusy || submitted)
-                }
                 if !journal.notice.isEmpty { Text(journal.notice).font(.footnote) }
                 if journal.pending?.kind == "project_create" {
                     Button("核对创建结果") { Task { await journal.reconcile(host) } }
@@ -313,7 +301,6 @@ struct PadCreateProjectSheet: View {
         directory = nil
         gitState = .init()
         name.selectDirectory(nil)
-        selectedRoles.removeAll()
         error = nil
     }
 
@@ -337,13 +324,13 @@ struct PadCreateProjectSheet: View {
         let device = host, state = journal
         let title = name.creationName(legacy: gitState.usesLegacyCreation(for: gitSource))
         let maintenance = gitState.maintenance(for: gitSource)
-        let path = directory, detail = description, roles = selectedRoles.sorted()
+        let path = directory, detail = description
         let previous = state.outcome
         submitted = true
         Task {
             await state.run(device, target: .project("new"), kind: "project_create", label: "新增项目") { api, requestID in
                 try await api.createProject(ClientProjectCreation(requestId: requestID, name: title,
-                    description: detail, contributorRoleIds: roles, directoryPath: path, maintenance: maintenance))
+                    description: detail, directoryPath: path, maintenance: maintenance))
             }
             if state.pending == nil && state.outcome == previous { submitted = false }
         }

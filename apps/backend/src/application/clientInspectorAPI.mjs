@@ -260,9 +260,6 @@ export class ClientInspectorAPI {
       }
       case "workerSession.update": {
         if (!task) throw deviceError("TASK_REQUIRED", 409);
-        if (fields.mainAgentId && !((await this.databaseStore.getProject(scope.projectId))?.contributorAgentIds ?? []).includes(fields.mainAgentId)) {
-          throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
-        }
         return this.updateWorkerSession(task.id, fields, task);
       }
       case "workerSession.reclaimWorktree": {

@@ -27,7 +27,7 @@ async function fixture() {
 async function setup(store, directory) {
   await store.initialize();
   store.createAgent({ id: "agent:a", name: "A", role: "independentContributor" });
-  store.createProject({ id: "work:a", name: "A", contributorAgentIds: ["agent:a"] });
+  store.createProject({ id: "work:a", name: "A" });
   store.createWorkerSession({ id: "session:a", projectId: "work:a", title: "A", mainAgentId: "agent:a" });
   store.createSession({ id: "session:a", title: "A", provider: "test-provider", status: "running",
     sessionKind: "worker", agentId: "agent:a", projectId: "work:a", workerSessionId: "session:a" });
@@ -581,7 +581,7 @@ test("auto-activated Global Memory is recalled in a different Project Session", 
     userEvent(f.store, "user", "I prefer short answers across all projects.");
     await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [proposal(events[0])] })
       .extractFromSession("session:a");
-    f.store.createProject({ id: "work:b", name: "B", contributorAgentIds: ["agent:a"] });
+    f.store.createProject({ id: "work:b", name: "B" });
     f.store.createSession({ id: "session:b", title: "B", provider: "test-provider", status: "running",
       sessionKind: "projectChat", projectId: "work:b", agentId: "agent:a" });
     const recall = await new MemoryRecallService({ store: f.store,

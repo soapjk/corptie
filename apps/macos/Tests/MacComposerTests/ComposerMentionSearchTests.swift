@@ -17,7 +17,7 @@ final class ComposerMentionSearchTests: XCTestCase {
     func testSelectedProjectMentionIsExcludedFromSharedCatalogResults() async throws {
         let search = ComposerMentionSearch()
         let project = Project(id: "project:one", workspaceId: "workspace:one", name: "Alpha",
-            description: "", status: "active", profile: "", tags: [], contributorRoleIds: [],
+            description: "", status: "active", profile: "", tags: [],
             createdAt: "", updatedAt: "")
         await search.search(request("Alpha"), sessionID: "current", sessions: [], projects: [project], draft: "@Alpha")
         let mention = try XCTUnwrap(search.candidate(at: 0)?.mention)

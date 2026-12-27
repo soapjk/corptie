@@ -260,7 +260,6 @@ public struct ClientProjectUpdate: Codable, Sendable, Equatable {
     public var profile: String?
     public var tags: [String]?
     public var workspaceId: String?
-    public var contributorRoleIds: [String]?
 
     public init(requestId: String? = nil, name: String? = nil, description: String? = nil) {
         self.requestId = requestId
@@ -268,21 +267,10 @@ public struct ClientProjectUpdate: Codable, Sendable, Equatable {
         self.description = description
     }
 
-    enum CodingKeys: String, CodingKey {
-        case requestId, name, description, profile, tags, workspaceId, sessionAutomation
-        case contributorRoleIds = "contributorAgentIds"
-    }
 }
 public struct ClientProjectCreationOptions: Decodable, Sendable {
     public let directoryBrowsing: Bool?
     public let directoryRoots: [String]?
-    public let roles: [ClientWorkerSessionCreationOptions.Resource]
-    // Legacy transport names remain stable; business code uses Role.
-    enum CodingKeys: String, CodingKey {
-        case roles = "agents"
-        case directoryBrowsing
-        case directoryRoots
-    }
 }
 public struct ClientChatCreationOptions: Decodable, Sendable {
     public struct Provider: Decodable, Identifiable, Sendable {
@@ -353,7 +341,6 @@ public struct ClientProjectCreation: Encodable, Sendable {
     public let requestId: String
     public let name: String
     public let description: String?
-    public let contributorRoleIds: [String]
     public let directoryPath: String?
     private let id: String?
     private let avatarPath: String?
@@ -361,13 +348,12 @@ public struct ClientProjectCreation: Encodable, Sendable {
     private let tags: [String]?
     private let workspaceId: String?
 
-    public init(requestId: String, name: String, description: String, contributorRoleIds: [String],
+    public init(requestId: String, name: String, description: String,
                 directoryPath: String? = nil, maintenance: ClientProjectMaintenance? = nil) {
         self.maintenance = maintenance
         self.requestId = requestId
         self.name = name
         self.description = description
-        self.contributorRoleIds = contributorRoleIds
         self.directoryPath = directoryPath
         id = nil
         avatarPath = nil
@@ -377,7 +363,7 @@ public struct ClientProjectCreation: Encodable, Sendable {
     }
 
     // A local workspace ID and an authorized remote directory are distinct inputs.
-    public init(localID: String?, name: String, description: String?, contributorRoleIds: [String],
+    public init(localID: String?, name: String, description: String?,
                 avatarPath: String?, profile: String, tags: [String], workspaceId: String?,
                 requestId: String = UUID().uuidString, maintenance: ClientProjectMaintenance? = nil) {
         self.requestId = requestId
@@ -385,7 +371,6 @@ public struct ClientProjectCreation: Encodable, Sendable {
         directoryPath = nil
         self.name = name
         self.description = description
-        self.contributorRoleIds = contributorRoleIds
         id = localID?.isEmpty == false ? localID : nil
         self.avatarPath = avatarPath?.isEmpty == false ? avatarPath : nil
         self.profile = profile
@@ -393,11 +378,6 @@ public struct ClientProjectCreation: Encodable, Sendable {
         self.workspaceId = workspaceId?.isEmpty == false ? workspaceId : nil
     }
 
-    enum CodingKeys: String, CodingKey {
-        case requestId, name, description, directoryPath, id, avatarPath, profile, tags, workspaceId
-        case contributorRoleIds = "contributorAgentIds"
-        case maintenance
-    }
 }
 
 /// A single POST works with hosts returning either the original receipt or the

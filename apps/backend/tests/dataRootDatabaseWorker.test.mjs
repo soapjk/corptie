@@ -56,7 +56,7 @@ test("live and stopped upgrade checks retain unsent user messages without suppre
   assert.ok(requiresFreshRead("readBackendUpgradeBlockers"));
   const sessionId = "session:delivery", projectId = "work:demo", agentId = "agent:test";
   store.createAgent({ id: agentId, name: "Test" });
-  store.createProject({ id: projectId, name: "Demo", contributorAgentIds: [agentId] });
+  store.createProject({ id: projectId, name: "Demo" });
   store.upsertSession({ id: sessionId, title: "Delivery", projectId, agentId, provider: "test", status: "complete" });
   const binding = { bindingId: "b", providerId: "test", providerSessionId: "p", routingVersion: 1 };
   const enqueue = (messageId, type) => store.createUserMessageDelivery({ deliveryId: "d:" + messageId, messageId,

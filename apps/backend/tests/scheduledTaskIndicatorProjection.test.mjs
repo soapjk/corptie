@@ -18,7 +18,6 @@ async function fixture() {
   const project = store.createProject({
     id: "work:one",
     name: "ProjectOne",
-    contributorAgentIds: [agent.agentId]
   });
   const worker = store.createWorkerSession({
     projectId: project.id,

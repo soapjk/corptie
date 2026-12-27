@@ -53,7 +53,7 @@ async function fixture(t,{lostAcknowledgement=false,providerFailures=0,worker=fa
  const agent=seed.createAgent({name:'Deletion_worker',role:'independentContributor'});
  const input={id:'session:delete',title:'Delete_test',provider:'test',agentId:agent.agentId,sessionKind:'assistantChat',external:{provider:'test',threadId:'native:delete'}};
  if (worker) {
-  const project=seed.createProject({name:"History_project",contributorAgentIds:[agent.agentId]});
+  const project=seed.createProject({name:"History_project"});
   seed.createWorkerSession({id:input.id,title:input.title,projectId:project.id,mainAgentId:agent.agentId});
   Object.assign(input,{sessionKind:"worker",workerSessionId:input.id,projectId:project.id});
  }
@@ -168,7 +168,7 @@ test("receipt pages survive restart and leave unrelated history and sync revisio
 async function cleanupFixture(t) {
   const f=await fixture(t);
   const actor={type:"user",id:"user:local-macos"};
-  const projectId=f.seed.createProject({name:"Clean",contributorAgentIds:[f.agent.agentId]}).id;
+  const projectId=f.seed.createProject({name:"Clean"}).id;
   const add = name => {
     const id="session:"+name;
     const task=f.seed.createWorkerSession({id,title:name,projectId,mainAgentId:f.agent.agentId});
@@ -681,7 +681,7 @@ test('task reclamation retries the retained Provider target after restart', asyn
 test('restoring a pre-deletion database applies the receipt before serving history and retains the parent delivery', async t => {
  const f = await fixture(t);
  const ledger = join(f.directory,'session-erasures');
- const project = f.seed.createProject({name:'Parent_project',contributorAgentIds:[f.agent.agentId]});
+ const project = f.seed.createProject({name:'Parent_project'});
  const parent = f.seed.createWorkerSession({title:'Parent_delivery',projectId:project.id});
  f.seed.db.run(`INSERT INTO session_snapshots(id,worker_session_id,version,title,created_by_session_id,content_hash,created_at)
    VALUES(?,?,1,?,?,?,?)`,['snapshot:accepted',parent.id,'Delivered',f.input.id,'accepted-version',new Date().toISOString()]);
@@ -765,7 +765,7 @@ test('legacy page four resumes indexed inbox cleanup through all three ownership
 test('the background sweep resumes old RESTRICT jobs, removing publish receipts and preserving artifacts', async t => {
   const { store, seed, input, agent, resolve } = await fixture(t);
   const { logicalSessionCleanupStage } = await import('../src/store/sessionErasure.mjs');
-  const project = seed.createProject({ name: 'Deletion_project', contributorAgentIds: [agent.agentId] });
+  const project = seed.createProject({ name: 'Deletion_project' });
   const logical = 'logical:delete';
   seed.db.run(`INSERT INTO artifacts(artifact_id,project_id,title,visibility,created_by_actor_id,created_at,updated_at)
     VALUES ('a',?,'sample','project_private','user','ts','ts')`, [project.id]);
@@ -873,7 +873,7 @@ test("offline history purge is scoped, requires the reviewed set and rolls back 
   const f = await fixture(t), {seed, input, agent} = f;
   const directory = await realpath(f.directory);
   createCodeTaskObservabilityRecords(seed).createSchema();
-  const project = seed.createProject({name:"Offline_project",contributorAgentIds:[agent.agentId]});
+  const project = seed.createProject({name:"Offline_project"});
   const task = seed.createWorkerSession({id:"session:child:obsolete",title:"Obsolete",projectId:project.id,mainAgentId:agent.agentId});
   const keep = seed.createWorkerSession({title:"Keep_task",projectId:project.id});
   seed.createSession({id:task.id,title:"Archived",provider:"test",sessionKind:"worker",workerSessionId:task.id,

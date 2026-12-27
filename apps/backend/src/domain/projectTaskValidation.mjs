@@ -2,7 +2,7 @@ import { ENTITY_TITLE_RULE, isValidEntityTitle } from "./entityTitlePolicy.mjs";
 
 const PROJECT_CREATE_FIELDS = [
   "id", "name", "description", "avatarPath", "status", "profile", "tags",
-  "workspaceId", "contributorAgentIds", "primaryAgentId"
+  "workspaceId"
 ];
 
 const PROJECT_UPDATE_FIELDS = PROJECT_CREATE_FIELDS.filter(
@@ -57,8 +57,6 @@ export function validateProjectInput(input, operation = "create", { generatedNam
   if (has(input, "profile")) normalized.profile = string(input.profile, "profile", { nonEmpty: true, trim: true });
   if (has(input, "tags")) normalized.tags = stringArray(input.tags, "tags", { trim: true });
   if (has(input, "workspaceId")) normalized.workspaceId = optionalString(input.workspaceId, "workspaceId", { trim: true });
-  if (has(input, "contributorAgentIds")) normalized.contributorAgentIds = stringArray(input.contributorAgentIds, "contributorAgentIds", { trim: true, nonEmpty: true });
-  if (has(input, "primaryAgentId")) normalized.primaryAgentId = optionalString(input.primaryAgentId, "primaryAgentId", { trim: true });
 
   if (has(input, "status") && !["active", "archived"].includes(normalized.status)) {
     throw new EntityValidationError("INVALID_PROJECT_STATUS", "status", "active | archived", input.status);
@@ -71,24 +69,6 @@ export function validateProjectInput(input, operation = "create", { generatedNam
 
   if (operation === "create" && !has(input, "name")) {
     throw new EntityValidationError("INVALID_FIELD_TYPE", "name", "non-empty string", undefined, "Project name is required.");
-  }
-  if (operation === "create" && (!has(input, "contributorAgentIds") || normalized.contributorAgentIds.length === 0)) {
-    throw new EntityValidationError(
-      "PROJECT_CONTRIBUTOR_REQUIRED",
-      "contributorAgentIds",
-      "at least one assignable Agent ID",
-      input.contributorAgentIds,
-      "A Project requires at least one contributor Agent."
-    );
-  }
-  if (normalized.primaryAgentId && has(input, "contributorAgentIds")
-    && !normalized.contributorAgentIds.includes(normalized.primaryAgentId)) {
-    throw new EntityValidationError(
-      "PRIMARY_AGENT_OUTSIDE_PROJECT",
-      "primaryAgentId",
-      "Agent ID included in contributorAgentIds",
-      normalized.primaryAgentId
-    );
   }
   return normalized;
 }

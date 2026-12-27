@@ -23,15 +23,17 @@ async function fixture(t, options = {}) {
   const store = new CorptieStore({ dataRoot: directory, dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize({ initializeRuntimeIndexes: false });
   t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
-  const agent = store.createAgent({ name: "Contributor", role: "independentContributor" });
+  const agent = options.noRole ? null : store.createAgent({ name: "Contributor", role: "independentContributor" });
   const events = [];
   const databaseStore = projectWorkspaceTestStore(store);
   const projectService = new ProjectApplicationService({ store: databaseStore, onEntityChanged: (...args) => events.push(args) });
-  store.createSession({ id: "provider:admin", title: "Admin", agentId: agent.agentId, sessionKind: "assistantChat" });
-  store.createLogicalSessionRoute({ logicalSessionId: "logical:admin", legacySessionId: "provider:admin",
-    providerThreadId: "provider:admin", providerSessionId: "provider:admin", providerId: "test-provider",
-    boundCwd: directory, sessionName: "Admin" });
-  store.grantSessionCapability("provider:admin", "platform.manage");
+  if (agent) {
+    store.createSession({ id: "provider:admin", title: "Admin", agentId: agent.agentId, sessionKind: "assistantChat" });
+    store.createLogicalSessionRoute({ logicalSessionId: "logical:admin", legacySessionId: "provider:admin",
+      providerThreadId: "provider:admin", providerSessionId: "provider:admin", providerId: "test-provider",
+      boundCwd: directory, sessionName: "Admin" });
+    store.grantSessionCapability("provider:admin", "platform.manage");
+  }
   const launches = [], deletions = [];
   const discussion = new ProjectDiscussionApplicationService({ projectService, launch: async ({ project, agent, providerId }) => {
     if (options.expectBase) assert.equal(await readFile(join(store.resolveWorkspaceRoot(project.workspaceId), ".corptie/.gitignore"), "utf8"), "*\n");
@@ -39,7 +41,7 @@ async function fixture(t, options = {}) {
     const id = `${providerId}:work:${launches.length}`;
     launches.push({ project, agent, providerId });
     if (options.addUserFileDuringLaunch) await writeFile(join(store.resolveWorkspaceRoot(project.workspaceId), "user-added.txt"), "preserve concurrent data");
-    store.createSession({ id, title: `${project.name}_Chat`, agentId: agent.agentId,
+    store.createSession({ id, title: `${project.name}_Chat`, agentId: agent?.agentId ?? null,
       sessionKind: "projectChat", projectId: project.id, cwd: store.resolveWorkspaceRoot(project.workspaceId) });
     store.createLogicalSessionRoute({ logicalSessionId: `logical:${id}`, legacySessionId: id,
       sessionKind: "projectChat", projectId: project.id,
@@ -64,7 +66,7 @@ async function fixture(t, options = {}) {
     projectDiscussionService: discussion, agentProviderRegistry: registry, getDefaultProviderId: () => "test-provider",
     emitEvent: () => {}, launchAgentSession: () => {}, startProjectSession: () => {} });
   const root = join(directory, "NewProject");
-  const args = { action: "create", name: "MarketCowSDK", patch: { profile: "software", contributorAgentIds: [agent.agentId] },
+  const args = { action: "create", name: "MarketCowSDK", patch: { profile: "software" },
     directory: { mode: "create", path: root }, idempotency_key: "project-create" };
   const catalog = new HostToolCatalog([{ id: "platform", tools: platformDynamicTools,
     authorize: ({ actorId, metadata }) => {
@@ -78,7 +80,7 @@ async function fixture(t, options = {}) {
 
 test("desktop/device creation allocates a real managed directory, Workspace and logical Project Chat", async t => {
   const f = await fixture(t);
-  const input = { id: "work:client:one", name: "ClientProject", contributorAgentIds: [f.agent.agentId] };
+  const input = { id: "work:client:one", name: "ClientProject" };
   const created = await f.initialization.createForClient(input);
   assert.ok((await stat(created.directory)).isDirectory());
   assert.ok(created.directory.startsWith(join(f.directory, "workspaces")));
@@ -100,7 +102,7 @@ test("SSH project creation binds a directory outside shared roots through the co
     createProject: (input, options) => f.initialization.createForClient(input, options)
   } });
   const identity = { deviceId: "device:ssh", sshWorkspace: true };
-  const input = { requestId: "ssh_project_001", name: "RemoteProject", contributorAgentIds: [f.agent.agentId], directoryPath: f.root };
+  const input = { requestId: "ssh_project_001", name: "RemoteProject", directoryPath: f.root };
   assert.deepEqual((await api.projectCreationOptions(identity)).directoryRoots, ["/"]);
   assert.deepEqual((await api.projectCreationOptions()).directoryRoots, [shared]);
   await assert.rejects(api.createProject({ deviceId: "device:ordinary" }, input), { code: "DIRECTORY_OUTSIDE_ROOT" });
@@ -116,7 +118,7 @@ test("SSH project creation binds a directory outside shared roots through the co
 
 test("desktop/device creation failure rolls back metadata and the managed Project directory", async t => {
   const f = await fixture(t, { failAfterSession: true });
-  await assert.rejects(f.initialization.createForClient({ name: "ClientProject", contributorAgentIds: [f.agent.agentId] }), /post-session failure/);
+  await assert.rejects(f.initialization.createForClient({ name: "ClientProject" }), /post-session failure/);
   assert.equal(f.store.listProjects().length, 0);
   assert.equal(f.store.listWorkspaces().length, 0);
   assert.deepEqual(await readdir(join(f.directory, "workspaces")), []);
@@ -125,14 +127,14 @@ test("desktop/device creation failure rolls back metadata and the managed Projec
 test("new Project base exists before Provider launch", async t => {
   const f = await fixture(t, { expectBase: true });
   // Inspect through the actual creation result, not a metadata-only primitive.
-  const created = await f.initialization.createForClient({ name: "LocalBase", contributorAgentIds: [f.agent.agentId] });
+  const created = await f.initialization.createForClient({ name: "LocalBase" });
   assert.equal(await readFile(join(created.directory, ".corptie/.gitignore"), "utf8"), "*\n");
   assert.equal((await f.initialization.localState(created.id)).state, "ready");
 });
 
 test("legacy Project diagnosis is read-only and explicit repair uses its exact bound root", async t => {
   const f = await fixture(t);
-  const input = { id: "work:legacy:repair", name: "LegacyRepair", contributorAgentIds: [f.agent.agentId] };
+  const input = { id: "work:legacy:repair", name: "LegacyRepair" };
   const created = await f.initialization.createForClient(input);
   await rm(join(created.directory, ".corptie"), { recursive: true });
   f.store.setRuntimeState(`project-local-state:${created.id}`, null);
@@ -145,7 +147,7 @@ test("legacy Project diagnosis is read-only and explicit repair uses its exact b
 
 test("failed managed Project creation preserves files concurrently added during launch", async t => {
   const f = await fixture(t, { failAfterSession: true, addUserFileDuringLaunch: true });
-  const error = await f.initialization.createForClient({ name: "Preserve", contributorAgentIds: [f.agent.agentId] }).catch(error => error);
+  const error = await f.initialization.createForClient({ name: "Preserve" }).catch(error => error);
   assert.match(error.message, /retained for inspection/);
   assert.equal(await readFile(join(error.retainedDirectory, "user-added.txt"), "utf8"), "preserve concurrent data");
   assert.equal(f.store.listProjects().length, 0);
@@ -176,11 +178,21 @@ async function assertRolledBack(f) {
   assert.equal(f.events.length, 0);
 }
 
+test("a new project initializes a bound discussion when the host has no roles", async t => {
+  const f = await fixture(t, { noRole: true });
+  assert.equal(f.store.listAgents().length, 0);
+  const project = await f.initialization.createForClient({ name: "NoRoles" });
+  const discussion = f.store.getProjectChatSession(project.id);
+  assert.ok(discussion);
+  assert.equal(discussion.agentId ?? null, null);
+  assert.equal(f.store.getLogicalSessionByLegacySessionId(discussion.id).projectId, project.id);
+});
+
 test("Project create schema rejects legacy metadata-only input and describes explicit directory/Git strategies", () => {
   const tool = platformDynamicTools.find(entry => entry.name === "corptie_platform_projects_manage");
   const validate = new Ajv({ strict: false }).compile(tool.inputSchema);
   assert.equal(validate({ action: "create", name: "MarketCowSDK", patch: { profile: "software" } }), false);
-  assert.equal(validate({ action: "create", name: "MarketCowSDK", patch: { contributorAgentIds: ["agent:one"] },
+  assert.equal(validate({ action: "create", name: "MarketCowSDK",
     directory: { mode: "create", path: "/tmp/NewProject" }, git: { mode: "init" }, idempotency_key: "create" }), true);
   assert.equal(validate({ action: "create", name: "MarketCowSDK", patch: { contributorAgentIds: [] },
     directory: { mode: "create", path: "/tmp/NewProject" }, idempotency_key: "create" }), false);
@@ -367,7 +379,7 @@ test("binding a Git subdirectory or linked checkout never substitutes the main w
   await run("git", ["-C", f.root, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-m", "initial"]);
   await run("git", ["-C", f.root, "worktree", "add", "-b", "linked", linked]);
   await assert.rejects(f.initialization.createForClient({
-    name: "LinkedProject", contributorAgentIds: [f.agent.agentId], directoryPath: linked
+    name: "LinkedProject", directoryPath: linked
   }, { identity: { sshWorkspace: true } }), { code: "PROJECT_REPOSITORY_ROOT_REQUIRED" });
   assert.equal(f.launches.length, 0);
   assert.equal(f.store.listProjects().length, 0);
@@ -422,7 +434,7 @@ async function maintenanceFixture(t, options) {
   await git("branch", "release/2.0");
   const head = await git("rev-parse", "HEAD");
   const create = (id, maintenance, extra={}) => f.initialization.createForClient({
-    id, directoryPath:root, contributorAgentIds:[f.agent.agentId], maintenance, ...extra
+    id, directoryPath:root, maintenance, ...extra
   }, { identity:sshOwner });
   const api = (action, body, who=desktopOwner) => f.initialization.git.handle(action,body,who);
   return { ...f, root, head, git, create, api, port:f.initialization.store };
@@ -436,7 +448,7 @@ test("desktop and mobile title metadata follows the primary worktree independent
     createProject: (input, options) => f.initialization.createForClient(input, options)
   } });
   const created = await api.createProject(sshOwner, {
-    requestId: "ssh_project_trunk", name: "Product", contributorAgentIds: [f.agent.agentId],
+    requestId: "ssh_project_trunk", name: "Product",
     directoryPath: f.root, maintenance: { mode: "local", branch: "trunk" }
   }, () => sshOwner);
   const primary = created.entityResult;
