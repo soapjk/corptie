@@ -4,13 +4,20 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { componentKinds } from "../src/runtime/backendUpgradeRunner.mjs";
 import { packageLinuxComponents, releaseMetadata } from "../../../scripts/package-backend-release.mjs";
 
 // Exercise the real launcher, ownership, Linux flock, /proc executable check
 // and owner socket. Only the host's supervisor layout and port are virtual.
-for (const action of ["start", "upgrade", "blocked upgrade"]) {
+for (const { action, pending, force, newer, refusal } of [
+  { action: "start" },
+  { action: "upgrade" },
+  { action: "blocked upgrade", pending: true, refusal: "offline_work_pending" },
+  { action: "forced upgrade with a persisted turn", pending: true, force: true },
+  { action: "forced upgrade with a newer database", pending: true, force: true, newer: true, refusal: "schema_conflict" }
+]) {
   test("Linux " + action + " with a dead backend owner", { skip: process.platform !== "linux" }, async t => {
     const home = await mkdtemp(join(tmpdir(), "corptie-install-"));
     const sockets = await mkdtemp("/tmp/corptie-enroll-");
@@ -62,7 +69,20 @@ for (const action of ["start", "upgrade", "blocked upgrade"]) {
       'cd "$release/apps/backend"', 'exec "$release/node" src/server.mjs', ''].join("\n"), 0o700);
     const installed = join(root, "releases/installed/apps/backend");
     await put(join(installed, "package.json"), JSON.stringify({ name: "@corptie/backend", corptieRelease: build }));
-    await put(join(data, "database/corptie.sqlite"), "fixture");
+    const dbPath = join(data, "database/corptie.sqlite");
+    await put(dbPath, "");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`PRAGMA user_version = ${newer ? target.schemaVersion + 1 : build.schemaVersion};
+      CREATE TABLE session_turns(execution_status);
+      CREATE TABLE agent_operations(status, kind, started_at, target_turn_id, execution_evidence_json, source_json,
+        operation_id, session_id);
+      CREATE TABLE message_deliveries(message_id, session_id, delivery_id, status, attempt_count, last_attempt_at,
+        provider_turn_id, pending_provider_turn_id, provider_acknowledged_at);
+      CREATE TABLE scheduled_session_runs(status);
+      CREATE TABLE worktree_integration_jobs(status);
+      CREATE TABLE artifact_content_operations(status);`);
+    if (pending) db.exec("INSERT INTO session_turns VALUES ('running')");
+    db.close();
     await put(join(data, "client-devices/devices.json"), JSON.stringify({ serverId }));
     await put(owner, JSON.stringify({ pid: process.pid }));
     assert.equal(remote({ action: "inspect" }).state, "service_unresponsive");
@@ -99,17 +119,25 @@ for (const action of ["start", "upgrade", "blocked upgrade"]) {
       const activation = join(backend, "src/runtime/backendUpgradeRunner.mjs");
       await mkdir(dirname(activation), { recursive: true });
       await copyFile(runner, activation);
-      const blockers = action === "blocked upgrade" ? [{ kind: "active_session_turns", count: 1 }] : [];
+      // Use the real read-only upgrade check. A persisted turn is not a live owner.
+      const port = new URL("../src/runtime/dataRootDatabasePort.mjs", import.meta.url);
+      const rules = new URL("../src/store/migrations/versionRules.mjs", import.meta.url);
       await put(join(backend, "src/runtime/dataRootDatabasePort.mjs"),
-        `export const dataRootDatabaseOperation = () => ({schemaVersion:${build.schemaVersion}, blockers: ${JSON.stringify(blockers)}}),
-          closeDataRootDatabaseWorkers = () => {};`);
-      await put(join(backend, "src/store/migrations/versionRules.mjs"), "export const requiresSchemaBackup = () => false;");
+        `export * from "${port.href}";`);
+      await put(join(backend, "src/store/migrations/versionRules.mjs"), `export * from "${rules.href}";`);
+      const workloadPolicy = force ? "interruptAll" : "interruptPendingApprovals";
       run(join(release, "node"), [activation, "--activate", operationId,
-        Buffer.from(JSON.stringify({ ...input, target, workloadPolicy: "interruptPendingApprovals" })).toString("base64url")]);
+        Buffer.from(JSON.stringify({ ...input, target, workloadPolicy })).toString("base64url")]);
       const receipt = await read(join(work, "operation.json"));
-      if (blockers.length) {
+      assert.equal(receipt.workloadPolicy, workloadPolicy);
+      if (pending) {
+        const retained = new DatabaseSync(dbPath, { readOnly: true });
+        assert.equal(retained.prepare("SELECT execution_status FROM session_turns").get().execution_status, "running");
+        retained.close();
+      }
+      if (refusal) {
         assert.equal(receipt.state, "failed");
-        assert.equal(receipt.reason, "offline_work_pending");
+        assert.equal(receipt.reason, refusal);
         assert.equal((await read(owner)).pid, 2147483647);
         assert.match(await readFile(launcher, "utf8"), /releases\/installed"/);
         return;

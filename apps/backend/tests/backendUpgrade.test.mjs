@@ -620,6 +620,7 @@ test("a local desktop may start one inspected installation without a release or 
     assert.equal((await post("start", request)).status, 400);
   }
   assert.equal((await service.run(host, serverId, inspectionId, randomUUID(), normal, () => {})).state, "inspection_changed");
+  assert.equal((await service.run(host, serverId, inspectionId, randomUUID(), force, () => {})).state, "inspection_changed");
   assert.equal((await service.start(host, randomUUID(), inspectionId)).state, "inspection_changed");
   assert.equal((await service.start({ ...host, connectionId: "other" }, serverId, inspectionId)).state, "inspection_changed");
   const [started, duplicate] = await Promise.all([post("start", { inspectionId }), post("start", { inspectionId })]);
@@ -656,20 +657,40 @@ test("only a stopped, matching backend can start, with no retry after a lost res
   }
 });
 
-test("a stopped modern release upgrades directly, without draining, starting the old version or forcing", async () => {
-  const { service, calls, requests } = fixture({ remote: { pid: null, ownershipId: null } });
-  const status = await service.inspect(host, serverId, true);
-  assert.equal(status.state, "service_offline");
-  assert.deepEqual(requests, []);
-  const offer = await service.inspect(host, serverId);
-  assert.equal(offer.state, "available");
-  assert.equal(offer.offline, true);
-  assert.equal(offer.adoption, false);
-  assert.equal((await service.start(host, serverId, status.inspectionId)).state, "inspection_changed");
-  const run = policy => service.run(host, serverId, offer.inspectionId, randomUUID(), policy, () => {});
-  assert.equal((await run(force)).state, "inspection_changed");
-  assert.equal((await run(normal)).state, "completed");
-  assert.deepEqual(calls, ["inspect", "inspect", "plan", "stage", "activate"]);
+test("every stopped upgrade offer accepts either policy without starting or draining the old release", async () => {
+  for (const adoption of [false, true]) for (const policy of [normal, force]) {
+    const remote = { pid: null, ownershipId: null };
+    if (adoption) Object.assign(remote, { current: { version: "0.5.3", buildId: null }, serverId: null });
+    const { service, calls, requests, activationPolicies } = fixture({ remote });
+    const status = await service.inspect(host, serverId, true);
+    assert.equal(status.state, adoption ? "launcher_unsupported" : "service_offline");
+    assert.deepEqual(requests, []);
+    const offer = await service.inspect(host, serverId);
+    assert.equal(offer.state, "available");
+    assert.equal(offer.offline, true);
+    assert.equal(offer.adoption, adoption);
+    assert.equal((await service.start(host, serverId, status.inspectionId)).state, "inspection_changed");
+    const run = id => service.run(host, id, offer.inspectionId, randomUUID(), policy, () => {});
+    assert.equal((await run(randomUUID())).state, "inspection_changed");
+    assert.equal((await run(serverId)).state, "completed");
+    assert.deepEqual(activationPolicies, [policy]);
+    assert.deepEqual(calls, ["inspect", "inspect", "plan", "stage", "activate"]);
+  }
+});
+
+test("a stopped ordinary upgrade that finds pending records needs a fresh offer to force", async () => {
+  const pending = { state: "failed", reason: "offline_work_pending" };
+  const { service, calls, activationPolicies } = fixture({ remote: { pid: null, ownershipId: null },
+    intercept: ({ input, ok }) => {
+      if (input.action === "activate" && input.workloadPolicy === normal) return ok(pending);
+    } });
+  const run = (offer, policy) => service.run(host, serverId, offer.inspectionId, randomUUID(), policy, () => {});
+  const first = await service.inspect(host, serverId);
+  assert.deepEqual(await run(first, normal), pending);
+  assert.equal((await run(first, force)).state, "inspection_changed");
+  assert.equal((await run(await service.inspect(host, serverId), force)).state, "completed");
+  assert.deepEqual(activationPolicies, [force]);
+  assert.deepEqual(calls, ["inspect", "plan", "stage", "activate", "inspect", "plan", "stage", "activate"]);
 });
 
 test("wrong host, newer schema and untrusted manifests cannot trigger a transfer", async () => {

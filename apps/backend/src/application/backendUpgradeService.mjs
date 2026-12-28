@@ -413,8 +413,7 @@ export class BackendUpgradeService {
     const plan = this.#inspections.get(key);
     if (!id.test(operationId) || !plan?.release || plan.inspectionId !== inspectionId || !match(plan.host, host)
         || plan.info.lastOperation === operationId
-        || plan.expectedServerId !== expectedServerId || plan.expires <= Date.now()
-        || (!plan.info.pid && workloadPolicy === "interruptAll")) return { state: "inspection_changed" };
+        || plan.expectedServerId !== expectedServerId || plan.expires <= Date.now()) return { state: "inspection_changed" };
     this.#inspections.delete(key);
     const job = { host, inspectionId, operationId, expectedServerId, requestedPolicy: workloadPolicy,
       workloadPolicy, info: plan.info, envelope: plan.release.envelope, phase: "upload" };
