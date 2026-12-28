@@ -709,7 +709,7 @@ export class SkillRegistryService {
     }
     const enabled = this.sessionAbilityPreferences
       ? new Set(options.sessionReference
-        ? (await this.sessionAbilityPreferences.preferences(options.sessionReference)).enabledSkillIds : []) : null;
+        ? (options.sessionPreferences ?? await this.sessionAbilityPreferences.preferences(options.sessionReference)).enabledSkillIds : []) : null;
     const assigned = (await this.store.listRegistrySkills()).filter(skill => !enabled || enabled.has(skill.skillId));
     if (assigned.length === 0) return {};
     const result = new Map();

@@ -13,8 +13,9 @@ export function createArtifactFileDomain(store, service, authority) {
         store.enqueueEventOutbox({ outboxId: effectId, topic: "artifact-file-effects", eventType: "ArtifactFileEffect",
           sessionId: plan.context.sessionId, createdAt: new Date().toISOString(), payload: { owner: "artifact", kind,
             phase: "executing", artifactId: artifactId ?? null, context, input,
+            ...(kind === "promote" && {authorization:plan.authorization}),
             expectedRevision: plan.artifact?.resourceVersion ?? null } });
-        return { effectId };
+        return kind === "promote" ? {effectId, cwd:plan.cwd} : {effectId};
       }),
     completeArtifactBackupEffect: request => runKnowledgeCommand(store, "completeArtifactBackupEffect", request,
       effectId => complete(effectId, "backup")),
@@ -29,13 +30,13 @@ export function createArtifactFileDomain(store, service, authority) {
     readArtifactMessageImage: input => service.messageImageDatabase(input)
   };
   for (const [suffix, kind] of Object.entries(fileDomainKinds)) {
-    handlers[`readArtifact${suffix}Plan`] = (context, id, input) => service.fileAccessDatabase(authority(context), id, input, kind);
+    if (kind !== "promote") handlers[`readArtifact${suffix}Plan`] = (context, id, input) => service.fileAccessDatabase(authority(context), id, input, kind);
     if (kind === "localFile") continue;
     const method = `commitArtifact${suffix}`;
     handlers[method] = request => runKnowledgeCommand(store, method, request,
       (context, id, input, details) => {
-        if (kind !== "download") requireEffect(details.effectId, kind, id, input);
-        const result = service.commitFileAccessDatabase(authority(context), id, input, kind, details);
+        const effect = kind === "download" ? null : requireEffect(details.effectId, kind, id, input);
+        const result = service.commitFileAccessDatabase(authority(context), id, input, kind, details, effect?.authorization);
         if (kind !== "download") complete(details.effectId, kind);
         return result;
       });

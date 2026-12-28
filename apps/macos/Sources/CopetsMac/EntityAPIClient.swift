@@ -626,14 +626,16 @@ final class EntityAPIClient: ObservableObject {
                         reasoningLevel: String? = nil,
                         parentWorkerSessionId: String? = nil,
                         sourceSession explicitSourceSession: TaskSession? = nil) async -> CorptieWorkerSession? {
-        let backendClient = BackendClient.shared
-        guard let sourceSession = CorptieTaskSessionSourcePolicy.resolve(
-            projectId: projectId,
-            preferred: explicitSourceSession ?? backendClient.selectedSession,
-            sessions: backendClient.sessions
-        ), let sourceSessionId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: sourceSession) else {
-            errorMessage = L10n("所属项目没有可用于创建会话的 Session。")
-            return nil
+        let sourceSessionId: String?
+        if let explicitSourceSession {
+            guard explicitSourceSession.projectId == projectId, explicitSourceSession.archived != true,
+                  let id = CorptieTaskSessionSourcePolicy.sourceSessionId(for: explicitSourceSession) else {
+                errorMessage = L10n("所属项目没有可用于创建会话的 Session。")
+                return nil
+            }
+            sourceSessionId = id
+        } else {
+            sourceSessionId = nil
         }
         let workerSessionId = id.flatMap { $0.isEmpty ? nil : $0 } ?? "session:\(UUID().uuidString.lowercased())"
         var input = ClientWorkerSessionCreation(requestId: workerSessionId, projectId: projectId, title: title,

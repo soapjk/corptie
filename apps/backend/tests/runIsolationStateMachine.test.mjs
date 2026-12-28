@@ -33,3 +33,17 @@ test("terminal evidence and captured output survive cleanup and reopening the co
   assert.match((await service.takeCommandOutput(run.runId)),/durable child result/);
   assert.equal((await service.takeCommandOutput(run.runId)),null);
 });
+
+test("a project peer may inspect and cancel a Run but cleanup remains with its owner", async t => {
+  const peer = { ...session, logicalSessionId: "logical:peer", workerSessionId: "logical:peer" };
+  const { service } = await fixture(t, { serviceOptions: {
+    canManageRun: async (actor, run) => actor.workerSessionId === peer.workerSessionId && run.workerSessionId === session.workerSessionId
+  }});
+  const { context } = await service.prepareRun(prepareInput(), session);
+  const current = await service.inspect(context.runId, peer);
+  assert.equal(current.workerSessionId, session.workerSessionId);
+  const request = { runId: context.runId, expectedResourceVersion: current.resourceVersion, fencingToken: current.fencingToken };
+  await assert.rejects(service.inspect(context.runId, { ...peer, workerSessionId: "logical:outside" }), { code: "RUN_UNAUTHORIZED" });
+  assert.equal((await service.cancel(request, peer)).outcome, "cancelled");
+  await assert.rejects(service.cleanup(request, peer), { code: "RUN_UNAUTHORIZED" });
+});

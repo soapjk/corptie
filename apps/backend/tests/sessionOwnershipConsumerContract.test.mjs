@@ -83,7 +83,9 @@ test("metadata targets the exact runtime projection and rejects siblings, foreig
 
 test("hierarchy pages use logical edges and never infer a parent from a projection", async t => {
   const {store,project,other,worker}=await fixture(t, "Parent");
-  const root=store.getWorkerSession("session:Parent"), child=worker("Child",root), leaf=worker("Leaf",child);
+  const root=store.getWorkerSession("session:Parent"), child=worker("Child",root), leaf=worker("Leaf");
+  // A persisted tree from before the one-level creation rule.
+  store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[child.id,leaf.id]);
   const children=()=>store.readOwnedSessionHierarchyPage(project.id,[["parentLogicalSessionId",root.id]]);
   const page=children();
   assert.deepEqual(page.workerSessions.map(row=>row.id),[child.id]);

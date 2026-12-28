@@ -273,11 +273,13 @@ export class AsyncArtifactService {
     return { artifactId: id, referenceId: input.referenceId, version: plan.version.version, contentHash, destinationPath: destination, repositoryWrite: false };
   }
   async promoteToRepository(contextInput, id, input = {}) {
-    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactPromotionPlan(context, id, input);
+    // Read the pinned bytes first. The database checks the exact Git intent
+    // once, immediately before publication, and records it with the effect.
+    const plan = await this.store.readArtifactMaterializePlan(await artifactAuthorityDTO(contextInput), id, input);
     const bytes = await this.readVersionBytes(plan.version);
-    const current = await this.store.readArtifactPromotionPlan(await artifactAuthorityDTO(contextInput), id, input);
-    const { effectId } = await this.admitFileEffect("promote", context, id, input);
-    const destination = await publishArtifactRepositoryFile({ cwd: current.cwd, path: input.path, content: bytes });
+    const context = await artifactAuthorityDTO(contextInput);
+    const { effectId, cwd } = await this.admitFileEffect("promote", context, id, input);
+    const destination = await publishArtifactRepositoryFile({ cwd, path: input.path, content: bytes });
     const receipt = await knowledgeCommand(this.store, "commitArtifactPromotion", [context, id, input, { ...destination, effectId,
       contentHash: digest(bytes), byteLength: bytes.length }]);
     return { artifactId: id, version: plan.version.version,

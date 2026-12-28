@@ -24,9 +24,9 @@ const artifactReferenceSchema = {
 };
 const fileReferenceSchema = {
   type: "object",
-  description: "Optional readable regular file inside the authenticated Session's active Workspace to reference from the new TaskSession. The file is not copied.",
+  description: "Reference a readable file inside the active Workspace or an exact file already granted to this TaskSession. The file is not copied.",
   properties: {
-    path: { type: "string", minLength: 1, description: "Absolute path inside the active Session Workspace." },
+    path: { type: "string", minLength: 1, description: "Absolute path to the selected file." },
     relation: { type: "string", enum: artifactRelations },
     required: { type: "boolean" }
   },
@@ -100,7 +100,8 @@ export const collaborationDynamicTools = Object.freeze([
   coordinationTool("corptie_child_auto_reclaim_set","Explicitly change a descendant's persistent automatic reclamation setting.",{
     worker_session_id:sessionIdSchema, enabled:{type:"boolean"}, request_key:{type:"string",minLength:1,maxLength:200}
   },["worker_session_id","enabled","request_key"]),
-  tool("corptie_collaboration_tasks_create", "Create an independent TaskSession. Corptie verifies the current direct user turn automatically.", {
+  tool("corptie_collaboration_tasks_create", "Create a TaskSession independently or under a specified same-Project root. Use corptie_child_create for a child with an initial instruction. Automatic assignments cannot recursively create more TaskSessions.", {
+    parent_worker_session_id: { ...sessionIdSchema, description: "Optional root TaskSession. Omit to create an independent TaskSession." },
     title: { type: "string", minLength: 1 },
     agent_id: agentIdSchema,
     provider_id: { type: "string", minLength: 1, description: "Optional explicit Provider override. Omit to use the user's TaskSession creation defaults, including configured model and reasoning. Do not infer this from the calling Session's Provider." },
@@ -108,12 +109,12 @@ export const collaborationDynamicTools = Object.freeze([
     file_reference: fileReferenceSchema,
     idempotency_key: { type: "string", minLength: 1 }
   }, ["title", "agent_id", "idempotency_key"]),
-  tool("corptie_collaboration_tasks_relate", "Establish an allowed source/parent/dependency relation inside the authenticated Project; Worker relations must include its bound TaskSession.", {
+  tool("corptie_collaboration_tasks_relate", "Establish an allowed source/parent/dependency relation inside the authenticated Project.", {
     worker_session_id: sessionIdSchema,
     target_worker_session_id: sessionIdSchema,
     relationship: { type: "string", enum: [...COLLABORATION_RELATION_TYPES] }
   }, ["worker_session_id", "target_worker_session_id", "relationship"]),
-  tool("corptie_collaboration_tasks_share_artifact", "Grant one same-Project, explicitly related TaskSession read-only access to an Artifact. A TaskSession may share only its own Artifacts. Recipients cannot re-share them.", {
+  tool("corptie_collaboration_tasks_share_artifact", "Grant one same-Project TaskSession read-only access to an Artifact. A TaskSession may share only its own Artifacts. Recipients cannot re-share them.", {
     worker_session_id: sessionIdSchema,
     artifact_id: { type: "string", pattern: "^artifact:", description: "Artifact owned by the sharing TaskSession, or any same-Project Artifact when called by Project Chat." },
     relation: { type: "string", enum: artifactRelations },
@@ -318,6 +319,7 @@ function taskCreationBody(input) {
   const unknown = Object.keys(input).find(key => !Object.hasOwn(fields, key));
   if (unknown) throw Object.assign(new Error(`Unknown Task creation field: ${unknown}`), { code: "UNKNOWN_FIELD" });
   return compact({ title: input.title, agentId: input.agent_id, providerId: input.provider_id,
+    parentWorkerSessionId: input.parent_worker_session_id,
     artifactReference: input.artifact_reference ? { artifactId: input.artifact_reference.artifact_id,
       relation: input.artifact_reference.relation, required: input.artifact_reference.required,
       versionPolicy: input.artifact_reference.version_policy, version: input.artifact_reference.version } : undefined,

@@ -660,9 +660,11 @@ test("new committed code after human approval is delivered under the same operat
   assert.equal(final.snapshot.git.headOid,latest);
 });
 
-test("a grandchild publishes through each immediate parent and leaves unrelated siblings unmerged",async t=>{
+test("a historical grandchild publishes through each immediate parent and leaves unrelated siblings unmerged",async t=>{
   const f=await fixture(t),parent=f.children[0];
-  const grandchild=f.store.createWorkerSession({projectId:f.parent.project_id,title:"Grandchild",parentWorkerSessionId:parent.id});
+  const row=f.store.createWorkerSession({projectId:f.parent.project_id,title:"Grandchild"});
+  f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[parent.id,row.id]);
+  const grandchild=f.store.getWorkerSession(row.id);
   const path=join(f.mainPath,"..","grandchild"),branch="grandchild",now=new Date().toISOString();
   await git(f.mainPath,["worktree","add","-b",branch,path,await git(f.trees.get(parent.id).path,["rev-parse","HEAD"])]);
   const { worktreeId } = await inspectGitWorkspace(path);

@@ -2,7 +2,6 @@ import { logError } from "../utils/errorDiagnostics.mjs";
 export class CollaborationHttpClient {
   constructor(options = {}) {
     this.baseUrl = String(options.baseUrl ?? defaultBackendUrl()).replace(/\/$/, "");
-    this.roleId = options.roleId ?? null;
     this.fetch = options.fetch ?? globalThis.fetch;
     this.bindingProof = options.bindingProof;
     this.sessionScope = options.sessionScope ?? {};
@@ -41,7 +40,6 @@ export class CollaborationHttpClient {
         headers: {
           ...init.headers,
           ...(this.bindingProof ? { "x-corptie-mcp-binding-proof": this.bindingProof } : {}),
-          ...(this.roleId ? { "x-corptie-role-id": this.roleId } : {}),
           ...(this.sessionScope.sessionId ? { "x-corptie-session-id": this.sessionScope.sessionId } : {}),
           ...(this.sessionScope.providerBindingId ? { "x-corptie-provider-binding-id": this.sessionScope.providerBindingId } : {}),
           ...(this.sessionScope.projectId ? { "x-corptie-project-id": this.sessionScope.projectId } : {}),

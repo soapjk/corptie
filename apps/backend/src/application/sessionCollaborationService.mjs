@@ -16,27 +16,23 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
     if(typeof this.projectSessionStartApplicationService?.start!=="function")throw new TypeError("Session collaboration requires ProjectSessionStartApplicationService.");
   }
   async createWorkerSessionAndSession(metadata,actorId,input={},options={}) {
-    // Pin the source before coalescing requests, even when the idempotency key
-    // is reused in a different turn on the same binding.
-    const preflight = input.parentWorkerSessionId == null
-      ? await this.readWorkerSessionCreationPreflight(metadata, actorId, input) : null;
-    const key=JSON.stringify([metadata?.sessionId,metadata?.providerBindingId,actorId,preflight?.sourceEventId,input.idempotencyKey]);
+    const key=JSON.stringify([metadata?.sessionId,metadata?.providerBindingId,input.idempotencyKey]);
     const fingerprint=JSON.stringify([input,options.runtimeConfiguration??null,options.retryStartupOperationId??null]);
     const previous=this.taskCreations.get(key);
     if(previous){if(previous.fingerprint!==fingerprint)throw fault("IDEMPOTENCY_CONFLICT","Task input changed while creation is in progress.");return previous.promise;}
     const entry={fingerprint};
-    entry.promise=this.createWorkerSessionAndSessionOnce(metadata,actorId,input,options,preflight);
+    entry.promise=this.createWorkerSessionAndSessionOnce(metadata,actorId,input,options);
     this.taskCreations.set(key,entry);
     try{return await entry.promise;}finally{if(this.taskCreations.get(key)===entry)this.taskCreations.delete(key);}
   }
-  async createWorkerSessionAndSessionOnce(metadata,actorId,input,options,preflight) {
+  async createWorkerSessionAndSessionOnce(metadata,actorId,input,options) {
     try {
       const fileEvidence=input.fileReference?await this.inspectCreationFile(metadata,actorId,input):null;
-      preflight ??= await this.readWorkerSessionCreationPreflight(metadata,actorId,input);
+      const preflight = input.parentWorkerSessionId ? await this.readWorkerSessionCreationPreflight(metadata,actorId,input) : {};
       if(preflight.taskInput)await new TaskWorktreeHierarchyService({store:this.store}).validateCreate(preflight.taskInput);
       await this.revalidate(metadata,actorId);
       if(preflight.taskInput?.parentWorkerSessionId) await this.projectService?.prepareParentForChild?.(preflight.taskInput);
-      const prepared=await this.prepareWorkerSessionCreation(metadata,actorId,input,{runtimeConfiguration:options.runtimeConfiguration??null,fileEvidence,sourceEventId:preflight.sourceEventId});
+      const prepared=await this.prepareWorkerSessionCreation(metadata,actorId,input,{runtimeConfiguration:options.runtimeConfiguration??null,fileEvidence});
       let started=null;
       if(!prepared.existingSessionId){
         await this.revalidate(metadata,actorId);
@@ -50,7 +46,7 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
     }catch(error){
       // Read durable evidence after a lost reply; never repeat a write or an
       // external startup because its result was not observed.
-      try{const recovery=await this.workerSessionCreationRecovery(metadata,actorId,input);if(recovery)error.creationRecovery={...error.creationRecovery,...recovery};}catch{/* Preserve the original unknown outcome. */}
+      try{const recovery=await this.workerSessionCreationRecovery(metadata,actorId,input);if(recovery)error.creationRecovery={...error.creationRecovery,...recovery};}catch{/* Report the original failure. */}
       throw error;
     }
   }
@@ -62,7 +58,9 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
     try{[workspaceRoot,canonicalPath]=await Promise.all([realpath(authority.workspacePath),realpath(requestedPath)]);info=await stat(canonicalPath);}
     catch(error){throw fault(error.code==="ENOENT"?"FILE_REFERENCE_NOT_FOUND":"FILE_REFERENCE_UNAVAILABLE","Referenced file could not be inspected.",error.code==="ENOENT"?404:400);}
     const relation=relative(workspaceRoot,canonicalPath);
-    if(relation===".."||relation.startsWith(`..${sep}`)||isAbsolute(relation))throw fault("FILE_REFERENCE_FORBIDDEN","Referenced file must be inside the authenticated Workspace.",403);
+    if ((relation===".." || relation.startsWith(`..${sep}`) || isAbsolute(relation))
+        && authority.reference?.path !== canonicalPath)
+      throw fault("FILE_REFERENCE_FORBIDDEN","Select an authorized file or a Workspace file.",403);
     if(!info.isFile())throw fault("INVALID_FILE_REFERENCE","Referenced path must be a regular file.",400);
     try{await access(canonicalPath,fsConstants.R_OK);}catch{throw fault("FILE_REFERENCE_FORBIDDEN","Referenced file is not readable.",403);}
     return {...authority,requestedPath,workspaceRoot,canonicalPath,byteLength:info.size,modifiedAt:info.mtime.toISOString()};

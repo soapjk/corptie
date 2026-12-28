@@ -1,5 +1,5 @@
 // A delegation belongs to an exact Session pair. Source strings never grant it.
-export function coordinationDelegation(store, logicalSessionId, { includeRetired = false, summaryCapability = null } = {}) {
+export function coordinationDelegation(store, logicalSessionId, { includeRetired = false, summaryCapability = null, projection = null } = {}) {
   const request = store.records.coordinationDelegation.requestForShadow(logicalSessionId);
   const summary = request ? null : store.records.coordinationDelegation.summaryForShadow(logicalSessionId);
   const delegation = request ?? summary;
@@ -10,9 +10,10 @@ export function coordinationDelegation(store, logicalSessionId, { includeRetired
     if (!Array.isArray(scope) || !scope.includes(summaryCapability)) return null;
   }
   const main = store.getLogicalSession(delegation.main_session_id);
-  const target = store.getLogicalSession(logicalSessionId);
+  const target = projection?.logical ?? store.getLogicalSession(logicalSessionId);
   const owner = main && store.getSession(main.legacySessionId);
-  const session = target && store.getSession(target.legacySessionId);
+  const session = projection?.session ?? (target && store.getSession(target.legacySessionId));
+  if (target?.logicalSessionId !== logicalSessionId || session?.id !== target?.legacySessionId) return null;
   const task = store.getWorkerSession(delegation.parent_worker_session_id);
   if (!task || task.id !== main?.logicalSessionId || logicalSessionId === task.id || task.archived || task.deletion_status || !owner || !session
     || owner.id === session.id || owner.sessionKind !== 'worker' || session.sessionKind !== 'worker'

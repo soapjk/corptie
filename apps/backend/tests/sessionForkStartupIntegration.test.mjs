@@ -552,7 +552,7 @@ test("a reserved id without a successful Provider startup never admits timeline 
   assert.equal(f.calls.prompts, 0);
 });
 
-test("ordinary workers can start only themselves or real direct children, with no fork privilege", async t => {
+test("same-Project TaskSessions can start existing peers without acquiring fork privileges", async t => {
   const f = await fixture(t);
   const command = { workerSessionId: f.worker.id, providerId, assigneeAgentId: f.role.agentId,
     idempotencyKey: "start", sourceSessionId: f.worker.id, dispatchInitialTurn: false };
@@ -562,10 +562,9 @@ test("ordinary workers can start only themselves or real direct children, with n
   const other = reserve(null);
   assert.equal((await f.startup.authorize(command)).workerSessionId, f.worker.id);
   assert.equal((await f.startup.authorize({ ...command, workerSessionId: child.id })).workerSessionId, child.id);
-  for (const idempotencyKey of ["ordinary", "fork:fake-request"]) {
-    await assert.rejects(f.startup.start({ ...command, workerSessionId: other.id, idempotencyKey }),
-      { code: "TASK_OUTSIDE_PROJECT" });
-  }
+  assert.equal((await f.startup.authorize({ ...command, workerSessionId:other.id, idempotencyKey:"ordinary" })).workerSessionId, other.id);
+  await assert.rejects(f.startup.authorize({ ...command, workerSessionId:other.id, idempotencyKey:"fork:fake-request" }),
+    { code: "FORK_NOT_ACTIVE" });
   const reference = await f.service.sessionService.referenceFor(f.sourceId);
   const { operation } = await f.store.claimSessionFork({ input: f.input, reference,
     fingerprint: "fixture", actorId: paired.actorId });

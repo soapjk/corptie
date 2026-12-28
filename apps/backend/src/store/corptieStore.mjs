@@ -869,7 +869,17 @@ export class CorptieStore {
   }
 
   archiveSession(id, archived = true) {
-    return this.sessionMutationRepository.archiveSession(id, archived);
+    const session = this.getSession(id);
+    if (session?.sessionKind === "worker") {
+      const logical = this.getLogicalSessionByLegacySessionId(id);
+      if (!logical || logical.logicalSessionId !== session.workerSessionId)
+        throw Object.assign(new Error("The TaskSession binding changed."), {code:"SESSION_BINDING_CHANGED",statusCode:409});
+      this.setWorkerSessionArchived(session.workerSessionId, archived, {
+        logicalSessionId:logical.logicalSessionId, historicalSessionId:id, routingVersion:logical.routingVersion
+      });
+      return this.getSession(id);
+    }
+    return this.sessionMutationRepository.archiveSession(id, archived, session);
   }
 
   listArchivedSessionsPendingRuntimeRelease(options = {}) {

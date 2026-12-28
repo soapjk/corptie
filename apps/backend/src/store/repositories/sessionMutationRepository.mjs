@@ -212,8 +212,7 @@ export class SessionMutationRepository {
     return this.getSession(id);
   }
 
-  archiveSession(id, archived = true) {
-    const session = this.getSession(id);
+  archiveSession(id, archived = true, session = this.getSession(id)) {
     if (!session) return null;
     assertManualSessionArchiveAllowed(session);
     const updatedAt = new Date().toISOString();

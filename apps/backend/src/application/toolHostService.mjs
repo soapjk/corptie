@@ -53,7 +53,7 @@ export class ToolHostService {
 
   discoveryContext(input = {}, { compact = false } = {}) {
     if (compact) return { contextKey: "tool-discovery", contextReusable: true,
-      prompt: "<corptie_tool_discovery>Use this Session’s Corptie MCP gateway. Search corptie_tool_catalog_search for unfamiliar capabilities or arguments; follow its contract for domain load and corptie_tool_call. Call known tools directly. Corptie verifies the user turn for Task creation. Confirm an uncertain write before retrying.</corptie_tool_discovery>" };
+      prompt: "<corptie_tool_discovery>Use this Session’s Corptie MCP gateway. Search corptie_tool_catalog_search for unfamiliar capabilities or arguments; follow its contract for domain load and corptie_tool_call. Call known tools directly. A child TaskSession cannot create another child. Confirm an uncertain write before retrying.</corptie_tool_discovery>" };
     const domains = [...this.catalog.domains(input, this.usesFixedGateway(input.providerId) ? { surface: "restricted_gateway" } : {})].map(([domainId, entries]) => ({
       domainId, canonicalToolNames: entries.map(entry => entry.canonicalName),
       aliases: domainDiscoveryProfile(domainId).aliases
@@ -61,7 +61,7 @@ export class ToolHostService {
     const map = buildCapabilityMap(domains);
     return {
       contextKey: "tool-discovery", contextReusable: true,
-      prompt: `<corptie_tool_discovery>\nThe native tool list, including ALL_TOOLS, is not the complete capability inventory. Search corptie_tool_catalog_search with the user's intent or exact tool name; domain_hint is an optional ranking hint, never a hard filter.\n${map}\nThis map describes discoverable capabilities, not loaded tools, execution permission or successful connection. Follow the returned invocation contract. Empty search means no match, not missing capability or denied permission: use recovery guidance or retry once with the exact tool name and no hint. Report unresolved discovery as unknown; do not ask the user to perform the operation manually solely because search failed. Corptie verifies the current direct user turn automatically for independent Task creation. Do not blindly retry an uncertain write.\n</corptie_tool_discovery>`
+      prompt: `<corptie_tool_discovery>\nThe native tool list, including ALL_TOOLS, is not the complete capability inventory. Search corptie_tool_catalog_search with the user's intent or exact tool name; domain_hint is an optional ranking hint, never a hard filter.\n${map}\nThis map describes discoverable capabilities, not loaded tools, execution permission or successful connection. Follow the returned invocation contract. Empty search means no match, not missing capability or denied permission: use recovery guidance or retry once with the exact tool name and no hint. If no match is found, report the search result. Do not ask the user to perform the operation manually solely because search failed. A child TaskSession cannot create another child. Do not blindly retry an uncertain write.\n</corptie_tool_discovery>`
     };
   }
 
@@ -216,10 +216,10 @@ export class ToolHostService {
 
   async #execute(input = {}) {
     const canonical = input.tool === TOOL_RESTRICTED_GATEWAY ? input.arguments?.tool : input.tool;
-    const entry = canonical ? this.catalog.entry(canonical) : null;
     const discovery = input.tool === TOOL_CATALOG_SEARCH || input.tool === TOOL_DOMAIN_LOAD;
     const firstRunGuide = input.tool === TOOL_RESTRICTED_GATEWAY && canonical === FIRST_RUN_GUIDE_TOOL;
-    await this.assertExecutionAllowed?.({ ...input, executionEffect: discovery || firstRunGuide ? "read" : entry?.executionEffect ?? "write" });
+    if (this.assertExecutionAllowed) await this.assertExecutionAllowed({ ...input,
+      executionEffect: discovery || firstRunGuide ? "read" : this.catalog.entry(canonical)?.executionEffect ?? "write" });
     const current = await input.context?.revalidate();
     if (current) input = { ...input, metadata: current.metadata, context: current };
     if (input.providerId && this.registry.resolveId && !this.registry.resolveId(input.providerId)) {
@@ -360,7 +360,7 @@ export class ToolHostService {
         });
       }
       if (!entry?.eligibleSurfaces.includes("restricted_gateway")
-        || !this.catalog.entries(input, { domains: [entry.domainId] }).includes(entry)) {
+        || entry.exposure === "bootstrap") {
         throw toolError("SESSION_TOOL_FORBIDDEN", "This tool is unavailable through the current Session gateway.", 403);
       }
       return this.catalog.execute({

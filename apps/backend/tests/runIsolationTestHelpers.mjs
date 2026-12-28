@@ -21,8 +21,10 @@ export async function createRunIsolationTestRoot(prefix) {
 export async function fixture(t,{clock=()=>new Date("2026-08-30T00:00:00.000Z"),uuid=undefined,serviceOptions={}}={}){
   const root=await createRunIsolationTestRoot("corptie-run-isolation-test-");const info=await stat(root,{bigint:true});
   const verifier=new DataRootVerifier({homeDirectory:"/Users/test",clock,volumeInspector:async()=>({external:true,volumeUUID:"volume:test",mountPoint:"/Volumes/T9",filesystemType:"apfs"})});
-  const service=new RunIsolationService({dataRoot:root,dataRootVerifier:verifier,reserveBytes:0,quotaBytes:16*1024*1024,clock,...(uuid?{uuid}:{}),...serviceOptions});await service.initialize();
-  t.after(async()=>{await service.close();await rm(root,{recursive:true,force:true})});return {root,service,info};
+  const service=new RunIsolationService({dataRoot:root,dataRootVerifier:verifier,reserveBytes:0,quotaBytes:16*1024*1024,clock,...(uuid?{uuid}:{}),...serviceOptions});
+  t.after(async()=>{await service.close();await rm(root,{recursive:true,force:true})});
+  await service.initialize();
+  return {root,service,info};
 }
 
 export function prepareInput(overrides={}){return {mode:"test",sourceAware:false,startupBindingReceiptRef:startupRef,repositorySourceSnapshotReceiptRef:null,toolsetValidationReceiptPointer:null,idempotencyKey:"prepare-1",...overrides}}

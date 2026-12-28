@@ -41,7 +41,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       || logical.routingVersion !== active.routingVersion) return null;
     const isWorker = logical.sessionKind === "worker";
     const shadow = session.sessionPurpose === "coordinationShadow";
-    const delegation = shadow ? coordinationDelegation(store, logicalSessionId) : null;
+    const delegation = shadow ? coordinationDelegation(store, logicalSessionId, {projection:{logical,session}}) : null;
     if (shadow && (!delegation || delegation.mainSessionId === logicalSessionId
       || delegation.workerSessionId !== delegation.mainSessionId)) return null;
     const workerSessionId = delegation?.workerSessionId ?? session.workerSessionId ?? null;

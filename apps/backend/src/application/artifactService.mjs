@@ -1903,7 +1903,7 @@ export class ArtifactService {
     };
   }
 
-  fileAccessDatabase(contextInput, artifactId, input, kind) {
+  fileAccessDatabase(contextInput, artifactId, input, kind, admitted = null) {
     if (!["download", "export", "materialize", "promote", "localFile"].includes(kind)) throw new TypeError("Unknown file operation.");
     const context = ["localFile", "export"].includes(kind) ? this.#pinnedReadContext(contextInput) : this.context(contextInput);
     if (kind === "download" && (context.kind !== "local_user" || input.confirmed !== true)) throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Explicit user export required.", 403);
@@ -1924,7 +1924,10 @@ export class ArtifactService {
       throw artifactError("RESOURCE_REVISION_CONFLICT", "Refresh this resource before exporting.", 409);
     if (kind !== "localFile" && !version.storageKey) throw artifactError("ARTIFACT_MATERIALIZE_UNAVAILABLE", "Artifact has no stored content.", 409);
     if (["materialize", "promote"].includes(kind) && version.byteLength > 16 * 1024 * 1024) throw artifactError("ARTIFACT_EXPORT_LIMIT", "File operation is limited to 16 MiB.", 413);
-    if (kind === "promote") authorization = authorizeArtifactPromotion({ store: this.store, sessionId: context.sessionId,
+    if (kind === "promote" && admitted && (admitted.sessionId !== context.sessionId || admitted.path !== input.path ||
+        admitted.turnId !== contextInput.turnExecutionId || admitted.eventId !== input.eventId || admitted.sequence !== input.sequence))
+      throw artifactError("ARTIFACT_EFFECT_INVALID", "The promotion receipt changed.", 409);
+    if (kind === "promote") authorization = admitted ?? authorizeArtifactPromotion({ store: this.store, sessionId: context.sessionId,
       currentTurnId: contextInput.turnExecutionId, eventId: input.eventId, sequence: input.sequence, path: input.path });
     const session = context.sessionId ? this.store.getSession(context.sessionId) : null;
     return { context: { ...context, revalidateUser: undefined }, artifact, version, authorization,
@@ -1934,8 +1937,8 @@ export class ArtifactService {
       repositories: kind === "localFile" && !version.storageKey ? this.store.listGitRepositories().map(value => value.path) : [] };
   }
 
-  commitFileAccessDatabase(context, id, input, kind, details) {
-    const plan = this.fileAccessDatabase(context, id, input, kind);
+  commitFileAccessDatabase(context, id, input, kind, details, admitted) {
+    const plan = this.fileAccessDatabase(context, id, input, kind, admitted);
     const actions = { download: "artifact.user_downloaded", export: "artifact.exported", materialize: "artifact.materialized", promote: "artifact.promoted_to_repository" };
     const action = actions[kind];
     if (!action) throw new TypeError("Unsupported file receipt.");
@@ -2099,10 +2102,9 @@ export class ArtifactService {
 
   async promoteToRepository(contextInput, artifactId, input = {}) {
     const context = this.context(contextInput);
-    const authorize = () => authorizeArtifactPromotion({ store: this.store, sessionId: context.sessionId,
+    const authorization = authorizeArtifactPromotion({ store: this.store, sessionId: context.sessionId,
       currentTurnId: contextInput.turnExecutionId, eventId: input.eventId, sequence: input.sequence,
       path: input.path });
-    authorize();
     const artifact = this.#readableArtifact(context, artifactId);
     const version = this.store.getArtifactVersion(artifactId, input.version);
     if (!version?.storageKey) {
@@ -2113,11 +2115,8 @@ export class ArtifactService {
     const promotedHash = sha256(content);
     const current = this.context(contextInput);
     this.#readableArtifact(current, artifactId);
-    const authorization = authorize();
     const session = this.store.getSession(current.sessionId);
-    this.context(contextInput);
-    this.#readableArtifact(current, artifactId);
-    authorize();
+    if (current.sessionId !== context.sessionId) throw artifactError("ARTIFACT_AUTHORIZATION_CHANGED", "Session changed during promotion.", 409);
     const destination = await publishArtifactRepositoryFile({ cwd: session?.external?.cwd, path: input.path, content });
     const promotionId = `artifact_promotion:${this.idFactory()}`;
     // Only a completed file publication earns commit evidence. A DB failure

@@ -38,7 +38,7 @@ export class ExecutionChecklistService {
     const { metadata, binding } = context ?? {};
     const logical = metadata?.logicalSessionId && this.store.getLogicalSession(metadata.logicalSessionId);
     const session = logical?.legacySessionId && this.store.getSession(logical.legacySessionId);
-    if (!binding || session?.sessionKind !== "worker" || !session.workerSessionId ||
+    if (!binding || !session?.workerSessionId ||
         metadata.workerSessionId !== session.workerSessionId || metadata.sessionId !== session.id) fail("CHECKLIST_SESSION_SCOPE_REQUIRED", 403);
     if(logical.activeBinding?.state!=='active'||logical.archived||logical.deletedAt||session.archived||session.deletedAt
       ||metadata.providerBindingId&&metadata.providerBindingId!==logical.activeBinding.bindingId)fail('CHECKLIST_SESSION_LEASE_CHANGED',403);

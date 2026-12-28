@@ -90,7 +90,7 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_worker_sessions_manage",
-    "List, inspect, edit, delete, or manage dependencies for TaskSessions. Corptie verifies the current direct user turn automatically for creation.",
+    "List, get, create or read dependencies for TaskSessions in this Project. Changing or deleting existing tasks and editing dependencies require platform administration.",
     {
       action: {
         type: "string",
@@ -199,7 +199,7 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_collaboration_manage",
-    "Discover exact Session actors, create a target TaskSession. Corptie verifies the current direct user turn automatically for create_worker_session.",
+    "Discover exact Session actors, create a target TaskSession.",
     {
       action: { type: "string", enum: ["discover_sessions", "get_session", "create_worker_session", "start_worker"] },
       session_id: id("Exact logical or Provider Session id."), project_id: id("Explicit target Project id."),

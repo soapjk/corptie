@@ -24,7 +24,6 @@ export function collaborationMcpServerName(roleId) {
 }
 
 export function collaborationMcpEnvironment({
-  roleId,
   backendUrl,
   environmentName,
   metadata = null
@@ -36,7 +35,6 @@ export function collaborationMcpEnvironment({
     });
   }
   return {
-    CORPTIE_ROLE_ID: String(roleId ?? "").trim(),
     CORPTIE_BACKEND_URL: backendUrl,
     CORPTIE_ENV: environmentName,
     CORPTIE_PROVIDER_BINDING_ID: bindingId,

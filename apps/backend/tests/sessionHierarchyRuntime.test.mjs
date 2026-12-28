@@ -17,7 +17,11 @@ test('three levels of native workers preserve Work, paginate scoped children and
   const { seed, project } = f;
   const root = worker(f,'root');
   const child = worker(f,'child',root);
-  const leaf = worker(f,'leaf',child);
+  assert.throws(()=>worker(f,'nested',child), {code:'CHILD_TASK_MANAGEMENT_FORBIDDEN'});
+  const leaf = worker(f,'leaf');
+  assert.throws(()=>seed.updateSessionOwnership(leaf.logicalSessionId,{title:'leaf',projectId:project.id,
+    lifecycleState:'in_progress',expectedRoutingVersion:1,parentLogicalSessionId:child.logicalSessionId}),{code:'CHILD_TASK_MANAGEMENT_FORBIDDEN'});
+  seed.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[child.logicalSessionId,leaf.logicalSessionId]);
   const sibling = worker(f,'sibling',root);
   const discussion = worker(f,'discussion',null,{ sessionKind: 'projectChat' });
   assert.ok(seed.getSession(sibling.id).sortOrder < seed.getSession(child.id).sortOrder);
@@ -52,9 +56,9 @@ test('three levels of native workers preserve Work, paginate scoped children and
   assert.throws(() => worker(f,'cross',root,{projectId:other.id}),/SESSION_PARENT/);
   assert.throws(() => worker(f,'bad',discussion),/SESSION_PARENT/);
   assert.throws(() => worker(f,'self',{logicalSessionId:'logical:self'}),/SESSION_PARENT/);
-  assert.throws(() => worker(f,'unassigned',null,{agentId:'agent:other'}),/SESSION_PROJECT_SCOPE_MISMATCH/);
+  assert.throws(() => worker(f,'unassigned',null,{agentId:'agent:other'}),{code:'AGENT_NOT_ASSIGNABLE'});
   assert.throws(() => seed.updateSessionOwnership(root.logicalSessionId,{projectId:project.id,title:'cycle',
-    lifecycleState:'in_progress',expectedRoutingVersion:1,parentLogicalSessionId:leaf.logicalSessionId}),/SESSION_PARENT_CYCLE/);
+    lifecycleState:'in_progress',expectedRoutingVersion:1,parentLogicalSessionId:leaf.logicalSessionId}),{code:'CHILD_TASK_MANAGEMENT_FORBIDDEN'});
   assert.equal(seed.getSessionOwnership(root.logicalSessionId).title,'root');
   assert.throws(() => seed.tombstoneOwnedSession(child.logicalSessionId,1),/CONFLICT_OR_BUSY/);
   seed.tombstoneOwnedSession(leaf.logicalSessionId,1);

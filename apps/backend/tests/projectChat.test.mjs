@@ -145,7 +145,7 @@ test("Project Chat context forbids Task creation without a direct explicit user 
     assert.match(context.prompt, /recommendation does not restrict your authority/);
     assert.match(context.prompt, /carry out the request in this Session when otherwise authorized/);
     assert.match(context.prompt, /Non-code changes, including repository configuration, may be performed directly/);
-    assert.match(context.prompt, /Corptie verifies the current direct user turn automatically for independent root task sessions/);
+    assert.match(context.prompt, /You may create independent TaskSessions without a new user message/);
     assert.match(context.prompt, /Child task sessions under an existing same-Project root may be created autonomously/);
     assert.match(context.prompt, /explicitly requests a new task session, record the scope and verification expected/);
     assert.match(context.prompt, /Creation starts the same Session automatically/);
@@ -265,6 +265,17 @@ test('Project Chat context reads keep scope checks in the same snapshot and cann
       contextService: { build: () => assert.fail('scope and context must not be separate database reads') },
       projectSessionStartApplicationService: { start: () => assert.fail('no startup expected') } });
     assert.match((await service.execute({ metadata: { sessionId: id, projectId: project.id }, tool: 'corptie_project_context' })).prompt, /Snapshot_scope/);
+    const task = f.store.createWorkerSession({ projectId: project.id, mainAgentId: f.contributor.agentId, title: 'Context_worker' });
+    f.store.createSession({ id: task.id, workerSessionId: task.id, agentId: f.contributor.agentId, projectId: project.id,
+      sessionKind: 'worker', provider: 'codex-app-server' });
+    f.store.createLogicalSessionRoute({ logicalSessionId: task.id, legacySessionId: task.id,
+      providerId: 'codex-app-server', providerThreadId: 'worker-context', providerSessionId: task.id, boundCwd: f.directory, sessionName: 'Worker' });
+    const metadata = { sessionId: task.id, projectId: project.id };
+    const worker = await service.execute({ metadata, tool: 'corptie_project_context' });
+    assert.match(worker.prompt, /Snapshot_scope/);
+    assert.doesNotMatch(worker.prompt, /Project Chat code and repository workflow/);
+    await assert.rejects(service.execute({metadata, tool:'corptie_project_update', arguments:{patch:{description:'Not a chat'}}}),
+      {code:'PROJECT_CHAT_SCOPE_CHANGED'});
     const context = new ProjectChatContextService({ store: port });
     await assert.rejects(context.build(project.id, { id: 'missing-session' }), { code: 'PROJECT_CHAT_SCOPE_CHANGED' });
     f.store.db.run("UPDATE provider_thread_bindings SET state='invalid' WHERE binding_id=?", [route.activeBinding.bindingId]);

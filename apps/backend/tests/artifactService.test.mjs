@@ -14,6 +14,7 @@ import test from "node:test";
 import { performance } from "node:perf_hooks";
 
 import { ArtifactService, readVerifiedArtifactPage } from "../src/application/artifactService.mjs";
+import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { ArtifactReadCoordinator } from "../src/application/artifactReadCoordinator.mjs";
 import { artifactStorageDirectorySnapshots, resolveArtifactStorageContainer,
   restoreArtifactStorageDirectories, safeArtifactStoragePath } from "../src/application/artifactStorageLayout.mjs";
@@ -236,6 +237,35 @@ function pinnedReadOptions(artifact, reference = null, options = {}) {
     ...options
   };
 }
+
+test("the database Worker binds Git publication to the admitted event and pinned version", async () => {
+  const f = await fixture();
+  const service = new AsyncArtifactService({store:projectWorkspaceTestStore(f.store),contentRoot:f.service.contentRoot});
+  try {
+    await service.initialize({performMaintenance:false});
+    execFileSync("git", ["-C", f.workspace, "init", "--quiet"]);
+    f.store.createUserMessageDelivery({ deliveryId:"delivery:pinned", messageId:"message:pinned", sessionId:"session:one",
+      binding:{bindingId:"binding:pinned",routingVersion:1,providerId:"claude-sdk",providerSessionId:"thread:worker"},
+      agentId:f.worker.agentId, source:{type:"desktop"}, text:"我希望 README.md 被 Git 追踪。" });
+    const event = f.store.getSessionEvent("user-message:message:pinned");
+    const artifact = await f.service.create(managerContext(f), {title:"Spec",content:"pinned"});
+    const input = {path:"README.md",version:1,contentHash:artifact.versions[0].contentHash,eventId:event.eventId,sequence:event.sequence};
+    const context = {...workerContext(f),turnExecutionId:"delivery:pinned"};
+    await assert.rejects(service.promoteToRepository(context, artifact.artifactId, {...input,path:"another.md"}),
+      {code:"ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED"});
+    await assert.rejects(readFile(join(f.workspace, "another.md")), {code:"ENOENT"});
+    const result = await service.promoteToRepository(context, artifact.artifactId, input);
+    assert.ok(result.promotionId);
+    assert.equal(result.staged, false);
+    assert.equal(await readFile(join(f.workspace, input.path),"utf8"), "pinned");
+    const logs = f.store.listArtifactAudit("work:one",artifact.artifactId).filter(log=>log.action==="artifact.promoted_to_repository");
+    assert.equal(logs.length,1);
+  } finally {
+    await service.close();
+    await f.store.close();
+    await rm(f.directory,{recursive:true,force:true});
+  }
+});
 
 test("promotion records durable exact-path evidence without staging and the Git gate consumes it", async () => {
   const f = await fixture();

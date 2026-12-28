@@ -12,9 +12,9 @@ const patch=value=>{if(!value||typeof value!=='object'||Array.isArray(value))fai
 export function createProjectChatOperationDomain(store){
  if(isMainThread)throw new Error('Project Chat operations require the database Worker.');
  const {projectService}=createProjectTaskDatabaseDomain(store),events=createProductEventDomain(store),context=new ProjectChatContextService({store});
- function scope(metadata){
+ function scope(metadata,readContext=false){
   const id=text(metadata?.sessionId,'sessionId'),route=store.getLogicalSession(id)??store.getLogicalSessionByLegacySessionId(id),session=store.getSession(route?.legacySessionId??id);
-  if(!session||session.deletedAt||session.archived||session.sessionKind!=='projectChat'||session.projectId!==metadata?.projectId
+  if(!session||session.deletedAt||session.archived||(session.sessionKind!=='projectChat'&&!(readContext&&session.sessionKind==='worker'))||session.projectId!==metadata?.projectId
     ||!route||route.legacySessionId!==session.id||route.projectId!==session.projectId||route.transitionState||route.archived||route?.deletedAt||route?.activeBinding?.state!=='active'
     ||metadata.logicalSessionId&&metadata.logicalSessionId!==route.logicalSessionId
     ||metadata.routingVersion!=null&&metadata.routingVersion!==route.routingVersion
@@ -25,8 +25,8 @@ export function createProjectChatOperationDomain(store){
  }
  function taskIn(project,id){const task=projectService.getWorkerSession(text(id,'worker_session_id'));if(task.project_id!==project.id)fail('TASK_OUTSIDE_PROJECT');return task;}
  function read(metadata,tool,args={}){
-  const {project,session,route}=scope(metadata);
-  if(tool==='corptie_project_context')return {context:context.build(project.id,session)};
+  const {project,session,route}=scope(metadata,tool==='corptie_project_context');
+  if(tool==='corptie_project_context')return {context:context.build(project.id, null, session.sessionKind)};
   if(tool==='corptie_project_tasks_manage'){
    if(args.action==='create')fail('TASK_CREATION_REQUIRES_SESSION_WORKFLOW','Use the authenticated Task-and-Session creation workflow.');
    if(args.action==='get')return taskIn(project,args.worker_session_id);

@@ -1,3 +1,4 @@
+import { assertRootParent } from "../../domain/sessionAuthorization.mjs";
 import { assertWorktreeAssignable } from "./sessionOwnershipRepository.mjs";
 import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { workerSessionSQL } from "../storedSessionProjection.mjs";
@@ -49,6 +50,7 @@ export class TaskHierarchyRepository {
     if (parent.archived || parent.lifecycle_state === "done" || parent.deletion_status || parent.creation_state !== "ready") {
       throw taskHierarchyError("TASK_PARENT_UNAVAILABLE");
     }
+    assertRootParent(parent);
     return parent;
   }
 
@@ -283,6 +285,7 @@ export class TaskHierarchyRepository {
         }
         const valid = !row.parent_logical_session_id || (row.root_revision && row.parent_project_id === row.project_id);
         const unavailable = !valid ? "TASK_PARENT_INVALID"
+          : row.parent_logical_session_id ? "CHILD_TASK_MANAGEMENT_FORBIDDEN"
           : row.archived || row.lifecycle_state === "done" || row.deletion_status || row.creation_state !== "ready" ? "TASK_PARENT_UNAVAILABLE" : null;
         output.set(row.id, {
           version: 1, rootWorkerSessionId: row.parent_logical_session_id ?? row.id, depth: row.parent_logical_session_id ? 1 : 0,

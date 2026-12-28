@@ -389,7 +389,7 @@ test("tool Task creation uses one service operation to persist the Task and bind
   }
 });
 
-test("tool Task creation rejects peer evidence", async () => {
+test("peer-originated task creation preserves the actual source without inventing a direct user", async () => {
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:creation-guard", name: "Guard", role: "independentContributor" });
@@ -404,14 +404,12 @@ test("tool Task creation rejects peer evidence", async () => {
       agentId: agent.agentId, suffix: "peer-create", source: { type: "collaboration", workerSessionId: "session:peer" },
       text: "请创建一个新的 Task"
     });
-    await assert.rejects(
-      f.service.createWorkerSessionAndSession(metadata, agent.agentId, {
-        title: "Peer_initiated", agentId: agent.agentId,
-        idempotencyKey: "create:peer"
-      }),
-      (error) => error.code === "COLLABORATION_MESSAGE_NOT_AUTHORIZED"
-    );
-
+    const created = await f.service.createWorkerSessionAndSession(metadata, null, {
+      title:"Peer_initiated", agentId:agent.agentId, idempotencyKey:"create:peer"
+    });
+    const origin = f.store.getWorkerSessionCreationOrigin(created.task.id);
+    assert.equal(origin.creatorSessionId,"session:creation-guard");
+    assert.equal(origin.creationContextMessageId,null);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
@@ -630,9 +628,13 @@ test("same-Project workers need an explicit read-only grant for private session 
     (await assert.rejects(async () => (await f.service.shareArtifact({ sessionId: projectB.id }, agentB.agentId, {
       workerSessionId: projectA.id, artifactId: artifactA.artifactId
     })), { code: "ARTIFACT_RESHARE_FORBIDDEN" }));
-    (await assert.rejects(async () => (await f.service.shareArtifact({ sessionId: projectA.id }, agentA.agentId, {
-      workerSessionId: unrelated.id, artifactId: artifactA.artifactId
-    })), { code: "TASK_OUTSIDE_SCOPE" }));
+    const sharedU = await f.service.shareArtifact({sessionId:projectA.id}, null,
+      {workerSessionId:unrelated.id,artifactId:artifactA.artifactId});
+    assert.equal(sharedU.access,"read_only");
+    assert.equal((await readPinnedArtifact(f.artifactService,contextU,artifactA,sharedU.reference)).content,"read-only from A");
+    await f.service.relateWorkerSessions({sessionId:projectA.id},null,{
+      workerSessionId:projectB.id,targetWorkerSessionId:unrelated.id,relationship:"depends_on"});
+    assert.equal(f.store.listWorkerSessionDependencies(projectB.id).some(edge=>edge.target_worker_session_id===unrelated.id),true);
 
     const artifactB = await f.artifactService.create(contextB, {
       title: "B evidence", content: "read-only from B", idempotencyKey: "artifact:b"

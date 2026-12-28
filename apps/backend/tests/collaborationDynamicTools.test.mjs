@@ -39,11 +39,11 @@ test("dynamic collaboration tools are top-level, eagerly loaded, unique, and pro
   }
   assert.equal(names.some((name) => name.includes("work_item")), false);
   const createWorkerSession = collaborationDynamicTools.find((entry) => entry.name === "corptie_collaboration_tasks_create");
-  assert.equal(Object.hasOwn(createWorkerSession.inputSchema.properties, "parent_worker_session_id"), false);
+  assert.equal(Object.hasOwn(createWorkerSession.inputSchema.properties, "parent_worker_session_id"), true);
   assert.equal(Object.hasOwn(createWorkerSession.inputSchema.properties, "source_worker_session_id"), false);
   assert.equal(createWorkerSession.inputSchema.properties.artifact_reference.required[0], "artifact_id");
   assert.equal(createWorkerSession.inputSchema.properties.file_reference.required[0], "path");
-  assert.match(createWorkerSession.description, /verifies the current direct user turn automatically/);
+  assert.match(createWorkerSession.description, /Automatic assignments cannot recursively create/);
   assert.deepEqual(createWorkerSession.inputSchema.required, [
     "title", "agent_id", "idempotency_key"
   ]);

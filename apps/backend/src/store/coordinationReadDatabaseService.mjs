@@ -31,7 +31,7 @@ export class CoordinationReadDatabaseService {
       // inspection owns no parent plan. A read must never select the latest one.
       const scoped = rootPlanId !== undefined;
       if(input.tool==='read_decisions'){
-        const owner=coordinationDelegation(this.store,route.logicalSessionId)?.mainSessionId??route.logicalSessionId;
+        const owner=root.id;
         const rows=this.store.selectAll(`SELECT body_json FROM coordination_decisions WHERE main_session_id=? AND status='pending'
           ${scoped ? "AND plan_id IS ?" : ""} ORDER BY created_at LIMIT ?`,[owner,...(scoped?[rootPlanId]:[]),input.limit??6]);
         return {tool:input.tool,referenceOnly:true,items:rows.map(row=>({...JSON.parse(row.body_json),alreadyPresented:true,waitResource:{kind:'decision',id:JSON.parse(row.body_json).id}}))};
@@ -50,7 +50,7 @@ export class CoordinationReadDatabaseService {
         root:{id:root.id,projectId:root.project_id,revision:root.revision,ownershipRevision:root.ownership_revision},
         authority:{bindingId:route.activeBinding.bindingId,routingVersion:route.routingVersion,rootRevision:root.revision,rootOwnershipRevision:root.ownership_revision}};
     }
-    const task=this.task(root,input.workerSessionId);
+    const task=this.task(root,input.workerSessionId,["read_task","list_children","list_sessions","read_execution"].includes(input.tool));
     const limit=Math.max(1,Math.min(12,input.limit??6));
     const before=input.tool === "read_mailbox" ? null : position(input.cursor);
     let result;
@@ -217,11 +217,11 @@ export class CoordinationReadDatabaseService {
       WHERE op.child_worker_session_id=? AND op.parent_worker_session_id=? AND op.state<>'superseded'
       ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1`,[task.id,task.parent_logical_session_id]) ?? null;
   }
-  task(root,id) {
+  task(root,id,projectRead=false) {
     if (id==null || id===root.id) return root;
     const task=this.store.getWorkerSession(id);
     if (!task) fail("COORDINATION_READ_TASK_NOT_FOUND");
-    if (!isDescendant(this.store,root,task)) fail("COORDINATION_READ_OUTSIDE_SCOPE");
+    if (projectRead ? task.project_id !== root.project_id : !isDescendant(this.store,root,task)) fail("COORDINATION_READ_OUTSIDE_SCOPE");
     return task;
   }
   session(task,id,explicitWorkerSessionId) {

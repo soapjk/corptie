@@ -32,13 +32,15 @@ export function createScheduledSessionBoundary({
         && await canDeliverScheduledMessage(actor.id.slice("user:paired-device:".length))) {
       return { projectId: session.projectId ?? null, session };
     }
-    if (actor.type !== "session" || actor.id !== logicalSessionId) {
-      const error = new Error(`Actor ${actor.id} is not authorized for logical Session ${logicalSessionId}.`);
-      error.code = "AUTHORIZATION_REVOKED";
-      throw error;
+    const source = actor.type === "session" && actor.id
+      ? (actor.id === logicalSessionId ? reference : await store.getSessionReferenceData(actor.id)) : null;
+    if (!source?.session || source.logical?.logicalSessionId !== actor.id ||
+        (actor.id !== logicalSessionId && (!session.projectId || source.session.projectId !== session.projectId
+          || reference.logical.archived || session.archived || session.deletedAt))) {
+      throw Object.assign(new Error("Automation source or target is unavailable."), {code:"AUTHORIZATION_REVOKED"});
     }
-    await store.readSessionToolInvocation({ evidence: { kind: "session-binding", sessionId: session.id,
-      providerBindingId: actor.providerBindingId ?? reference.logical.activeBinding?.bindingId } });
+    await store.readSessionToolInvocation({ evidence: { kind: "session-binding", sessionId: source.session.id,
+      providerBindingId: actor.providerBindingId ?? source.logical.activeBinding?.bindingId } });
     return { projectId: session.projectId ?? null, session };
   }
 

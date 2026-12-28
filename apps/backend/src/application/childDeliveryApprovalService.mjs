@@ -33,7 +33,7 @@ export class ChildDeliveryApprovalService {
  async approveFromMacOS(workerSessionId,input={}) {return this.approveFromUser(workerSessionId,input,{type:'user',id:'user:local-macos'});}
  async approveFromUser(workerSessionId,input={},actor={},options={}) {
    const result=await this.#command('confirmChildDeliveryIntent',[workerSessionId,input,actor],{workerSessionId,prepare:true,...options});
-   if(result.childDelivery) {
+   if(result.childDelivery && !result.idempotentReplay) {
      try { await this.childDelivery?.wake(result.childDelivery.operationId); }
      catch { /* Approval and its child.delivery intent committed atomically; the durable owner retries the wake. */ }
    }

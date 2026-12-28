@@ -55,7 +55,6 @@ export function createPlatformOperationComposition({
         const started = await startProjectSession({
           workerSessionId,
           assigneeAgentId: agentId,
-
           providerId,
           title,
           idempotencyKey,
@@ -71,14 +70,13 @@ export function createPlatformOperationComposition({
       }
       return launchAgentSession({ agent, providerId, title, prompt });
     },
-    createWorkerSession: ({ taskInput, providerId, sourceSessionId, creationContextMessageId, idempotencyKey }) => createAndStartWorkerSession({
+    createWorkerSession: ({ taskInput, providerId, sourceSessionId, idempotencyKey }) => createAndStartWorkerSession({
       projectService,
       startProjectSession,
       taskInput,
       creationOrigin: {
         originType: "session",
         creatorSessionId: sourceSessionId,
-        creationContextMessageId,
         operationId: idempotencyKey
       },
       sourceSessionId,

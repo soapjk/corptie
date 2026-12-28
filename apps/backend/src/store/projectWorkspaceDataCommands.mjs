@@ -7,7 +7,6 @@ import { sessionCleanupHandlers } from "./sessionCleanupDomain.mjs";
 import { sessionArchiveBusyReason } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { canInspectInterruptedDeletion, cleanupPrimarySessionId, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
-import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
@@ -656,7 +655,7 @@ function authorizesParentDeletion(store, logicalSessionId, child) {
   }
   return Boolean(logical?.activeBinding?.state === "active" && !logical.archived && session && !session.archived && !session.deletedAt
     && session.sessionKind === "worker" && parent && !parent.archived && !parent.deletion_status
-    && parent.lifecycle_state !== "done" && isDescendant(store,parent,child));
+    && parent.lifecycle_state !== "done" && child.parent_logical_session_id && parent.id !== child.id);
 }
 
 function readCommitPolicyArtifactBinding(store, jobId, worktreeId) {

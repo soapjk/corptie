@@ -193,3 +193,28 @@ for(const [tool,action,method,args] of [
     assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM platform_admin_operations').n,0);
   }finally{await f.store.close();await rm(f.directory,{recursive:true,force:true});}
 });
+
+test("ordinary Project Sessions can create, list and inspect only their own Project's tasks", async () => {
+  const f = await fixture();
+  try {
+    const project = await f.projectService.createProject({ name: "Scoped" });
+    const other = await f.projectService.createProject({ name: "Outside" });
+    const foreign = await f.projectService.createWorkerSession({projectId: other.id, title: "Foreign"});
+    const sessionId = "provider:scoped";
+    bindSession(f, { id:sessionId, logicalId:"session:scoped", agentId:f.contributorAgentId, kind:"projectChat", projectId:project.id });
+    const act = (action, args = {}) => f.service.execute({ sessionId, tool:"corptie_platform_worker_sessions_manage",
+      arguments: {action, ...args} });
+    const created = await act("create", {project_id:project.id, title:"Local", agent_id:f.contributorAgentId, idempotency_key:"scoped-create"});
+    assert.equal(created.actorSessionId, sessionId);
+    const id = created.result.id;
+    assert.deepEqual((await act("list")).result.map(task => task.id), [id]);
+    assert.equal((await act("get", {worker_session_id:id})).result.id, id);
+    await assert.rejects(act("get", {worker_session_id:foreign.id}), {code:"TASK_OUTSIDE_PROJECT"});
+    await assert.rejects(act("list", {project_id:other.id}), {code:"TASK_OUTSIDE_PROJECT"});
+    await assert.rejects(act("delete", {worker_session_id:id}), {code:"PLATFORM_ADMIN_SESSION_REQUIRED"});
+  } finally {
+    await f.artifactService.close();
+    await f.store.close();
+    await rm(f.directory, {recursive:true, force:true});
+  }
+});

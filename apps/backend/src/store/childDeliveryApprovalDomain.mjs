@@ -16,7 +16,7 @@ class ChildDeliveryApprovalDatabase {
     if(context.childConfigured) this.childDelivery={
       prepareVersion:()=>context.childSnapshot,
       recordApproval:(operation,snapshot,actor)=>recordChildDeliveryApproval(store,operation,snapshot,actor),
-      present:operation=>presentChildDelivery(store,operation),repository:new ChildTaskDeliveryRepository(store),wake:()=>{}
+      present:operation=>presentChildDelivery(store,operation),repository:new ChildTaskDeliveryRepository(store)
     };
   }
 
@@ -90,17 +90,23 @@ class ChildDeliveryApprovalDatabase {
         if(!original || original.receiptId!==existing.uiReceiptId) throw completionError("COMPLETION_INTENT_INVALID","Completion replay requires its original intent.",403);
         return this.#replay(existing, workerSessionId, requestId);
       }
-      task=this.#task(workerSessionId,true);
       intent = this.store.getWorkerSessionCompletionIntentByTokenHash(sha256(token));
       if (!intent) throw completionError("COMPLETION_INTENT_INVALID", "Completion intent token is invalid.", 403);
       if (!intent.metadata?.childDelivery) throw completionError("CHILD_DELIVERY_REQUIRED", "Retired completion receipt.");
       if (token !== `${intent.receiptId}.${intent.nonce}`) throw completionError("COMPLETION_INTENT_INVALID", "Completion intent token is invalid.", 403);
-      if (intent.sourceType !== sourceType || intent.workerSessionId !== task.id || intent.projectId !== task.project_id) {
+      if (intent.sourceType !== sourceType || intent.workerSessionId !== workerSessionId || (task && intent.projectId !== task.project_id)) {
         throw completionError("COMPLETION_INTENT_TARGET_MISMATCH", "Completion intent does not match this Task.", 403);
       }
       if(intent.metadata?.actor && intent.metadata.actor.id!==actor.id) throw completionError("COMPLETION_INTENT_TARGET_MISMATCH","Intent belongs to another user.",403);
       if (intent.requestId !== requestId) throw completionError("COMPLETION_INTENT_REQUEST_MISMATCH", "Completion request does not match its intent.", 403);
-      if (intent.consumedOperationId) throw completionError("COMPLETION_INTENT_REPLAYED", "Completion intent was already consumed.", 409);
+      if (intent.consumedOperationId) {
+        // Reopening the same approved intent must not start another delivery.
+        const approved = this.store.getWorkerSessionCompletionOperation(intent.consumedOperationId);
+        if (approved?.uiReceiptId !== intent.receiptId || approved.details?.actor?.id !== actor.id)
+          throw completionError("COMPLETION_INTENT_REPLAYED", "Completion receipt changed.", 409);
+        return this.#replay(approved, workerSessionId, requestId);
+      }
+      task=this.#task(workerSessionId,true);
       if (Date.parse(intent.expiresAt) <= this.now().getTime()) throw completionError("COMPLETION_INTENT_EXPIRED", "Completion intent has expired.", 410);
       if(this.preflight)return {task};
       const childSnapshot = this.childDelivery.prepareVersion(task.id,{revalidate});
@@ -164,7 +170,6 @@ class ChildDeliveryApprovalDatabase {
     if (operation.result === "rejected") throw completionError(operation.errorCode ?? "COMPLETION_REJECTED", "The original completion attempt was rejected.", 403);
     const deliveryId=this.childDelivery && this.store.selectOne("SELECT operation_id FROM child_session_delivery_operations WHERE approval_operation_id=?",[operation.operationId])?.operation_id;
     const delivery=deliveryId ? this.childDelivery.repository.getOperation(deliveryId) : null;
-    if(delivery && ["queued","running","waiting"].includes(delivery.state)) void this.childDelivery.wake(delivery.operationId);
     return { operation, task: this.store.getWorkerSession(workerSessionId), idempotentReplay: true,
       ...(delivery ? {childDelivery:this.childDelivery.present(delivery)} : {}) };
   }

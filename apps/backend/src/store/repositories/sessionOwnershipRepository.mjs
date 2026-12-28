@@ -1,3 +1,4 @@
+import { assertRootParent } from "../../domain/sessionAuthorization.mjs";
 import { visibleWorkerSessionSQL } from "../workerSessionScope.mjs";
 import { sessionArchiveBlocked } from "../sessionArchiveGuard.mjs";
 import { createHash } from 'node:crypto';
@@ -81,12 +82,14 @@ export class SessionOwnershipRepository {
         throw Object.assign(new Error('SESSION_PROJECT_SCOPE_MISMATCH'), {code:'SESSION_PROJECT_SCOPE_MISMATCH',statusCode:403});
       if (agentId != null && !this.selectOne("SELECT 1 FROM agents WHERE agent_id=? AND status<>'inactive'", [agentId]))
         throw storeDomainError('AGENT_NOT_ASSIGNABLE', 'Role is unavailable.', 409);
-      if (parentLogicalSessionId != null && !this.selectOne(`SELECT 1 FROM logical_sessions p
+      const parent = parentLogicalSessionId && this.selectOne(`SELECT p.parent_logical_session_id FROM logical_sessions p
           WHERE p.logical_session_id=? AND p.project_id=? AND ${workerSessionSQL("p")}
           AND p.deleted_at IS NULL AND p.deletion_status IS NULL AND p.archived=0
-          AND p.creation_state='ready' AND p.lifecycle_state IN ('todo','in_progress')`, [parentLogicalSessionId,projectId]))
+          AND p.creation_state='ready' AND p.lifecycle_state IN ('todo','in_progress')`, [parentLogicalSessionId,projectId]);
+      if (parentLogicalSessionId != null && !parent)
         throw storeDomainError('SESSION_PARENT_UNAVAILABLE', 'SESSION_PARENT_UNAVAILABLE', 409);
       const reservation = sessionKind === 'worker' && readWorkerSession(this.selectOne, logicalSessionId);
+      if (!reservation) assertRootParent(parent);
       if (reservation) {
         assertWorkerSessionScope(reservation, {sessionId:logicalSessionId, projectId, agentId, parentLogicalSessionId});
         if (reservation.legacy_session_id || reservation.active_thread_id || reservation.title !== title.trim())
@@ -164,6 +167,13 @@ export class SessionOwnershipRepository {
     this.runInTransaction(() => {
       const db = this.getDatabase();
       const before = this.selectOne("SELECT parent_logical_session_id FROM logical_sessions WHERE logical_session_id=?", [logicalSessionId]);
+      if (before && parentLogicalSessionId && before.parent_logical_session_id !== parentLogicalSessionId) {
+        if (parentLogicalSessionId === logicalSessionId) throw new Error("SESSION_PARENT_CYCLE");
+        if (this.selectOne("SELECT 1 FROM logical_sessions WHERE parent_logical_session_id=? AND deleted_at IS NULL LIMIT 1", [logicalSessionId])) {
+          throw Object.assign(new Error("A parent TaskSession cannot become a child."), {code:"CHILD_TASK_MANAGEMENT_FORBIDDEN",statusCode:403});
+        }
+        assertRootParent(readWorkerSession(this.selectOne, parentLogicalSessionId));
+      }
       db.run(`UPDATE logical_sessions SET title=?,parent_logical_session_id=?,
         lifecycle_state=?,routing_version=routing_version+1,ownership_revision=ownership_revision+1,updated_at=?
         WHERE logical_session_id=? AND routing_version=? AND deleted_at IS NULL AND project_id IS ?
