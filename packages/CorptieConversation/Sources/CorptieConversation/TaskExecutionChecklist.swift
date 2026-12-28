@@ -6,7 +6,7 @@ import CorptieClientCore
 public struct TaskExecutionChecklist: View {
     #if os(macOS)
     // The card and its disclosure indicator finish in the same transaction.
-    public static let disclosureAnimation = Animation.timingCurve(0.22, 0.66, 0.25, 1, duration: 0.28)
+    public static let disclosureAnimation = Animation.timingCurve(0.22, 0.66, 0.25, 1, duration: 0.15)
     #endif
     @Environment(\.conversationStrings) private var strings
     public let plan: ConversationExecutionPlan

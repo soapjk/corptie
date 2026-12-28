@@ -3,7 +3,8 @@ import SwiftUI
 private func pressAnimation(pressed: Bool, reduceMotion: Bool) -> Animation? {
     guard !reduceMotion else { return nil }
     #if os(macOS)
-    return pressed ? .easeOut(duration: 0.075) : .spring(duration: 0.22, bounce: 0.14)
+    return pressed ? .timingCurve(0.18, 0.68, 0.32, 1, duration: 0.10)
+                   : .timingCurve(0.2, 0.62, 0.31, 1, duration: 0.22)
     #else
     return .easeOut(duration: 0.1)
     #endif
@@ -100,10 +101,15 @@ public struct CorptieButtonStyle: ButtonStyle {
                     .fill(fill)
                     .shadow(color: .black.opacity(enabled && !pressed ? (dark ? 0.24 : 0.10) : 0),
                             radius: 1.5, y: 1)
+                    #if os(macOS)
+                    .animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion), value: pressed)
+                    #endif
             }
+            #if os(iOS)
             .animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion)) { content in
                 content.scaleEffect(prominent && pressed && !reduceMotion ? 0.98 : 1)
             }
+            #endif
             .frame(minWidth: minimumHitSize, minHeight: minimumHitSize)
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.45)
@@ -180,7 +186,7 @@ struct CorptieInlineFeedback: ViewModifier {
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
-    @Environment(\.modelSelectionNamespace) private var picker
+    @Environment(\.modelSelectionMotion) private var picker
     #endif
     let pressed: Bool
     let selected: Bool
@@ -199,35 +205,58 @@ struct CorptieInlineFeedback: ViewModifier {
         switch kind {
         case .label:
             ControlHover { hovered in
-                content
-                    .background {
-                        if emphasis > 0 || (hovered && enabled) {
-                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                .fill(Color.primary.opacity(emphasis > 0 ? emphasis : 0.06))
-                                .transition(.opacity)
-                        }
+                content.background {
+                    #if os(macOS)
+                    // Limit the transaction to the tint. A press may change the
+                    // label, disable the control or open a different view immediately.
+                    if enabled || selected || focused {
+                        let tint = emphasis > 0 ? emphasis : (hovered && enabled ? 0.06 : 0)
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color.primary.opacity(tint))
+                            .animation(enabled ? pressAnimation(pressed: pressed, reduceMotion: reduceMotion) : nil,
+                                       value: pressed)
                     }
+                    #else
+                    if emphasis > 0 || (hovered && enabled) {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color.primary.opacity(emphasis > 0 ? emphasis : 0.06))
+                            .transition(.opacity)
+                    }
+                    #endif
+                }
             }
         case .link:
             ControlHover { hovered in
                 content
                     .underline(color: focused ? .primary : .secondary)
                     .opacity(pressed ? 0.55 : (focused || (hovered && enabled) ? 1 : 0.78))
+                    #if os(macOS)
+                    .animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion), value: pressed)
+                    #endif
             }
         case .shaped:
             // The label owns the entire silhouette, including any material.
             ControlHover { hovered in
+                #if os(macOS)
+                content.animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion)) {
+                    $0.opacity(pressed ? 0.70 : (focused ? 0.78 : (hovered && enabled ? 0.88 : 1)))
+                }
+                #else
                 content
                     .opacity(pressed ? 0.70 : (focused ? 0.78 : (hovered && enabled ? 0.88 : 1)))
                     .animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion)) { content in
                         content.scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
                     }
+                #endif
             }
         case .circle:
             // Interactive glass owns hover and motion. Tint only its circular interior.
             content
                 .background {
-                    if emphasis > 0 { Circle().fill(Color.primary.opacity(emphasis)) }
+                    Circle().fill(Color.primary.opacity(emphasis))
+                    #if os(macOS)
+                    .animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion), value: pressed)
+                    #endif
                 }
         case .row, .actionRow, .formRow:
             content.background {
@@ -239,13 +268,13 @@ struct CorptieInlineFeedback: ViewModifier {
                     // Text, focus and lazy row layout keep their normal transactions.
                     ZStack {
                         if selected {
-                            fill.matchedGeometryEffect(id: "selection", in: picker)
-                                .transition(.identity)
+                            fill.matchedGeometryEffect(id: picker.listID, in: picker.namespace)
+                                .transition(.opacity)
                         } else if emphasis > 0 { fill }
                     }
-                    .animation(.smooth(duration: 0.225), value: selected)
-                } else if emphasis > 0 {
-                    fill
+                    .animation(.timingCurve(0.32, 0, 0.21, 1, duration: picker.duration), value: selected)
+                } else {
+                    fill.animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion), value: pressed)
                 }
                 #else
                 if emphasis > 0 { fill }
@@ -253,7 +282,13 @@ struct CorptieInlineFeedback: ViewModifier {
             }
         case .container:
             // Keep the card's selection, hover shape, and intrinsic layout intact.
+            #if os(macOS)
+            content.animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion)) {
+                $0.opacity(pressed ? 0.72 : (focused ? 0.80 : 1))
+            }
+            #else
             content.opacity(pressed ? 0.72 : (focused ? 0.80 : 1))
+            #endif
         }
     }
 }

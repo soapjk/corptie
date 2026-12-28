@@ -118,6 +118,7 @@ struct ConversationDisclosureButton<Label: View>: View {
 public struct ProcessCard<Details: View>: View {
     @Environment(\.conversationStrings) private var strings
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var summarySize: CGFloat = 12
     @ScaledMetric(relativeTo: .body) private var activitySize: CGFloat = 13
@@ -235,7 +236,16 @@ public struct ProcessCard<Details: View>: View {
                     .textSelection(.enabled)
             }
             if presentation.state == .running { activity }
+            #if os(macOS)
+            Group {
+                if expanded {
+                    details().transition(.asymmetric(insertion: .opacity, removal: .identity))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: expanded)
+            #else
             if expanded { details() }
+            #endif
         }
         .padding(.vertical, 3)
     }
@@ -272,7 +282,7 @@ private struct ProcessDisclosureChevron: View {
             // Preserve each symbol's native layout. Only the outer rotation
             // interpolates, starting from the previous symbol's direction.
             .rotationEffect(.degrees(expanded ? -90 : 0))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.22)) { symbol in
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14)) { symbol in
                 symbol.rotationEffect(.degrees(expanded ? 90 : 0))
             }
             #endif

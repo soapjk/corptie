@@ -58,12 +58,15 @@ struct OperationNotificationNavigationTests {
         let panel = try #require(owner.childWindows?.first as? ConversationCardPanel)
         defer { panel.close() }
         let content = try #require(panel.contentView)
+        let card = try #require(content.subviews.first)
+        #expect(card.frame.size == CGSize(width: 340, height: 370))
         let clear = "outline-notifications-clear-all"
         let start = ContinuousClock.now
         try await press(clear, in: content)
-        for _ in 0..<50 where panel.frame.height != 188 { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<50 where card.frame.height != 188 { try await Task.sleep(for: .milliseconds(10)) }
         print("Clear 64 notifications to empty card (\(scheme)): \(start.duration(to: .now))")
-        #expect(panel.isVisible && panel.frame.height == 188)
+        #expect(panel.isVisible && card.frame.size == CGSize(width: 340, height: 188))
+        #expect(content.subviews.first === card)
         #expect(button(clear, in: content) == nil)
         #expect(manager.inbox.history.isEmpty && !manager.inbox.hasUnread)
         #expect(manager.conflictDecisions.pending == [decision])

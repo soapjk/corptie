@@ -27,11 +27,8 @@ struct CreationConversationTimeline<Footer: View>: View {
                         })
                 ], scrollToBottomRevision: 0, followsLatest: .constant(true),
                    onToggleExpansion: { _ in }, centersReadingLane: true, awaitsFirstSubmission: true)
-                .animation(moving ? .smooth(duration: 0.28).delay(0.055) : nil) { content in
-                    content.offset(y: entering ? 14 : 0)
-                }
-                .animation(moving ? .easeOut(duration: 0.127).delay(0.055) : nil) { content in
-                    content.opacity(entering ? 0 : 1)
+                .animation(moving ? .easeOut(duration: 0.196).delay(0.044) : nil) { content in
+                    content.offset(y: entering ? 7 : 0).opacity(entering ? 0 : 1)
                 }
             }
         } jump: {
@@ -68,7 +65,7 @@ struct CreationConversationTimeline<Footer: View>: View {
                 }
                 footer()
                     .background(ComposerTransitionAnchor(sessionID: requestID))
-                    .animation(moving ? .easeOut(duration: 0.136) : nil) { content in
+                    .animation(moving ? .easeOut(duration: ComposerCreationTransition.revealDuration) : nil) { content in
                         content.opacity(moving && !transition.revealing ? 0 : 1)
                     }
             }

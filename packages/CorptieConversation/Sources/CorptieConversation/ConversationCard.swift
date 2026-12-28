@@ -97,51 +97,58 @@ public extension View {
 #if os(macOS)
 import AppKit
 
-/// Animate the child window's existing content layer about the *placed* edge.
-/// The model stays at its final geometry for AppKit layout and keyboard focus.
+/// Screen and canvas both use AppKit's bottom-left origin. Only the hosting
+/// layer moves. A three-point gutter keeps its near edge inside the window.
 enum CardMotion {
     static let key = "corptie.card"
+    static let travel: CGFloat = 3
+    typealias Sample = (offset: CGFloat, opacity: Float)
 
-    static func transform(scale: CGFloat, pivot: CGPoint) -> CATransform3D {
-        var value = CATransform3DMakeScale(scale, scale, 1)
-        value.m41 = pivot.x * (1 - scale)
-        value.m42 = pivot.y * (1 - scale)
-        return value
+    static func offset(frame: CGRect, anchor: CGRect) -> CGFloat {
+        if frame.minY - anchor.maxY >= 4 { return -travel }
+        if anchor.minY - frame.maxY >= 4 { return travel }
+        return 0
     }
 
-    static func animation(opening: Bool, suggestion: Bool, pivot: CGPoint,
-                          from: (scale: CGFloat, opacity: Float)? = nil) -> CAAnimationGroup {
-        let duration = opening ? (suggestion ? 0.24 : 0.408) : 0.20
-        let minimum: CGFloat = suggestion ? 0.82 : 0.42
-        let movement: CABasicAnimation
-        if opening {
-            // Same physical response as TGUIKit's MenuBubbleSpring (ω 20, damping ratio 0.84).
-            let spring = CASpringAnimation(keyPath: "transform")
-            let frequency: CGFloat = suggestion ? 34 : 20
-            spring.mass = 1
-            spring.stiffness = frequency * frequency
-            spring.damping = 2 * frequency * (suggestion ? 0.89 : 0.84)
-            movement = spring
-        } else {
-            movement = CABasicAnimation(keyPath: "transform")
-            movement.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        }
-        movement.fromValue = transform(scale: from?.scale ?? (opening ? minimum : 1), pivot: pivot)
-        movement.toValue = transform(scale: opening ? 1 : minimum, pivot: pivot)
-        movement.duration = duration
+    static func animation(opening: Bool, suggestion: Bool, offset: CGFloat,
+                          from: Sample? = nil) -> CAAnimationGroup {
+        let start: Sample = from ?? (offset: opening ? offset : 0, opacity: opening ? 0 : 1)
+        let end: Sample = opening ? (0, 1) : (offset, 0)
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = from?.opacity ?? (opening ? Float(0) : Float(1))
-        fade.toValue = opening ? 1 : 0
-        fade.duration = opening ? (suggestion ? 0.095 : 0.06) : 0.09
-        fade.beginTime = opening ? 0 : duration - fade.duration
+        fade.fromValue = start.opacity
+        fade.toValue = end.opacity
+        fade.duration = (opening ? (suggestion ? 0.08 : 0.11) : 0.09) * Double(abs(end.opacity - start.opacity))
+        fade.timingFunction = opening ? CAMediaTimingFunction(controlPoints: 0, 0, 0.38, 0.9)
+                                      : CAMediaTimingFunction(name: .linear)
         fade.fillMode = .both
-        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         let group = CAAnimationGroup()
-        group.animations = [movement, fade]
-        group.duration = duration
+        group.animations = [fade]
+        group.duration = fade.duration
+        if !suggestion, offset != 0, start.offset != end.offset {
+            let slide = CABasicAnimation(keyPath: "position.y")
+            slide.isAdditive = true
+            slide.fromValue = start.offset
+            slide.toValue = end.offset
+            slide.duration = (opening ? 0.15 : 0.09) * Double(abs(start.offset - end.offset) / travel)
+            slide.timingFunction = opening ? CAMediaTimingFunction(controlPoints: 0.2, 0.65, 0.3, 1)
+                                           : CAMediaTimingFunction(controlPoints: 0.2, 0, 1, 0.9)
+            slide.fillMode = .both
+            group.animations = [slide, fade]
+            group.duration = max(slide.duration, fade.duration)
+        }
         group.fillMode = .forwards
         group.isRemovedOnCompletion = opening
         return group
+    }
+}
+
+private final class CardCanvas: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Neither the transparent gutter nor the vacated edge accepts a click.
+        guard let host = subviews.first else { return nil }
+        let visible = host.layer?.presentation()?.frame ?? host.frame
+        guard visible.contains(point) else { return nil }
+        return host.hitTest(CGPoint(x: point.x, y: point.y + host.frame.minY - visible.minY))
     }
 }
 
@@ -177,7 +184,8 @@ public final class ConversationCardPanel: NSPanel {
     private weak var closingOwner: NSWindow?
     private var generation = 0
     private var pointAnchor = false
-    private var pivot = CGPoint.zero
+    private var slideOffset: CGFloat = 0
+    private var cardLayer: CALayer? { contentView?.subviews.first?.layer }
     private var anchorFrame = CGRect.zero
     var reduceMotion = false
     private var monitor: Any?
@@ -208,43 +216,46 @@ public final class ConversationCardPanel: NSPanel {
         let retiring = Self.closing.object(forKey: owner)
         let previous = retiring?.presentation
         let previousAnchor = retiring?.anchorFrame
+        let previousOffset = retiring?.slideOffset
         retiring?.finishClosing()
         onClose = dismiss
         let root = CardBody(content: content, surface: surface)
-        if let host = contentView as? NSHostingView<CardBody<Content>> {
+        let host: NSHostingView<CardBody<Content>>
+        if let existing = contentView?.subviews.first as? NSHostingView<CardBody<Content>> {
+            host = existing
             host.rootView = root
         } else {
-            let host = NSHostingView(rootView: root)
+            let canvas = CardCanvas(frame: .zero)
+            canvas.wantsLayer = true
+            host = NSHostingView(rootView: root)
             host.sizingOptions = [.intrinsicContentSize]
             host.wantsLayer = true
-            contentView = host
+            canvas.addSubview(host)
+            contentView = canvas
         }
         var anchor = owner.convertToScreen(view.convert(view.bounds, to: nil))
         if let point {
             anchor = CGRect(x: anchor.minX + point.x * anchor.width,
                             y: anchor.maxY - point.y * anchor.height, width: 0, height: 0)
         }
-        let frame = CardPlacement.frame(size: contentView?.intrinsicContentSize ?? .zero, anchor: anchor,
+        let frame = CardPlacement.frame(size: host.intrinsicContentSize, anchor: anchor,
                                         area: screen.visibleFrame, above: above, alignLeading: alignLeading)
-        let moved = self.frame != frame || anchor != anchorFrame
-        if self.frame != frame { setFrame(frame, display: false) }
+        let moving = allowsMotion(owner)
+        let offset = point == nil && moving ? CardMotion.offset(frame: frame, anchor: anchor) : 0
+        let bounds = frame.union(frame.offsetBy(dx: 0, dy: offset))
+        let moved = self.frame != bounds || anchor != anchorFrame || slideOffset != offset
+        if self.frame != bounds { setFrame(bounds, display: false) }
+        let target = CGRect(x: 0, y: frame.minY - bounds.minY, width: frame.width, height: frame.height)
+        if host.frame != target { host.frame = target }
         anchorFrame = anchor
         pointAnchor = point != nil
-        if moved, let host = contentView, let layer = host.layer {
-            // Conversion through the hosting view handles flipped coordinates and screen edges.
-            let center = convertPoint(fromScreen: CGPoint(x: anchor.midX, y: anchor.midY))
-            let p = host.convert(center, from: nil)
-            let size = frame.size
-            pivot = CGPoint(x: min(size.width, max(0, p.x)) - size.width * layer.anchorPoint.x,
-                            y: min(size.height, max(0, p.y)) - size.height * layer.anchorPoint.y)
-            layer.removeAnimation(forKey: CardMotion.key)
-        }
-        if reduceMotion { contentView?.layer?.removeAnimation(forKey: CardMotion.key) }
+        slideOffset = offset
+        if moved || !moving { host.layer?.removeAnimation(forKey: CardMotion.key) }
         guard monitor == nil else { return }
-        if allowsMotion(owner), let layer = contentView?.layer {
-            let from = previousAnchor == anchor ? previous : nil
-            layer.add(CardMotion.animation(opening: true, suggestion: pointAnchor, pivot: pivot, from: from),
-                      forKey: CardMotion.key)
+        if moving, let layer = host.layer {
+            let from = previousAnchor == anchor && previousOffset == offset ? previous : nil
+            let animation = CardMotion.animation(opening: true, suggestion: pointAnchor, offset: offset, from: from)
+            if animation.duration > 0 { layer.add(animation, forKey: CardMotion.key) }
         }
         owner.addChildWindow(self, ordered: .above)
         if point == nil { makeKeyAndOrderFront(nil) } else { orderFront(nil) }
@@ -290,9 +301,9 @@ public final class ConversationCardPanel: NSPanel {
         !reduceMotion && owner.isVisible && !owner.inLiveResize && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
-    private var presentation: (scale: CGFloat, opacity: Float)? {
-        guard let layer = contentView?.layer?.presentation() else { return nil }
-        return (layer.transform.m11, layer.opacity)
+    private var presentation: CardMotion.Sample? {
+        guard let layer = cardLayer, let current = layer.presentation() else { return nil }
+        return (current.position.y - layer.position.y, current.opacity)
     }
 
     private func dismiss(animated: Bool) {
@@ -310,26 +321,34 @@ public final class ConversationCardPanel: NSPanel {
         owner?.removeChildWindow(self)
         // Release interaction immediately. Cursor suggestions and sheets must disappear synchronously.
         if animated, !pointAnchor, attachedSheet == nil, isVisible, let owner, allowsMotion(owner),
-           let layer = contentView?.layer {
-            Self.closing.object(forKey: owner)?.finishClosing()
-            Self.closing.setObject(self, forKey: owner)
-            closingOwner = owner
-            ignoresMouseEvents = true
-            let token = generation
-            let animation = CardMotion.animation(opening: false, suggestion: false, pivot: pivot, from: presentation)
-            CATransaction.begin()
-            CATransaction.setCompletionBlock { [self] in
-                MainActor.assumeIsolated {
-                    if generation == token { finishClosing() }
-                }
+           let layer = cardLayer {
+            let animation = CardMotion.animation(opening: false, suggestion: false, offset: slideOffset, from: presentation)
+            if animation.duration > 0 {
+                animateClosing(animation, on: layer, owner: owner)
+            } else {
+                finishClosing()
             }
-            layer.add(animation, forKey: CardMotion.key)
-            CATransaction.commit()
         } else {
             finishClosing()
         }
         if restoreFocus && owner?.isVisible == true { owner?.makeKey() }
         callback?()
+    }
+
+    private func animateClosing(_ animation: CAAnimationGroup, on layer: CALayer, owner: NSWindow) {
+        Self.closing.object(forKey: owner)?.finishClosing()
+        Self.closing.setObject(self, forKey: owner)
+        closingOwner = owner
+        ignoresMouseEvents = true
+        let token = generation
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [self] in
+            MainActor.assumeIsolated {
+                if generation == token { finishClosing() }
+            }
+        }
+        layer.add(animation, forKey: CardMotion.key)
+        CATransaction.commit()
     }
 
     private func finishClosing() {
@@ -338,7 +357,7 @@ public final class ConversationCardPanel: NSPanel {
         closingOwner = nil
         NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
-        contentView?.layer?.removeAnimation(forKey: CardMotion.key)
+        cardLayer?.removeAnimation(forKey: CardMotion.key)
         super.close()
         contentView = nil
         ignoresMouseEvents = false

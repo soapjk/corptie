@@ -400,8 +400,8 @@ private struct FrameProbe: NSViewRepresentable {
     private final class ProbeView: NSView { override func hitTest(_ point: NSPoint) -> NSView? { nil } }
 }
 
-@MainActor struct ProjectTitleFlowLayerTests {
-    @Test func hostedTitleStartsAndStopsFlowWithoutResizingTheHeader() throws {
+@MainActor struct ProjectTitleActivityTests {
+    @Test func hostedTitleKeepsItsSizeAndNeverRunsARepeatingAnimation() throws {
         _ = NSApplication.shared
         let name = "Running Project 工作列"
         let host = NSHostingView(rootView: ConsoleProjectTitle(title: name, isWorking: false))
@@ -410,42 +410,31 @@ private struct FrameProbe: NSViewRepresentable {
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.contentView = nil; window.close() }
-        func flow(in view: NSView) -> ProjectTitleFlowLayerView? {
-            if let layer = view as? ProjectTitleFlowLayerView { return layer }
-            return view.subviews.lazy.compactMap(flow).first
+        func hasLoop(_ layer: CALayer) -> Bool {
+            if layer.animationKeys()?.contains(where: { (layer.animation(forKey: $0)?.repeatCount ?? 0) > 1 }) == true {
+                return true
+            }
+            return layer.sublayers?.contains(where: hasLoop) == true
         }
+        host.wantsLayer = true
+        host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
         for (working, active) in [(true, true), (true, false), (true, true), (false, true)] {
             host.rootView = ConsoleProjectTitle(title: name, isWorking: working, isActive: active)
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             #expect(host.fittingSize == size)
-            if working && active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let layer = try #require(flow(in: host))
-                #expect(layer.hasFlowAnimation)
-                #expect(layer.isPlaybackPaused) // the test window is never ordered on screen
-            } else {
-                #expect(flow(in: host) == nil)
-            }
+            let root = try #require(host.layer)
+            #expect(!hasLoop(root))
         }
-    }
-
-    @Test func runningTitleInstallsACompositorAnimationAndPausesWithoutAWindow() throws {
-        let view = ProjectTitleFlowLayerView(frame: NSRect(x: 0, y: 0, width: 240, height: 18))
-        view.configure(title: "Running Project", fontSize: 13, weight: .regular)
-        view.layout()
-        #expect(view.hasFlowAnimation)
-        #expect(view.isPlaybackPaused, "an off-window title must not run on the layer clock")
-
-        // A title/font change must not tear down the flow.
-        view.configure(title: "Another Running Project", fontSize: 13, weight: .medium)
-        #expect(view.hasFlowAnimation)
-
-        // A narrower row rebuilds the animation for the new cycle width.
-        view.setFrameSize(NSSize(width: 120, height: 18))
-        view.layout()
-        #expect(view.hasFlowAnimation)
-        #expect(view.isPlaybackPaused)
+        for width: CGFloat in [240, 120, 240] {
+            window.setContentSize(.init(width: width, height: 24))
+            host.rootView = ConsoleProjectTitle(title: name, isWorking: true)
+            host.layoutSubtreeIfNeeded()
+            #expect(host.bounds.width == width)
+            let root = try #require(host.layer)
+            #expect(!hasLoop(root))
+        }
     }
 }
 #endif

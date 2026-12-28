@@ -52,11 +52,10 @@ final class MainSidebar: ObservableObject {
 
 }
 enum SidebarMotion {
-    static let slide: TimeInterval = 0.22
-    static let disclosure: TimeInterval = 0.30
-    static let reveal: TimeInterval = 0.28
-    static let filter: TimeInterval = 0.20
-    static let searchDuration: TimeInterval = 0.25
+    static let slide: TimeInterval = 0.18
+    static let disclosure: TimeInterval = 0.16
+    static let filter: TimeInterval = 0.08
+    static let searchDuration: TimeInterval = 0.12
     static let search = Animation.timingCurve(0.22, 0.66, 0.25, 1, duration: searchDuration)
     static var settle: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.22, 0.66, 0.25, 1) }
     static let glide = Animation.timingCurve(0.25, 0.08, 0.22, 1, duration: slide)
@@ -69,6 +68,8 @@ struct MainWindowNavigationRail: View {
     @Binding var selection: AppTab
     var deviceFilter: ConsoleDeviceFilter?
     @Namespace private var tabHighlight
+    @State private var highlightedTab: AppTab?
+    @State private var highlightID = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -108,9 +109,10 @@ struct MainWindowNavigationRail: View {
                         .frame(maxWidth: .infinity, minHeight: 32)
                         .foregroundStyle(selection == tab ? Color.primary : Color(nsColor: WorkbenchStyle.sidebarControlTint))
                         .background {
-                            if selection == tab {
+                            if (highlightedTab ?? selection) == tab {
                                 Capsule().fill(Color.primary.opacity(0.08))
-                                    .matchedGeometryEffect(id: "selection", in: tabHighlight)
+                                    .matchedGeometryEffect(id: highlightID, in: tabHighlight)
+                                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
                             }
                         }
                         .contentShape(Rectangle())
@@ -122,7 +124,15 @@ struct MainWindowNavigationRail: View {
                 .accessibilityIdentifier(tab.navigationAccessibilityIdentifier)
             }
         }
-        .animation(reduceMotion ? nil : SidebarMotion.glide, value: selection)
+        .onChange(of: selection, initial: true) { from, to in
+            let adjacent = abs(to.index - from.index) == 1
+            let motion: Animation = adjacent ? .easeOut(duration: 0.14) : .easeOut(duration: 0.10)
+            withAnimation(reduceMotion || from == to ? nil : motion) {
+                // Distant tabs must not sweep through unrelated destinations.
+                if !adjacent { highlightID &+= 1 }
+                highlightedTab = to
+            }
+        }
         .padding(.horizontal, 6)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
@@ -231,6 +241,7 @@ struct MainHeaderMetrics {
 }
 
 struct MainHeaderInset: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var outerInset: CGFloat = 0
     @Environment(\.sessionPageWindow) private var window
     @ObservedObject private var sidebar = MainSidebar.shared
@@ -241,7 +252,7 @@ struct MainHeaderInset: ViewModifier {
                 .environment(\.compactMainHeader, metrics.compact)
                 .environment(\.wideTaskStatus, proxy.size.width - metrics.leading >= 600)
                 .padding(.leading, metrics.leading)
-                .animation(window == .main && sidebar.animationTarget != nil ? SidebarMotion.glide : nil, value: sidebar.requestedCollapse)
+                .animation(window == .main && sidebar.animationTarget != nil && !reduceMotion ? SidebarMotion.glide : nil, value: sidebar.requestedCollapse)
                 .padding(.trailing, metrics.trailing - outerInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }

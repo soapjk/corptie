@@ -128,7 +128,7 @@ struct MainTabTransition: Equatable {
 /// and laid out; a short opacity animation never moves or reflows page content.
 @MainActor
 final class MainTabPageContainer: NSView {
-    static let defaultAnimationDuration: TimeInterval = 0.12
+    static let defaultAnimationDuration: TimeInterval = 0.09
 
     private let pageProvider: (AppTab) -> NSView
     private let animationDuration: TimeInterval

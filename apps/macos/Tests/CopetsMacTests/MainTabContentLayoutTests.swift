@@ -134,7 +134,7 @@ struct MainTabContentLayoutTests {
         #expect((incomingOpacity.fromValue as? Float) == 0)
         #expect((incomingOpacity.toValue as? Float) == 1)
         #expect(resources.layer.map { CATransform3DIsIdentity($0.transform) } == true)
-        #expect(MainTabPageContainer.defaultAnimationDuration == 0.12)
+        #expect(MainTabPageContainer.defaultAnimationDuration == 0.09)
     }
 
     @MainActor

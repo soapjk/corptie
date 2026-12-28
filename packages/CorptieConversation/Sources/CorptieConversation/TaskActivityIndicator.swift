@@ -111,13 +111,17 @@ struct TaskRunningRing: NSViewRepresentable {
     func updateNSView(_ view: TaskRunningRingView, context: Context) {
         view.animates = animates
         view.color = NSColor(color)
-        view.synchronizeAnimation()
     }
 }
 
-final class TaskRunningRingView: NSView {
+final class TaskRunningRingView: ProjectActivityFlowView {
     let ring = CAShapeLayer()
-    var animates = true
+    var animates = true {
+        didSet {
+            if animates != oldValue { refreshVisibilityObservers() }
+        }
+    }
+    override var tracksVisibility: Bool { animates }
     var color: NSColor = .systemBlue {
         didSet { if oldValue != color { ring.strokeColor = color.cgColor } }
     }
@@ -143,7 +147,7 @@ final class TaskRunningRingView: NSView {
 
     override func layout() {
         super.layout()
-        defer { synchronizeAnimation() }
+        defer { updatePlaybackState() }
         guard ring.superlayer !== layer || ring.bounds.size != bounds.size ||
               ring.position != CGPoint(x: bounds.midX, y: bounds.midY) || ring.path == nil else { return }
         CATransaction.begin()
@@ -157,13 +161,13 @@ final class TaskRunningRingView: NSView {
         CATransaction.commit()
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        synchronizeAnimation()
+    override func updatePlaybackState() {
+        setRotating(animates && hasVisibleWindow && NSApp.isActive
+                    && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty)
     }
 
-    func synchronizeAnimation() {
-        guard animates, window != nil else {
+    func setRotating(_ active: Bool) {
+        guard active else {
             ring.removeAnimation(forKey: "runningRotation")
             return
         }
@@ -173,6 +177,7 @@ final class TaskRunningRingView: NSView {
         rotation.toValue = 2 * Double.pi
         rotation.beginTime = ring.convertTime(TaskRunningRingClock.origin, from: nil)
         rotation.duration = 0.8
+        rotation.timingFunction = CAMediaTimingFunction(name: .linear)
         rotation.repeatCount = .infinity
         ring.add(rotation, forKey: "runningRotation")
     }

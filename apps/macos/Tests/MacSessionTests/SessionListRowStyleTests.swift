@@ -155,6 +155,21 @@ final class SessionListRowStyleTests: XCTestCase {
     }
 
     @MainActor
+    func testRunningAvatarHaloStaysStatic() throws {
+        let host = NSHostingView(rootView: StatusHalo(status: .running).frame(width: 76, height: 76))
+        host.frame = CGRect(x: 0, y: 0, width: 76, height: 76)
+        host.wantsLayer = true
+        host.layoutSubtreeIfNeeded()
+        func check(_ layer: CALayer) {
+            for key in layer.animationKeys() ?? [] {
+                XCTAssertLessThanOrEqual(layer.animation(forKey: key)?.repeatCount ?? 0, 1)
+            }
+            for child in layer.sublayers ?? [] { check(child) }
+        }
+        check(try XCTUnwrap(host.layer))
+    }
+
+    @MainActor
     func testOutlineSurfaceContainsTheActualTitleButtonAndStatusAtEveryWidth() throws {
         for title in ["短标题", "消息列表 UI 持续优化", String(repeating: "很长的会话标题 ", count: 20)] {
             for selected in [false, true] {
@@ -189,6 +204,7 @@ final class SessionListRowStyleTests: XCTestCase {
                     XCTAssertEqual(surface.height, ConsoleSessionItemLayout.groupedTask.height, accuracy: 0.5)
                     let ring = try XCTUnwrap(runningRing(in: host))
                     let ringFrame = ring.convert(ring.bounds, to: host)
+                    XCTAssertFalse(ring.layer?.sublayers?.contains { $0.animation(forKey: "runningRotation") != nil } == true)
                     // The outline inset is inside the button, before the title's own padding.
                     let titleX = button.minX + ConsoleSessionItemLayout.compactLeadingInset
                         + ConsoleSessionItemLayout.titleLeadingInset

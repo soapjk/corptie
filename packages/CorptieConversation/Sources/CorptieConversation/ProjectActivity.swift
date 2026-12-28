@@ -1,32 +1,22 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
-import CoreText
 import QuartzCore
 #endif
 
-/// macOS draws the running title through a Core Animation layer, so the native
-/// font weight must be passed explicitly (SwiftUI `Font` has no public NSFont
-/// conversion). The same font is used to measure and paint a single line.
 public enum ConsoleProjectTitleWeight: Sendable {
     case regular, medium, semibold
-
-    #if os(macOS)
-    var native: NSFont.Weight {
-        switch self {
-        case .regular: return .regular
-        case .medium: return .medium
-        case .semibold: return .semibold
-        }
-    }
-    #endif
 }
 
 public enum ConsoleProjectOutlineMetrics {
     public static let childIndent: CGFloat = 24
     public static let groupCornerRadius: CGFloat = 8
     public static let groupHorizontalInset: CGFloat = 6
+    #if os(macOS)
+    public static let disclosureAnimation = Animation.easeOut(duration: 0.16)
+    #else
     public static let disclosureAnimation = Animation.easeInOut(duration: 0.22)
+    #endif
     public static let workingGradientDuration: Double = 2.6
     public static let workingGradientFrameInterval: Double = 1.0 / 24.0
 }
@@ -81,8 +71,6 @@ private struct ConsoleFlowingGradientProjectTitle: View {
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
-    #else
-    @Environment(\.lineLimit) private var lineLimit
     #endif
 
     @ViewBuilder
@@ -104,27 +92,11 @@ private struct ConsoleFlowingGradientProjectTitle: View {
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
         #else
-        if animates {
-            let flow = ProjectTitleFlowLayer(title: title, fontSize: fontSize, weight: weight)
-                .allowsHitTesting(false)
-            Group {
-                if lineLimit == 1 {
-                    // The single-line mask measures and draws the same Core Text line.
-                    flow
-                } else {
-                    // Task cards keep SwiftUI's wrapping and line-height negotiation.
-                    Text(title).foregroundStyle(Color.clear).overlay { flow }
-                }
-            }
-            .accessibilityElement(children: .ignore)
+        // Keep SwiftUI's native wrapping, truncation and accessibility. A
+        // running title no longer owns a display clock or a second text mask.
+        Text(title)
+            .foregroundStyle(staticGradient)
             .accessibilityLabel(title)
-        } else {
-            // Reduce Motion / inactive pages keep the calm, colour-only state.
-            Text(title)
-                .foregroundStyle(staticGradient)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title)
-        }
         #endif
     }
 
@@ -138,38 +110,7 @@ private struct ConsoleFlowingGradientProjectTitle: View {
 }
 
 #if os(macOS)
-/// Only the gradient moves. Core Animation needs no per-frame SwiftUI updates.
-struct ProjectTitleFlowLayer: NSViewRepresentable {
-    let title: String
-    let fontSize: CGFloat
-    let weight: ConsoleProjectTitleWeight
-
-    func makeNSView(context: Context) -> ProjectTitleFlowLayerView {
-        ProjectTitleFlowLayerView()
-    }
-
-    func updateNSView(_ nsView: ProjectTitleFlowLayerView, context: Context) {
-        nsView.configure(title: title, fontSize: fontSize, weight: weight,
-                         lineLimit: context.environment.lineLimit,
-                         truncationMode: context.environment.truncationMode)
-    }
-
-    func sizeThatFits(
-        _ proposal: ProposedViewSize,
-        nsView: ProjectTitleFlowLayerView,
-        context: Context
-    ) -> CGSize? {
-        if let size = nsView.singleLineSize {
-            return CGSize(width: min(size.width, max(0, proposal.width ?? size.width)), height: size.height)
-        }
-        // A multiline overlay fills the wrapping Text's frame.
-        guard let width = proposal.width, let height = proposal.height else { return nil }
-        return CGSize(width: max(0, width), height: max(0, height))
-    }
-}
-
-/// Shared by the flowing title and the composer's transient activity band.
-/// The title pauses its layer clock. Short-lived controls remove their animation.
+/// Native visibility notifications for lightweight, compositor-only controls.
 class ProjectActivityFlowView: NSView {
     static var palette: [NSColor] {
         [.systemTeal, .systemBlue, .systemPurple, .systemPink, .systemOrange]
@@ -187,6 +128,7 @@ class ProjectActivityFlowView: NSView {
     }
 
     private weak var observedWindow: NSWindow?
+    var tracksVisibility: Bool { true }
 
     var hasVisibleWindow: Bool {
         window?.isVisible == true
@@ -196,8 +138,12 @@ class ProjectActivityFlowView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        refreshVisibilityObservers()
+    }
+
+    func refreshVisibilityObservers() {
         stopObservingWindow()
-        if let window {
+        if tracksVisibility, let window {
             observedWindow = window
             for name in [NSWindow.didChangeOcclusionStateNotification,
                          NSWindow.didMiniaturizeNotification,
@@ -206,18 +152,40 @@ class ProjectActivityFlowView: NSView {
                     self, selector: #selector(windowVisibilityChanged(_:)), name: name, object: window
                 )
             }
+            let center = NotificationCenter.default
+            for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+                center.addObserver(self, selector: #selector(windowVisibilityChanged(_:)), name: name, object: NSApp)
+            }
+            if let clip = enclosingScrollView?.contentView {
+                center.addObserver(self, selector: #selector(windowVisibilityChanged(_:)),
+                                   name: NSView.boundsDidChangeNotification, object: clip)
+            }
         }
         updatePlaybackState()
     }
 
     func stopObservingWindow() {
         if let observedWindow {
-            NotificationCenter.default.removeObserver(self, name: nil, object: observedWindow)
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: nil, object: observedWindow)
+            center.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            center.removeObserver(self, name: NSApplication.didResignActiveNotification, object: NSApp)
+            center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
             self.observedWindow = nil
         }
     }
 
     @objc private func windowVisibilityChanged(_ notification: Notification) {
+        updatePlaybackState()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        updatePlaybackState()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
         updatePlaybackState()
     }
 
@@ -228,213 +196,7 @@ class ProjectActivityFlowView: NSView {
     }
 }
 
-/// Let Core Text truncate to the final badge-constrained width. A CATextLayer
-/// performing its own truncation inside a SwiftUI Text frame can draw no glyphs.
-private final class ProjectTitleLineMask: CALayer {
-    private var line: CTLine?
-    private var token: CTLine?
-    private var truncation = CTLineTruncationType.middle
-    private var baselineOffset: CGFloat = 0
-    private(set) var size: CGSize = .zero
-
-    func configure(title: String, font: NSFont, mode: Text.TruncationMode) {
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: attributes))
-        self.line = line
-        token = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
-        truncation = switch mode {
-        case .head: .start
-        case .middle: .middle
-        default: .end
-        }
-        var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
-        let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
-        size = CGSize(width: ceil(width), height: ceil(ascent + descent + leading))
-        baselineOffset = (ascent - descent) / 2
-        needsDisplayOnBoundsChange = true
-        setNeedsDisplay()
-    }
-
-    override func draw(in context: CGContext) {
-        guard let line, let token else { return }
-        let visible = CTLineCreateTruncatedLine(line, bounds.width, truncation, token) ?? token
-        if contentsAreFlipped() {
-            context.translateBy(x: 0, y: bounds.height)
-            context.scaleBy(x: 1, y: -1)
-        }
-        let baseline = ((bounds.midY - baselineOffset) * contentsScale).rounded() / contentsScale
-        context.textPosition = CGPoint(x: 0, y: baseline)
-        CTLineDraw(visible, context)
-    }
-}
-
-final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
-    private enum Key {
-        static let flow = "corptie.project-title.flow"
-    }
-
-    private struct Label: Equatable {
-        let title: String
-        let fontSize: CGFloat
-        let weight: ConsoleProjectTitleWeight
-        let singleLine: Bool
-        let truncation: Text.TruncationMode
-    }
-
-    private let masked = CALayer()
-    private let gradient = CAGradientLayer()
-    private var label: Label?
-    private var renderedWidth: CGFloat = 0
-    private var renderedBounds: CGRect?
-
-    var singleLineSize: CGSize? { (masked.mask as? ProjectTitleLineMask)?.size }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        setUp()
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        setUp()
-    }
-
-    override var isFlipped: Bool { true }
-
-    /// Diagnostics only: the CA animation must exist for a running title and
-    /// its layer clock must be stopped when the view has no visible window.
-    var hasFlowAnimation: Bool { gradient.animation(forKey: Key.flow) != nil }
-    var isPlaybackPaused: Bool { masked.speed == 0 }
-
-    private func setUp() {
-        wantsLayer = true
-        layer = CALayer()
-        layer?.masksToBounds = true
-        masked.masksToBounds = true
-        masked.addSublayer(gradient)
-        layer?.addSublayer(masked)
-
-        gradient.startPoint = CGPoint(x: 0, y: 0.5)
-        gradient.endPoint = CGPoint(x: 1, y: 0.5)
-        applyPalette()
-    }
-
-    /// Two identical colour cycles plus a closing stop: translating the
-    /// gradient by exactly one cycle width reproduces the same image, so the
-    /// repeating animation has no visible seam.
-    private func applyPalette() {
-        let cycle = Self.palette
-        let colors = (cycle + cycle + [cycle[0]]).map(\.cgColor)
-        gradient.colors = colors
-        gradient.locations = (0...10).map { NSNumber(value: Double($0) / 10.0) }
-    }
-
-    func configure(title: String, fontSize: CGFloat, weight: ConsoleProjectTitleWeight,
-                   lineLimit: Int? = nil, truncationMode: Text.TruncationMode = .tail) {
-        let next = Label(title: title, fontSize: fontSize, weight: weight,
-                         singleLine: lineLimit == 1, truncation: truncationMode)
-        guard label != next else { return }
-        label = next
-        let font = NSFont.systemFont(ofSize: fontSize, weight: weight.native)
-        let textMask: CALayer
-        if next.singleLine {
-            let mask = ProjectTitleLineMask()
-            mask.configure(title: title, font: font, mode: truncationMode)
-            textMask = mask
-        } else {
-            let mask = CATextLayer()
-            mask.isWrapped = true
-            mask.alignmentMode = .left
-            mask.contentsGravity = .center
-            mask.truncationMode = switch truncationMode {
-            case .head: .start
-            case .middle: .middle
-            default: .end
-            }
-            mask.font = font
-            mask.fontSize = fontSize
-            mask.string = title
-            textMask = mask
-        }
-        textMask.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        textMask.frame = bounds
-        masked.mask = textMask
-        layoutLayers()
-    }
-
-    override func layout() {
-        super.layout()
-        layoutLayers()
-    }
-
-    private func layoutLayers() {
-        guard renderedBounds != bounds else { return }
-        renderedBounds = bounds
-        let width = bounds.width
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        masked.frame = bounds
-        masked.mask?.frame = bounds
-        gradient.frame = CGRect(x: -width, y: 0, width: width * 2, height: bounds.height)
-        CATransaction.commit()
-        guard abs(renderedWidth - width) > 0.5 else { return }
-        renderedWidth = width
-        refreshAnimation()
-    }
-
-    private func refreshAnimation() {
-        gradient.removeAnimation(forKey: Key.flow)
-        gradient.transform = CATransform3DIdentity
-        guard bounds.width > 0 else { return }
-        let flow = Self.translation(by: bounds.width, duration: ProjectActivityAnimation.duration)
-        gradient.add(flow, forKey: Key.flow)
-        updatePlaybackState()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        updateMaskScale()
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        updateMaskScale()
-    }
-
-    private func updateMaskScale() {
-        guard let scale = window?.backingScaleFactor, let mask = masked.mask,
-              mask.contentsScale != scale else { return }
-        mask.contentsScale = scale
-        mask.setNeedsDisplay()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyPalette()
-    }
-
-    override func updatePlaybackState() {
-        setPlaybackState(shouldRun: hasVisibleWindow)
-    }
-
-    /// Pause/resume on the layer clock instead of removing the animation, so
-    /// a hidden or miniaturised window pays nothing and resumes in place.
-    private func setPlaybackState(shouldRun: Bool) {
-        if shouldRun, masked.speed == 0 {
-            let pausedTime = masked.timeOffset
-            masked.speed = 1
-            masked.timeOffset = 0
-            masked.beginTime = 0
-            masked.beginTime = masked.convertTime(CACurrentMediaTime(), from: nil) - pausedTime
-        } else if !shouldRun, masked.speed != 0 {
-            let pausedTime = masked.convertTime(CACurrentMediaTime(), from: nil)
-            masked.speed = 0
-            masked.timeOffset = pausedTime
-        }
-    }
-}
 #endif
-
 
 /// An isolated, paint-only overlay: never changes button geometry or hit testing.
 public struct ConsoleDiscussionActivityIndicator: View {
@@ -444,12 +206,19 @@ public struct ConsoleDiscussionActivityIndicator: View {
     }
     let isRunning: Bool
     var isActive = true
+    #if os(iOS)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isVisible = false
+    #endif
 
     public var body: some View {
         Group {
             if isRunning {
+                #if os(macOS)
+                Circle().fill(Color.green)
+                    .frame(width: 7, height: 7)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                #else
                 TimelineView(.animation(
                     minimumInterval: ProjectActivityAnimation.frameInterval,
                     paused: !isVisible || !isActive || reduceMotion
@@ -464,11 +233,14 @@ public struct ConsoleDiscussionActivityIndicator: View {
                         .frame(width: 7, height: 7)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
+                #endif
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        #if os(iOS)
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false }
+        #endif
     }
 }

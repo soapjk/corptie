@@ -235,7 +235,7 @@ private struct WindowTaskCardStack: View {
             }
         }
         .frame(maxWidth: 340, alignment: .trailing)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: visible.map(\.id))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: visible.map(\.id))
         .task(id: deadline) {
             guard let deadline else { return }
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
@@ -262,7 +262,7 @@ struct WindowTaskCard: View {
         HStack(alignment: .top, spacing: 10) {
             WindowTaskIcon(status: notice.status)
                 .frame(width: 22, height: 22)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: notice.status)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: notice.status)
                 .background(Color.primary.opacity(0.065), in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {

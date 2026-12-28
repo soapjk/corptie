@@ -86,21 +86,14 @@ final class ActivitySweepLayerView: ProjectActivityFlowView {
 
     override func layout() {
         super.layout()
-        updatePlaybackState()
-    }
-
-    override func viewDidHide() {
-        super.viewDidHide()
-        updatePlaybackState()
-    }
-
-    override func viewDidUnhide() {
-        super.viewDidUnhide()
-        updatePlaybackState()
+        // Visibility is driven by native notifications. Don't query the hosting
+        // view's visible rect again on each layout of an unchanged button.
+        if renderedSize != bounds.size { updatePlaybackState() }
     }
 
     override func updatePlaybackState() {
-        let running = !reduceMotion && hasVisibleWindow && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
+        let running = !reduceMotion && hasVisibleWindow && !isHiddenOrHasHiddenAncestor
+            && !bounds.isEmpty && (enclosingScrollView == nil || !visibleRect.isEmpty)
         guard renderedSize != bounds.size || isAnimating != running else { return }
         renderedSize = bounds.size
         isAnimating = running

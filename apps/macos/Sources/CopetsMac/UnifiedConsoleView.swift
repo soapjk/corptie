@@ -160,6 +160,7 @@ struct UnifiedConsoleView: View {
 
     var body: some View {
         sessionConversation
+            .creationTransitionCanvas(requestID: creationDraft.requestID)
             .mainSidebar(.console, configuration: sidebarConfiguration) {
             consoleNavigationContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -202,6 +203,7 @@ struct UnifiedConsoleView: View {
             if isSelected {
                 activateSessions()
             } else {
+                ComposerCreationTransition.shared.cancel()
                 deactivateSessions()
             }
         }
@@ -1263,6 +1265,7 @@ struct UnifiedConsoleView: View {
                 UnifiedConversationCreateView(draft: draft) { session, _ in
                     guard creationDraft === draft, showNewSessionCreation,
                           let session = backendClient.appState.session(session.id) else { return }
+                    ComposerCreationTransition.shared.complete(requestID: draft.requestID, sessionID: session.id)
                     draft.preserveFollowup(for: session, in: composerDraftRepository)
                     viewportController.pendingCreationSessionID = session.id
                     synchronizeConsoleSelection(with: session)

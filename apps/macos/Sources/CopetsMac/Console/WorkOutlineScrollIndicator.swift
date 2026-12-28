@@ -47,7 +47,11 @@ enum ProjectNavigationScrollStyle {
     static func configure(_ scroll: NSScrollView, allowsVerticalIndicator: Bool = true) {
         // A transitioning container owns this gate. Never temporarily enable
         // the indicator while applying the shared drawing/fading policy.
-        if !allowsVerticalIndicator, scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+        // AppKit may reinstall its preferred scroller when the disclosure
+        // finishes. Apply the overlay style to the resulting scroller.
+        if scroll.hasVerticalScroller != allowsVerticalIndicator {
+            scroll.hasVerticalScroller = allowsVerticalIndicator
+        }
         configureIndicator(scroll)
         if scroll.drawsBackground { scroll.drawsBackground = false }
         if scroll.contentView.drawsBackground { scroll.contentView.drawsBackground = false }
@@ -56,9 +60,6 @@ enum ProjectNavigationScrollStyle {
         if scroll.scrollerInsets.top != 0 || scroll.scrollerInsets.left != 0
             || scroll.scrollerInsets.bottom != 0 || scroll.scrollerInsets.right != trailingClearance {
             scroll.scrollerInsets = insets
-        }
-        if scroll.hasVerticalScroller != allowsVerticalIndicator {
-            scroll.hasVerticalScroller = allowsVerticalIndicator
         }
     }
 }

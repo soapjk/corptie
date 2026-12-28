@@ -1769,19 +1769,12 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
 
     fileprivate func revealStep(_ step: TelegramTimelineItem) {
         guard model === step, !visibleRect.isEmpty, let layer else { return }
-        let slide = CABasicAnimation(keyPath: "transform.translation.y")
-        slide.fromValue = isFlipped ? -9 : 9
-        slide.toValue = 0
-        slide.duration = 0.22
-        slide.timingFunction = SidebarMotion.settle
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
         fade.toValue = 1
-        fade.duration = 0.105
-        let group = CAAnimationGroup()
-        group.animations = [slide, fade]
-        group.duration = slide.duration
-        layer.add(group, forKey: Self.revealKey)
+        fade.duration = 0.10
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: Self.revealKey)
     }
 
     weak var timeline: TelegramTimelineTableView?

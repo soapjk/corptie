@@ -225,11 +225,21 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 structure: $0.structureRevision, data: $0.dataRevision, collapsible: $0.allowsCollapse) }
             if !initial, let stamp = parent.presentation, stamp == lastPresentation,
                shape == lastShape, lastDarkAppearance == parent.darkAppearance { return }
-            let collapsingGroups = (parent.presentation?.collapsedChatGroups.count ?? 0)
-                - (lastPresentation?.collapsedChatGroups.count ?? 0)
-            let animated = !initial && collapsingGroups < 2 && !parent.reduceMotion && !ConsoleNativeSplitView.isResizing(outline)
-            let filtering = animated && parent.presentation?.deviceSelection != lastPresentation?.deviceSelection
-            let formerPositions = filtering ? visiblePositions(in: outline) : [:]
+            let old = lastPresentation
+            let current = parent.presentation
+            let scrolling = (outline.enclosingScrollView as? ProjectOutlineScrollView)?.liveScrolling == true
+            let animated = !initial && !parent.reduceMotion && !scrolling && !ConsoleNativeSplitView.isResizing(outline)
+            let filtering = animated && (current?.deviceSelection != old?.deviceSelection ||
+                current?.search.isEmpty != old?.search.isEmpty)
+            let formerIDs = filtering ? visibleIDs(in: outline) : []
+            func multipleChanges(_ lhs: Set<String>?, _ rhs: Set<String>?) -> Bool {
+                guard let lhs, let rhs, lhs != rhs else { return false }
+                return abs(lhs.count - rhs.count) != 1 || !lhs.isSubset(of: rhs) && !rhs.isSubset(of: lhs)
+            }
+            let animateDisclosure = animated && !filtering && current?.search == old?.search
+                && !multipleChanges(current?.collapsedChatGroups, old?.collapsedChatGroups)
+                && !multipleChanges(current?.expandedProjects, old?.expandedProjects)
+                && !multipleChanges(current?.expandedWorkerSessionIDs, old?.expandedWorkerSessionIDs)
             let historyChanges = (parent.presentation?.fullyExpandedProjectIDs ?? [])
                 .symmetricDifference(lastPresentation?.fullyExpandedProjectIDs ?? [])
             let chatChanges = (parent.presentation?.fullChatGroups ?? [])
@@ -285,16 +295,17 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     }
                     let oldIDs = Set(before), newIDs = Set(after)
                     if before.filter({ newIDs.contains($0) }) == after.filter({ oldIDs.contains($0) }) {
-                        let animate = animated && (revealingHistory || chatChanges.contains(node.id))
-                            && oldIDs.symmetricDifference(newIDs).count <= 20
+                        let animate = animateDisclosure && historyChanges.count + chatChanges.count == 1
+                            && (revealingHistory || chatChanges.contains(node.id))
+                            && max(before.count, after.count) <= 20
                         NSAnimationContext.runAnimationGroup { context in
-                            context.duration = animate ? SidebarMotion.reveal : 0
+                            context.duration = animate ? SidebarMotion.disclosure : 0
                             if animate { context.timingFunction = SidebarMotion.settle }
                             outline.beginUpdates()
                             outline.removeItems(at: IndexSet(before.indices.filter { !newIDs.contains(before[$0]) }),
-                                inParent: node, withAnimation: animate ? .slideUp : [])
+                                inParent: node, withAnimation: animate ? .effectFade : [])
                             outline.insertItems(at: IndexSet(after.indices.filter { !oldIDs.contains(after[$0]) }),
-                                inParent: node, withAnimation: animate ? .slideDown : [])
+                                inParent: node, withAnimation: animate ? .effectFade : [])
                             outline.endUpdates()
                         }
                     } else {
@@ -309,7 +320,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 if outline.isItemExpanded(node) != expanded {
                     // Limit disclosure animation to small branches to keep large lists responsive.
                     if expanded { synchronizeChildren(node) }
-                    let animateGroup = animated && !rootIDsChanged && node.children.count <= 20
+                    let animateGroup = animateDisclosure && !rootIDsChanged && node.children.count <= 20
                     NSAnimationContext.runAnimationGroup { context in
                         context.duration = animateGroup ? SidebarMotion.disclosure : 0
                         if animateGroup { context.timingFunction = SidebarMotion.settle }
@@ -340,13 +351,11 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             for index in visible.location..<min(outline.numberOfRows, NSMaxRange(visible)) {
                 guard let node = outline.item(atRow: index) as? Node,
                       let host = outline.view(atColumn: 0, row: index, makeIfNecessary: filtering) as? NSHostingView<AnyView> else { continue }
-                host.rootView = content(for: node)
-                if filtering, let layer = host.layer {
-                    let y = outline.rect(ofRow: index).minY - outline.visibleRect.minY
-                    let offset = formerPositions[node.id].map { $0 - y }
-                    let motion = CABasicAnimation(keyPath: offset == nil ? "opacity" : "transform.translation.y")
-                    motion.fromValue = offset.map { min(48, max(-48, $0)) } ?? 0
-                    motion.toValue = offset == nil ? 1 : 0
+                host.rootView = content(for: node, animated: animateDisclosure && !rootIDsChanged)
+                if filtering, !formerIDs.contains(node.id), let layer = host.layer {
+                    let motion = CABasicAnimation(keyPath: "opacity")
+                    motion.fromValue = 0
+                    motion.toValue = 1
                     motion.duration = SidebarMotion.filter
                     motion.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     layer.add(motion, forKey: "sidebar.filter")
@@ -356,20 +365,18 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
 
         // Animate only live rows in the viewport. The outline owns the final
         // geometry and hit testing, even during rapid device changes.
-        private func visiblePositions(in outline: NSOutlineView) -> [String: CGFloat] {
+        private func visibleIDs(in outline: NSOutlineView) -> Set<String> {
             let visible = outline.rows(in: outline.visibleRect)
-            guard visible.location != NSNotFound else { return [:] }
-            var positions: [String: CGFloat] = [:]
-            for index in visible.location..<min(outline.numberOfRows, NSMaxRange(visible)) {
-                guard let node = outline.item(atRow: index) as? Node else { continue }
-                positions[node.id] = outline.rect(ofRow: index).minY - outline.visibleRect.minY
-            }
-            return positions
+            guard visible.location != NSNotFound else { return [] }
+            return Set((visible.location..<min(outline.numberOfRows, NSMaxRange(visible))).compactMap {
+                (outline.item(atRow: $0) as? Node)?.id
+            })
         }
 
-        func content(for node: Node) -> AnyView {
+        func content(for node: Node, animated: Bool = false) -> AnyView {
+            let animates = animated && node.children.count <= 20
             if let group = node.group {
-                return AnyView(group.header.id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
+                return AnyView(group.header.environment(\.animatesOutlineDisclosure, animates).id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
             }
             if let row = node.row {
                 let disclosure: AnyView?
@@ -390,6 +397,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     ancestor = parentRow
                 }
                 return AnyView(parent.rowContent(row)
+                    .environment(\.animatesOutlineDisclosure, animates)
                     .environment(\.consoleCardPosition, position)
                     .environment(\.consoleTrailingDisclosure, disclosure)
                     .id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
@@ -588,7 +596,12 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var animatesOutlineDisclosure: Bool = true
+}
+
 struct ConsoleDisclosureChevron: View {
+    @Environment(\.animatesOutlineDisclosure) private var animates
     let isExpanded: Bool
     var pointsDown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -598,7 +611,7 @@ struct ConsoleDisclosureChevron: View {
             .font(.system(size: 10, weight: .regular))
             .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
             .rotationEffect(.degrees(isExpanded ? (pointsDown ? 180 : 90) : 0))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: isExpanded)
+            .animation(reduceMotion || !animates ? nil : .easeOut(duration: SidebarMotion.disclosure), value: isExpanded)
             .accessibilityHidden(true)
     }
 }

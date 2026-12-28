@@ -146,17 +146,15 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         }
     }
 
-    func testModelTriggerHugsLogoAndNameWithoutDisclosureArrow() throws {
+    func testModelTriggerKeepsItsAnchorAcrossLabelsAndPendingStates() throws {
         func size(_ name: String, provider: String = "codex", fast: Bool = false, busy: Bool = false,
                   compact: Bool = false, limit: CGFloat = 176) -> CGSize {
             NSHostingView(rootView: ComposerModelPickerButton(currentProvider: provider, providers: [],
                 currentModelLabel: name, reasoning: fast ? "Extra High" : "", serviceTier: fast ? "fast" : nil,
                 busy: busy, maxWidth: limit, compact: compact) { EmptyView() }).fittingSize
         }
-        let text = NSHostingView(rootView: Text("6.3 Astra")
-            .font(.system(size: 13.5, weight: .semibold, design: .rounded))).fittingSize
         let short = size("6.3 Astra")
-        XCTAssertEqual(short.width, 3 + 18 + 3 + text.width + 3, accuracy: 1)
+        XCTAssertEqual(short.width, 158, accuracy: 1)
         XCTAssertEqual(short.height, 30)
         XCTAssertEqual(size("6.3 Astra", limit: 240), short)
         let long = String(repeating: "Long model ", count: 8)
@@ -164,6 +162,9 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             for limit: CGFloat in [144, 176, 194] {
                 let full = size(long, provider: provider, fast: true, busy: true, limit: limit)
                 XCTAssertLessThanOrEqual(full.width, limit + 1)
+                XCTAssertEqual(full.width, size("A", provider: provider, fast: true, limit: limit).width, accuracy: 0.5)
+                XCTAssertEqual(size(long, provider: provider, busy: true, limit: limit).width,
+                               size("A", provider: provider, limit: limit).width, accuracy: 0.5)
                 XCTAssertEqual(full.height, short.height)
             }
             let compact = size(long, provider: provider, compact: true)
