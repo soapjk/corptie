@@ -23,9 +23,10 @@ test("cloud logs original native stacks and system causes without mutating the e
 test("cloud omits parser payloads and strips credentials and URL queries", () => {
   const output = capture(() => {
     try { JSON.parse("private-cloud-payload-canary"); } catch (error) { logCloudError("cloud.parse", error); }
+    logCloudError("cloud.auth", new Error("Authorization: DPoP private-access DPoP: private.jwt.proof"));
     logCloudError("cloud.auth", new Error("Authorization: Basic dXNlcjpwYXNz https://user:pass@host.test/path?token=hidden password=hidden"));
   });
-  for (const secret of ["private-cloud-payload-canary", "dXNlcjpwYXNz", "user:pass", "?token", "hidden"]) assert.ok(!output.includes(secret), secret);
+  for (const secret of ["private-access", "private.jwt.proof", "private-cloud-payload-canary", "dXNlcjpwYXNz", "user:pass", "?token", "hidden"]) assert.ok(!output.includes(secret), secret);
   assert.match(output, /SyntaxError/);
 });
 

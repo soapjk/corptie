@@ -130,10 +130,10 @@ public final class AccountProfileStore: ObservableObject {
 
     public func connect(client: CloudDeviceClient, deviceID: UUID, authorizationID: UUID? = nil,
                         prepareForWrite: (@MainActor () async throws -> Void)? = nil) {
-        // A rotation within the same login must not discard an open draft or race a save.
+        // A renewal within the same login must not discard an open draft or race a save.
         if let authorizationID, authorizationID == self.authorizationID, deviceID == self.deviceID,
            self.client?.accountEndpoint == client.accountEndpoint,
-           phase == .saving || phase == .ready || phase == .unconfirmed {
+           phase == .loading || phase == .saving || phase == .ready || phase == .unconfirmed {
             self.client = client
             self.prepareForWrite = prepareForWrite ?? self.prepareForWrite
             return

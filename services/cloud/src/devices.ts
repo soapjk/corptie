@@ -184,13 +184,15 @@ export class CloudDeviceService {
   hasActiveDeviceForSession(authorizationSessionId: string, excludingId = ""): boolean {
     return Boolean(this.database.prepare(`
       SELECT 1 FROM cloud_devices
-      WHERE authorization_session_id = ? AND revoked_at IS NULL AND id <> ? COLLATE NOCASE
-    `).get(authorizationSessionId, excludingId));
+      WHERE (authorization_session_id = ? OR authorization_session_id IN
+        (SELECT id FROM native_grants WHERE login_session = ? AND revoked_ms IS NULL))
+        AND revoked_at IS NULL AND id <> ? COLLATE NOCASE
+    `).get(authorizationSessionId, authorizationSessionId, excludingId));
   }
 
   // Only an interactive login may request a change of session. A normal
   // registration (including background retries) never transfers a binding.
-  renew(accountId: string, sessionId: string, request: z.infer<typeof deviceRequestSchema>) {
+  renew(accountId: string, sessionId: string, request: z.infer<typeof deviceRequestSchema>, onTransfer?: () => void) {
     const input = deviceRequestSchema.parse(request);
     const step = input.renewal;
     const row = this.database.prepare(`
@@ -251,6 +253,7 @@ export class CloudDeviceService {
       `).run(sessionId, now.toISOString(), now.toISOString(), row.id, accountId,
         pending.previousSession, pending.publicKey, row.kind, sessionId);
       if (changed.changes !== 1) throw new DeviceConflictError("Device authorization changed");
+      onTransfer?.();
       if (pending.previousSession) this.revokeAuthorizationSession(accountId, pending.previousSession, now.toISOString());
       this.database.exec("COMMIT");
     } catch (error) {
@@ -258,6 +261,11 @@ export class CloudDeviceService {
       throw error;
     }
     return { device: this.getForAccount(accountId, row.id)!, transferred: true };
+  }
+
+  activeGrantExpiry(id: string): number {
+    return Number(this.database.prepare("SELECT expires_ms FROM native_grants WHERE id=? AND revoked_ms IS NULL")
+      .get(id)?.expires_ms ?? 0);
   }
 
   listForAccount(accountId: string): CloudDevice[] {
@@ -347,6 +355,9 @@ export class CloudDeviceService {
         INSERT INTO cloud_revocations(account_id, device_id, reason, auth_epoch, revoked_at)
         VALUES (?, NULL, ?, ?, ?)
       `).run(accountId, reason, state.auth_epoch, timestamp);
+      this.database.prepare("UPDATE native_grants SET revoked_ms=?, reason=? WHERE account_id=? AND revoked_ms IS NULL")
+        .run(Date.parse(timestamp), reason, accountId);
+      this.database.prepare("DELETE FROM native_upgrades WHERE account_id=?").run(accountId);
       this.database.prepare(`UPDATE oauthAccessToken SET revoked = ? WHERE userId = ? AND revoked IS NULL`)
         .run(timestamp, accountId);
       this.database.prepare(`
@@ -369,6 +380,9 @@ export class CloudDeviceService {
   }
 
   private revokeAuthorizationSession(accountId: string, sessionId: string, timestamp: string): void {
+    this.database.prepare("UPDATE native_grants SET revoked_ms=?, reason='device_revoked' WHERE account_id=? AND id=? AND revoked_ms IS NULL")
+      .run(Date.parse(timestamp), accountId, sessionId);
+    this.database.prepare("DELETE FROM native_upgrades WHERE account_id=? AND login_session=?").run(accountId, sessionId);
     this.database.prepare(`
       UPDATE oauthAccessToken SET revoked = ?
       WHERE userId = ? AND sessionId = ? AND revoked IS NULL

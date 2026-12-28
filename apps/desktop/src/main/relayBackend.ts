@@ -26,7 +26,7 @@ export class RelayBackend {
   private uploads = new Map<string, Upload>()
   private closed = false
   private readonly headers: Record<string, string>
-  constructor(private local: LocalEndpoint, peer: string, private send: (payload: Buffer) => void) {
+  constructor(private local: LocalEndpoint, peer: string, private send: (payload: Buffer) => void, private onUse?: () => void) {
     this.headers = {authorization: 'Bearer ' + local.token, 'x-corptie-relay-cloud-device-id': z.uuid().parse(peer)}
   }
   private emit(fields: object) {
@@ -43,6 +43,7 @@ export class RelayBackend {
   accept(payload: Buffer) {
     if (this.closed) return
     const m = message.parse(JSON.parse(payload.toString()))
+    if (m.kind === 'request' || m.kind === 'syncOpen') this.onUse?.()
     const {id, kind} = m
     if (kind === 'cancel') {
       this.uploads.delete(id)

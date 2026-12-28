@@ -279,8 +279,13 @@ test("Cloud account LAN grants use a fixed 24-hour window and sync revocations",
     f.advance(60 * 60_000);
     const rotated = await f.authority.refresh(first);
     assert.equal(rotated.refreshExpiresAt, first.refreshExpiresAt);
-    f.advance(23 * 60 * 60_000 + 1);
-    await assert.rejects(f.authority.refresh(rotated), { code: "INVALID_CREDENTIAL" });
+    f.advance(23 * 60 * 60_000 - 1);
+    const last = await f.authority.refresh(rotated);
+    assert.equal(last.accessExpiresAt, first.refreshExpiresAt);
+    assert.equal(f.authority.authenticate(last.accessToken).deviceId, first.deviceId);
+    f.advance(1);
+    assert.throws(() => f.authority.authenticate(last.accessToken), { code: "INVALID_CREDENTIAL" });
+    await assert.rejects(f.authority.refresh(last), { code: "INVALID_CREDENTIAL" });
 
     const secondId = "22222222-2222-4222-8222-222222222222";
     const second = await f.authority.issueCloudGrant({ cloudDeviceId: secondId, name: "Other iPad" });

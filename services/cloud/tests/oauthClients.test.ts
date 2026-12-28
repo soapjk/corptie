@@ -125,7 +125,8 @@ test("first-party native clients are idempotently available without dynamic regi
     `).all() as unknown as Array<{ clientId: string; clientSecret: string | null; requirePKCE: number }>;
     assert.deepEqual(rows.map((row) => ({ ...row })), [
       { clientId: "corptie-ios", clientSecret: null, requirePKCE: 1 },
-      { clientId: "corptie-macos", clientSecret: null, requirePKCE: 1 }
+      { clientId: "corptie-macos", clientSecret: null, requirePKCE: 1 },
+      { clientId: "corptie-windows", clientSecret: null, requirePKCE: 1 }
     ]);
   } finally {
     database.close();

@@ -98,9 +98,32 @@ public struct CloudDeviceRegistration: Encodable, Equatable, Sendable {
 
 public struct CloudDeviceClient: Sendable {
     private let transport: BackendTransport
+    public typealias AccessRenewal = @Sendable () async throws -> String
+    private let renewAccess: AccessRenewal?
+    private let configuration: URLSessionConfiguration
 
-    public init(endpoint: BackendEndpoint, accessToken: String, configuration: URLSessionConfiguration = .ephemeral) throws {
-        transport = try BackendTransport(endpoint: endpoint, bearerToken: accessToken, configuration: configuration)
+    public init(endpoint: BackendEndpoint, accessToken: String, configuration: URLSessionConfiguration = .ephemeral,
+                renewAccess: AccessRenewal? = nil) throws {
+        self.renewAccess = renewAccess
+        self.configuration = configuration.copy() as! URLSessionConfiguration
+        transport = try BackendTransport(endpoint: endpoint, bearerToken: accessToken, deviceBound: true, configuration: configuration)
+    }
+
+    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        do { return try await transport.data(for: request) }
+        catch {
+            let failure = error as? ClientServiceFailure
+            guard let renewAccess, !CloudDeviceManagement.loginExpired(error),
+                  failure?.statusCode == 401 || error as? ClientConnectionError == .httpStatus(401),
+                  failure?.code != "INVALID_DEVICE_PROOF" else { throw error }
+            try Task.checkCancellation()
+            let fresh = try await renewAccess()
+            // One read may be repeated with a new proof. Never replay a write.
+            guard request.httpMethod == "GET", failure?.code == "ACCESS_EXPIRED" else { throw error }
+            try Task.checkCancellation()
+            let renewed = try BackendTransport(endpoint: transport.endpoint, bearerToken: fresh, deviceBound: true, configuration: configuration)
+            return try await renewed.data(for: request)
+        }
     }
 
     public var accountEndpoint: BackendEndpoint { transport.endpoint }
@@ -112,20 +135,10 @@ public struct CloudDeviceClient: Sendable {
     }
 
     public func accountProfile() async throws -> CloudAccountProfile {
-        do {
-            return try await readProfile(["v1", "account"])
-        } catch let error as ClientServiceFailure where error.statusCode == 404 {
-            return try await readProfile(["api", "auth", "oauth2", "userinfo"])
-        } catch ClientConnectionError.httpStatus(404) {
-            return try await readProfile(["api", "auth", "oauth2", "userinfo"])
-        }
-    }
-
-    private func readProfile(_ path: [String]) async throws -> CloudAccountProfile {
-        var request = try transport.endpoint.request(path: path)
+        var request = try transport.endpoint.request(path: ["v1", "account"])
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, _) = try await transport.data(for: request)
+        let (data, _) = try await send(request)
         let profile = try JSONDecoder().decode(CloudAccountProfile.self, from: data)
         guard !profile.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ClientConnectionError.invalidResponse
@@ -144,7 +157,7 @@ public struct CloudDeviceClient: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         request.httpBody = try encoder.encode(body)
-        let (data, _) = try await transport.data(for: request)
+        let (data, _) = try await send(request)
         let receipt = try JSONDecoder().decode(CloudAccountProfile.self, from: data)
         guard receipt.id == subject, receipt.name == name,
               (changesPicture && picture != nil) || (receipt.picture ?? "") == (picture ?? "") else {
@@ -155,7 +168,7 @@ public struct CloudDeviceClient: Sendable {
 
     public func list() async throws -> [CloudDevice] {
         let request = try transport.endpoint.request(path: ["v1", "devices"])
-        let (data, _) = try await transport.data(for: request)
+        let (data, _) = try await send(request)
         return try Self.makeDecoder().decode(DeviceList.self, from: data).devices
     }
 
@@ -193,7 +206,7 @@ public struct CloudDeviceClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(input)
-        let (data, _) = try await transport.data(for: request)
+        let (data, _) = try await send(request)
         return try Self.makeDecoder().decode(RegistrationResponse.self, from: data)
     }
 
@@ -222,14 +235,24 @@ public struct CloudDeviceClient: Sendable {
     public func revoke(_ id: UUID) async throws -> CloudDevice {
         var request = try transport.endpoint.request(path: ["v1", "devices", id.uuidString.lowercased()])
         request.httpMethod = "DELETE"
-        let (data, _) = try await transport.data(for: request)
+        let (data, _) = try await send(request)
         return try Self.makeDecoder().decode(DeviceEnvelope.self, from: data).device
+    }
+
+    public func signOut() async throws {
+        struct Receipt: Decodable { let success: Bool }
+        var request = try transport.endpoint.request(path: ["v1", "account", "authorization"])
+        request.httpMethod = "DELETE"
+        let (data, _) = try await send(request)
+        guard try JSONDecoder().decode(Receipt.self, from: data).success else {
+            throw ClientConnectionError.invalidResponse
+        }
     }
 
     public func revokeCurrent() async throws -> CloudDevice {
         var request = try transport.endpoint.request(path: ["v1", "devices", "current"])
         request.httpMethod = "DELETE"
-        let (data, _) = try await transport.data(for: request)
+        let (data, _) = try await send(request)
         return try Self.makeDecoder().decode(DeviceEnvelope.self, from: data).device
     }
 

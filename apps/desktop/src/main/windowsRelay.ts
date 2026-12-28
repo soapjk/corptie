@@ -21,7 +21,8 @@ type PeerChannel = {
 }
 
 export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId: string,
-  key: KeyObject, devices: ApprovedDevice[], onReady: () => void, onRevoked: (id?: string) => void) {
+  key: KeyObject, devices: ApprovedDevice[], onReady: () => void, onRevoked: (id?: string) => void,
+  onUse?: () => void) {
   const channels = new Map<string, PeerChannel>()
   const peers = new Map(devices.map(peer => [peer.id, peer]))
   let ready = false
@@ -85,7 +86,7 @@ export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId:
             if (channels.get(id) !== channel || socket.readyState !== WebSocket.OPEN) return
             if (!payload.length || socket.bufferedAmount > 4 * 1024 * 1024) return drop(id, true)
             socket.send(cipher.seal(payload))
-          })
+          }, onUse)
         } else {
           channel.backend!.accept(channel.cipher!.open(data))
         }

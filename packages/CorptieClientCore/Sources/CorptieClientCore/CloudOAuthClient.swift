@@ -8,6 +8,7 @@ public enum CloudOAuthError: Error, Equatable, Sendable {
     case stateMismatch
     case authorizationDenied(String)
     case invalidTokenResponse
+    case signingUnavailable
 }
 
 /// Only an explicit OAuth invalid_grant response invalidates a saved refresh token.
@@ -158,7 +159,31 @@ public struct CloudOAuthTokens: Codable, Equatable, Sendable {
     public let expiresAt: Date
     public let scope: String
 
-    public var isNearExpiry: Bool { expiresAt <= Date().addingTimeInterval(60) }
+    // A process-local monotonic deadline cannot survive a restart. The saved
+    // absolute date remains a scheduling hint; only Cloud decides validity.
+    private var deadline: ContinuousClock.Instant?
+    private enum CodingKeys: CodingKey { case accessToken, refreshToken, tokenType, expiresAt, scope }
+
+    init(accessToken: String, refreshToken: String?, tokenType: String, expiresAt: Date, scope: String,
+         deadline: ContinuousClock.Instant? = nil) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.tokenType = tokenType
+        self.expiresAt = expiresAt
+        self.scope = scope
+        self.deadline = deadline
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.accessToken == rhs.accessToken && lhs.refreshToken == rhs.refreshToken &&
+        lhs.tokenType == rhs.tokenType && lhs.expiresAt == rhs.expiresAt && lhs.scope == rhs.scope
+    }
+
+    public var requiresUpgrade: Bool { tokenType == "Bearer" }
+    public var isNearExpiry: Bool {
+        if let deadline { return deadline <= .now.advanced(by: .seconds(300)) }
+        return expiresAt <= Date().addingTimeInterval(300)
+    }
 }
 
 public struct CloudOAuthTokenClient: Sendable {
@@ -192,55 +217,67 @@ public struct CloudOAuthTokenClient: Sendable {
         ], priorRefreshToken: nil)
     }
 
-    public func refresh(_ tokens: CloudOAuthTokens) async throws -> CloudOAuthTokens {
-        guard let refreshToken = tokens.refreshToken, !refreshToken.isEmpty else { throw CloudOAuthRefreshError.invalidGrant }
-        return try await request([
-            "grant_type": "refresh_token", "client_id": configuration.clientID,
-            "refresh_token": refreshToken, "resource": configuration.resource.absoluteString
-        ], priorRefreshToken: refreshToken)
+    public typealias UpgradeProof = @Sendable (UUID, Data) throws -> Data
+
+    public func refresh(_ tokens: CloudOAuthTokens, deviceID: UUID? = nil,
+                        proof: UpgradeProof? = nil) async throws -> CloudOAuthTokens {
+        guard let secret = tokens.refreshToken, !secret.isEmpty else { throw CloudOAuthRefreshError.invalidGrant }
+        var fields = ["grant_type": "refresh_token", "client_id": configuration.clientID,
+                      "refresh_token": secret, "resource": configuration.resource.absoluteString]
+        if tokens.requiresUpgrade {
+            guard let deviceID, let proof else { throw CloudOAuthError.invalidConfiguration }
+            fields["grant_type"] = "urn:corptie:device-upgrade"
+            fields["device_id"] = deviceID.uuidString.lowercased()
+            return try await request(fields, priorRefreshToken: secret, upgrade: proof)
+        }
+        guard tokens.tokenType == "DPoP" else { throw CloudOAuthError.invalidTokenResponse }
+        return try await request(fields, priorRefreshToken: secret)
     }
 
-    private func request(_ fields: [String: String], priorRefreshToken: String?) async throws -> CloudOAuthTokens {
+    private func request(_ fields: [String: String], priorRefreshToken: String?,
+                         upgrade: UpgradeProof? = nil) async throws -> CloudOAuthTokens {
         var request = try configuration.endpoint.request(path: ["api", "auth", "oauth2", "token"])
         request.timeoutInterval = 15
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         var form = URLComponents()
         form.queryItems = fields.sorted(by: { $0.key < $1.key }).map(URLQueryItem.init)
-        request.httpBody = form.percentEncodedQuery?.data(using: .utf8)
-        let started = ContinuousClock.now
-        let result: (Data, URLResponse)
-        do {
-            result = try await session.data(for: request)
-        } catch let error as URLError where priorRefreshToken != nil &&
-            (error.code == .networkConnectionLost || error.code == .timedOut) {
-            // Cloud can replay the same rotation for 10 seconds. Leave time for delivery
-            // and skip the retry if the app was suspended or the request took too long.
-            try await Task.sleep(for: .milliseconds(200))
-            guard started.duration(to: .now) < .seconds(5) else { throw error }
-            result = try await session.data(for: request)
-        }
-        let (data, response) = result
+        request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
+        try CloudDPoP.authorize(&request, allowKeyCreation: fields["grant_type"] != "refresh_token")
+        try Task.checkCancellation()
+        let started = now(), instant = ContinuousClock.now
+        let (data, response) = try await session.data(for: request)
+        guard data.count <= 65_536 else { throw CloudOAuthError.invalidTokenResponse }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             if priorRefreshToken != nil, (response as? HTTPURLResponse)?.statusCode == 400,
                data.count <= 16_384,
                let failure = try? JSONDecoder().decode(OAuthFailure.self, from: data),
-               failure.error == "invalid_grant" {
+               failure.error == "invalid_grant",
+               ["GRANT_REVOKED", "GRANT_EXPIRED", "GRANT_MISSING"].contains(failure.reason) {
                 throw CloudOAuthRefreshError.invalidGrant
             }
             throw ClientConnectionError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
+        if let upgrade, let challenge = try? JSONDecoder().decode(UpgradeReply.self, from: data).challenge {
+            var next = fields
+            next["challenge_id"] = challenge.challengeId.uuidString.lowercased()
+            next["proof"] = try upgrade(challenge.challengeId, challenge.publicKey).base64EncodedString()
+            return try await self.request(next, priorRefreshToken: priorRefreshToken)
+        }
         let payload = try JSONDecoder().decode(TokenResponse.self, from: data)
         guard !payload.accessToken.isEmpty, payload.expiresIn > 0,
-              payload.tokenType.caseInsensitiveCompare("Bearer") == .orderedSame else {
+              payload.tokenType == "DPoP", payload.expiresIn <= 3600,
+              let refresh = priorRefreshToken ?? payload.refreshToken, !refresh.isEmpty,
+              priorRefreshToken == nil || payload.refreshToken == nil else {
             throw CloudOAuthError.invalidTokenResponse
         }
         return CloudOAuthTokens(
             accessToken: payload.accessToken,
-            refreshToken: payload.refreshToken ?? priorRefreshToken,
-            tokenType: "Bearer",
-            expiresAt: now().addingTimeInterval(TimeInterval(payload.expiresIn)),
-            scope: payload.scope ?? configuration.scopes.joined(separator: " ")
+            refreshToken: refresh,
+            tokenType: "DPoP",
+            expiresAt: started.addingTimeInterval(TimeInterval(payload.expiresIn)),
+            scope: payload.scope ?? configuration.scopes.joined(separator: " "),
+            deadline: instant.advanced(by: .seconds(payload.expiresIn))
         )
     }
 }
@@ -366,7 +403,18 @@ extension CloudOAuthTokenClient {
     }
 }
 
-private struct OAuthFailure: Decodable { let error: String }
+private struct OAuthFailure: Decodable {
+    let error: String
+    let reason: String
+}
+
+private struct UpgradeReply: Decodable {
+    struct Challenge: Decodable {
+        let challengeId: UUID
+        let publicKey: Data
+    }
+    let challenge: Challenge
+}
 
 private struct TokenResponse: Decodable {
     let accessToken: String

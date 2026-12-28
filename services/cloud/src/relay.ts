@@ -18,6 +18,7 @@ interface RelayPeer {
   accountId: string;
   device: CloudDevice;
   alive: boolean;
+  grant: { id: string; until: number } | undefined;
   connectionIds: Set<string>;
   closedConnectionIds: Map<string, number>;
 }
@@ -137,7 +138,8 @@ export class RelayHub {
         return;
       }
       this.webSockets.handleUpgrade(request, socket, head, (webSocket) => {
-        this.acceptPeer(webSocket, principal.accountId, device, role);
+        this.acceptPeer(webSocket, principal.accountId, device, role, principal.nativeExpiry === undefined
+          ? undefined : { id: principal.authorizationSessionId, until: principal.nativeExpiry });
       });
     } catch (error) {
       logCloudError("cloud.relay-upgrade", error);
@@ -145,8 +147,8 @@ export class RelayHub {
     }
   }
 
-  private acceptPeer(socket: WebSocket, accountId: string, device: CloudDevice, role: RelayPeer["role"]): void {
-    const peer: RelayPeer = { socket, role, accountId, device, alive: true,
+  private acceptPeer(socket: WebSocket, accountId: string, device: CloudDevice, role: RelayPeer["role"], grant: RelayPeer["grant"]): void {
+    const peer: RelayPeer = { socket, role, grant, accountId, device, alive: true,
       connectionIds: new Set(), closedConnectionIds: new Map() };
     this.peers.add(peer);
     socket.on("pong", () => { peer.alive = true; });
@@ -270,6 +272,14 @@ export class RelayHub {
 
   private heartbeatPeers(): void {
     for (const peer of this.peers) {
+      if (peer.grant && peer.grant.until <= Date.now()) {
+        peer.grant.until = this.options.devices.activeGrantExpiry(peer.grant.id);
+        if (peer.grant.until <= Date.now()) {
+          this.removePeer(peer);
+          peer.socket.close(4003, "login expired");
+          continue;
+        }
+      }
       if (!peer.alive) {
         peer.socket.terminate();
         continue;

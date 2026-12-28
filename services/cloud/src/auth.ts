@@ -1,3 +1,4 @@
+import { nativePrincipal } from "./nativeGrants.js";
 import { oauthProvider, verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { oauthProviderResourceClient } from "@better-auth/oauth-provider/resource-client";
 import { betterAuth, type BetterAuthPlugin } from "better-auth";
@@ -7,7 +8,7 @@ import type { CloudConfig } from "./config.js";
 import type { CloudMailer } from "./mail.js";
 import { CloudDeviceService } from "./devices.js";
 import type { AccountRevocationEvents } from "./accountSecurity.js";
-import { CLOUD_ACCESS_TOKEN_TTL_SECONDS, CLOUD_NATIVE_SCOPES, CLOUD_RESOURCE_SCOPES } from "./oauthClients.js";
+import { CLOUD_ACCESS_TOKEN_TTL_SECONDS, CLOUD_NATIVE_SCOPES, CLOUD_RESOURCE_SCOPES, nativeClient } from "./oauthClients.js";
 
 export { CLOUD_RESOURCE_SCOPES };
 
@@ -16,6 +17,7 @@ export interface CloudPrincipal {
   authorizationSessionId: string;
   scopes: ReadonlySet<string>;
   oauthClientId?: string;
+  nativeExpiry?: number;
 }
 
 export type PrincipalResolver = (request: Request, requiredScopes: readonly string[]) => Promise<CloudPrincipal>;
@@ -56,7 +58,8 @@ export function createCloudAuth(
       accessTokenTtl: CLOUD_ACCESS_TOKEN_TTL_SECONDS
     }],
     resourceSeedMode: "insertOnly",
-    // A lost response may be retried with the same client, scopes and resource.
+    dpop: { signingAlgorithms: ["ES256"] },
+    // Provider rotation applies only to third-party clients.
     refreshTokenReuseInterval: 10,
     enforcePerClientResources: true,
     clientRegistrationDefaultResources: [resourceIdentifier],
@@ -133,6 +136,9 @@ export function createCloudAuth(
   };
   const resolvePrincipal: PrincipalResolver = async (request, requiredScopes) => {
     const authorization = request.headers.get("authorization");
+    if (authorization?.startsWith("DPoP ")) {
+      return nativePrincipal(database, config.publicBaseUrl, request, requiredScopes);
+    }
     if (authorization?.startsWith("Bearer ")) {
       const payload = await resourceActions.verifyAccessTokenRequest(request, {
         // Better Auth's resource-client default uses /jwks, while this app
@@ -144,6 +150,9 @@ export function createCloudAuth(
         },
         requiredScopes
       });
+      if (typeof payload.client_id === "string" && nativeClient(payload.client_id)) {
+        throw new AuthenticationError("Native login upgrade required");
+      }
       if (typeof payload.sub !== "string" || payload.sub.length === 0) {
         throw new AuthenticationError("Access token is missing a subject");
       }
@@ -164,6 +173,7 @@ export function createCloudAuth(
       };
     }
 
+    if (authorization) throw new AuthenticationError("Invalid authorization");
     const session = await auth.api.getSession({ headers: request.headers });
     if (!session) throw new AuthenticationError("Authentication required");
     const missingScope = requiredScopes.find((scope) => !CLOUD_RESOURCE_SCOPES.includes(scope as typeof CLOUD_RESOURCE_SCOPES[number]));

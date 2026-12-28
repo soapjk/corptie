@@ -30,6 +30,9 @@ export class OAuthClientConflictError extends Error {
   readonly code = "OAUTH_CLIENT_CONFLICT";
 }
 
+export const nativeClient = (id: string | null | undefined) =>
+  id === "corptie-ios" || id === "corptie-macos" || id === "corptie-windows";
+
 export const CLOUD_ACCESS_TOKEN_TTL_SECONDS = 3600;
 
 export const CLOUD_RESOURCE_SCOPES = [
@@ -73,10 +76,16 @@ export class NativeOAuthClientRegistry {
       redirectUris: ["corptie://oauth/callback"]
     });
     this.register({
+      clientId: "corptie-windows",
+      name: "Corptie for Windows",
+      redirectUris: ["corptie://oauth/callback"]
+    });
+    this.register({
       clientId: "corptie-macos",
       name: "Corptie for macOS",
       redirectUris: ["corptie://oauth/callback"]
     });
+    this.database.prepare("UPDATE oauthClient SET dpopBoundAccessTokens = 1 WHERE clientId IN ('corptie-macos','corptie-ios','corptie-windows') AND dpopBoundAccessTokens IS NOT 1").run();
   }
 
   register(unchecked: NativeOAuthClientInput): NativeOAuthClient {

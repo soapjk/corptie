@@ -831,6 +831,7 @@ final class PadConnection {
         Self.recoveryLog.info("Network path changed: available=\(path.available) interfaces=\(path.interfaces, privacy: .public)")
         lastNetworkPath = path
         networkAvailable = path.available
+        if previous?.available == false && path.available { renewCloudOnUse() }
         guard connected, recoveryBlockedMessage == nil else { return }
         if previous == nil && path.available && usesCloudRoute != path.isLocalCandidate { return }
         // Additional interfaces can change without changing the route we are testing.
@@ -859,7 +860,28 @@ final class PadConnection {
         return lastRealtimePulseAt.duration(to: .now) < .seconds(20)
     }
 
+    @ObservationIgnored private var nextCloudRenewalAttempt = ContinuousClock.now
+
+    // A foreground transition or real use of an already open tunnel may not
+    // issue any Cloud HTTP requests. Heartbeats never enter this path.
+    private func renewCloudOnUse() {
+        guard !additionalHost, !signingOutCloud, !cloudNeedsLogin, networkAvailable,
+              let saved = cloudCredential, saved.tokens.isNearExpiry || cloudCredentialNeedsSave,
+              cloudTokenRefreshTask == nil, nextCloudRenewalAttempt <= .now else { return }
+        nextCloudRenewalAttempt = .now.advanced(by: .seconds(30))
+        let generation = cloudAuthGeneration
+        Task { [weak self] in
+            guard let self, self.cloudAuthGeneration == generation,
+                  (try? await self.validCloudCredential(Self.cloudConfiguration())) != nil,
+                  self.cloudAuthGeneration == generation else { return }
+            if self.cloudAccountNeedsRecovery && self.accountDirectory == .ready {
+                self.cloudAccountState = .authenticated
+            }
+        }
+    }
+
     func recoverOnForeground() {
+        renewCloudOnUse()
         guard connected, networkAvailable, recoveryBlockedMessage == nil, cloudRecoveryTask == nil,
               networkRecoveryTask == nil, !hasRecentRealtimePulse else { return }
         schedulePathRecovery(nil, debounce: false)
@@ -1193,7 +1215,7 @@ final class PadConnection {
 
     static func explainCloudSignIn(_ error: Error) -> String {
         ClientFailureDiagnostics.log(error, operation: "PadConnection.explainCloudSignIn")
-        if error as? CloudOAuthRefreshError == .invalidGrant || error as? ClientConnectionError == .invalidCredential {
+        if CloudDeviceManagement.loginExpired(error) {
             return "登录已失效，请重新登录。"
         }
         if error is CredentialVaultError || error is DecodingError {
@@ -1206,12 +1228,13 @@ final class PadConnection {
             case .invalidCallback: return "Cloud 没有返回有效的授权结果，请重新登录。"
             case .stateMismatch: return "登录状态校验失败，请重新登录。"
             case .authorizationDenied: return "Cloud 授权未完成，请确认账号已验证后重试。"
-            case .invalidTokenResponse: return "Cloud 返回的登录凭据无效，请重新登录。"
+            case .invalidTokenResponse: return "Cloud 返回的凭据格式无效，已保留本机登录信息。"
+            case .signingUnavailable: return "暂时无法访问设备密钥，请解锁设备后重试。"
             }
         }
         if let error = error as? ClientConnectionError,
            case .httpStatus(let status) = error {
-            if status == 401 || status == 403 { return "Cloud 授权被拒绝（\(status)），请重新登录。" }
+            if status == 401 || status == 403 { return "Cloud 暂时无法确认授权（\(status)），已保留本机登录信息。" }
             return "Cloud 请求失败（HTTP \(status)），请稍后重试。"
         }
         return "Cloud 登录后续步骤失败。请检查网络后重试；若仍失败，请联系开发者。"
@@ -1555,10 +1578,7 @@ final class PadConnection {
             let configuration = try Self.cloudConfiguration()
             let credential = try await validCloudCredential(configuration)
             guard generation == cloudAuthGeneration else { return }
-            let client = try cloudAuthDependencies?.deviceClient ?? CloudDeviceClient(
-                endpoint: configuration.endpoint,
-                accessToken: credential.tokens.accessToken
-            )
+            let client = try cloudAPI(configuration, credential.tokens.accessToken)
             let receipt = try await client.revoke(device.id)
             guard generation == cloudAuthGeneration else { return }
             try CloudDeviceManagement.validateRevocation(receipt, requestedID: device.id)
@@ -1776,11 +1796,10 @@ final class PadConnection {
             cloudTargetMacID = nil
         }
         var serverRevoked = false
-        let blocked = accountDirectory == .registrationRequiresLogin
-        if !blocked, let configuration = try? Self.cloudConfiguration(),
+        if let configuration = try? Self.cloudConfiguration(),
            let current = try? await validCloudCredential(configuration),
            let client = try? CloudDeviceClient(endpoint: configuration.endpoint, accessToken: current.tokens.accessToken) {
-            serverRevoked = (try? await client.revokeCurrent()) != nil
+            serverRevoked = (try? await client.signOut()) != nil
         }
         do { try await cloudVault.remove(configuration: Self.cloudConfiguration()) }
         catch {
@@ -1811,7 +1830,7 @@ final class PadConnection {
         }
         if let signingOutID { routePreferences.clear(owner: signingOutID) }
         defaults.removeObject(forKey: "cloudHostID")
-        let result = blocked ? "已退出本机 Cloud 登录，其他设备授权已保留。" : serverRevoked
+        let result = serverRevoked
             ? "已退出 Corptie Cloud，并撤销此设备的登录。"
             : "已退出本机 Cloud 登录；离线时无法确认服务端撤销状态。"
         if keepLAN { cloudNotice = result } else { notice = result }
@@ -1891,6 +1910,7 @@ final class PadConnection {
         alternateRouteIssue = nil
         if case .cloud = disconnectedHost { disconnectedHost = nil }
         cloudAuthGeneration = UUID()
+        nextCloudRenewalAttempt = .now
         hostLink = nil
         preferredRegistrationID = nil
         failedCloudTarget = nil
@@ -1914,9 +1934,8 @@ final class PadConnection {
         case .authentication:
             recordCloudAuthFailure(error)
         case .directory:
-            if !additionalHost, (error as? ClientServiceFailure)?.statusCode == 401
-                || error as? ClientConnectionError == .httpStatus(401) {
-                recordCloudAuthFailure(ClientConnectionError.invalidCredential)
+            if !additionalHost, CloudDeviceManagement.loginExpired(error) {
+                recordCloudAuthFailure(error)
                 return
             }
             accountDirectory = .unavailable
@@ -1930,7 +1949,7 @@ final class PadConnection {
     }
 
     private func recordCloudAuthFailure(_ error: Error) {
-        if error as? CloudOAuthRefreshError == .invalidGrant || error as? ClientConnectionError == .invalidCredential {
+        if CloudDeviceManagement.loginExpired(error) {
             purgeCloudInventories()
             disconnectProfile()
             cloudAccountState = .reauthenticationRequired
@@ -1961,11 +1980,21 @@ final class PadConnection {
         }
     }
 
-    func validCloudCredential(_ configuration: CloudOAuthConfiguration) async throws -> CloudCredential {
+    private func cloudAPI(_ configuration: CloudOAuthConfiguration, _ access: String) throws -> CloudDeviceClient {
+        if let client = cloudAuthDependencies?.deviceClient { return client }
+        let generation = cloudAuthGeneration
+        return try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: access) { @MainActor [weak self] in
+            guard let self, self.cloudAuthGeneration == generation, !self.signingOutCloud,
+                  !self.cloudNeedsLogin else { throw CancellationError() }
+            return try await self.validCloudCredential(configuration, rejected: access).tokens.accessToken
+        }
+    }
+
+    func validCloudCredential(_ configuration: CloudOAuthConfiguration, rejected: String? = nil) async throws -> CloudCredential {
         if additionalHost, let cloudOwner {
             guard let id = cloudCurrentDeviceID, cloudOwner.cloudCurrentDeviceID == id,
                   cloudOwner.connected else { throw CancellationError() }
-            return try await cloudOwner.validCloudCredential(configuration)
+            return try await cloudOwner.validCloudCredential(configuration, rejected: rejected)
         }
         let generation = cloudAuthGeneration
         if let pending = cloudTokenRefreshTask { return try await pending.task.value }
@@ -1978,7 +2007,7 @@ final class PadConnection {
             throw ClientConnectionError.invalidCredential
         }
         cloudCredential = credential
-        guard credential.tokens.isNearExpiry || cloudCredentialNeedsSave else { return credential }
+        guard credential.tokens.accessToken == rejected || credential.tokens.isNearExpiry || credential.tokens.requiresUpgrade || cloudCredentialNeedsSave else { return credential }
         if let pending = cloudTokenRefreshTask { return try await pending.task.value }
         let id = UUID()
         let task = Task { @MainActor in
@@ -1988,18 +2017,12 @@ final class PadConnection {
                 Self.recoveryLog.info("Cloud token refresh completed: duration=\(elapsed, privacy: .public)")
             }
             let tokens: CloudOAuthTokens
-            do {
-                if cloudCredentialNeedsSave {
-                    // A refresh token may rotate before Keychain becomes writable.
-                    // Keep the new credential in memory and retry persistence, not rotation.
-                    tokens = credential.tokens
-                } else if let cloudAuthDependencies {
-                    tokens = try await cloudAuthDependencies.refresh(credential.tokens, configuration)
-                } else {
-                    tokens = try await CloudOAuthTokenClient(configuration: configuration).refresh(credential.tokens)
-                }
-            } catch let error as ClientConnectionError where error == .httpStatus(401) || error == .httpStatus(403) {
-                throw ClientConnectionError.invalidCredential
+            if cloudCredentialNeedsSave && !credential.tokens.isNearExpiry && credential.tokens.accessToken != rejected {
+                tokens = credential.tokens
+            } else if let cloudAuthDependencies {
+                tokens = try await cloudAuthDependencies.refresh(credential.tokens, configuration)
+            } else {
+                tokens = try await credential.refreshedTokens(configuration: configuration)
             }
             try Task.checkCancellation()
             guard generation == cloudAuthGeneration else { throw CancellationError() }
@@ -2012,7 +2035,7 @@ final class PadConnection {
             guard generation == cloudAuthGeneration else { throw CancellationError() }
             cloudCredentialNeedsSave = false
             if profileDeviceID != nil, !additionalHost, !signingOutCloud,
-               let client = try? CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken) {
+               let client = try? cloudAPI(configuration, tokens.accessToken) {
                 connectProfile(client, deviceID: refreshed.identity.id)
             }
             Self.recoveryLog.info("Cloud token refresh: result=saved")
@@ -2057,7 +2080,7 @@ final class PadConnection {
             let credential = try await validCloudCredential(config)
             guard generation == cloudAuthGeneration else { return }
             if profileDeviceID != credential.identity.id {
-                let client = try CloudDeviceClient(endpoint: config.endpoint, accessToken: credential.tokens.accessToken)
+                let client = try cloudAPI(config, credential.tokens.accessToken)
                 connectProfile(client, deviceID: credential.identity.id)
             } else {
                 AccountProfileStore.shared.refresh()
@@ -2084,9 +2107,7 @@ final class PadConnection {
     private func registerCloudDeviceAndRefresh(_ credential: CloudCredential, configuration: CloudOAuthConfiguration) async throws -> Bool {
         let generation = cloudAuthGeneration
         let key = try CloudRelayDeviceKey(rawRepresentation: credential.identity.privateKey)
-        let client = try cloudAuthDependencies?.deviceClient ?? CloudDeviceClient(
-            endpoint: configuration.endpoint, accessToken: credential.tokens.accessToken
-        )
+        let client = try cloudAPI(configuration, credential.tokens.accessToken)
         if profileDeviceID != credential.identity.id {
             connectProfile(client, deviceID: credential.identity.id)
         }
@@ -2410,6 +2431,7 @@ final class PadConnection {
             let generation = connectionGeneration
             if let cloudClient, let cachedTransport, await cloudClient.isUsable() {
                 guard generation == connectionGeneration else { throw CancellationError() }
+                renewCloudOnUse()
                 return cachedTransport
             }
             guard generation == connectionGeneration else { throw CancellationError() }
