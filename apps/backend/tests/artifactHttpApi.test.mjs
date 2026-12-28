@@ -228,4 +228,22 @@ test("local attachment selectors cannot be duplicated or supplied by a browser o
   const request = { service: {}, method: "GET", path };
   assert.equal((await exchange({ ...request, headers: { origin: "http://untrusted.invalid" } })).statusCode, 403);
   assert.equal((await exchange({ ...request, path: path + "&referenceId=artifact_reference%3Atwo" })).statusCode, 400);
+  assert.equal((await exchange({ ...request, path: path.replace("referenceId", "reference_id") })).statusCode, 400);
+});
+
+test("desktop local-file passes the selected version without inventing a Session reference", async () => {
+  const service = {
+    store: { getArtifact: () => ({ projectId: "work:one" }) },
+    localFile(context, artifactId, input) {
+      assert.equal(context.kind, "local_user");
+      assert.equal(context.projectId, "work:one");
+      assert.deepEqual(input, { version: 2, referenceId: null, contentHash: null });
+      return { artifactId, version: 2, path: "/fixture/review.html" };
+    }
+  };
+  const request = { method: "GET", path: "/artifacts/artifact%3Aone/local-file?version=2", service };
+  const opened = await exchange(request);
+  assert.equal(opened.statusCode, 200);
+  assert.equal(opened.body.path, "/fixture/review.html");
+  assert.equal((await exchange({ ...request, headers: { origin: "http://untrusted.invalid" } })).statusCode, 403);
 });

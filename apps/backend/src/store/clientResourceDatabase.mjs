@@ -103,8 +103,8 @@ export class ClientResourceDatabase {
     }
     const kept = new Set(this.store.selectAll("SELECT version FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=?", [id]).map(pin => pin.version));
     const current = versions.find(v => v.version === row.currentVersion);
-    // Rank the requested pin first and retain its original physical audience
-    // even when the projection is no longer attached.
+    // This bounded list describes related Sessions, not permission to open a file.
+    // Include a system read reference only when validating that exact incoming pin.
     const references = this.store.selectAll(`WITH selected AS MATERIALIZED (
         SELECT reference_id,session_id,project_id,pinned_version,version_policy,required,authorized_at,
           reference_id=? AS requested

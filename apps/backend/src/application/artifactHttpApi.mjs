@@ -161,6 +161,8 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
 
     const localFileMatch = path.match(/^\/artifacts\/([^/]+)\/local-file$/);
     if (request.method === "GET" && localFileMatch) {
+      if ([...url.searchParams.keys()].some(key => !["version", "referenceId", "contentHash"].includes(key)))
+        throw httpError("ARTIFACT_INVALID_QUERY", "Invalid local file selector.", 400);
       const artifactId = decodeURIComponent(localFileMatch[1]);
       const artifact = await requiredArtifact(service, artifactId);
       return sendJson(response, 200, await service.localFile(

@@ -9,45 +9,35 @@ struct MacResourcePage: View {
     @ObservedObject private var selection: AppTabSelectionState
     @ObservedObject private var entities = EntityAPIClient.shared
     init(router: AppTabRouter) { self.router = router; selection = router.selectionState }
+    private static func revealFile(_ focus: ClientResourceFocus) async throws {
+        let receipt = try await ArtifactAPIClient.shared.localFile(focus)
+        NSWorkspace.shared.activateFileViewerSelecting([receipt.fileURL])
+    }
+
+    private static func openFile(_ focus: ClientResourceFocus) async throws {
+        let receipt = try await ArtifactAPIClient.shared.localFile(focus)
+        if let message = await ArtifactSystemApplicationOpener.open(receipt) {
+            throw EntityLaunchError(message: message, code: "ARTIFACT_SYSTEM_OPEN_FAILED")
+        }
+    }
+
+    private static func previewFile(_ focus: ClientResourceFocus) async throws -> URL {
+        try await ArtifactAPIClient.shared.localFile(focus).fileURL
+    }
+
     var body: some View {
         GeometryReader { proxy in
         let metrics = MainHeaderMetrics(available: proxy.size.width, sidebar: sidebar)
+        let localFiles = BackendClient.shared.settings?.developmentPreview != true
         ResourceBrowser(focus: $router.resourceFocus, active: selection.selectedTab == .resources,
             projects: entities.projects.map { ($0.id, $0.displayName) },
             currentProjectId: BackendClient.shared.selectedSession?.projectId,
             api: { ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop) },
             openSession: { router.openSession($0, source: .deepLink) },
-            revealFile: { focus in
-                guard let version = focus.version else {
-                    throw EntityLaunchError(message: "请选择要打开的文档版本。", code: "RESOURCE_VERSION_INVALID")
-                }
-                let receipt = try await ArtifactAPIClient.shared.localFile(
-                    artifactID: focus.id, version: version, referenceID: focus.referenceId, hash: focus.hash)
-                try Task.checkCancellation()
-                guard (receipt.path as NSString).isAbsolutePath else {
-                    throw EntityLaunchError(message: "文档位置不是有效的本机文件路径。", code: "ARTIFACT_PATH_INVALID")
-                }
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: receipt.path)])
-            }, openFile: { focus in
-                guard let version = focus.version else {
-                    throw EntityLaunchError(message: "请选择要打开的文档版本。", code: "RESOURCE_VERSION_INVALID")
-                }
-                let receipt = try await ArtifactAPIClient.shared.localFile(
-                    artifactID: focus.id, version: version, referenceID: focus.referenceId, hash: focus.hash)
-                try Task.checkCancellation()
-                guard (receipt.path as NSString).isAbsolutePath else {
-                    throw EntityLaunchError(message: "文档位置不是有效的本机文件路径。", code: "ARTIFACT_PATH_INVALID")
-                }
-                if let message = await ArtifactSystemApplicationOpener.open(receipt) {
-                    throw EntityLaunchError(message: message, code: "ARTIFACT_SYSTEM_OPEN_FAILED")
-                }
-            }, previewImageFile: { focus in
-                guard let version = focus.version else { throw ClientConnectionError.invalidResponse }
-                let receipt = try await ArtifactAPIClient.shared.localFile(artifactID: focus.id, version: version, referenceID: focus.referenceId, hash: focus.hash)
-                guard receipt.artifactId == focus.id, receipt.version == version,
-                      (receipt.path as NSString).isAbsolutePath else { throw ClientConnectionError.invalidResponse }
-                return receipt.fileURL
-            }, columnLayout: ResourceBrowserColumnLayout(
+            revealFile: localFiles ? Self.revealFile : nil,
+            openFile: localFiles ? Self.openFile : nil,
+            previewImageFile: localFiles ? Self.previewFile : nil,
+            columnLayout: ResourceBrowserColumnLayout(
                 sidebarBackground: WorkbenchStyle.sidebarColor,
                 readingBackground: WorkbenchStyle.canvas,
                 titlebarHeight: MainWindowLayoutMetrics.titlebarHeight,

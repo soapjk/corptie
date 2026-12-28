@@ -62,6 +62,17 @@ import Testing
         return try JSONDecoder().decode(ClientResourceDetail.self, from: Data(json.utf8))
     }
 
+    @Test func catalogAndVersionSwitchesNeverBorrowRelatedSessionsReferences() throws {
+        let detail = try detail()
+        let catalog = ClientResourceFocus(id: detail.resource.id, version: 3)
+        let selected = try detail.selection(for: catalog)
+        let fromOtherVersion = ClientResourceFocus(id: catalog.id, version: 1, hash: "old", referenceId: "old-pin")
+        for original in [catalog, fromOtherVersion] {
+            let target = detail.fileFocus(for: selected, original: original)
+            #expect(target == ClientResourceFocus(id: catalog.id, version: 3, hash: PinnedPNG.hash))
+        }
+    }
+
     @Test func pinnedPNGUsesOneReadIDAndVerifiesReassembledBytesOnBothRoutes() async throws {
         let detail = try detail()
         let focus = ClientResourceFocus(id: "artifact:one", version: 3, hash: PinnedPNG.hash, referenceId: "fixed")

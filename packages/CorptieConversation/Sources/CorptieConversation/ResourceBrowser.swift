@@ -726,10 +726,9 @@ private struct ResourceDetail: View {
         return detail.versions.first { $0.version == version }
     }
     private func documentActions(_ detail: ClientResourceDetail) -> some View {
-        let file = selectedVersion.map { detail.fileFocus(for: $0, original: focus) }
-        let canOpen = file != nil && detail.resource.capabilities.contains("read")
-            && (desktopHeader == nil || file?.referenceId?.isEmpty == false)
-        let restricted = String(localized: "此版本没有有效的本机文件访问引用", bundle: .module)
+        let selectedVersion = self.selectedVersion
+        let canOpen = selectedVersion != nil && detail.resource.capabilities.contains("read")
+        let restricted = String(localized: "当前版本不可读取", bundle: .module)
         return HStack(spacing: 8) {
             if openFile != nil {
                 Button(strings("打开"), systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
@@ -1225,17 +1224,17 @@ private struct ResourceDetail: View {
         readTask = Task { await loadNext(); if !Task.isCancelled { readTask = nil } }
     }
     private func loadNext() async {
-        guard active, !loading, let requested = offset, let selectedVersion, loadedPages < 32 else { return }
+        guard active, !loading, let requested = offset, let detail, let selectedVersion, loadedPages < 32 else { return }
+        let target = readSelection ?? detail.fileFocus(for: selectedVersion, original: focus)
         let expectedVersion = version, expectedRead = readID
         loading = true
         defer { if readID == expectedRead { loading = false } }
         do {
             #if os(macOS)
-            if desktopHeader != nil, let detail, detail.resource.capabilities.contains("read"),
+            if desktopHeader != nil, detail.resource.capabilities.contains("read"),
                selectedVersion.mimeType == "application/pdf", selectedVersion.byteLength <= 16 * 1024 * 1024,
-               let previewImageFile, detail.fileFocus(for: selectedVersion, original: focus).referenceId != nil {
+               let previewImageFile {
                 binary = true
-                let target = detail.fileFocus(for: selectedVersion, original: focus)
                 let url = try await previewImageFile(target)
                 try Task.checkCancellation()
                 let cover = await ResourceImagePreview.pdfCover(url, limit: 2048)
@@ -1247,13 +1246,12 @@ private struct ResourceDetail: View {
                 return
             }
             #endif
-            if let detail, detail.resource.capabilities.contains("read"),
+            if detail.resource.capabilities.contains("read"),
                ResourceImagePreview.matches(mimeType: selectedVersion.mimeType, title: detail.resource.title) {
                 let resource = detail.resource
                 binary = true
-                let target = detail.fileFocus(for: selectedVersion, original: focus)
                 let image: CGImage?
-                if let previewImageFile, target.referenceId != nil {
+                if let previewImageFile {
                     let url = try await previewImageFile(target)
                     try Task.checkCancellation()
                     image = await ResourceImagePreview.load(.file(url), hash: selectedVersion.contentHash)
@@ -1281,10 +1279,9 @@ private struct ResourceDetail: View {
                 error = nil
                 return
             }
-            guard let pin = readSelection ?? detail?.fileFocus(for: selectedVersion, original: focus),
-                  pin.id == focus.id, pin.version == expectedVersion else { throw ClientConnectionError.invalidResponse }
-            let page = try await api().read(focus.id, version: expectedVersion, hash: pin.hash,
-                                            referenceId: pin.referenceId, offset: requested, readId: expectedRead)
+            guard target.id == focus.id, target.version == expectedVersion else { throw ClientConnectionError.invalidResponse }
+            let page = try await api().read(focus.id, version: expectedVersion, hash: target.hash,
+                                            referenceId: target.referenceId, offset: requested, readId: expectedRead)
             try Task.checkCancellation()
             guard active, version == expectedVersion, readID == expectedRead else { return }
             guard page.artifactId == focus.id, page.version == expectedVersion,
@@ -1294,13 +1291,13 @@ private struct ResourceDetail: View {
                 let source = (chunks.first?.text ?? "") + content
                 guard source.utf8.count <= 2 * 1024 * 1024 else { throw ClientConnectionError.invalidResponse }
                 let prepared = try await ResourceDocumentChunk.prepare(id: 0, text: source,
-                    mimeType: page.mimeType, title: detail?.resource.title ?? "", previous: chunks.first)
+                    mimeType: page.mimeType, title: detail.resource.title, previous: chunks.first)
                 try Task.checkCancellation()
                 guard active, version == expectedVersion, readID == expectedRead else { return }
                 chunks = [prepared]
             }
-            readSelection = .init(id: page.artifactId, version: page.version, hash: pin.hash ?? page.contentHash,
-                                  projectId: pin.projectId, referenceId: pin.referenceId ?? page.referenceId)
+            readSelection = .init(id: page.artifactId, version: page.version, hash: target.hash ?? page.contentHash,
+                                  projectId: target.projectId, referenceId: target.referenceId ?? page.referenceId)
             binary = isBinary; loadedPages += 1
             offset = page.range.nextOffset; error = nil
         } catch is CancellationError { }

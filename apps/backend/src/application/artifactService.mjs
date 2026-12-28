@@ -1911,18 +1911,32 @@ export class ArtifactService {
       this.#assertManager(context);
       if (input.confirmed !== true) throw artifactError("ARTIFACT_CONFIRMATION_REQUIRED", "Export requires explicit confirmation.", 409);
     }
-    let artifact, version, authorization = null;
-    if (["localFile", "export"].includes(kind) || input.referenceId != null) {
-      ({ artifact, version } = this.referenceAuthorizer.authorize(context, { artifactId, version: input.version,
-        contentHash: input.contentHash, referenceId: input.referenceId }));
+    // A desktop user can open a readable version directly, just as for a catalog download.
+    // An explicit reference always constrains the request, including after revocation.
+    const requiresPin = kind === "export" || (kind === "localFile" &&
+      (context.kind !== "local_user" || context.imageViewer || context.inspectorOwner));
+    let artifact, version, pin, authorization = null;
+    if (requiresPin || input.referenceId != null) {
+      pin = this.referenceAuthorizer.authorize(context, { artifactId, version: input.version,
+        contentHash: input.contentHash, referenceId: input.referenceId });
+      ({ artifact, version } = pin);
     } else {
       artifact = this.#readableArtifact(context, artifactId);
+      if (kind === "localFile" && (!Number.isSafeInteger(input.version) || input.version < 1))
+        throw artifactError("ARTIFACT_INVALID_INPUT", "An exact Artifact version is required.", 400);
       version = this.store.getArtifactVersion(artifactId, input.version);
       if (!version) throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "An exact immutable Artifact version is required.", 409);
     }
+    if (kind === "localFile") return {
+      artifact, version, referenceId: input.referenceId ?? null,
+      contentHash: pin ? pin.contentHash : checkedArtifactHash(input.contentHash, version.contentHash),
+      authorizationRevision: pin?.authorizationRevision ?? artifact.resourceVersion,
+      repositories: version.storageKey || isAbsolute(requiredText(artifact.repositoryLocator, "repositoryLocator"))
+        ? [] : this.store.listGitRepositories().map(value => value.path)
+    };
     if (kind === "download" && input.expectedRevision !== artifact.resourceVersion)
       throw artifactError("RESOURCE_REVISION_CONFLICT", "Refresh this resource before exporting.", 409);
-    if (kind !== "localFile" && !version.storageKey) throw artifactError("ARTIFACT_MATERIALIZE_UNAVAILABLE", "Artifact has no stored content.", 409);
+    if (!version.storageKey) throw artifactError("ARTIFACT_MATERIALIZE_UNAVAILABLE", "Artifact has no stored content.", 409);
     if (["materialize", "promote"].includes(kind) && version.byteLength > 16 * 1024 * 1024) throw artifactError("ARTIFACT_EXPORT_LIMIT", "File operation is limited to 16 MiB.", 413);
     if (kind === "promote") authorization = authorizeArtifactPromotion({ store: this.store, sessionId: context.sessionId,
       currentTurnId: contextInput.turnExecutionId, eventId: input.eventId, sequence: input.sequence, path: input.path });
@@ -1930,8 +1944,7 @@ export class ArtifactService {
     return { context: { ...context, revalidateUser: undefined }, artifact, version, authorization,
       cwd: session?.external?.cwd ?? null,
       projectRoots: kind === "export" ? [...this.store.listWorkspaces().filter(value => value.location?.transport !== "ssh")
-        .map(value => value.canonicalRootPath ?? value.rootPath), session?.external?.cwd].filter(Boolean) : [],
-      repositories: kind === "localFile" && !version.storageKey ? this.store.listGitRepositories().map(value => value.path) : [] };
+        .map(value => value.canonicalRootPath ?? value.rootPath), session?.external?.cwd].filter(Boolean) : [] };
   }
 
   commitFileAccessDatabase(context, id, input, kind, details) {
@@ -2342,68 +2355,7 @@ export class ArtifactService {
   }
 
   async localFile(contextInput, artifactId, input = {}) {
-    const context = this.#pinnedReadContext(contextInput);
-    const authorized = this.referenceAuthorizer.authorize(context, {
-      artifactId,
-      version: input.version,
-      contentHash: input.contentHash,
-      referenceId: input.referenceId
-    });
-    const { artifact } = authorized;
-    let { version } = authorized;
-    if (version.storageKey) version = await this.#ensureStoredFilename(artifact, version);
-
-    let path;
-    if (version.storageKey) {
-      path = this.#safeStoragePath(version.storageKey);
-    } else {
-      const locator = requiredText(artifact.repositoryLocator, "repositoryLocator");
-      const candidates = isAbsolute(locator)
-        ? [resolve(locator)]
-        : this.store.listGitRepositories().map((repository) => {
-            const root = resolve(repository.path);
-            const candidate = resolve(root, locator);
-            return candidate === root || candidate.startsWith(`${root}/`) ? candidate : null;
-          }).filter(Boolean);
-      path = await firstExistingFileCandidate(candidates);
-      if (!path) {
-        throw artifactError(
-          "ARTIFACT_LOCAL_FILE_NOT_FOUND",
-          "The Artifact's local file does not exist or its repository location is unavailable.",
-          404
-        );
-      }
-    }
-
-    let info;
-    try {
-      info = await stat(path);
-      if (!info.isFile()) {
-        throw artifactError("ARTIFACT_LOCAL_FILE_NOT_FILE", "The Artifact's local path is not a regular file.", 400);
-      }
-      await access(path, constants.R_OK);
-    } catch (error) {
-      if (error.code === "EACCES" || error.code === "EPERM") {
-        throw artifactError("ARTIFACT_LOCAL_FILE_PERMISSION_DENIED", "Corptie does not have permission to open this Artifact file.", 403);
-      }
-      if (error.code === "ENOENT") {
-        throw artifactError("ARTIFACT_LOCAL_FILE_NOT_FOUND", "The Artifact's local file no longer exists.", 404);
-      }
-      throw error;
-    }
-    const contentHash = await verifyArtifactFile(path, authorized.contentHash);
-    const current = this.referenceAuthorizer.authorize(this.#pinnedReadContext(contextInput), {
-      artifactId, referenceId: input.referenceId, version: version.version, contentHash
-    });
-    if (current.authorizationRevision !== authorized.authorizationRevision || current.version.storageKey !== version.storageKey)
-      throw artifactError("ARTIFACT_READ_CONCURRENT_UPDATE", "Artifact location changed.", 409);
-    return {
-      artifactId: artifact.artifactId, referenceId: input.referenceId, contentHash,
-      version: version.version,
-      path,
-      suggestedFilename: artifactSuggestedFilename(artifact.title, version.mimeType),
-      mimeType: version.mimeType
-    };
+    return resolveArtifactLocalFile(this.contentRoot, () => this.fileAccessDatabase(contextInput, artifactId, input, "localFile"));
   }
 
   backupScopeDatabase(contextInput, input = {}) {
@@ -2759,11 +2711,6 @@ export class ArtifactService {
 
   async migrateStoredFilenames(options) {
     return (await this.migrateStorageLayout(options)).results;
-  }
-
-  async #ensureStoredFilename(artifact, version) {
-    // Reading is location-neutral. Neither legacy keys nor title changes cause writes.
-    return version;
   }
 
   async #prepareRenamedVersion(artifact, version, title) {
@@ -3366,6 +3313,47 @@ function isTextMime(value) {
     || ["application/json", "application/xml", "application/yaml", "application/x-yaml"].includes(mimeType)
     || mimeType.endsWith("+json") || mimeType.endsWith("+xml");
 }
+// Both hosts authorize the same selection before disk I/O and again before returning its path.
+export async function resolveArtifactLocalFile(contentRoot, readPlan) {
+  const plan = await readPlan();
+  const { artifact, version, referenceId } = plan;
+  let path;
+  if (version.storageKey) {
+    path = safeArtifactStoragePath(contentRoot, version.storageKey);
+  } else {
+    const locator = artifact.repositoryLocator;
+    const candidates = isAbsolute(locator) ? [resolve(locator)] : plan.repositories.map(directory => {
+      const root = resolve(directory);
+      const candidate = resolve(root, locator);
+      return candidate.startsWith(`${root}${sep}`) ? candidate : null;
+    }).filter(Boolean);
+    path = await firstExistingFileCandidate(candidates);
+    if (!path) throw artifactError("ARTIFACT_LOCAL_FILE_NOT_FOUND", "The Artifact's repository file is unavailable.", 404);
+  }
+  try {
+    if (!(await stat(path)).isFile()) {
+      throw artifactError("ARTIFACT_LOCAL_FILE_NOT_FILE", "The Artifact's local path is not a regular file.", 400);
+    }
+    await access(path, constants.R_OK);
+  } catch (error) {
+    if (error.code === "EACCES" || error.code === "EPERM") {
+      throw artifactError("ARTIFACT_LOCAL_FILE_PERMISSION_DENIED", "Corptie does not have permission to open this Artifact file.", 403);
+    }
+    if (error.code === "ENOENT") {
+      throw artifactError("ARTIFACT_LOCAL_FILE_NOT_FOUND", "The Artifact's local file no longer exists.", 404);
+    }
+    throw error;
+  }
+  const contentHash = await verifyArtifactFile(path, plan.contentHash);
+  const current = await readPlan();
+  if (current.authorizationRevision !== plan.authorizationRevision || current.version.storageKey !== version.storageKey ||
+      current.artifact.repositoryLocator !== artifact.repositoryLocator) {
+    throw artifactError("ARTIFACT_READ_CONCURRENT_UPDATE", "Artifact location or authorization changed.", 409);
+  }
+  return { artifactId: artifact.artifactId, referenceId, version: version.version, contentHash, path,
+    suggestedFilename: artifactSuggestedFilename(artifact.title, version.mimeType), mimeType: version.mimeType };
+}
+
 async function firstExistingFileCandidate(candidates) {
   for (const candidate of candidates) {
     try {

@@ -84,13 +84,13 @@ extension ClientResourceSummary {
                 guard selected.byteLength == item.previewByteLength, selected.mimeType == item.previewMime else { return nil }
                 let target = detail.fileFocus(for: selected, original: focus)
                 let pdf = selected.mimeType == "application/pdf"
-                if let file, target.referenceId != nil {
+                if let file {
                     let url = try await file(target)
                     try Task.checkCancellation()
                     if pdf { return await ResourceImagePreview.pdfCover(url, limit: 560) }
                     return await ResourceImagePreview.load(.file(url), hash: selected.contentHash, limit: 560)
                 }
-                // Without a local reference, limit automatic reads to four pages.
+                // Without local file access, limit automatic reads to four pages.
                 guard !pdf, selected.byteLength <= 256 * 1024 else { return nil }
                 let bytes = try await client.readImage(item.id, version: selected, referenceId: target.referenceId,
                                                        readId: UUID().uuidString)

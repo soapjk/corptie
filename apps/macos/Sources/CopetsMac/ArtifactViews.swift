@@ -329,7 +329,7 @@ private struct ArtifactDetailView: View {
                 }.frame(width: 130)
                 Menu {
                     Button(L10n("Open with System Application")) { openWithSystemApplication() }
-                        .disabled(isOpeningInSystemApplication)
+                        .disabled(isOpeningInSystemApplication || detail?.version != selectedVersion)
                     Divider()
                     if can("publish_and_repin") || can("publish") {
                         Button(L10n("Publish New Version")) { showPublish = true }
@@ -502,15 +502,13 @@ private struct ArtifactDetailView: View {
     }
 
     private func openWithSystemApplication() {
-        guard !isOpeningInSystemApplication else { return }
+        guard !isOpeningInSystemApplication, let detail, detail.version == selectedVersion else { return }
         isOpeningInSystemApplication = true
         Task {
             defer { isOpeningInSystemApplication = false }
             do {
-                let receipt = try await client.localFile(
-                    artifact: artifact,
-                    version: selectedVersion
-                )
+                let receipt = try await client.localFile(.init(id: detail.artifactId, version: detail.version,
+                    hash: detail.contentHash, referenceId: detail.referenceId))
                 openError = await ArtifactSystemApplicationOpener.open(receipt)
             } catch let error as EntityLaunchError {
                 openError = localizedOpenError(error)
