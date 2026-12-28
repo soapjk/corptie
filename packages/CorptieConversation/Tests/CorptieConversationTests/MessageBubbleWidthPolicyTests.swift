@@ -61,6 +61,40 @@ struct MessageBubbleWidthPolicyTests {
         #expect(summary.contains(".fixedSize(horizontal: false, vertical: true)"))
     }
 
+    @Test @MainActor func phaseListAddsNoGapsAroundButtonsOrExpandedSteps() {
+        let titles = ["Codex", "运行命令", String(repeating: "Search for device connections ", count: 5)]
+        let steps = titles.enumerated().map { index, title in
+            ConversationExecutionStep(id: "step-\(index)", kind: .action, state: .completed, title: title, detail: nil)
+        }
+        let phases = ExecutionPhase.project(steps)
+        for width: CGFloat in [300, 480] {
+            func height(of view: some View) -> CGFloat {
+                var height: CGFloat = 0
+                let renderer = ImageRenderer(content: view.frame(width: width).dynamicTypeSize(.large))
+                renderer.render { size, _ in height = size.height }
+                return height
+            }
+            let rows = titles.map { height(of: ExecutionPhaseButton($0, expanded: false, language: "zh") {}) }
+            #if os(iOS)
+            #expect(rows[0] == 44)
+            #endif
+            #expect(rows[2] > rows[0])
+            var state = ExecutionPhaseDisclosure(phases: phases)
+            func listHeight() -> CGFloat {
+                height(of: ExecutionPhaseList(steps: steps, phases: phases, phaseState: state,
+                    languageCode: "zh", failureDetail: nil, changePhases: { _ in }) { _ in
+                    Color.clear.frame(height: 60)
+                })
+            }
+            let collapsed = listHeight()
+            #expect(abs(collapsed - rows.reduce(0, +)) < 1)
+            state.toggle(steps[1].id)
+            #expect(abs(listHeight() - collapsed - 60) < 1)
+            state.toggle(steps[1].id)
+            #expect(listHeight() == collapsed)
+        }
+    }
+
     #if os(macOS)
     @Test @MainActor func inlineActivityFitsBesideHistoryAndRevealsFailuresInBothAppearances() throws {
         _ = NSApplication.shared
