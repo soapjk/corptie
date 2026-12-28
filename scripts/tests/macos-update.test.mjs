@@ -308,6 +308,33 @@ test('real Sparkle signer and public-only prepublish verification reject mismatc
     assert.throws(validate, /appcast.xml/);
   });
 
+test('packaging finds Cargo without a login shell and respects the selected toolchain', mac, t => {
+  const home = mkdtempSync(join(tmpdir(), 'corptie cargo-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const preflight = packaging.match(/^[\s\S]*?(?=^VERSION_LOCK=)/m)?.[0];
+  assert.ok(preflight && !preflight.includes('swift build'));
+  const bin = join(home, 'bin');
+  mkdirSync(bin);
+  symlinkSync(process.execPath, join(bin, 'node'));
+  symlinkSync('/bin/date', join(bin, 'date'));
+  symlinkSync('/usr/bin/dirname', join(bin, 'dirname'));
+  const run = env => spawnSync('/bin/bash', ['-c', preflight + '\n/bin/sh -c "command -v cargo"', packager],
+    { encoding: 'utf8', env: { HOME: home, PATH: bin, ...env } });
+  const missing = run({});
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Cannot run Cargo/);
+  const custom = join(home, 'custom');
+  for (const [dir, env] of [[join(home, '.cargo/bin'), {}], [join(custom, 'bin'), { CARGO_HOME: custom }],
+    [bin, { CARGO_HOME: custom }]]) {
+    mkdirSync(dir, { recursive: true });
+    const cargo = join(dir, 'cargo');
+    writeFileSync(cargo, '#!/bin/sh\n[ "$1" = "--version" ]\n', { mode: 0o755 });
+    const result = run(env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), cargo);
+  }
+});
+
 test('local production embeds Linux before signing while the public publisher uses its external assets', () => {
   const production = readFileSync(join(root, 'scripts/rebuild-install-restart-production.sh'), 'utf8');
   assert.match(production, /CORPTIE_BUNDLE_LINUX_X64=1 .*package-macos-installer\.sh/);
