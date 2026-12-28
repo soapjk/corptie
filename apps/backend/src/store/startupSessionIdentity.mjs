@@ -52,6 +52,16 @@ export function publishStartupWorker(store, { workerSessionId, sessionId, projec
     code: "START_READY_COMMIT_CONFLICT", statusCode: 409, retryable: true
   });
   store.db.run("UPDATE agents SET current_session_id=?,updated_at=? WHERE agent_id=?", [sessionId, now, agentId]);
+  // Both Worktree and Sandbox publish here, once, in the ready transaction.
+  // A fork inherits its BOT without the user choosing it.
+  store.db.run(`INSERT INTO project_session_role_history(project_id, role_id)
+    SELECT l.project_id, l.role_id FROM logical_sessions l
+    JOIN session_creation_origins o ON o.worker_session_id=l.logical_session_id
+    WHERE l.logical_session_id=? AND o.origin_type='direct_user'
+      AND l.parent_logical_session_id IS NULL AND l.processing_source IS NULL
+      AND NOT EXISTS (SELECT 1 FROM session_fork_operations WHERE target_session_id=l.logical_session_id)
+    ON CONFLICT(project_id) DO UPDATE SET role_id=excluded.role_id
+    WHERE role_id<>excluded.role_id`, [workerSessionId]);
 }
 
 export function failReservedSession(store, id, reason) {

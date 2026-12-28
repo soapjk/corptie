@@ -211,7 +211,8 @@ final class UnifiedCreationDraft: ObservableObject {
             let client = ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
             let role: String?
             if let projectID {
-                role = try await client.projectWorkerSessionOptions(projectID: projectID).defaultRoleId
+                role = try await client.projectWorkerSessionOptions(projectID: projectID)
+                    .suggestedRoleID(forChild: destination.isChild)
             } else {
                 role = try await client.chatCreationOptions().defaultRoleId
             }
@@ -235,7 +236,7 @@ final class UnifiedCreationDraft: ObservableObject {
                 guard let target = directory.target(id), target.transport === route else {
                     throw ClientConnectionError.invalidCredential
                 }
-                try await result.loadWorkspace(target)
+                try await result.loadWorkspace(target, forChild: destination.isChild)
             } else {
                 try await result.loadChat(on: route)
             }

@@ -34,9 +34,12 @@ for (const { dispatchInitialTurn, refuse } of [
     const project = (await projectService.createProject({
       id: "work:plain", name: "Plain", workspaceId: "workspace:plain",
     }));
+    const previous = store.createAgent({ id: "agent:previous", name: "Previous" });
+    store.db.run("INSERT INTO project_session_role_history(project_id, role_id) VALUES (?, ?)",
+      [project.id, previous.agentId]);
     const task = (await projectService.createWorkerSession({
       id: "session:plain", projectId: project.id, title: "Write_docs", mainAgentId: agent.agentId
-    }, refuse ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "session:plain" } } : {}));
+    }, dispatchInitialTurn ? {} : { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "session:plain" } }));
     store.createSession({ id: "session:source", provider: "codex-app-server", title: "Project discussion",
       sessionKind: "projectChat", projectId: project.id, agentId: agent.agentId, cwd: source });
     store.createLogicalSessionRoute({ logicalSessionId: "logical:source", legacySessionId: "session:source",
@@ -108,6 +111,7 @@ for (const { dispatchInitialTurn, refuse } of [
 
     if (refuse) {
       await assert.rejects(coordinator.start(command, authorization), /provider refused/);
+      assert.equal(store.getProjectForSessionCreation(project.id).lastRoleId, previous.agentId);
       const status = await port.readDesktopCreationOperation(task.id);
       assert.equal(status.canDiscard, true, JSON.stringify(status));
       const { inspectWorkerSessionWorktree } = createTaskWorktreeOperations({ store: port });
@@ -132,6 +136,7 @@ for (const { dispatchInitialTurn, refuse } of [
     const started = await coordinator.start(command, authorization);
 
     assert.equal(started.status, "ready");
+    assert.equal(store.getProjectForSessionCreation(project.id).lastRoleId, dispatchInitialTurn ? previous.agentId : agent.agentId);
     assert.equal(started.receipt.executionStrategy, "managedSandbox");
     assert.notEqual(createdCwd, source);
     assert.equal(await readFile(join(createdCwd, "brief.md"), "utf8"), "original");

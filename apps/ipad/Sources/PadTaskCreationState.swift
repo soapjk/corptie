@@ -262,7 +262,7 @@ final class PadTaskCreationState {
                 baseOptions = catalog
                 options = catalog
                 if draft.roleID.isEmpty {
-                    draft.roleID = catalog.defaultRoleId ?? ""
+                    draft.roleID = catalog.suggestedRoleID(forChild: draft.parentWorkerSessionId != nil) ?? ""
                 }
                 if !catalog.providers.contains(where: { $0.id == provider && $0.available }) {
                     let available = catalog.providers.filter(\.available)

@@ -102,6 +102,12 @@ export class ProjectRepository {
     return row ? projectFromRow(row) : null;
   }
 
+  getProjectForSessionCreation(id) {
+    return this.selectOne(`SELECT p.id, p.name, h.role_id AS lastRoleId
+      FROM projects p LEFT JOIN project_session_role_history h ON h.project_id=p.id
+      WHERE p.id=?`, [id]);
+  }
+
   updateProject(id, patch = {}) {
     const current = this.getProject(id);
     if (!current) return null;

@@ -452,6 +452,22 @@ struct PadTaskCreationTests {
         #expect(state.draft.reasoning == "low")
     }
 
+    @Test func projectSuggestionSelectsByIDAndDoesNotReplaceAnEditedRole() async throws {
+        let (_, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        CreationProtocol.mode = "rememberedRole"
+        let state = PadTaskCreationState(projectID: "project:a", connection: connection,
+            defaults: defaults, forConversation: true)
+        state.draft.title = "New_task"
+        await state.loadOptions(connection)
+        #expect(state.draft.roleID == "agent:b")
+        #expect(state.canSubmit)
+        state.draft.roleID = "agent:a"
+        await state.loadOptions(connection, refresh: true)
+        #expect(state.draft.roleID == "agent:a")
+        #expect(CreationProtocol.posts == 0)
+    }
+
     @Test func invalidExplicitRoleDoesNotSwitchToDefaultOnRefresh() async throws {
         let (_, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -825,8 +841,11 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
                     "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": models])
                 return
             }
+            let remembered = Self.mode == "rememberedRole"
+            let ids = remembered ? ["agent:a", "agent:b"] : ["agent:a"]
             respond(200, ["schemaVersion": 1, "sourceSessionId": direct ? "" : "session:a", "project": ["id": "project:a", "name": "Project"],
-                "defaultRoleId": "agent:a", "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
+                "defaultRoleId": remembered ? "agent:b" : "agent:a", "agents": ids.map { ["id": $0, "name": "Agent"] },
+                "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
                 "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": []])
             return
         }

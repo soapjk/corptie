@@ -30,4 +30,6 @@ export const migrations = Object.freeze([
     sha256: "419f5953791432fa5c592dbf951bb64ca0ef12cd9043bc3a3a36e16728f1e127", load: () => require("./versions/0058-project-session-automation.mjs") }),
   Object.freeze({ version: 59, id: "remove-project-role-bindings", file: "./versions/0059-remove-project-role-bindings.mjs",
     sha256: "6764118050a955c956726660624356ef5f3c89ecd9827e86f552e9e4cef2b163", load: () => require("./versions/0059-remove-project-role-bindings.mjs") }),
+  Object.freeze({ version: 60, id: "project-session-role-history", file: "./versions/0060-project-session-role-history.mjs",
+    sha256: "5761230cefb8b1fcc27a8a042c5889521406799639a7556814f99c61964805a1", load: () => require("./versions/0060-project-session-role-history.mjs") }),
 ]);

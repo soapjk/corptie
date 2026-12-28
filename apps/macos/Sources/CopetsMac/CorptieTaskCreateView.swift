@@ -3,6 +3,21 @@ import CorptieConversation
 import CorptieClientCore
 
 enum CorptieTaskCreateFormPolicy {
+    enum RoleChoice {
+        case automatic
+        case manual(String?)
+
+        func resolve(suggested: String?, roles: [Role]) -> String? {
+            let candidate = switch self {
+            case .automatic: suggested
+            case .manual(let id): id
+            }
+            guard let candidate, roles.contains(where: { $0.roleId == candidate && $0.status == "available" })
+            else { return nil }
+            return candidate
+        }
+    }
+
     static func availableAgents(from roles: [Role]) -> [Role] {
         roles.filter { $0.status == "available" }
     }
@@ -56,7 +71,7 @@ struct CorptieTaskCreateView: View {
         generatedTitle.isEmpty ? "新任务_" + creationId.prefix(6) : generatedTitle
     }
     @State private var selectedProjectId: String?
-    @State private var selectedRoleId: String?
+    @State private var roleChoice = CorptieTaskCreateFormPolicy.RoleChoice.automatic
     @State private var selectedProviderId = ""
     @State private var selectedModelId = ""
     @State private var selectedReasoningLevel = ""
@@ -69,8 +84,14 @@ struct CorptieTaskCreateView: View {
     @State private var submissionError: String?
     @State private var isSubmitting = false
     @State private var showsAdvanced = false
-    @State private var creationDefaults = TaskCreationDefaults()
-    private var taskDefaults: SessionModelSelection { creationDefaults[parentWorkerSessionId == nil ? .task : .childTask] }
+    @State private var creationOptions: ClientWorkerSessionCreationOptions?
+    private var taskDefaults: SessionModelSelection {
+        (parentWorkerSessionId == nil ? creationOptions?.taskDefaults : creationOptions?.childTaskDefaults) ?? .init()
+    }
+    private var selectedRoleId: String? {
+        roleChoice.resolve(suggested: creationOptions?.suggestedRoleID(forChild: parentWorkerSessionId != nil),
+                           roles: client.roles)
+    }
     @State private var defaultsLoaded = false
     @State private var parentWorkerSessionId: String?
     private var parentChoices: [CorptieWorkerSession] {
@@ -146,23 +167,40 @@ struct CorptieTaskCreateView: View {
         .task {
             async let roles: Void = client.refreshRoles()
             async let projects: Void = client.refreshProjects()
-            if modelCatalog.agentProviders.isEmpty { await backendClient.loadProviders() }
             _ = await (roles, projects)
-            if let settings = try? await ProviderSettingsAPI.readTaskDefaults() {
-                creationDefaults = settings.value
-            }
-            defaultsLoaded = true
             reconcileProjectSelection()
-            reconcileProviderSelection()
+            if selectedProjectId == nil { defaultsLoaded = true }
         }
         .onChange(of: client.projects) { _, _ in reconcileProjectSelection() }
-        .onChange(of: selectedProjectId) { _, _ in reconcileAgentSelection(); parentWorkerSessionId=nil }
+        .onChange(of: selectedProjectId) { _, _ in
+            roleChoice = .automatic
+            creationOptions = nil
+            defaultsLoaded = selectedProjectId == nil
+            submissionError = nil
+            parentWorkerSessionId = nil
+        }
         .onChange(of: modelCatalog.agentProviders) { _, _ in reconcileProviderSelection() }
         .onChange(of: parentWorkerSessionId == nil) { _, _ in
             selectedProviderId = ""
             reconcileProviderSelection()
         }
         .task(id: [selectedProviderId, parentWorkerSessionId == nil ? "task" : "child"]) { await loadModelChoices() }
+        .task(id: selectedProjectId) {
+            guard let projectID = selectedProjectId else { return }
+            if modelCatalog.agentProviders.isEmpty { await backendClient.loadProviders() }
+            guard !Task.isCancelled else { return }
+            do {
+                let api = ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+                let options = try await api.projectWorkerSessionOptions(projectID: projectID)
+                guard !Task.isCancelled, selectedProjectId == projectID else { return }
+                creationOptions = options
+            } catch {
+                guard !Task.isCancelled, selectedProjectId == projectID else { return }
+                submissionError = error.localizedDescription
+            }
+            defaultsLoaded = true
+            reconcileProviderSelection()
+        }
         .task(id: selectedProjectId) {
             if let selectedProjectId { await client.loadTaskParentChoices(projectID:selectedProjectId) }
         }
@@ -229,7 +267,9 @@ struct CorptieTaskCreateView: View {
             Text(L10n("负责 BOT *"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            CorptiePicker(L10n("负责 BOT"), selection: $selectedRoleId) {
+            CorptiePicker(L10n("负责 BOT"), selection: Binding(
+                get: { selectedRoleId }, set: { roleChoice = .manual($0) }
+            )) {
                 Text(L10n("请选择 BOT")).tag(String?.none)
                 ForEach(availableAgents) { agent in
                     Text(agent.name).tag(String?.some(agent.roleId))
@@ -363,14 +403,6 @@ struct CorptieTaskCreateView: View {
         }
         selectedProjectId = availableProjects.first(where: { $0.id == initialProjectId })?.id
             ?? availableProjects.first?.id
-    }
-
-    private func reconcileAgentSelection() {
-        if let selectedRoleId,
-           availableAgents.contains(where: { $0.roleId == selectedRoleId }) {
-            return
-        }
-        selectedRoleId = nil
     }
 
     private func submit() {

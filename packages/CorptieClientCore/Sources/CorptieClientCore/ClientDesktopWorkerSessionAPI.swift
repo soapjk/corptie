@@ -137,20 +137,9 @@ public struct ClientDesktopWorkerSessionAPI: Sendable {
         return try await send(owner(id, "revisions"), method: "POST", body: JSONEncoder().encode(body))
     }
 
-    public func create(_ input: ClientWorkerSessionCreation, sourceSessionID: String) async throws -> Data {
-        struct Creation: Encodable {
-            let input: ClientWorkerSessionCreation
-            let sourceSessionId: String
-            enum Keys: CodingKey { case sourceSessionId }
-            func encode(to encoder: Encoder) throws {
-                try input.directUserRequest.encode(to: encoder)
-                var values = encoder.container(keyedBy: Keys.self)
-                try values.encode(sourceSessionId, forKey: .sourceSessionId)
-            }
-        }
-        let body = Creation(input: input, sourceSessionId: sourceSessionID)
-        return try await send(["worker-sessions"], method: "POST", body: JSONEncoder().encode(body),
-                              source: sourceSessionID, creationID: input.requestId)
+    public func create(_ input: ClientWorkerSessionCreation) async throws -> Data {
+        try await send(["desktop", "worker-sessions", "create"], method: "POST",
+                       body: JSONEncoder().encode(input.directUserRequest), creationID: input.requestId)
     }
 
     public func start(_ id: String, sourceSessionID: String, command: some Encodable & Sendable) async throws -> Data {

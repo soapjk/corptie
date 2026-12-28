@@ -9,6 +9,36 @@ import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 const identity = { deviceId: "device:test" };
 const input = { requestId: "create_123", projectId: "work:test", title: "Task", mainAgentId: "agent:test", providerId: "provider:test" };
 
+test("project options return only this host's available remembered role to direct users", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const { store } = f;
+  const otherProject = store.createProject({ id: "work:another", name: "Project" });
+  for (const id of ["last", "other"]) store.createAgent({ id, name: "Same name" });
+  store.db.run("INSERT INTO project_session_role_history VALUES (?, 'last'), (?, 'other')",
+    [input.projectId, otherProject.id]);
+  f.taskCreation.options = async () => ({ providers: [{ id: input.providerId, available: true }] });
+  const api = f.make();
+  const options = (id, device = identity) => api.projectWorkerSessionOptions(device, id, new URLSearchParams());
+  const project = await options(input.projectId);
+  assert.equal(project.defaultRoleId, "last");
+  assert.deepEqual(project.project, { id: input.projectId, name: "Project" });
+  assert.equal((await options(otherProject.id)).defaultRoleId, "other");
+  assert.equal((await options(input.projectId, { deviceId: "another" })).defaultRoleId, "last");
+  assert.equal((await api.workerSessionCreationOptions(identity, "session:test", new URLSearchParams())).defaultRoleId, null);
+  const models = await api.projectWorkerSessionOptions(identity, input.projectId,
+    new URLSearchParams({ providerId: input.providerId }));
+  assert.equal(models.defaultRoleId, "last");
+  store.deleteAgent("last");
+  const unavailable = await options(input.projectId);
+  assert.equal(unavailable.defaultRoleId, null);
+  assert.equal(unavailable.agents.some(role => role.id === "last"), false);
+  assert.equal(store.getProjectForSessionCreation(input.projectId).lastRoleId, null);
+  store.deleteAgent("other");
+  assert.equal((await options(input.projectId)).defaultRoleId, input.mainAgentId);
+  assert.equal(f.calls(), 0);
+});
+
 function createdWorker(id, normalized) {
   return { id, workerSessionId: id, logicalSessionId: id, sessionKind: "worker",
     projectId: normalized.projectId, agentId: normalized.mainAgentId,

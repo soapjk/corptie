@@ -138,6 +138,13 @@ public struct ClientWorkerSessionCreationOptions: Decodable, Sendable {
     public let project: Resource
     public let roles: [Resource]
     public let defaultRoleId: String?
+
+    // Project history only applies to a new top-level TaskSession. Child
+    // creation keeps its implicit selection when there is a single choice.
+    public func suggestedRoleID(forChild: Bool) -> String? {
+        forChild && roles.count != 1 ? nil : defaultRoleId
+    }
+
     public let providers: [Provider]
     public let providerId: String?
     public let defaultProviderId: String?

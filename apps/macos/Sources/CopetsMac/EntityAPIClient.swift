@@ -618,23 +618,13 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    // 创建 CorptieWorkerSession 及其伴生 Project Session：统一 POST /worker-sessions，一次返回两者。
+    // The board is a direct user action, independent of the selected conversation.
     @discardableResult
     func createWorkerSession(id: String? = nil, projectId: String, title: String, mainRoleId: String,
                         providerId: String,
                         model: String? = nil,
                         reasoningLevel: String? = nil,
-                        parentWorkerSessionId: String? = nil,
-                        sourceSession explicitSourceSession: TaskSession? = nil) async -> CorptieWorkerSession? {
-        let backendClient = BackendClient.shared
-        guard let sourceSession = CorptieTaskSessionSourcePolicy.resolve(
-            projectId: projectId,
-            preferred: explicitSourceSession ?? backendClient.selectedSession,
-            sessions: backendClient.sessions
-        ), let sourceSessionId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: sourceSession) else {
-            errorMessage = L10n("所属项目没有可用于创建会话的 Session。")
-            return nil
-        }
+                        parentWorkerSessionId: String? = nil) async -> CorptieWorkerSession? {
         let workerSessionId = id.flatMap { $0.isEmpty ? nil : $0 } ?? "session:\(UUID().uuidString.lowercased())"
         var input = ClientWorkerSessionCreation(requestId: workerSessionId, projectId: projectId, title: title,
                                                 mainRoleId: mainRoleId, providerId: providerId)
@@ -648,7 +638,7 @@ final class EntityAPIClient: ObservableObject {
             input.parentWorkerSessionId = owner
         }
         guard let created = await performWorkerMutation(as: CorptieWorkerSessionCreateResponse.self, send: {
-            try await workerAPI().create(input, sourceSessionID: sourceSessionId)
+            try await workerAPI().create(input)
         }) else { return nil }
         guard created.task.id == workerSessionId, created.session.workerSessionId == workerSessionId,
               created.session.projectId == projectId, created.task.projectId == projectId,

@@ -31,18 +31,18 @@ struct DesktopWorkerSessionAPITests {
         _ = try await api("GET", "/worker-sessions/session:a/snapshots").snapshots("session:a")
     }
 
-    @Test func creationAndStartUseTheAuthenticatedSource() async throws {
+    @Test func boardCreationUsesTheDirectUserAndStartKeepsItsAuthenticatedSource() async throws {
         var creation = ClientWorkerSessionCreation(requestId: "session:a", projectId: "project:one", title: "Child",
                                                    mainRoleId: "agent:a", providerId: "provider:a")
         creation.parentWorkerSessionId = "session:parent"
-        _ = try await api("POST", "/worker-sessions") { request in
-            #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == "session:source")
+        _ = try await api("POST", "/desktop/worker-sessions/create") { request in
+            #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == nil)
             #expect(request.value(forHTTPHeaderField: "X-Corptie-Operation-Id") == "session:a")
             let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
-            #expect(body == ["id": "session:a", "idempotencyKey": "session:a", "sourceSessionId": "session:source",
+            #expect(body == ["id": "session:a", "idempotencyKey": "session:a",
                              "projectId": "project:one", "title": "Child", "mainAgentId": "agent:a",
                              "providerId": "provider:a", "parentLogicalSessionId": "session:parent"])
-        }.create(creation, sourceSessionID: "session:source")
+        }.create(creation)
         _ = try await api("POST", "/worker-sessions/session:a/start") { request in
             #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == "session:source")
         }.start("session:a", sourceSessionID: "session:source", command: ["workerSessionId": "session:a"])
@@ -50,7 +50,7 @@ struct DesktopWorkerSessionAPITests {
         let saved = try ClientDesktopWorkerSessionAPI(transport: transport(#"{"workerSessionId":"session:a"}"#,
                                                                           status: 409) { _ in })
         await #expect(throws: ClientServiceFailure(statusCode: 409, code: "WORKER_SESSION_SAVED")) {
-            try await saved.create(creation, sourceSessionID: "session:source")
+            try await saved.create(creation)
         }
     }
 

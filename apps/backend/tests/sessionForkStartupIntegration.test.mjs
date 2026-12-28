@@ -253,6 +253,7 @@ test("authenticated worker fork uses one reservation, real startup authorization
   }));
   const op = await f.service.operation(f.input.requestId);
   assert.equal(op.state, "ready");
+  assert.equal(f.seed.getProjectForSessionCreation(f.project.id).lastRoleId, null);
   const a = JSON.parse(op.result_json);
   const replay = await create(f.input);
   assert.equal(replay.status, 201);

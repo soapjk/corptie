@@ -4,6 +4,51 @@ import { v48, addWorker, upgrade } from "./helpers/sessionIdentityFixture.mjs";
 import { loadMigrationSteps } from "../src/store/migrations/runVersionedMigrations.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
+test("v60 seeds the last successful direct creation per project once, independent of activity and archive", async t => {
+  const db = await v48(t);
+  upgrade(db, loadMigrationSteps().filter(step => step.version <= 59));
+  db.run(`INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at)
+      VALUES('repo','ws','/repo/.git','now','now');
+    INSERT INTO workspaces(workspace_id,kind,ownership,created_at,updated_at)
+      VALUES('ws2','linkedLocal','userManaged','now','now');
+    INSERT INTO projects(id,workspace_id,name,created_at,updated_at) VALUES('p2','ws2','Other','now','now');`);
+  function worker(id, role, ready, { project = "p", origin = "direct_user", parent = null } = {}) {
+    db.run(`INSERT INTO logical_sessions(logical_session_id,legacy_session_id,project_id,session_kind,role_id,
+      parent_logical_session_id,created_at,updated_at) VALUES(?,?,?,'worker',?,?,'then','now')`,
+      [id, id, project, role, parent]);
+    db.run(`INSERT INTO sessions(id,title,agent,provider,status,agent_id,project_id,session_kind,created_at,updated_at)
+      VALUES(?,?,'Bot','test','idle',?,?,'worker','then','now')`, [id, id, role, project]);
+    db.run(`INSERT INTO session_creation_origins(worker_session_id,origin_type,operation_id,created_at)
+      VALUES(?,?,?,'then')`, [id, origin, id]);
+    if (project === "p2") {
+      db.run(`INSERT INTO execution_spaces(execution_space_id,project_id,worker_session_id,session_id,workspace_id,
+        strategy,status,idempotency_key,request_fingerprint,created_at,updated_at,ready_at)
+        VALUES(?,'p2',?,?,'ws2','managedSandbox','released',?,'hash','then','now',?)`, [id, id, id, id, ready]);
+    } else {
+      db.run(`INSERT INTO project_session_startup_operations(startup_operation_id,project_id,worker_session_id,
+        assignee_agent_id,provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,
+        state,correlation_id,allocated_at,updated_at,ready_at)
+        VALUES(?,'p',?,?,'engine','repo','user:local-macos',?,'hash','ready',?,'then','now',?)`,
+        [id, id, role, id, id, ready]);
+    }
+  }
+  worker("session:old", "agent:1", "01");
+  worker("session:recent", "agent:2", "02");
+  worker("session:child", "agent:1", "03", { parent: "session:recent" });
+  worker("session:system", "agent:1", "04", { origin: "system" });
+  worker("session:sandbox", "agent:1", "05", { project: "p2" });
+  db.run(`UPDATE logical_sessions SET updated_at='later' WHERE logical_session_id='session:old';
+    UPDATE logical_sessions SET archived=1 WHERE logical_session_id='session:recent';`);
+  assert.equal(upgrade(db), true);
+  assert.deepEqual(db.all("SELECT * FROM project_session_role_history ORDER BY project_id"), [
+    { project_id: "p", role_id: "agent:2" }, { project_id: "p2", role_id: "agent:1" }
+  ]);
+  db.run("UPDATE project_session_role_history SET role_id='agent:1' WHERE project_id='p'");
+  assert.equal(upgrade(db), false);
+  assert.equal(db.get("SELECT role_id FROM project_session_role_history WHERE project_id='p'").role_id, "agent:1");
+  assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+});
+
 test("Project updates roll back atomically without a role scope", async () => {
   const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused-project-config", manageProcessEnvironment: false });
   try {

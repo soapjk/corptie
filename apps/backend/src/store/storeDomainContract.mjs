@@ -54,7 +54,7 @@ const reads = [
   "listMemoryPage", "listProviderSessionBindings", "listProviderActiveThreads", "hasProviderActiveThread", "providerHasActiveRun",
   "readProviderWorkspaceProof", "firstRunHasProjects", "firstRunHasProviderUsage", "firstRunProjectSession", "firstRunAssistantSession",
   "getCoordinationRequestForUserOperation", "getSessionReferenceData", "getHistoricalSessionReferenceData", "getSession", "getWorkerSession", "getProject", "getAgent", "getWorkspace",
-  "listAgents", "listRegistrySkills", "listScheduledSessionTasks", "latestFailedSessionTurn",
+  "getProjectForSessionCreation", "listAgents", "listRegistrySkills", "listScheduledSessionTasks", "latestFailedSessionTurn",
   "listSessions", "listSessionsByWorkerSession", "listSessionsByProject", "listSessionsByAgent",
   "getProjectChatSession", "listSessionPage", "listSessionTitleIdentities",
   "listWorkerSessions", "listWorkerSessionsByProject", "listWorkerSessionPage", "listProjects", "listWorkspaces",

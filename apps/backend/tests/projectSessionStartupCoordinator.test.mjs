@@ -211,6 +211,8 @@ test("desktop retries a failed role task once and leaves the initial message to 
     });
     await store.recordWorkerSessionCreationFailure(f.task.id, { pending: false, code: "INVALID_AGENT_ID" });
     assert.equal(f.store.getWorkerSession(f.task.id).creation_state, "failed");
+    const lastRole = async () => (await store.getProjectForSessionCreation(f.task.project_id)).lastRoleId;
+    assert.equal(await lastRole(), null);
     const body = { id: f.task.id, projectId: f.task.project_id, title: f.task.title,
       permissions: { sandbox: "read-only", approvalPolicy: "on-request" },
       mainAgentId: f.task.role_id, providerId: "codex-app-server", idempotencyKey: f.task.id };
@@ -226,8 +228,13 @@ test("desktop retries a failed role task once and leaves the initial message to 
     });
     const first = await retry();
     assert.equal(first.status, 200, first.body.error);
+    assert.equal(await lastRole(), f.task.role_id);
+    // Simulate a more recent creation before the previous request is replayed.
+    f.store.createAgent({ id: "agent:newer", name: "Newer" });
+    f.store.db.run("UPDATE project_session_role_history SET role_id='agent:newer' WHERE project_id=?", [f.task.project_id]);
     const replay = await retry();
     assert.equal(replay.status, 200, replay.body.error);
+    assert.equal(f.store.getProjectForSessionCreation(f.task.project_id).lastRoleId, "agent:newer");
     assert.equal(replay.body.session.id, first.body.session.id);
     assert.deepEqual(observed.map(value => value.permissions), [body.permissions]);
     const task = f.store.getWorkerSession(f.task.id);
@@ -255,13 +262,14 @@ test("desktop retries a failed role task once and leaves the initial message to 
 
 for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`${providerId}: child startup uses prepared directory directly without inventory inspection`, async () => {
-    const f = await fixture({ child: true, parentRoute: true });
+    const f = await fixture({ child: true, parentRoute: true, desktop: true });
     try {
       f.service.inspectWorktree = async () => assert.fail("Child startup must never inspect or compare inventory");
-      const result = await f.service.start({ ...input(), providerId, dispatchInitialTurn: false });
+      const result = await f.service.start({ ...input(), workerSessionId: f.task.id, providerId, dispatchInitialTurn: false });
       assert.equal(result.status, "ready");
       assert.equal(f.store.getLogicalSession(f.task.id).parentLogicalSessionId, f.task.parent_logical_session_id);
       assert.ok(f.task.parent_logical_session_id);
+      assert.equal(f.store.getProjectForSessionCreation(f.task.project_id).lastRoleId, null);
       assert.equal(f.calls.prepare, 1);
       assert.equal(f.calls.inspectWorktree, 0);
       assert.equal(f.calls.create, 1);
