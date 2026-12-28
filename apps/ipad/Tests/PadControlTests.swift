@@ -668,6 +668,7 @@ struct PadControlTests {
                 .buttonStyle(ProjectOutlineRowButtonStyle())
         }
         .modifier(layout)
+        .padGroupGuide(phone: true)
         .frame(width: 288)
         .environment(\.layoutDirection, .leftToRight))
         let size = host.fittingSize
@@ -688,8 +689,10 @@ struct PadControlTests {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             }
         }
-        try click(26, size.height - 16)
-        try click(26, 22)
+        try click(24, 22)
+        #expect(opens == 0 && toggles == 0)
+        try click(32, size.height - 16)
+        try click(32, 22)
         try click(size.width - 21, size.height - 16)
         #expect(opens == 3 && toggles == 0)
         try click(size.width - 21, 22)
@@ -710,6 +713,7 @@ struct PadControlTests {
             } actions: {
                 Color.primary.frame(width: 100, height: 44)
             }
+            .padGroupGuide(phone: true)
             .frame(width: 288)
             .environment(\.layoutDirection, .leftToRight)
             .environment(\.dynamicTypeSize, large ? .accessibility2 : .large)
@@ -724,6 +728,22 @@ struct PadControlTests {
             #expect(paintedPixels(39) == 0)
             if large { #expect(image.height >= 10 + 12 + 18 + 44) }
         }
+    }
+
+    @Test func phoneGroupMoreButtonStaysCenteredAndEndsTheGuide() throws {
+        let footer = Color.primary.frame(width: 80, height: 20)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padGroupMoreButton(phone: true)
+            .frame(width: 288)
+            .environment(\.layoutDirection, .leftToRight)
+        let image = try #require(ImageRenderer(content: footer).cgImage)
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        func painted(_ x: Int, _ y: Int) -> Bool {
+            (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0
+        }
+        #expect(image.height == 44)
+        #expect((0..<44).filter { painted(24, $0) }.count == 36)
+        #expect((25..<288).filter { painted($0, 22) } == Array(104..<184))
     }
 
     @Test func sessionListDrawsOnlyOneInsetPixelBetweenRows() throws {
@@ -742,7 +762,7 @@ struct PadControlTests {
                                                     tablet: tablet, branch: (index == 0 ? depth : nextDepth) == 0
                                                         ? nil : .child(of: nil, title: "父任务", hasNext: false),
                                                     showsProjectAvatar: showsAvatar, nextDepth: nextDepth))
-                    if tablet { row.padGroupGuide(phone: false) } else { row }
+                    if grouped { row.padGroupGuide(phone: !tablet) } else { row }
                 }
             }
             .frame(width: 180)
@@ -765,6 +785,51 @@ struct PadControlTests {
             }
             #expect(bitmap.colorAt(x: inset - 1, y: edge - 1)?.alphaComponent == 0)
             #expect((bitmap.colorAt(x: inset, y: edge - 1)?.alphaComponent ?? 0) > 0)
+        }
+    }
+
+    @Test func tabletGroupGuideFollowsRowHeightsAcrossColumnWidths() throws {
+        let nested = PadSessionListRow(grouped: true, selected: true, showsSeparator: false, tablet: true,
+                                      branch: .init(depth: 4, continuations: 3, parentTitle: "父会话"))
+        for width in [PadWorkspaceLayoutPolicy.outlineWidth, PadWorkspaceLayoutPolicy.preferredOutlineWidth, 502] {
+            for size in [DynamicTypeSize.large, .accessibility2] {
+                let group = VStack(spacing: 0) {
+                    Color.clear.frame(height: 44).padGroupGuide(phone: false, last: false)
+                    nested.groupedContent(String(repeating: "带有较长标题的子会话", count: 5), dynamicTypeSize: size) {
+                        Text("18:56")
+                    } status: {
+                        Color.primary.frame(height: 18)
+                    } actions: {
+                        Color.primary.frame(width: 44, height: 44)
+                    }
+                    .modifier(nested)
+                    .padGroupGuide(phone: false, last: false)
+                    Color.primary.frame(width: 80, height: 20)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padGroupMoreButton(phone: false)
+                }
+                .padding(.horizontal, ConsoleProjectOutlineMetrics.groupHorizontalInset)
+                .environment(\.dynamicTypeSize, size)
+                .environment(\.layoutDirection, .leftToRight)
+                .environment(\.displayScale, 2)
+                let renderer = ImageRenderer(content: group)
+                renderer.scale = 2
+                renderer.proposedSize = .init(width: width, height: 800)
+                let image = try #require(renderer.cgImage)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                func alpha(_ x: Int, _ y: Int) -> CGFloat {
+                    bitmap.colorAt(x: x, y: y)?.alphaComponent ?? -1
+                }
+                #expect(image.width == Int(width * 2))
+                #expect(image.height >= 2 * (44 + 48 + 44) && image.height < 800)
+                // Rows of different heights share a continuous guide, ending 8 pt above the bottom.
+                let end = image.height - 16
+                #expect((0..<end).allSatisfy { alpha(51, $0) > 0.15 && alpha(52, $0) > 0.15 })
+                #expect((end..<image.height).allSatisfy { alpha(52, $0) == 0 })
+                #expect((0..<image.height).allSatisfy { alpha(53, $0) == 0 && alpha(77, $0) == 0 })
+                let footerY = image.height - 44
+                #expect(alpha(93, footerY) == 0 && alpha(94, footerY) > 0.8)
+            }
         }
     }
 

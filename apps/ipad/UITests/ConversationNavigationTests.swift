@@ -606,9 +606,22 @@ final class ConversationNavigationTests: XCTestCase {
         let devices = app.buttons["project-outline-devices"]
         XCTAssertTrue(divider.waitForExistence(timeout: 3))
         XCTAssertEqual(divider.frame.midX, outline.frame.maxX, accuracy: 1)
+        let project = app.buttons["project-header-project:fixture"]
+        let session = app.buttons["outline-session-fixture-row"]
+        XCTAssertTrue(project.waitForExistence(timeout: 3))
+        if !session.exists { project.tap() }
+        func checkSessionColumn() {
+            XCTAssertTrue(session.waitForExistence(timeout: 3))
+            XCTAssertTrue(session.isHittable)
+            // The card starts 2 pt inside the row, aligned to the 26 pt avatar's trailing edge.
+            XCTAssertEqual(session.frame.minX + 2, project.frame.minX + 26, accuracy: 1)
+            XCTAssertEqual(session.frame.maxX, outline.frame.maxX - 6, accuracy: 1)
+        }
+        checkSessionColumn()
         let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: -140, dy: 0)))
         XCTAssertEqual(outline.frame.width, 294, accuracy: 1)
+        checkSessionColumn()
         XCTAssertTrue(divider.isHittable)
         XCTAssertEqual(divider.frame.midX, outline.frame.maxX, accuracy: 1)
         XCTAssertFalse(app.buttons["project-outline-search"].exists)
@@ -627,10 +640,12 @@ final class ConversationNavigationTests: XCTestCase {
         bar.buttons["tab-0"].tap()
         XCTAssertTrue(outline.waitForExistence(timeout: 3))
         XCTAssertEqual(outline.frame.width, 294, accuracy: 1)
+        checkSessionColumn()
         XCTAssertEqual(bar.frame.union(devices.frame), bottom)
         let grip = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         grip.press(forDuration: 0.15, thenDragTo: grip.withOffset(CGVector(dx: 74, dy: 0)))
         XCTAssertGreaterThan(outline.frame.width, 294)
+        checkSessionColumn()
         XCTAssertEqual(bar.frame.union(devices.frame).midX, outline.frame.midX, accuracy: 1)
     }
 
@@ -728,6 +743,35 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["发送"].exists)
         app.buttons["返回"].tap()
         XCTAssertTrue(session.waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testPhoneGroupedSwipeKeepsRenamePastTheGuideAndClosesOnScroll() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = launchOutline(deviceRows: true)
+        let section = app.buttons["outline-chat-header"]
+        if section.value as? String != "已展开" { section.tap() }
+        let bot = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "bot:local:role:role")).firstMatch
+        XCTAssertTrue(bot.waitForExistence(timeout: 3))
+        if bot.value as? String != "已展开" { bot.tap() }
+        let chat = app.buttons["outline-session-existing"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 3))
+        // The 1 pt guide is centered under the 31 pt header avatar.
+        let guideEnd = bot.frame.minX + 16
+        let start = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 104, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.15)
+        let rename = app.buttons["session-swipe-rename"]
+        XCTAssertTrue(rename.waitForExistence(timeout: 3))
+        XCTAssertTrue(rename.isHittable)
+        XCTAssertGreaterThan(rename.frame.minX, guideEnd)
+        let list = app.scrollViews["project-outline-scroll"]
+        list.swipeUp()
+        XCTAssertTrue(rename.waitForNonExistence(timeout: 3))
+        list.swipeDown()
+        XCTAssertTrue(chat.waitForExistence(timeout: 3))
+        XCTAssertFalse(rename.exists)
+        XCTAssertFalse(app.collectionViews["conversation-timeline"].exists)
     }
 
     @MainActor

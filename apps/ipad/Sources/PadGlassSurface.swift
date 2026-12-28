@@ -249,13 +249,21 @@ struct PadPhoneTypography {
     }
 }
 
-/// Tablet project headers and session names scale together with Dynamic Type.
 enum PadOutlineMetrics {
-    static let tabletHeaderLeading: CGFloat = 7
-    static let tabletAvatar: CGFloat = 26
+    /// The group header and its rows share the same avatar axis.
+    struct GroupColumn {
+        let phone: Bool
+        var headerLeading: CGFloat { phone ? 9 : 7 }
+        var avatarSize: CGFloat { phone ? 31 : 26 }
+        let lineWidth: CGFloat = 1
+        private var inset: CGFloat { (avatarSize - lineWidth) / 2 }
+        var lineLeading: CGFloat { headerLeading + inset }
+        // The iPad selection starts at the trailing edge of the avatar.
+        var spacing: CGFloat { phone ? 5 : inset - tabletCardInset }
+        var width: CGFloat { lineLeading + lineWidth + spacing }
+    }
+
     static let tabletCardInset: CGFloat = 2
-    static let tabletGuideCenter = tabletHeaderLeading + tabletAvatar / 2
-    static let tabletGroupInset = tabletHeaderLeading + tabletAvatar - tabletCardInset
     static let tabletTextInset: CGFloat = 10
     static let projectTitle = Font.subheadline.weight(.medium)
     static let sessionTitle = Font.subheadline
@@ -398,7 +406,7 @@ struct PadSessionListRow: ViewModifier {
 
     private func leadingInset(for depth: Int) -> CGFloat {
         let nesting = CGFloat(min(depth, PadSessionBranch.maximumIndent)) * (tablet ? 14 : 16)
-        if grouped { return (tablet ? PadOutlineMetrics.tabletTextInset : 46) + nesting }
+        if grouped { return (tablet ? PadOutlineMetrics.tabletTextInset : Self.phoneGroupInset) + nesting }
         return ProjectOutlineMetrics.rowSpacing + nesting
     }
 
@@ -522,14 +530,23 @@ private struct PadBranchGuide: Shape {
 
 extension View {
     func padGroupGuide(phone: Bool, last: Bool = true) -> some View {
-        // The tablet card and its hit area start after the avatar column.
-        padding(.leading, phone ? 0 : PadOutlineMetrics.tabletGroupInset)
-            .background(alignment: .leading) {
-                Rectangle().fill(.primary.opacity(0.20)).frame(width: 1)
-                    .padding(.leading, phone ? 24 : PadOutlineMetrics.tabletGuideCenter - 0.5)
-                    .padding(.bottom, last ? 8 : 0)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-            }
+        let column = PadOutlineMetrics.GroupColumn(phone: phone)
+        return HStack(spacing: column.spacing) {
+            Rectangle().fill(.primary.opacity(0.20))
+                .frame(width: column.lineWidth)
+                .padding(.leading, column.lineLeading)
+                .padding(.bottom, last ? 8 : 0)
+                .allowsHitTesting(false).accessibilityHidden(true)
+            self
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    func padGroupMoreButton(phone: Bool) -> some View {
+        // Balance the guide column to keep the phone label centered in the card.
+        padding(phone ? .trailing : .leading,
+                phone ? PadOutlineMetrics.GroupColumn(phone: true).width : PadOutlineMetrics.tabletTextInset)
+            .padGroupGuide(phone: phone)
     }
 }
 
