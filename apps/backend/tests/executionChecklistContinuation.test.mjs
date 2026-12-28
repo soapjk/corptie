@@ -1,6 +1,10 @@
 import {drainCoordinationTestEffects,committedProductEvents} from "./helpers/coordinationEffectsTest.mjs";
 import { TaskSummaryRepository } from "../src/store/taskSummaryRepository.mjs";
 import { automationEvidence } from "../src/store/projectSessionAutomation.mjs";
+import { completedCleanupStamp } from "../src/domain/taskDeletionUser.mjs";
+import { SessionCleanup } from "../src/application/sessionCleanup.mjs";
+import { ProjectSessionAutomation } from "../src/application/projectSessionAutomation.mjs";
+import { reviewCleanupSessions } from "../src/application/sessionCleanupReview.mjs";
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -153,41 +157,120 @@ function cleanupWorkspace({store,project,sessionId:id},operationType) {
     VALUES('merge','repo','completed','completed','test',?,'now','now')`,[JSON.stringify(details)]);
 }
 
-test("automatic deletion requires the completed merge into the project branch and every checklist, including hidden plans",async t=>{
+test("retiring a successful integration job preserves eligibility but incomplete hidden plans still block cleanup",async t=>{
   const f=await fixture(t),plan=await f.create();
   const {store,namedStore,project,sessionId:id}=f;
   await namedStore.projectTaskUpdateProject(project.id,{},automationSettings);
-  cleanupWorkspace(f,"sync");
+  cleanupWorkspace(f,"merge");
+  await namedStore.retireWorktreeIntegrationJob("merge");
+  assert.equal(store.selectOne("SELECT 1 FROM worktree_integration_jobs WHERE id='merge'"),null);
   await f.repository.saveRuntime(plan.planId,{enabled:true,state:"completed",generation:1,responsibleSessionId:id});
   store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.closed',1)");
   automationTurn(f,"complete");
   const read=async()=>(await namedStore.readSessionCleanupCandidates(project.id,[{workerSessionId:id}],"","completed"))[0];
   assert.equal(automationEvidence(store,id,"complete"),null);
   assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
-  store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.steps[0].status','completed')");
+  store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.steps[0].status','completed'),updated_at='2026-03-14T00:00:00Z'");
   assert.ok(automationEvidence(store,id,"complete"));
-  assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
-  assert.equal((await read()).reason,"CLEANUP_MERGE_REQUIRED");
-  store.db.run("UPDATE worktree_integration_jobs SET details_json=json_set(details_json,'$.plan.operationType','merge')");
   const [input]=await namedStore.readCleanupReviewInputs(project.id,[id]);
   assert.ok(input);
   assert.equal((await read()).reason,"CLEANUP_PENDING_REVIEW");
   await namedStore.saveCleanupReviews(project.id,[{...input,recommendCleanup:true,reason:"Merged"}]);
+  const scan=await namedStore.readProjectAutomationPage({advance:false,cleanup:true});
+  assert.equal(scan.items[0].needsReview,0);
   const item=await read();
-  assert.equal(item?.head,"abc");
+  assert.equal(item.lastActivityAt,Date.parse("2026-03-14T00:00:00Z"));
+  assert.equal(item.projectGitBinding.branchName,"release");
   assert.equal(item.automatic,true);
   store.db.run("UPDATE logical_sessions SET pinned=1 WHERE logical_session_id=?",[id]);
   assert.equal((await read()).reason,"SESSION_PINNED");
-  const actor={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:item.stamp};
   const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
-    branchName:"feature",headOid:"abc",artifactIds:[]};
+    branchName:"feature",headOid:"abc",artifactIds:[],projectGitBinding:item.projectGitBinding};
+  const actor={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,
+    workerSessionId:id,proof:completedCleanupStamp(item,target)};
   await assert.rejects(namedStore.claimSessionCleanupItem(actor,"request-stale",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
   store.db.run("UPDATE logical_sessions SET pinned=0 WHERE logical_session_id=?",[id]);
+  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"wrong-branch",item,{...target,branchName:"other"}),{code:"CLEANUP_SCOPE_CHANGED"});
+  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"wrong-binding",item,
+    {...target,projectGitBinding:{...target.projectGitBinding,revision:42}}),{code:"CLEANUP_SCOPE_CHANGED"});
   const operation=await namedStore.claimSessionCleanupItem(actor,"request-safe",item,target);
   assert.equal(operation.input.mode,"safe");
   assert.equal(operation.input.deleteWorktree,true);
   assert.equal(operation.input.quickCleanup,true);
   assert.equal(operation.input.cleanupIntent,"completed");
+});
+
+test("a fresh host can preselect and claim an old merged task from the open sheet after job retirement",async t=>{
+  const f=await fixture(t);
+  const {namedStore:store,sessionId:id,project}=f;
+  cleanupWorkspace(f,"merge");
+  await store.retireWorktreeIntegrationJob("merge");
+  automationTurn(f,"complete");
+  const actor={type:"user",id:"user:local-macos"}, scope={projectId:project.id,intent:"completed"};
+  const target={workerSessionId:id,logicalSessionId:id};
+  const tree={worktreeId:"feature",path:"/feature",branchName:"feature",headOid:"abc",dirty:false,mergedIntoMain:true,
+    projectGitBinding:await store.getProjectGitBinding(project.id)};
+  let calls=0, claimed;
+  const cleanup=new SessionCleanup({store,canEraseSelection:async()=>true,
+    inspect:async()=>({status:"safe",blockers:[],risks:[],associatedSessionCount:1,artifacts:[],
+      inspection:{status:"available",repositoryId:"repo",worktree:tree}}),
+    async startCleanSession(user,requestId,item,plan,authorize) {
+      await authorize();
+      claimed=await store.claimSessionCleanupItem(user,requestId,item,{...plan.inspection.worktree,repositoryId:"repo",
+        workerSessionId:id,projectId:project.id,sessionIds:[id],artifactIds:[]});
+    }});
+  const backgroundAgent={capabilityProviderId:()=>"provider",async run(request) {
+    calls++;
+    assert.equal(JSON.parse(request.prompt)[0].messageSummary,"Completed the fix");
+    return {validatedOutput:request.validateOutput(JSON.stringify({items:[{id:0,recommendCleanup:true,reason:"Delivered"}]}))};
+  }};
+  let now=Date.parse("2026-03-13");
+  cleanup.automation=new ProjectSessionAutomation({cleanup,devices:()=>[actor.id],now:()=>now,
+    review:(projects,signal)=>reviewCleanupSessions({store,backgroundAgent,providerId:"provider",cwd:f.store.dataRoot,projects,signal})});
+  t.after(()=>cleanup.automation.stop());
+  const page=await cleanup.handle("preview",scope,actor);
+  assert.equal(page.items[0].reviewing,true);
+  await Promise.all([...cleanup.automation.pending]);
+  assert.equal(calls,1);
+  const preview=await cleanup.handle("preview",{...scope,verify:true,targets:[target]},actor);
+  assert.equal(preview.items[0].reason,"CLEANUP_DEVICE_PROTECTION");
+  now+=10_000;
+  await cleanup.automation.tick();
+  const [grant]=(await cleanup.handle("protection",{...scope,targets:[{...target,stamp:preview.items[0].protectionStamp}]},actor)).items;
+  assert.equal(grant.state,"eligible");
+  assert.equal(claimed,undefined);
+  await cleanup.handle("submit",{...scope,requestId:"post-restart",targets:[{...target,stamp:grant.stamp}]},actor);
+  while (cleanup.pending.size) await tick();
+  assert.equal(claimed?.input.cleanupIntent,"completed");
+  assert.equal(claimed?.input.actor.id,actor.id);
+});
+
+test("only settled internal wakeups can be ignored, and they never authorize automatic advance",async t=>{
+  const f=await fixture(t);
+  const {store,agent,sessionId:id,project,namedStore}=f;
+  cleanupWorkspace(f,"merge");
+  automationTurn(f,"complete");
+  const inputs=()=>namedStore.readCleanupReviewInputs(project.id,[id]);
+  store.db.run(`INSERT INTO agent_operations(operation_id,agent_id,session_id,kind,priority,text,source_json,status,created_at,updated_at)
+    VALUES('wake',?,?,'user',50,'','{"type":"mailbox_event"}','failed','2026-03-13','2026-03-13')`,[agent.agentId,id]);
+  store.db.run(`INSERT INTO session_mailbox_messages(message_id,recipient_session_id,source_type,source_id,operation_id,created_at,updated_at)
+    VALUES('mailbox:wake',?,'system','notice','wake','2026-03-13','2026-03-13')`,[id]);
+  assert.equal((await inputs()).length,1);
+  store.db.run("UPDATE agent_operations SET source_json='{\"type\":\"desktop\"}' WHERE operation_id='wake'");
+  assert.deepEqual(await inputs(),[]);
+  store.db.run("UPDATE agent_operations SET source_json='{\"type\":\"mailbox_event\"}',status='completed' WHERE operation_id='wake'");
+  store.db.run("UPDATE session_mailbox_messages SET source_type='automation' WHERE message_id='mailbox:wake'");
+  assert.equal((await inputs()).length,1);
+  store.db.run("UPDATE session_mailbox_messages SET manual_requested=1 WHERE message_id='mailbox:wake'");
+  assert.deepEqual(await inputs(),[]);
+  store.db.run("UPDATE session_mailbox_messages SET manual_requested=0 WHERE message_id='mailbox:wake'");
+  store.db.run("UPDATE agent_operations SET status='queued' WHERE operation_id='wake'");
+  assert.deepEqual(await inputs(),[]);
+  store.db.run("UPDATE agent_operations SET status='completed' WHERE operation_id='wake'");
+  await namedStore.projectTaskUpdateProject(project.id,{},automationSettings);
+  const {content}=JSON.parse(store.getWorkerSession(id).user_summary_json);
+  new TaskSummaryRepository(store).publish(id,"ready",{...content,disposition:"advance",intervention:"required",nextAction:"Continue"});
+  assert.equal(automationEvidence(store,id,"advance"),null);
 });
 
 test("cleanup review without checklist or automatic opt-in follows the exact summary generation and never grants automatic deletion",async t=>{
@@ -217,17 +300,19 @@ test("cleanup review without checklist or automatic opt-in follows the exact sum
   await namedStore.saveCleanupReviews(project.id,[approve]);
   assert.equal((await read()).reason,"CLEANUP_PENDING_REVIEW");
   await namedStore.saveCleanupReviews(project.id,[{...approve,generation:2}]);
-  assert.equal((await page())[0].needsReview,0);
+  assert.deepEqual(await page(),[],"a reviewed task needs no timer-driven Git inspection with automatic cleanup off");
   const item=await read();
   assert.equal(item.automatic,false);
+  assert.equal(item.lastActivityAt,Date.parse("2026-03-12"));
   assert.equal(item.reviewReason,approve.reason);
   assert.notEqual(item.stamp,(await read("batch")).stamp);
   const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
-    branchName:"feature",headOid:"abc",artifactIds:[]};
-  const automatic={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:item.stamp};
+    branchName:"feature",headOid:"abc",artifactIds:[],projectGitBinding:item.projectGitBinding};
+  const stamp=completedCleanupStamp(item,target);
+  const automatic={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:stamp};
   await assert.rejects(namedStore.claimSessionCleanupItem(automatic,"disabled",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
   const actor={type:"user",id:"user:local-macos"};
-  await namedStore.enqueueSessionCleanup(actor,"manual-1",project.id,[item],"completed");
+  await namedStore.enqueueSessionCleanup(actor,"manual-1",project.id,[{...item,stamp}],"completed");
   await assert.rejects(namedStore.claimSessionCleanupItem(actor,"manual-1",item,{...target,headOid:"different"}),{code:"CLEANUP_SCOPE_CHANGED"});
   repo.publish(id,"stale");
   await assert.rejects(namedStore.claimSessionCleanupItem(actor,"manual-1",item,target),{code:"CLEANUP_SCOPE_CHANGED"});

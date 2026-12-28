@@ -1,4 +1,5 @@
-import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
+import { completedCleanupStamp, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
+import { sameGitBinding } from "../runtime/projectGitTarget.mjs";
 
 const fail = (code,status = 400) => { throw Object.assign(new Error(code), {code,status,statusCode:status}); };
 const validId = value => typeof value === "string" && value.length > 0 && value.length <= 512;
@@ -22,7 +23,7 @@ export function safePlanReason(plan, item) {
   const tree = plan.inspection?.worktree;
   if (item?.intent === "completed") {
     if (!tree) return "WORKTREE_UNAVAILABLE";
-    if (tree.dirty !== false || tree.headOid !== item.head || tree.branchName !== item.branch
+    if (tree.dirty !== false || !item.projectGitBinding || !sameGitBinding(item.projectGitBinding,tree.projectGitBinding)
         || tree.worktreeId !== item.workspace || tree.mergedIntoMain !== true || plan.parentWorkerSessionId
         || plan.inspection.repositoryId !== item.repositoryId) return "WORKSPACE_CHANGED";
   }
@@ -56,9 +57,9 @@ export class SessionCleanup {
     this.authorizations = new Map();
   }
 
-  retentionReason(item) {
+  retentionReason(item,selection) {
     if (item.reason || item.intent !== "completed") return item.reason;
-    return this.automation ? this.automation.retentionReason(item) : "CAPABILITY_UNAVAILABLE";
+    return this.automation ? this.automation.retentionReason(item,selection) : "CAPABILITY_UNAVAILABLE";
   }
 
   planReason(plan,item) {
@@ -75,7 +76,8 @@ export class SessionCleanup {
       if (!fields(input,["projectId","additionalProjectIds","targets","intent","cursor"]) || !validId(input.projectId)
           || input.additionalProjectIds !== undefined && (!Array.isArray(input.additionalProjectIds)
             || input.additionalProjectIds.length>99 || !input.additionalProjectIds.every(validId))
-          || input.intent!=="batch" || !Array.isArray(input.targets) || input.targets.length>500
+          || !Array.isArray(input.targets) || input.targets.length>500
+          || input.intent!=="batch" && (input.intent!=="completed" || !input.targets.length || input.additionalProjectIds!==undefined)
           || input.cursor!==undefined && (!validId(input.cursor) || input.targets.length)
           || input.targets.some(t=>!fields(t,["workerSessionId","logicalSessionId","stamp"])
             || !validId(t.workerSessionId) || t.workerSessionId!==t.logicalSessionId || !validId(t.stamp))) fail("CLEANUP_INVALID_SCOPE");
@@ -108,9 +110,17 @@ export class SessionCleanup {
         || new Set(targets.map(t=>t.logicalSessionId)).size !== targets.length) fail("CLEANUP_INVALID_SCOPE");
     }
     if (preview) {
+      // A review can commit while this read is in flight. A pending row
+      // from that snapshot still needs one refresh to pick up the result.
+      const reviewing = intent==="completed" && targets
+        ? new Set(targets.filter(t=>this.automation?.reviewing.has(t.workerSessionId)).map(t=>t.workerSessionId)) : null;
       const rows = await this.store.readSessionCleanupCandidates(projectId,targets ?? null,cursor ?? "",intent);
       const next = !targets && rows.length > 100 ? rows[99].workerSessionId : null;
       if (next) rows.length = 100;
+      if (intent==="completed" && !targets) {
+        const ids=rows.filter(row=>row.reason==="CLEANUP_PENDING_REVIEW").map(row=>row.workerSessionId);
+        if (ids.length) this.automation?.requestReviews([[projectId,ids]]);
+      }
       const byId = new Map(rows.map(row => [row.workerSessionId,row]));
       const items = [];
       const selectedRows = targets ?? rows;
@@ -125,7 +135,11 @@ export class SessionCleanup {
             items[index] = {workerSessionId,logicalSessionId,state:"retained",reason:"CLEANUP_SCOPE_CHANGED"};
             continue;
           }
-          let reason = this.retentionReason(row);
+          let reason = row.reason;
+          let stamp = intent==="completed" ? null : row.stamp;
+          let protectionStamp;
+          if (reason==="CLEANUP_PENDING_REVIEW" && !reviewing?.has(workerSessionId) && !this.automation?.reviewing.has(workerSessionId))
+            reason="CLEANUP_REVIEW_UNAVAILABLE";
           // Manual selection does not have to wait for Git. The Work-wide
           // suggestion list does, since it preselects only verified candidates.
           if (verify && !reason) {
@@ -134,12 +148,19 @@ export class SessionCleanup {
               const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,{item:row});
               reason = this.planReason(plan,row);
               if (!reason && !await this.deletion.canEraseSelection(row)) reason = "PROVIDER_UNAVAILABLE";
+              if (!reason && intent==="completed") {
+                const window=this.automation?.observe(row,plan);
+                stamp=window?.selection;
+                reason=this.retentionReason(row,stamp);
+                if (reason==="CLEANUP_DEVICE_PROTECTION") protectionStamp=window.stamp;
+              }
             }
             catch { reason = "INSPECTION_FAILED"; }
           }
           items[index] = {workerSessionId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
+            ...(reason==="CLEANUP_PENDING_REVIEW" && {reviewing:true}),
             ...(row.reviewReason && {reviewReason:row.reviewReason}),
-            reason,stamp:reason ? null : row.stamp,state:reason ? "retained" : "eligible"};
+            reason,protectionStamp,stamp:reason ? null : stamp,state:reason ? "retained" : "eligible"};
         }
       };
       await Promise.all([inspectNext(),inspectNext()]);
@@ -206,18 +227,23 @@ export class SessionCleanup {
       await this.store.waitForSessionCleanupWindow?.();
       authenticate();
       const [item] = await this.store.readSessionCleanupCandidates(row.projectId,[row],"",row.intent);
-      if (!item || item.logicalSessionId !== row.logicalSessionId || item.stamp !== row.stamp || item.intent !== row.intent)
+      if (!item || item.logicalSessionId !== row.logicalSessionId || item.intent !== row.intent
+          || item.intent!=="completed" && item.stamp !== row.stamp)
         fail(item?.reason ?? "CLEANUP_SCOPE_CHANGED",409);
       const authorize = () => {
         authenticate();
-        const reason = this.retentionReason(item);
+        const reason = this.retentionReason(item,row.stamp);
         if (reason) fail(reason,409);
       };
-      const hold = this.retentionReason(item);
+      const hold = this.retentionReason(item,row.stamp);
       if (hold) fail(hold,409);
       const plan = await this.deletion.inspect(item.workerSessionId,selected(actor,item,row.projectId),null,true,{item});
       const reason = this.planReason(plan,item);
       if (reason) fail(reason,409);
+      if (item.intent==="completed" && completedCleanupStamp(item,plan.inspection.worktree)!==row.stamp) {
+        this.automation.invalidate(item);
+        fail("WORKSPACE_CHANGED",409);
+      }
       await this.start(actor,requestId,item,plan,authorize);
     } catch (error) {
       // Once claimed, only the persisted deletion operation can report its

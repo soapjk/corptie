@@ -21,7 +21,11 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
     public var state: State
     public var reason: String?
     public let reviewReason: String?
-    public let stamp: String?
+    public fileprivate(set) var stamp: String?
+    let protectionStamp: String?
+    let reviewing: Bool?
+    public var waitingForReview: Bool { reason == "CLEANUP_PENDING_REVIEW" && reviewing == true }
+    public var waitingForDevices: Bool { reason == "CLEANUP_DEVICE_PROTECTION" && protectionStamp != nil }
     public let pinned: Bool?
     public let automatic: Bool?
 
@@ -33,6 +37,8 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
         self.state = .eligible
         self.reviewReason = nil
         self.stamp = nil
+        self.protectionStamp = nil
+        self.reviewing = nil
         self.pinned = nil
         self.automatic = nil
     }
@@ -48,6 +54,8 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
         reason = item.reason
         reviewReason = item.reviewReason
         stamp = item.stamp
+        protectionStamp = item.protectionStamp
+        reviewing = item.reviewing
         pinned = item.pinned
         automatic = item.automatic
     }
@@ -278,8 +286,43 @@ public final class TaskSessionCleanup {
         }, page.next)
     }
 
-    public func previewCompleted(_ projectId: String, items: [Item], client: TaskSessionCleanupClient) async throws -> [Item] {
-        try await preview(projectId, items: items, client: client, verify: true, intent: .completed)
+    public func previewCompleted(_ projectId: String, items: [Item], client: TaskSessionCleanupClient,
+                                 protected: Protected) async throws -> [Item] {
+        // Refresh only the requested rows. A pending draft check already has
+        // a host token tied to the inspected checkout, so it needs no Git I/O.
+        var result = items
+        let checks = items.indices.filter { items[$0].state == .eligible || items[$0].waitingForReview }
+        if !checks.isEmpty {
+            let checked = try await preview(projectId, items: checks.map { items[$0] }, client: client,
+                                            verify: true, intent: .completed)
+            for (i, item) in zip(checks, checked) { result[i] = item }
+        }
+        let ready = result.filter { $0.state == .eligible || $0.waitingForDevices }
+        guard !ready.isEmpty else { return result }
+        let drafts = try await protected(ready)
+        try Task.checkCancellation()
+        var targets: [CleanupRequest.Target] = []
+        for (i, item) in result.enumerated() where item.state == .eligible || item.waitingForDevices {
+            if drafts.contains(item.id) || isPending(item.id) {
+                result[i] = item.retained(drafts.contains(item.id) ? "LOCAL_DRAFT" : "RESOURCE_BUSY")
+            } else if item.waitingForDevices, let stamp = item.protectionStamp {
+                targets.append(.init(workerSessionId: item.id, logicalSessionId: item.logicalSessionId, stamp: stamp))
+            }
+        }
+        guard !targets.isEmpty else { return result }
+        let grants = try await client.request(.init(projectId: projectId, targets: targets, intent: .completed), "protection")
+        try Task.checkCancellation()
+        for grant in grants.items {
+            guard let i = result.firstIndex(where: { $0.id == grant.id && $0.waitingForDevices }),
+                  grant.logicalSessionId == result[i].logicalSessionId, grant.sessionId == result[i].sessionId,
+                  grant.state == .eligible, let stamp = grant.stamp, !stamp.isEmpty else {
+                throw ClientConnectionError.invalidResponse
+            }
+            result[i].stamp = stamp
+            result[i].reason = nil
+            result[i].state = .eligible
+        }
+        return result
     }
 
     private func preview(_ projectId: String, items: [Item], client: TaskSessionCleanupClient, verify: Bool,

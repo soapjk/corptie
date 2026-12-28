@@ -29,10 +29,11 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     switch code {
     case "SESSION_PINNED": "已固定，保留此会话"
     case "CLEANUP_NOT_COMPLETE": "当前摘要未确认需求已完成"
-    case "CLEANUP_PENDING_REVIEW": "等待后台评估保留价值"
+    case "CLEANUP_PENDING_REVIEW": "正在批量评估是否需要保留"
+    case "CLEANUP_REVIEW_UNAVAILABLE": "后台评估未完成，已保留会话"
     case "CLEANUP_RETAIN": "模型建议保留"
     case "CLEANUP_MERGE_REQUIRED": "缺少合入项目维护分支的成功记录"
-    case "CLEANUP_GRACE": "等待工作树核对及 30 分钟保护期结束"
+    case "CLEANUP_GRACE": "距上次任务活动不足 30 分钟"
     case "CLEANUP_DEVICE_PROTECTION": "尚未收到所有设备的无草稿确认"
     case "LOCAL_DRAFT": "有草稿或待发送的内容"
     case "TASK_NOT_FINISHED", "CHECKLIST_PENDING": "任务或清单尚未完成"
@@ -261,6 +262,23 @@ public struct TaskSessionCleanupSheet: View {
         .task { await load() }
     }
 
+    private func refresh(_ indices: [Int], client: TaskSessionCleanupClient) async throws {
+        for start in stride(from: 0, to: indices.count, by: 6) {
+            try Task.checkCancellation()
+            let batch = indices[start..<min(start + 6, indices.count)]
+            let results = try await cleanup.previewCompleted(scope.projectId, items: batch.map { items[$0] },
+                                                             client: client, protected: protected)
+            try Task.checkCancellation()
+            for (index, item) in zip(batch, results) {
+                items[index] = item
+                if item.state == .eligible {
+                    verified.insert(item.id)
+                    if !edited && item.pinned == false && selected.count < 500 { selected.insert(item.id) }
+                }
+            }
+        }
+    }
+
     private func load() async {
         defer { loading = false }
         do {
@@ -273,21 +291,25 @@ public struct TaskSessionCleanupSheet: View {
                 items += page.items
                 cursor = page.next
                 guard scope.completedOnly else { continue }
-                let eligible = page.items.indices.filter { page.items[$0].state == .eligible }
-                for start in stride(from: 0, to: eligible.count, by: 6) {
-                    try Task.checkCancellation()
-                    let indices = eligible[start..<min(start + 6, eligible.count)]
-                    let results = try await cleanup.previewCompleted(scope.projectId, items: indices.map { page.items[$0] },
-                                                                     client: client)
-                    for (index, item) in zip(indices, results) {
-                        items[offset + index] = item
-                        verified.insert(item.id)
-                        if !edited && item.state == .eligible && item.pinned == false && selected.count < 500 {
-                            selected.insert(item.id)
-                        }
-                    }
-                }
+                try await refresh((offset..<items.count).filter { items[$0].state == .eligible }, client: client)
             } while cursor != nil
+            guard scope.completedOnly else { return }
+            // Join the host's in-flight reviews and allow one background
+            // draft-monitor cycle for the other devices. Never reopen a page.
+            var pending = items.indices.filter { items[$0].waitingForReview || items[$0].waitingForDevices }
+            var delay = 2
+            var deviceDeadline = ContinuousClock.now.advanced(by: .seconds(40))
+            while !pending.isEmpty {
+                try await Task.sleep(for: .seconds(delay))
+                try await refresh(pending, client: client)
+                if pending.contains(where: { items[$0].waitingForReview }) {
+                    deviceDeadline = ContinuousClock.now.advanced(by: .seconds(40))
+                }
+                pending = pending.filter {
+                    items[$0].waitingForReview || (items[$0].waitingForDevices && ContinuousClock.now < deviceDeadline)
+                }
+                delay = min(delay * 2, 8)
+            }
         } catch let issue as ClientUpdateRequired {
             update = issue
             failed = true

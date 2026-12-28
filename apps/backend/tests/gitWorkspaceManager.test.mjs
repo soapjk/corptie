@@ -19,6 +19,7 @@ import {
 } from "../src/runtime/conflictResolutionWorkspacePermissions.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
+import { safePlanReason } from "../src/application/sessionCleanup.mjs";
 import { createTaskDeletionBackgroundWork } from "../src/application/taskDeletionBackgroundWork.mjs";
 import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
@@ -3043,24 +3044,34 @@ test("linked maintenance checkout is the Task base, session comparison, sync and
     await manager.synchronizeWorktreeWithMain(input);
     assert.equal((await gitOutput(["rev-parse", "HEAD"], f.activeWorktree)).trim(), release.headOid);
     await git(["commit", "--allow-empty", "-m", "task only"], f.activeWorktree);
-    const merged = async () => (await manager.workerSessionDeletionStatusForWorktree(f.repositoryId, feature.worktreeId))
-      .worktrees[0].mergedIntoMain;
-    assert.equal(await merged(), false);
+    const checkout = async () => (await manager.workerSessionDeletionStatusForWorktree(f.repositoryId, feature.worktreeId))
+      .worktrees[0];
+    const selection = {intent:"completed",workspace:feature.worktreeId,repositoryId:f.repositoryId,projectGitBinding:{...binding}};
+    const retained = worktree => safePlanReason({status:"safe",blockers:[],risks:[],artifacts:[],associatedSessionCount:1,
+      inspection:{status:"available",repositoryId:f.repositoryId,worktree}},selection);
+    const beforeMerge=await checkout();
+    assert.equal(beforeMerge.mergedIntoMain,false);
+    assert.equal(retained(beforeMerge),"WORKSPACE_CHANGED");
     const result = await manager.mergeWorktreeIntoMain(input);
     assert.equal(result.mainPath, await realpath(releasePath));
-    assert.equal(await merged(), true);
+    const afterMerge=await checkout();
+    assert.equal(afterMerge.mergedIntoMain,true);
+    assert.equal(retained(afterMerge),null);
     assert.equal((await gitOutput(["rev-parse", "HEAD"], f.repository)).trim(), physical.headOid);
     await assert.rejects(manager.removeWorktreeForRepository({ repositoryId: f.repositoryId,
       sourceWorktreeId: release.worktreeId, forceDeleteUnmerged: true, acknowledgeIrrecoverable: true }),
     { code: "PROJECT_MAINTENANCE_WORKTREE" });
     const draft = join(f.activeWorktree, "draft.txt");
     await writeFile(draft, "keep me");
+    const dirty=await checkout();
+    assert.equal(dirty.dirty,true);
+    assert.equal(retained(dirty),"WORKSPACE_CHANGED");
     Object.assign(binding, { worktreeId: physical.worktreeId, branchName: physical.branchName, revision: 3 });
     await assert.rejects(manager.mergeWorktreeIntoMain(input), { code: "PROJECT_GIT_BINDING_CHANGED" });
     const updated = await manager.repositoryStatus("logical:one");
     assert.equal(updated.mainBranch, "main");
     assert.equal(updated.worktrees.find(row => row.worktreeId === feature.worktreeId).dirty, true);
-    assert.equal(await merged(), false);
+    assert.equal((await checkout()).mergedIntoMain, false);
     assert.equal(await readFile(draft, "utf8"), "keep me");
   } finally {
     await f.close();
