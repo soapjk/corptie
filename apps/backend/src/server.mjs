@@ -356,7 +356,14 @@ if (developmentPreview && environmentName !== "development") {
 const port = Number(process.env.CORPTIE_BACKEND_PORT ?? (environmentName === "development" ? 47322 : 47321));
 const runIsolationDataRoot = process.env.CORPTIE_RUN_ISOLATION_DATA_ROOT?.trim() || null;
 const runIsolationCoordinator = runIsolationDataRoot && !developmentPreview
-  ? new RunIsolationExecutionCoordinator({ dataRoot: runIsolationDataRoot })
+  ? new RunIsolationExecutionCoordinator({ dataRoot: runIsolationDataRoot, serviceOptions: {
+      async canManageRun(source, run) {
+        const [actor,target] = await Promise.all([domainStore.getWorkerSession(source.workerSessionId),
+          domainStore.getWorkerSession(run.workerSessionId)]);
+        return Boolean(actor?.project_id && actor.project_id === target?.project_id
+          && !actor.archived && !actor.deletion_status && !target.deletion_status);
+      }
+    } })
   : null;
 // Startup/Snapshot/Toolset production owners compose their authoritative ports
 // here. Until that integration exists, executable Toolset actions fail closed.
@@ -805,9 +812,10 @@ const skillMcpGateway = new SkillMcpGateway({
   onRuntimeEvent: (event) => mcpRegistryService.recordRuntimeEvent(event),
   resolveServers: async ({ actorId, providerId, context }) => {
     const reference = context.logicalSessionId ?? context.sessionId;
+    const sessionPreferences = await sessionAbilityPreferences.preferences(reference);
     const servers = {
-      ...await skillRegistryService.mcpServersForAgent(actorId, providerId, { isolateFailures: true, sessionReference: reference }),
-      ...await mcpRegistryService.serversForSession(reference, sessionAbilityPreferences)
+      ...await skillRegistryService.mcpServersForAgent(actorId, providerId, { isolateFailures: true, sessionReference: reference, sessionPreferences }),
+      ...await mcpRegistryService.serversForSession(reference, sessionAbilityPreferences, sessionPreferences)
     };
     // Official JS hosts retain state: isolate their home by the actual Session binding.
     for (const config of Object.values(servers)) {
@@ -820,7 +828,7 @@ const skillMcpGateway = new SkillMcpGateway({
       config.cwd = home;
       config.isolatedEnv = true;
     }
-    const enabled = new Set((await sessionAbilityPreferences.preferences(reference)).enabledMcpServerIds);
+    const enabled = new Set(sessionPreferences.enabledMcpServerIds);
     return Object.fromEntries(Object.entries(servers).filter(([, config]) => !config.serverId || enabled.has(config.serverId)));
   },
   assertSessionEnabled: (input, target) => sessionAbilityPreferences.assertTargetEnabled(
@@ -2071,14 +2079,6 @@ projectService.onCoordinationChanged = async workerSessionId => {
   const task = await domainStore.getWorkerSession(workerSessionId);
   const main = task?.legacy_session_id && await domainStore.getLogicalSessionByLegacySessionId(task.legacy_session_id);
   if (main) await coordinationRequestService.migrateQueued(main.logicalSessionId);
-};
-toolHostService.assertExecutionAllowed = async input => {
-  const id = input.metadata?.logicalSessionId;
-  if (id && !["read", "coordination"].includes(input.executionEffect) && await sessionApplicationService.coordinationTurns.enabled(await requireAsyncSessionReference(id))) {
-    throw Object.assign(new Error("协调会话可以执行已声明的只读查询；开发写入请派发给子任务。"), {
-      code: "COORDINATION_WRITE_REQUIRES_DISPATCH", statusCode: 403
-    });
-  }
 };
 ({ projectSessionStartupCoordinator, projectSessionStartApplicationService } = createProjectSessionStartupComposition({
   store: domainStore, readDataRoot: () => dataLocation.dataRoot, projectService, agentProviderRegistry, sessionApplicationService,

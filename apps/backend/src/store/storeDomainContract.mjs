@@ -26,7 +26,7 @@ const reads = [
   "pollAutomationNotifications",
   "readStoreWriteReceipt",
   "listSessionRecoveryAttempts",
-  "readPlatformAdminSession", "authorizePlatformWorkerSessionCreation", "resolvePlatformSession", "readPlatformStoredSession", "readPlatformStoredUsage",
+  "readPlatformAdminSession", "resolvePlatformSession", "readPlatformStoredSession", "readPlatformStoredUsage",
   "listPlatformSessionDescriptors", "getPlatformSessionDescriptor", "readPlatformOperationReceipt",
   "readBenchmarkSearchReceipt", "benchmarkGetExperiment", "benchmarkListExperiments", "benchmarkGetReport", "benchmarkGetDecision", "benchmarkScope", "benchmarkRunGetExperiment", "benchmarkRunGetGateDecision", "benchmarkRunGetReport", "benchmarkRunListRunReports",
   "readMcpInstallationForUpdate",

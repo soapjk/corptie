@@ -1288,8 +1288,8 @@ test("recursive reclamation skips an empty failed descendant without waiting on 
   // Current child sessions cannot dispatch grandchildren. Seed the older
   // persisted hierarchy without bypassing the live management policy.
   const worker=f.child("Worker");
-  const empty=f.store.createWorkerSession({projectId:f.project.id,title:"Empty",parentWorkerSessionId:worker.id,
-    mainAgentId:f.role.agentId},{},{expectedParentResourceVersion:worker.ownership_revision}).id;
+  const empty=f.child("Empty").id;
+  f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[worker.id,empty]);
   f.store.db.run(`INSERT INTO session_coordination_dispatches(dispatch_id,source_session_id,parent_worker_session_id,source_role_id,
     idempotency_key,request_json,runtime_json,mode_at_admission,status,error_code,created_at,updated_at)
     VALUES ('dispatch:nested','logical:nested',?,?,'nested','{"action":"create"}','{}',1,'failed','ERR_SQLITE_ERROR','01','01')`,
@@ -2163,7 +2163,9 @@ test('read port scopes historical Sessions, searches long messages and preserves
   assert.equal((await execute(readQuery('read_messages', { sessionId: old.sessionId, query: '10%_\\path' }))).items.length, 1);
   const other = f.store.createWorkerSession({ projectId: f.project.id, title: '其他父任务', mainAgentId: f.role.agentId });
   const outside = f.open('outside-history', other.id), sibling = f.child('另一个子任务'), siblingSession = f.open('sibling-history', sibling.id);
-  for (const query of [readQuery('read_task', { workerSessionId: other.id }), readQuery('read_checklist', {workerSessionId:other.id}),
+  assert.equal((await execute(readQuery('read_task', { workerSessionId: other.id }))).task.id, other.id);
+  assert.deepEqual((await execute(readQuery('list_sessions', {workerSessionId:other.id}))).items.map(row=>row.id), [outside.sessionId]);
+  for (const query of [readQuery('read_checklist', {workerSessionId:other.id}),
     readQuery('read_messages', { sessionId: outside.sessionId }),
     readQuery('read_messages', { workerSessionId: child.id, sessionId: siblingSession.sessionId })]) {
     await assert.rejects(() => execute(query), e => /OUTSIDE_SCOPE/.test(e.code));
@@ -5714,8 +5716,8 @@ test("a failed opt-in review can be retried on its original child without resend
 
 test("ancestor reclamation binds the original Session and the immediate delivery parent",async t=>{
   const f=await fixture(t), middle=f.child("Existing_middle");
-  const leaf=f.store.createWorkerSession({projectId:f.project.id,title:"Existing_leaf",parentWorkerSessionId:middle.id,
-    mainAgentId:f.role.agentId},{},{expectedParentResourceVersion:middle.ownership_revision});
+  const leaf=f.child("Existing_leaf");
+  f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[middle.id,leaf.id]);
   const receipt=await f.coordinator.acceptDispatch(f.source,{items:[{action:"request_reclamation",workerSessionId:leaf.id,text:"回收这个历史后代任务",idempotencyKey:"ancestor-reclaim"}]});
   assert.equal(receipt.accepted,true);
   const row=f.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE worker_session_id=?",[leaf.id]);

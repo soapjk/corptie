@@ -202,8 +202,9 @@ test("a pending confirmation expires when the child work has since been delivere
 
 test("clean parent cleanup asks once if a cascaded descendant still has unmerged work", async t => {
   const f = await fixture(t);
-  const nested = f.store.createWorkerSession({ title: "Nested", parentWorkerSessionId: f.child.id, projectId: f.child.project_id, mainAgentId: f.child.role_id }, {},
-    { expectedParentResourceVersion: f.store.getWorkerSession(f.child.id).ownership_revision });
+  // A hierarchy persisted before the one-level creation limit.
+  const nested = f.store.createWorkerSession({ title: "Nested", projectId: f.child.project_id, mainAgentId: f.child.role_id });
+  f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?", [f.child.id, nested.id]);
   const inspect = f.deletion.inspectWorktree;
   f.setInspection(delivered());
   f.deletion.inspectWorktree = async id => id === nested.id ? delivered({ dirty: true, statusSummary: "?? pending.ts" }) : inspect(id);

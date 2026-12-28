@@ -2,7 +2,7 @@ import { artifactSource } from "./artifactDynamicTools.mjs";
 import { roleToLegacyAgentWire } from "../store/repositories/roleRepository.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { allowsPlatformCatalog } from "./platformCatalogPermission.mjs";
+import { platformToolAvailable } from "./platformCatalogPermission.mjs";
 import { stableJson } from "./platformConfirmationService.mjs";
 import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 
@@ -32,7 +32,7 @@ const PLATFORM_DOMAIN_COVERAGE = Object.freeze([
 ]);
 
 const MUTATIONS_REQUIRING_IDEMPOTENCY = new Set(["create", "publish", "reference", "create_worker_session", "start_worker"]);
-const CONFIRMED_ARTIFACT_ACTIONS = new Set(["change_visibility", "supersede", "revoke", "revoke_reference", "acknowledge_reference", "export", "backup", "restore"]);
+const CONFIRMED_ARTIFACT_ACTIONS = new Set(["change_visibility", "supersede", "revoke", "revoke_reference", "export", "backup", "restore"]);
 
 export class PlatformOperationService {
   constructor(options = {}) {
@@ -56,8 +56,8 @@ export class PlatformOperationService {
 
   emitEntityChanged(type, entity, action) { this.onEntityChanged?.(type, { action, entity }); return entity; }
   capabilities() { return { operations: Object.entries(PLATFORM_OPERATIONS).map(([tool, actions]) => ({ tool, actions: [...actions] })), domains: PLATFORM_DOMAIN_COVERAGE }; }
-  canAccess({ metadata } = {}) {
-    return allowsPlatformCatalog(metadata);
+  canAccess(input = {}) {
+    return platformToolAvailable(input);
   }
 
   async execute(input = {}) {
@@ -70,14 +70,17 @@ export class PlatformOperationService {
   }
 
   async executeOperation(input = {}) {
-    const binding = await this.store.readPlatformAdminSession({ sessionId: input.sessionId });
-    const args = plainObject(input.arguments ?? {}, "arguments");
+    const args = {...plainObject(input.arguments ?? {}, "arguments")};
     if (input.tool === "corptie_platform_capabilities") assertKnown(args, []);
     const action = input.tool === "corptie_platform_capabilities" ? "list" : required(args.action, "action");
     if (["corptie_platform_collaboration_manage", "corptie_platform_sessions_manage"].includes(input.tool)
         && !PLATFORM_OPERATIONS[input.tool].includes(action)) {
       throw unsupported(input.tool, action);
     }
+    const binding = await this.store.readPlatformAdminSession({sessionId:input.sessionId, tool:input.tool, action,
+      projectId:args.project_id, taskId:args.worker_session_id, targetSessionId:args.session_id});
+    if (binding.projectScope && ["list","discover_sessions","create","create_worker_session"].includes(action))
+      args.project_id = binding.projectScope;
     const requestDigest = digest({ tool: input.tool, action, args });
     const idempotencyKey = optional(args.idempotency_key);
     if (["corptie_platform_artifacts_manage", "corptie_platform_collaboration_manage"].includes(input.tool)
@@ -123,7 +126,7 @@ export class PlatformOperationService {
     const target = receiptTarget(input.tool, args, result);
     const receipt = { ok: true, operation: `${input.tool}.${action}`, actorSessionId: binding.actorSessionId, target, auditId: `platform_operation:${this.idFactory()}`, idempotencyKey, idempotentReplay: false, result };
     await this.store.writePlatformOperationReceipt({actorId: input.actorId, sessionId: input.sessionId,
-      receipt, tool:input.tool, action, requestDigest, now:this.clock()});
+      receipt, tool:input.tool, action, projectScope:binding.projectScope, requestDigest, now:this.clock()});
     return receipt;
   }
 
@@ -175,7 +178,6 @@ export class PlatformOperationService {
       case "get": return this.projectService.getWorkerSession(required(args.worker_session_id, "worker_session_id"));
       case "create": {
         const title = validateEntityName(args.title, "title", "Task");
-        const authorization = await this.store.authorizePlatformWorkerSessionCreation({ sessionId: binding.actorSessionId });
         const created = await this.createWorkerSession({
           taskInput: {
             ...(args.patch ?? {}),
@@ -185,7 +187,6 @@ export class PlatformOperationService {
           },
           providerId: optional(args.provider_id),
           sourceSessionId: binding.logicalSessionId ?? binding.actorSessionId,
-          creationContextMessageId: authorization.eventId,
           idempotencyKey: required(args.idempotency_key, "idempotency_key")
         });
         return { ...created.task, session: created.session, start: created.start };
@@ -295,7 +296,7 @@ export class PlatformOperationService {
         if (Object.hasOwn(args, "acceptance_criteria")) {
           throw coded("INVALID_INPUT", "Task definition fields have been removed.", 400);
         }
-        const authorization = await this.store.authorizePlatformWorkerSessionCreation({ sessionId: binding.actorSessionId });
+
         const projectId = required(args.project_id, "project_id");
         found(await this.store.getProject(projectId), "PROJECT_NOT_FOUND");
         const agentId = required(args.agent_id, "agent_id");
@@ -308,7 +309,6 @@ export class PlatformOperationService {
           },
           providerId: optional(args.provider_id),
           sourceSessionId: binding.logicalSessionId ?? binding.actorSessionId,
-          creationContextMessageId: authorization.eventId,
           idempotencyKey: required(args.idempotency_key, "idempotency_key")
         });
         return { ...created.task, session: created.session, start: created.start };
@@ -318,7 +318,6 @@ export class PlatformOperationService {
           agentId: required(args.agent_id, "agent_id"),
           providerId: required(args.provider_id, "provider_id"),
           workerSessionId: required(args.worker_session_id, "worker_session_id"),
-
           title: optional(args.title),
           prompt: null,
           sourceSessionId: binding.logicalSessionId ?? binding.actorSessionId,

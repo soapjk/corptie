@@ -96,20 +96,7 @@ test("platform operations depend on the session grant, even with the same role",
     }), { code: "PROJECT_INITIALIZATION_UNAVAILABLE" });
     assert.equal(store.listProjects().length, 0, "metadata-only fallback must be forbidden");
     const project = { result: await projectService.createProject({ name: "平台事件目标" }) };
-    await assert.rejects(
-      service.execute({
-        actorId: userAgent.agentId, sessionId: "session:assistant",
-        tool: "corptie_platform_worker_sessions_manage",
-        arguments: {
-          action: "create", project_id: project.result.id, title: "擅自创建",
-          agent_id: created.result.agentId, idempotency_key: "platform-task:unauthorized"
-        }
-      }),
-      { code: "DIRECT_USER_MESSAGE_REQUIRED" }
-    );
-    assert.equal(workerSessionCreateCalls.length, 0);
-    store.upsertSessionTurn({ sessionId: "session:assistant", ...logical.activeBinding,
-      turnId: "turn:platform-create", executionStatus: "running", startedAt: new Date().toISOString() });
+    // The platform adapter does not depend on an active user turn.
     const task = await service.execute({
       actorId: userAgent.agentId, sessionId: "session:assistant",
       tool: "corptie_platform_worker_sessions_manage",
@@ -130,7 +117,7 @@ test("platform operations depend on the session grant, even with the same role",
     });
     assert.equal(workerSessionCreateCalls.length, 2);
     assert.equal(workerSessionCreateCalls[1].sourceSessionId, "logical:assistant");
-    assert.equal(workerSessionCreateCalls[1].creationContextMessageId, creationEvent.eventId);
+    assert.equal(Object.hasOwn(workerSessionCreateCalls[1],"creationContextMessageId"), false);
     assert.equal(collaborationWorkerSession.result.session.id, "session:task-created:2");
 
     await assert.rejects(

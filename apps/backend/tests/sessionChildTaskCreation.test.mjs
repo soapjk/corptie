@@ -3,9 +3,9 @@ import { seedCoordinationStartupReceipt } from "./helpers/coordinationStartupTes
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import Ajv from "ajv";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
@@ -18,7 +18,7 @@ import { createHostToolCatalog } from "../src/application/hostToolCatalogComposi
 import { PlatformOperationService } from "../src/application/platformOperationService.mjs";
 import { TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHierarchyService.mjs";
 
-async function fixture(t, providerId = "codex-app-server") {
+async function fixture(t, providerId = "codex-app-server", workspacePath = "/tmp") {
   const directory = await mkdtemp(join(tmpdir(), "corptie-child-task-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), dataRoot: directory, configPath: join(directory, "config.json"), manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false });
@@ -34,7 +34,7 @@ async function fixture(t, providerId = "codex-app-server") {
     store.createSession({ id: sessionId, agentId: agent.agentId, title: id, provider: providerId,
       projectId: project.id, workerSessionId, sessionKind: kind });
     store.createLogicalSessionRoute({ logicalSessionId: workerSessionId ?? `session:${id}`, legacySessionId: sessionId,
-      providerThreadId: id, providerSessionId: `provider:${id}`, providerId, boundCwd: "/tmp", sessionName: id });
+      providerThreadId: id, providerSessionId: `provider:${id}`, providerId, boundCwd: workspacePath, sessionName: id });
     core.bindSession({ agentId: agent.agentId, sessionId });
     return { sessionId };
   };
@@ -117,8 +117,14 @@ test("autonomous single and batch creation need no user message or turn evidence
     assert.equal(batch.succeeded,3);assert.equal(f.starts.length,4);
     assert.equal((await f.service.capabilities(f.source,f.agent.agentId)).taskCreation.requiresExplicitUserIntent,false);
     assert.ok(batch.results.every(item=>f.store.getWorkerSessionCreationOrigin(item.result.task.id).creationContextMessageId===null));
-    await assert.rejects(f.service.createWorkerSessionAndSession(f.source,f.agent.agentId,{
-      title:"Independent",agentId:f.agent.agentId,idempotencyKey:"independent:no-user"}),{code:"DIRECT_USER_MESSAGE_REQUIRED"});
+    const independent=await f.service.createWorkerSessionAndSession(f.source,null,{
+      title:"Independent",agentId:f.agent.agentId,idempotencyKey:"independent:no-user"});
+    assert.equal(independent.task.parentWorkerSessionId,null);
+    assert.equal(f.store.getWorkerSessionCreationOrigin(independent.task.id).creationContextMessageId,null);
+    const next={sessionId:independent.task.id};
+    await assert.rejects(f.service.createWorkerSessionAndSession(next,null,{
+      title:"Recursive",agentId:f.agent.agentId,idempotencyKey:"recursive"}),{code:"AUTOMATIC_TASK_RECURSION_FORBIDDEN"});
+    assert.equal(f.starts.length,5);
   });
 });
 
@@ -126,7 +132,7 @@ test("independent and child schemas reject model-supplied turn evidence",()=>{
   const ajv=new Ajv({strict:false});
   const single=ajv.compile(collaborationDynamicTools.find(tool=>tool.name==="corptie_collaboration_tasks_create").inputSchema);
   const input={title:"Child",agent_id:"agent:a",parent_worker_session_id:"session:p",idempotency_key:"stable"};
-  assert.equal(single(input),false);
+  assert.equal(single(input),true);
   assert.equal(single({...input,parent_worker_session_id:null}),false);
   const batch=ajv.compile(collaborationDynamicTools.find(tool=>tool.name==="corptie_child_create").inputSchema);
   const child={title:"Child",role_id:"agent:a",text:"Implement",idempotency_key:"stable"};
@@ -153,8 +159,8 @@ test("child creation does not treat expired, planning or Automation message cont
   const input=f.input({title:"Autonomous_expired",idempotencyKey:"expired"});
   const expired = f.evidence();
   f.store.db.run("UPDATE session_events SET created_at='2000-01-01T00:00:00Z' WHERE event_id=?",[expired.eventId]);
-  await assert.rejects(f.service.createWorkerSessionAndSession(f.source,f.agent.agentId,{...input,parentWorkerSessionId:null}),
-    {code:"TASK_CREATION_INTENT_EXPIRED"});
+  const independent=await f.service.createWorkerSessionAndSession(f.source,null,{...input,parentWorkerSessionId:null,idempotencyKey:"long"});
+  assert.equal(f.store.getWorkerSessionCreationOrigin(independent.task.id).creationContextMessageId,expired.eventId);
   assert.equal((await f.service.createWorkerSessionAndSession(f.source,f.agent.agentId,input)).task.parentWorkerSessionId,f.root.id);
 });
 
@@ -215,20 +221,22 @@ test("Project Chat may choose a same-Project root and both worker projections ca
   assert.equal((await f.service.getWorkerSession(childSession, f.agent.agentId, outsider.id)).id, outsider.id);
 });
 
-test("parent scope is enforced while nested child Sessions cannot create children", async t => {
+test("roots can choose another parent while nested TaskSessions cannot create children", async t => {
   const f = await fixture(t), initial = f.store.listWorkerSessions().length;
   const other = f.store.createWorkerSession({ projectId: f.project.id, title: "Other_root" });
-  await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, f.input({ parentWorkerSessionId: other.id })), { code: "TASK_PARENT_OUTSIDE_SCOPE" });
-  assert.equal(f.store.listWorkerSessions().length, initial + 1);
+  const assigned = await f.service.createWorkerSessionAndSession(f.source, null, f.input({ parentWorkerSessionId: other.id }));
+  assert.equal(assigned.task.parentWorkerSessionId,other.id);
+  assert.equal(f.store.listWorkerSessions().length,initial+2);
   const child = f.store.createWorkerSession({ projectId: f.project.id, title: "Existing_child", parentWorkerSessionId: f.root.id }, {}, { expectedParentResourceVersion: f.store.getWorkerSession(f.root.id).ownership_revision });
   const childSource = f.open("child-source", child.id);
   await assert.rejects(f.service.createWorkerSessionAndSession(childSource, f.agent.agentId, { ...f.input(), parentWorkerSessionId: child.id }), {code:"CHILD_TASK_MANAGEMENT_FORBIDDEN"});
   const capabilities = await f.service.capabilities(childSource, f.agent.agentId);
   assert.equal(capabilities.taskHierarchyCapabilities.createChild, false);
-  assert.equal(capabilities.taskCreation.independent, true);
-  assert.ok(capabilities.actions.includes("tasks.create"));
+  assert.equal(capabilities.taskCreation.independent, false);
+  assert.ok(!capabilities.actions.includes("tasks.create"));
   assert.ok(!capabilities.actions.includes("tasks.create_child"));
-  assert.equal(f.starts.length, 0);
+  await assert.rejects(f.service.createWorkerSessionAndSession(childSource,null,f.input({parentWorkerSessionId:other.id})),{code:"CHILD_TASK_MANAGEMENT_FORBIDDEN"});
+  assert.equal(f.starts.length, 1);
   const event = f.evidence(childSource, "请独立创建新任务");
   const result = await f.service.createWorkerSessionAndSession(childSource, f.agent.agentId,
     { title: "Independent", agentId: f.agent.agentId, idempotencyKey: "independent:child" });
@@ -236,7 +244,7 @@ test("parent scope is enforced while nested child Sessions cannot create childre
   const origin = f.store.getWorkerSessionCreationOrigin(result.task.id);
   assert.equal(origin.creatorSessionId, child.id);
   assert.equal(origin.creationContextMessageId, event.eventId);
-  assert.equal(f.starts.length, 1);
+  assert.equal(f.starts.length, 2);
 });
 
 test("failed startup retains the original Task, recovery details and frozen default model", async t => {
@@ -272,35 +280,41 @@ test("failed startup retains the original Task, recovery details and frozen defa
   await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, input), { code: "START_REFERENCE_INVALID" });
 });
 
-test("independent Task HTTP adapter requires authenticated direct user evidence", async t => {
+test("independent creation accepts the bound Session without a role header or current user event", async t => {
   const f = await fixture(t), input = f.input(), tool = collaborationDynamicTools.find(tool => tool.name === "corptie_collaboration_tasks_create");
   const validate = new Ajv({ strict: false }).compile(tool.inputSchema);
   const wire = { title: input.title, agent_id: input.agentId, idempotency_key: input.idempotencyKey };
   const binding = f.store.getLogicalSession(f.root.id).activeBinding;
   let providerBindingId = "binding:stale";
   assert.equal(validate(wire), true);
-  assert.equal(validate({ ...wire, parent_worker_session_id: input.parentWorkerSessionId }), false);
+  assert.equal(validate({ ...wire, parent_worker_session_id: input.parentWorkerSessionId }), true);
   const client = { post: (path, body) => new Promise(resolve => {
     const request = Readable.from([Buffer.from(JSON.stringify(body))]);
-    Object.assign(request, { method: "POST", headers: { "x-corptie-role-id": f.agent.agentId, "x-corptie-session-id": f.source.sessionId,
+    Object.assign(request, { method: "POST", headers: { "x-corptie-session-id": f.source.sessionId,
       "x-corptie-provider-binding-id": providerBindingId } });
     const response = { writeHead(status) { this.status = status; }, end(text) { resolve({ status: this.status, body: JSON.parse(text) }); } };
     handleCollaborationHttpRequest({ request, response, url: new URL(path, "http://localhost"), core: f.core, sessionCollaborationService: f.service });
   }) };
   assert.equal((await callCollaborationDynamicTool(client, tool.name, wire)).status, 409);
   providerBindingId = binding.bindingId;
-  assert.equal((await callCollaborationDynamicTool(client, tool.name, wire)).status, 403);
+  assert.equal((await callCollaborationDynamicTool(client, tool.name, wire)).status, 201);
   f.evidence(f.source, "计划任务", "automation");
-  assert.equal((await callCollaborationDynamicTool(client, tool.name, wire)).status, 403);
+  assert.equal((await callCollaborationDynamicTool(client, tool.name, wire)).status, 201);
   const event = f.evidence(f.source, "创建一个独立任务");
   assert.equal((await client.post("/internal/collaboration/worker-sessions", { title: input.title,
     agentId: input.agentId, idempotencyKey: wire.idempotency_key, userMessageEventId: event.eventId })).status, 400);
-  assert.equal(f.starts.length, 0);
+  assert.equal(f.starts.length, 1);
   const result = await callCollaborationDynamicTool(client, tool.name, wire);
   assert.equal(result.status, 201, JSON.stringify(result.body));
   assert.equal(result.body.task.parentWorkerSessionId, null);
   assert.equal(Object.hasOwn(result.body.task, "verification_criteria"), false);
   assert.equal(f.starts.length, 1);
+  const parent = f.store.createWorkerSession({projectId:f.project.id,title:"Another_root"});
+  const child = await callCollaborationDynamicTool(client, tool.name,
+    {...wire, parent_worker_session_id:parent.id, idempotency_key:"peer-child"});
+  assert.equal(child.status, 201, JSON.stringify(child.body));
+  assert.equal(child.body.task.parentWorkerSessionId, parent.id);
+  assert.equal(f.starts.length, 2);
 });
 
 test("ordinary Session discovers the child-capable tool but not platform administration", async t => {
@@ -312,6 +326,13 @@ test("ordinary Session discovers the child-capable tool but not platform adminis
   assert.ok(names.includes("corptie_collaboration_tasks_create"));
   assert.ok(names.includes("corptie_child_create"));
   assert.equal(names.some(name => name.startsWith("corptie_platform_")), false);
+  const scoped = catalog.definitions({ metadata: { ...f.source, projectId: f.project.id } }).map(tool => tool.name);
+  assert.ok(scoped.includes("corptie_platform_worker_sessions_manage"));
+  assert.ok(!scoped.includes("corptie_platform_projects_manage"));
+  const operation = { ...f.source, tool: "corptie_platform_worker_sessions_manage", action: "list", projectId: f.project.id };
+  assert.equal(resolvePlatformAdminSession(f.store, operation).projectScope, f.project.id);
+  assert.throws(() => resolvePlatformAdminSession(f.store, { ...operation, action: "delete" }), { code: "PLATFORM_ADMIN_SESSION_REQUIRED" });
+  assert.throws(() => resolvePlatformAdminSession(f.store, { ...operation, projectId: "other" }), { code: "TASK_OUTSIDE_PROJECT" });
   platform.canAccess = () => true;
   assert.ok(catalog.definitions({ actorId: f.agent.agentId, metadata: f.source }).some(tool => tool.name === "corptie_platform_worker_sessions_manage"));
   assert.equal((await f.service.capabilities(f.source, f.agent.agentId)).actions.includes("tasks.create_child"), true);
@@ -328,13 +349,16 @@ test("cross-Project parents and missing roles never persist a Task", async t => 
   assert.equal(f.starts.length, 0);
 });
 
-test("independent creation does not silently switch to a different user turn during preflight", async t => {
+test("independent creation replay preserves the original user turn across later messages", async t => {
   const f = await fixture(t);
-  f.evidence(f.source, "创建一个独立任务");
-  f.service.revalidate = async () => { f.evidence(f.source, "另一条消息"); };
-  await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId,
-    f.input({parentWorkerSessionId:null})), {code:"SOURCE_SESSION_CHANGED"});
-  assert.equal(f.starts.length, 0);
+  const first = f.evidence(f.source, "创建一个独立任务");
+  const input = f.input({parentWorkerSessionId:null});
+  const created = await f.service.createWorkerSessionAndSession(f.source, null, input);
+  f.evidence(f.source, "另一条消息");
+  const replay = await f.service.createWorkerSessionAndSession(f.source, null, input);
+  assert.equal(replay.task.id, created.task.id);
+  assert.equal(f.store.getWorkerSessionCreationOrigin(created.task.id).creationContextMessageId, first.eventId);
+  assert.equal(f.starts.length, 1);
 });
 
 test("asynchronous preflight cannot persist after its source Session is archived", async t => {
@@ -505,4 +529,24 @@ for(const state of ['archived','done','deleting','failed']) test(`parent becomin
  t.after(()=>{TaskWorktreeHierarchyService.prototype.validateCreate=original;});
  await assert.rejects(f.service.createWorkerSessionAndSession(f.source,f.agent.agentId,{title:'Child',agentId:f.agent.agentId,parentWorkerSessionId:f.root.id,idempotencyKey:'state-race'}),error=>['TASK_PARENT_UNAVAILABLE','STALE_SESSION_ROUTE'].includes(error.code));
  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM logical_sessions WHERE session_kind='worker' AND parent_logical_session_id=?",[f.root.id]).n,0);assert.equal(f.starts.length,0);
+});
+
+test("an explicit external file reference authorizes just that file", async t => {
+  const workspace = await mkdtemp(join(tmpdir(), "task-files-"));
+  t.after(() => rm(workspace, { recursive:true, force:true }));
+  const f = await fixture(t, "codex-app-server", workspace);
+  const path = await realpath(new URL("../package.json", import.meta.url));
+  const info = await stat(path);
+  f.store.createWorkerSessionFileReference({
+    referenceId: "task_file_reference:selected", projectId: f.project.id, workerSessionId: f.root.id,
+    canonicalPath: path, workspaceRoot: dirname(path), displayName: "package.json", relation: "implementation_spec",
+    required: false, byteLength: info.size, modifiedAt: info.mtime.toISOString(), actorId: f.root.id, sessionId: f.root.id,
+    authorizedAt: new Date().toISOString()
+  });
+  const create = (file, key) => f.service.createWorkerSessionAndSession(f.source, null,
+    f.input({ title: "Allowed_file", idempotencyKey: key, fileReference: { path: file } }));
+  const result = await create(path, "selected");
+  assert.equal(f.store.listWorkerSessionFileReferences(result.task.id)[0].path, path);
+  await assert.rejects(create(await realpath(new URL(import.meta.url)), "unselected"), { code: "FILE_REFERENCE_FORBIDDEN" });
+  assert.equal(f.starts.length, 1);
 });

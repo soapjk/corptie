@@ -610,9 +610,9 @@ export class McpRegistryService {
 
   // Production routing: installation is global; only explicit Session choices
   // grant visibility. Filter before reading credentials or constructing a client.
-  async serversForSession(reference, preferences) {
+  async serversForSession(reference, preferences, sessionPreferences) {
     if (!reference || !preferences) return {};
-    const enabled = new Set((await preferences.preferences(reference)).enabledMcpServerIds);
+    const enabled = new Set((sessionPreferences ?? await preferences.preferences(reference)).enabledMcpServerIds);
     const rows = (await this.store.mcpEnabledServerRows()).filter(row => enabled.has(row.server_id));
     return this.#runtimeServers(rows);
   }

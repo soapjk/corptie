@@ -1,5 +1,4 @@
 import { resolvePlatformAdminSession } from "../utils/platformAdminSession.mjs";
-import { authorizeDirectUserTaskCreation } from "../application/directUserTaskCreationAuthorization.mjs";
 function sessionDescriptor(store, session) { const logical = store.getLogicalSessionByLegacySessionId(session.id); return { sessionId: logical?.logicalSessionId ?? session.id, providerSessionId: session.id, agentId: session.agentId ?? null, projectId: session.projectId ?? null, workerSessionId: session.workerSessionId ?? null, sessionKind: session.sessionKind, status: session.status, activeBinding: logical?.activeBinding ?? null }; }
 function resolveSession(store, id) { return store.getSession(id) ?? store.getSession(store.getLogicalSession(id)?.legacySessionId); }
 export function readPlatformStoredSession(store, sessionId) { const summary = found(resolveSession(store, sessionId), "SESSION_NOT_FOUND"); const detail = store.getDetail?.(summary.id) ?? {}; return { ...detail, ...summary, id: summary.id, items: detail.items ?? store.getItems?.(summary.id) ?? [] }; }
@@ -11,18 +10,14 @@ function found(value, code) {
 export function createPlatformOperationDatabase(store) {
   return {
     readPlatformAdminSession: input => resolvePlatformAdminSession(store, input),
-    authorizePlatformWorkerSessionCreation: ({ sessionId }) => {
-      const { session, logicalSessionId } = resolvePlatformAdminSession(store, { sessionId });
-      return authorizeDirectUserTaskCreation({ store, session, logical: store.getLogicalSession(logicalSessionId) });
-    },
     resolvePlatformSession: id => resolveSession(store, id),
     readPlatformStoredSession: id => readPlatformStoredSession(store, id),
     readPlatformStoredUsage: id => readPlatformStoredUsage(store, id),
     listPlatformSessionDescriptors: (projectId, agentId) => store.listSessions().filter(s => !s.deletedAt && (!projectId || s.projectId === projectId) && (!agentId || s.agentId === agentId)).map(s => sessionDescriptor(store, s)),
     getPlatformSessionDescriptor(id) { const session = resolveSession(store, id); return session ? sessionDescriptor(store, session) : null; },
     readPlatformOperationReceipt: (id, key) => store.selectOne("SELECT * FROM platform_admin_operations WHERE actor_session_id=? AND idempotency_key=?", [id, key]),
-    writePlatformOperationReceipt({actorId, sessionId, receipt, tool, action, requestDigest, now}) {
-      const binding = resolvePlatformAdminSession(store, {actorId, sessionId});
+    writePlatformOperationReceipt({actorId, sessionId, receipt, tool, action, projectScope, requestDigest, now}) {
+      const binding = resolvePlatformAdminSession(store, {actorId, sessionId, ...(projectScope && {tool,action,projectId:projectScope})});
       if (binding.actorSessionId !== receipt.actorSessionId) throw Object.assign(new Error("Platform authorization changed"), {code:"PLATFORM_ADMIN_SESSION_REQUIRED"});
     store.db.run(
       `INSERT INTO platform_admin_operations

@@ -64,27 +64,32 @@ async function fixture(t) {
   return {store,service,project,root,child};
 }
 
-test("child creation is atomic, multi-level and same-Project without a parent version", async t => {
+test("creation is atomic and one-level, historical deeper trees remain readable", async t => {
   const f=await fixture(t);
   const child=f.store.createWorkerSession({projectId:f.project.id,title:"No_version",parentWorkerSessionId:f.root.id});
   assert.equal(child.parent_logical_session_id,f.root.id);
   assert.equal(f.store.getWorkerSession(f.root.id).hierarchy_revision,2);
   assert.equal(f.store.getWorkerSession(f.root.id).ownership_revision,f.root.ownership_revision);
-  const grandchild=f.child("Grandchild",child);
+  assert.throws(()=>f.child("Grandchild",child), {code:"CHILD_TASK_MANAGEMENT_FORBIDDEN"});
+  assert.equal(f.store.hierarchySummaries([child.id]).get(child.id).actions.createChild.available,false);
+  const old=f.child("Historical");
+  f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[child.id,old.id]);
+  const grandchild=f.store.getWorkerSession(old.id);
   assert.equal(grandchild.parent_logical_session_id,child.id);
   const summary=f.store.hierarchySummaries([grandchild.id]).get(grandchild.id);
   assert.equal(summary.depth,2);assert.equal(summary.rootWorkerSessionId,f.root.id);
   const page=readTaskHierarchyPage(f.store,f.project.id,new URLSearchParams({parentWorkerSessionId:child.id}));
   assert.equal(page.tasks[0].id,grandchild.id);
+  assert.equal(page.taskHierarchyCapabilities.maxDepth,1);
   assert.deepEqual(f.store.workerSessionHierarchyAncestors([grandchild]).map(workerSession=>workerSession.id),[child.id,f.root.id]);
   const other=await f.service.createProject({name:"Other"});
   assert.throws(()=>f.store.createWorkerSession({projectId:other.id,title:"Wrong",parentWorkerSessionId:f.root.id},{},{expectedParentResourceVersion:1}),{code:"TASK_PARENT_UNAVAILABLE"});
-  const before=f.store.listWorkerSessions().length;
+  const before=f.store.listWorkerSessions().length, revision=f.store.getWorkerSession(f.root.id).hierarchy_revision;
   const run=f.store.db.run;
   f.store.db.run=function(sql,...args){if(sql.includes("INSERT INTO session_creation_origins")) throw new Error("rollback");return run.call(this,sql,...args);};
   try { assert.throws(()=>f.child("Failure"),/rollback/); } finally { f.store.db.run=run; }
   assert.equal(f.store.listWorkerSessions().length,before);
-  assert.equal(f.store.getWorkerSession(f.root.id).hierarchy_revision,2);
+  assert.equal(f.store.getWorkerSession(f.root.id).hierarchy_revision,revision);
   assert.deepEqual(f.store.selectAll("PRAGMA foreign_key_check"),[]);
 });
 
@@ -128,7 +133,7 @@ test("creation replay compares null parent as well as child parent",async t=>{
   const f=await fixture(t); const child=f.child();
   await assert.rejects(f.service.createWorkerSession({id:child.id,projectId:f.project.id,title:child.title}),{code:"ENTITY_CREATION_CONFLICT"});
   const summary=f.store.hierarchySummaries([f.root.id,child.id]);
-  assert.equal(summary.get(child.id).actions.createChild.available,true);
+  assert.deepEqual(summary.get(child.id).actions.createChild,{available:false,reason:"CHILD_TASK_MANAGEMENT_FORBIDDEN"});
   assert.equal(summary.get(f.root.id).childCount,1);
 });
 

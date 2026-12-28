@@ -43,10 +43,12 @@ test("legacy restoration cancels pending release and restores its projection fir
   assert.deepEqual(f.calls, [["archive", "legacy", true], ["request", "legacy", "manual-archive"]]);
 });
 
-test("unsupported and missing Sessions cannot change archive state; restore errors propagate", async () => {
+test("worker archive uses the shared store and missing Sessions cannot change archive state; restore errors propagate", async () => {
   const f = fixture();
   f.session.sessionKind = "worker";
-  await assert.rejects(archiveStoredSession("public", true, f.dependencies), { code: "SESSION_MANUAL_ARCHIVE_UNSUPPORTED" });
+  assert.equal((await archiveStoredSession("public", true, f.dependencies)).archived, true);
+  assert.deepEqual(f.calls, [["archive","stored",true],["request","stored","manual-archive"]]);
+  f.calls.length = 0;
   assert.deepEqual(f.calls, []);
   f.dependencies.store.getSession = () => null;
   assert.equal(await archiveStoredSession("public", true, f.dependencies), null);

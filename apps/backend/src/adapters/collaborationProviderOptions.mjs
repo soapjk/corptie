@@ -114,7 +114,6 @@ export function createCollaborationProviderOptions({
       command: process.execPath,
       args: [collaborationMcpServerPath],
       env: collaborationMcpEnvironment({
-        roleId: agentId,
         backendUrl: `http://127.0.0.1:${port}`,
         environmentName,
         metadata

@@ -41,7 +41,7 @@ const freshReads = new Set([
   "readArtifactMessageImage",
   // The work can become due without another SQL mutation.
   "readPendingCoordinationEffects", "executionChecklistContinuationPrepareEvent",
-  "readStoreWriteReceipt", "authorizePlatformWorkerSessionCreation", "readPlatformOperationReceipt", "readBenchmarkSearchReceipt",
+  "readStoreWriteReceipt", "readPlatformOperationReceipt", "readBenchmarkSearchReceipt",
   "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference", "getProjectCodeReceipt", "getProjectCodeReceiptById",
   "readClientCommandReceipt", "readProviderIngressContext", "readProviderEventReceipt", "taskCoordinationReceipt",
   "coordinationReadDiagnostics", "childDeliveryAuthorizesCleanup", "authorizeWorktreeAutoFollow", "readGitArtifactPromotionReceipts",

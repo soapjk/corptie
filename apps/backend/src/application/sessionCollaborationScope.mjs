@@ -12,9 +12,10 @@ export function resolveCollaborationSession(store, sessionId) {
 
 function sessionScope(store, metadata, options) {
   const sourceId = required(metadata?.sessionId, "source session metadata");
-  const session = resolveCollaborationSession(store, sourceId);
+  const route = store.getLogicalSession(sourceId);
+  const session = store.getSession(route?.legacySessionId ?? sourceId);
   if (!session) throw coded("SOURCE_SESSION_NOT_FOUND", "Authenticated source Session was not found.");
-  const logical = store.getLogicalSession(sourceId) ?? store.getLogicalSessionByLegacySessionId(session.id);
+  const logical = route ?? store.getLogicalSessionByLegacySessionId(session.id);
   const claimedProjectId = optional(metadata?.projectId);
   const claimedWorkerSessionId = optional(metadata?.workerSessionId);
   if ((options.mutation || options.validateContext) && (
@@ -37,7 +38,7 @@ function sessionScope(store, metadata, options) {
   if ((options.mutation || options.validateContext) && session.sessionKind === "worker"
     && (!logical || !session.workerSessionId || logical.legacySessionId !== session.id
       || (session.workerSessionId !== logical.logicalSessionId
-        && coordinationDelegation(store, logical.logicalSessionId)?.workerSessionId !== session.workerSessionId))) {
+        && coordinationDelegation(store, logical.logicalSessionId, {projection:{logical,session}})?.workerSessionId !== session.workerSessionId))) {
     throw coded("TASK_PARENT_OUTSIDE_SCOPE", "The delegated Session no longer owns this worker scope.", 403);
   }
   if (options.mutation && logical && logical.activeBinding?.state !== "active") {
@@ -48,10 +49,7 @@ function sessionScope(store, metadata, options) {
 
 export function collaborationScope(store, collaborationCore, metadata, actorId, options = {}) {
   const scope = sessionScope(store, metadata, options);
-  const bound = collaborationCore.getAgentForSession(scope.session.id);
-  if (options.mutation === false && !options.validateContext && actorId == null) return { ...scope, agent: bound };
-  if (!bound || bound.agentId !== actorId) throw coded("SOURCE_SESSION_ACTOR_MISMATCH", "Authenticated Agent does not own the source Session.");
-  return { ...scope, agent: bound };
+  return { ...scope, agent: scope.session.agentId ? {agentId:scope.session.agentId} : collaborationCore.getAgentForSession(scope.session.id) };
 }
 
 export function assertCollaborationCreationSource(store, scope) {

@@ -16,18 +16,21 @@ export function isDescendant(store, parent, target) {
 
 export const childCreationForbidden = task => Boolean(task?.parent_logical_session_id);
 
+export function assertRootParent(parent) {
+  if (childCreationForbidden(parent)) throw Object.assign(new Error("A child TaskSession cannot have children."),
+    {code:"CHILD_TASK_MANAGEMENT_FORBIDDEN",statusCode:403});
+}
+
 export function decideAccess(scope, action, target, store) {
   if (!scope?.session?.id) return "SESSION_AUTHENTICATION_REQUIRED";
   switch (action) {
-    case "read": return null;
     case "create_child": return childCreationForbidden(scope.parent) ? "CHILD_TASK_MANAGEMENT_FORBIDDEN" : null;
     case "manage_descendant": return isDescendant(store, scope.parent, target) ? null : "TASK_PARENT_OUTSIDE_SCOPE";
     case "write_channel":
       return [target.sessionAId,target.sessionBId].includes(scope.session.id) ? null : "CHANNEL_PARTICIPANT_REQUIRED";
-    case "share_artifact": return canShareWithTask(scope, target, store) ? null : "TASK_OUTSIDE_SCOPE";
+    case "share_artifact": return scope.session.projectId && target.project_id === scope.session.projectId ? null : "TASK_OUTSIDE_SCOPE";
     case "relate_tasks":
       if (!target.every(task => task.project_id === scope.session.projectId)) return "TASK_OUTSIDE_SCOPE";
-      if (scope.session.sessionKind === "worker" && !target.some(task => task.id === scope.session.workerSessionId)) return "WORKER_RELATION_REQUIRED";
       return null;
     default: throw new TypeError("Unsupported Session action: " + action);
   }
@@ -36,18 +39,6 @@ export function decideAccess(scope, action, target, store) {
 export function requireAccess(scope, action, target, store) {
   const code = decideAccess(scope, action, target, store);
   if (code) throw Object.assign(new Error(code), {code,statusCode:403});
-}
-
-function canShareWithTask(scope, item, store) {
-  if (!scope.session.projectId || item.project_id !== scope.session.projectId) return false;
-  if (scope.session.sessionKind === "projectChat") return true;
-  if (scope.session.sessionKind !== "worker") return false;
-  if (item.id === scope.session.workerSessionId) return true;
-  const bound = store.getWorkerSession(scope.session.workerSessionId);
-  if (item.parent_logical_session_id === bound?.id || bound?.parent_logical_session_id === item.id) return true;
-  if (item.created_by_session_id === scope.logicalSessionId) return true;
-  return store.listWorkerSessionDependencies(item.id).some((edge) => edge.target_worker_session_id === scope.session.workerSessionId)
-    || store.listWorkerSessionDependents(item.id).some((edge) => edge.worker_session_id === scope.session.workerSessionId);
 }
 
 export function canManageArtifact(context, artifact, store, assertActiveWorkerBinding) {

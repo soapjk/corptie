@@ -103,10 +103,10 @@ test("Worker archive membership follows explicit archive actions and publishes l
     });
     const sync = clientStateForTest(store);
 
-    assert.throws(
-      () => store.archiveSession("session:worker", true),
-      (error) => error.code === "SESSION_MANUAL_ARCHIVE_UNSUPPORTED"
-    );
+    store.archiveSession("session:worker", true);
+    assert.equal(Boolean(store.getWorkerSession("session:worker").archived),true);
+    store.archiveSession("session:worker", false);
+    assert.equal(Boolean(store.getWorkerSession("session:worker").archived),false);
     assert.equal(store.archiveSession("session:assistant", true).archiveReason, "manual");
     assert.deepEqual(store.listSessions({ archived: false }).map((session) => session.id), ["session:worker"]);
     assert.deepEqual(

@@ -6,7 +6,7 @@ import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { buildDirectUserMessageEvidence, readCurrentDirectUserEvidence } from "../src/application/directUserMessageEvidence.mjs";
 import {
-  authorizeDirectUserTaskCreation,
+  currentDirectUserEventId,
   directUserTaskCreationRejection,
   isDirectUserMessageSource,
   resolveDirectMessageSourceCategory,
@@ -65,7 +65,7 @@ const VALID_DIRECT_SOURCES = [
 ];
 
 for (const type of VALID_DIRECT_SOURCES) {
-  test(`persisted direct user evidence reaches Task authorization: ${type}`, async () => {
+  test(`persisted direct user evidence contributes optional creation provenance: ${type}`, async () => {
     const directory = await mkdtemp(join(tmpdir(), "corptie-user-evidence-"));
     const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
     await store.initialize();
@@ -86,13 +86,12 @@ for (const type of VALID_DIRECT_SOURCES) {
       const authorization = activateTurn(store, reference, created.delivery.deliveryId);
       assert.equal(attributes.logical_session_id, authorization.logical.logicalSessionId);
       assert.equal(attributes.turn_id, created.delivery.deliveryId);
-      assert.equal(authorizeDirectUserTaskCreation(authorization).eventId, "user-message:message:one");
+      assert.equal(currentDirectUserEventId(store, authorization.session, authorization.logical), "user-message:message:one");
       const other = { ...authorization.logical.activeBinding, bindingId: "binding:other" };
-      assert.throws(() => authorizeDirectUserTaskCreation({ ...authorization,
-        logical: { ...authorization.logical, activeBinding: other } }), { code: "DIRECT_USER_MESSAGE_REQUIRED" });
+      assert.equal(currentDirectUserEventId(store, authorization.session, { ...authorization.logical, activeBinding: other }), null);
       store.upsertSessionTurn({ sessionId: reference.sessionId, ...authorization.logical.activeBinding,
         turnId: authorization.session.external.activeTurnId, executionStatus: "completed" });
-      assert.throws(() => authorizeDirectUserTaskCreation(authorization), { code: "DIRECT_USER_MESSAGE_REQUIRED" });
+      assert.equal(currentDirectUserEventId(store, authorization.session, authorization.logical), null);
       assert.equal(buildDirectUserMessageEvidence(store, { ...reference, sessionId: "session:other" }, context), null);
       assert.equal(buildDirectUserMessageEvidence(store, reference, { source: { ...context.source, deliveryId: "delivery:other" } }), null);
       for (const source of [{ type: "collaboration" }, { type: "automation" }, { type, workerSessionId: "logical:peer" }, { type, automationId: "scheduled:one" }]) {
@@ -145,13 +144,8 @@ test("unauthorized sources including dsh are rejected from Task creation authori
         message: "Task creation evidence is not a direct user message."
       });
 
-      // authorizeDirectUserTaskCreation throws DIRECT_USER_MESSAGE_REQUIRED (403)
       const authorization = activateTurn(store, reference, created.delivery.deliveryId);
-      assert.throws(() => authorizeDirectUserTaskCreation(authorization), (err) => {
-        assert.equal(err.code, "DIRECT_USER_MESSAGE_REQUIRED");
-        assert.equal(err.statusCode, 403);
-        return true;
-      });
+      assert.equal(currentDirectUserEventId(store, authorization.session, authorization.logical), null);
     }
   } finally {
     await store.close();

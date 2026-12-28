@@ -1,8 +1,8 @@
 import { isAbsoluteWorkspacePath } from "../utils/workspacePaths.mjs";
 import { canonicalJson, startupReceiptWorkerId, verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
 import { parseJson } from "./storedJson.mjs";
+import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { authorizeForkStartup } from "./sessionForkDomain.mjs";
-import { coordinationExecutionPolicy } from "../domain/coordinationDelegation.mjs";
 import { startupAllocationSql } from "./startupAllocationSql.mjs";
 import { reserveStartupSession, failReservedSession, readStartupReservation, publishStartupWorker } from "./startupSessionIdentity.mjs";
 import { taskCreationScene } from "../utils/newSessionDefaults.mjs";
@@ -1059,7 +1059,7 @@ export function authorizeStartupDatabase(store,input) {
     const command = decodeProjectSessionStartCommand(input);
     const task = store.getWorkerSession(command.workerSessionId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
-    authorizeWorkerSessionSource(store, task, command.sourceSessionId, command);
+    authorizeWorkerSessionSource(store, task, command.sourceSessionId);
     const project = store.getProject(task.project_id);
     if (!project || project.status !== "active") throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Project is unavailable.");
     if (task.archived || task.deleted_at || task.session_kind !== "worker" || task.lifecycle_state === "done"
@@ -1098,7 +1098,7 @@ export function authorizeStartupDatabase(store,input) {
 }
 // The direct user is supplied by a trusted transport. A source Session
 // acquires scope through its binding, delegation or exact creation record.
-function authorizeWorkerSessionSource(store, task, sourceSessionId, command) {
+function authorizeWorkerSessionSource(store, task, sourceSessionId) {
   if (isDirectTaskCreator(sourceSessionId)) return;
   const logical = store.getLogicalSession(sourceSessionId) ?? store.getLogicalSessionByLegacySessionId(sourceSessionId);
   const session = logical?.legacySessionId && store.getSession(logical.legacySessionId);
@@ -1107,36 +1107,17 @@ function authorizeWorkerSessionSource(store, task, sourceSessionId, command) {
       || binding?.state !== "active" || binding.routingVersion !== logical.routingVersion) {
     throw startContractError("SOURCE_SESSION_NOT_FOUND", "The source Session is not active.");
   }
-  if (task.project_id !== session.projectId || task.project_id !== logical.projectId
-      || logical.sessionKind !== session.sessionKind || logical.agentId !== session.agentId) {
-    throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Session is outside the source Session scope.");
+  if (session.sessionKind === "worker" && logical.logicalSessionId !== session.workerSessionId
+      && !coordinationDelegation(store, logical.logicalSessionId, {projection:{logical,session}})) {
+    throw startContractError("COORDINATION_DELEGATION_UNAVAILABLE", "The coordination delegation has ended.");
   }
-  if (session.sessionKind === "projectChat") return;
-  let delegation;
-  coordinationExecutionPolicy(store, logical.logicalSessionId, value => { delegation = value; });
-  const ownerId = delegation?.workerSessionId ?? logical.logicalSessionId;
-  const owner = session.sessionKind === "worker" && store.getWorkerSession(ownerId);
-  if (!owner || owner.archived || owner.deletion_status || owner.project_id !== task.project_id
-      || session.workerSessionId !== ownerId || owner.role_id !== session.agentId
-      || (delegation ? delegation.mainSessionId !== ownerId : owner.legacy_session_id !== session.id)
-      || (ownerId !== task.id && ownerId !== task.parent_logical_session_id
-        && !isIndependentCreationStartup(store, task, logical.logicalSessionId, ownerId, command))) {
-    throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Session is outside the source Session scope.");
-  }
-}
-
-// Independent creation grants only the recorded startup, never control over a peer.
-function isIndependentCreationStartup(store, task, creatorId, ownerId, command) {
-  if (!command || command.dispatchInitialTurn || command.sourceSessionId !== creatorId
-      || task.creation_state !== "pending" || task.parent_logical_session_id || task.active_thread_id
-      || task.created_by_session_id !== creatorId || !task.idempotency_key
-      || command.idempotencyKey !== `task-create:${task.idempotency_key}`) return false;
-  const intent = jsonObject(task.creation_intent_json);
-  const origin = store.getWorkerSessionCreationOrigin(task.id);
-  return origin?.originType === "session" && origin.creatorSessionId === creatorId
-    && origin.creationContextWorkerSessionId === ownerId && origin.operationId === task.idempotency_key
-    && Boolean(origin.creationContextMessageId) && origin.creationContextMessageId === intent?.request?.eventId
-    && intent.startupCommand && canonicalJson(intent.startupCommand) === canonicalJson(command);
+  // Any active Project Session may start a TaskSession in its Project.
+  // A confirmed cross-Project creation can start only its recorded reservation.
+  if (session.projectId === logical.projectId && session.projectId === task.project_id
+      && ["projectChat","worker"].includes(session.sessionKind)) return;
+  const origin = task.creation_state === "pending" && store.getWorkerSessionCreationOrigin(task.id);
+  if (origin?.originType === "session" && [logical.logicalSessionId, session.id].includes(origin.creatorSessionId)) return;
+  throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Session is outside the source Session scope.");
 }
 
 function readRecoveryScope(store, workerSessionId, sourceSessionId) {

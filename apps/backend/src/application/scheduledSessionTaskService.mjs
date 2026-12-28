@@ -130,7 +130,7 @@ export class ScheduledSessionTaskService {
     const authorizedTasks = [];
     for (const task of tasks) {
       try {
-        await this.#authorize(actor, task.logicalSessionId, "read", task);
+        if (task.logicalSessionId !== options.logicalSessionId) await this.#authorize(actor, task.logicalSessionId, "read", task);
         authorizedTasks.push(task);
       } catch (error) {
         if (!["AUTHORIZATION_REVOKED", "SESSION_NOT_FOUND", "AGENT_TOOL_FORBIDDEN", "ACTOR_REQUIRED"].includes(error.code)) throw error;

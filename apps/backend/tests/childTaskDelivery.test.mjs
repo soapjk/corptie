@@ -30,10 +30,14 @@ async function fixture(t,provider="codex-app-server",nested=false) {
   const agent=store.createAgent({name:"Delivery",provider});
   const project=store.createProject({name:"Delivery"});
   const grandparent=nested ? store.createWorkerSession({id:"session:root",projectId:project.id,title:"Grandparent",mainAgentId:agent.agentId}) : null;
-  const parent=store.createWorkerSession({id:"session:parent",projectId:project.id,title:"Parent",mainAgentId:agent.agentId,...(nested ? {parentWorkerSessionId:grandparent.id} : {})},{},
-    nested ? {expectedParentResourceVersion:grandparent.ownership_revision} : {});
+  let parent=store.createWorkerSession({id:"session:parent",projectId:project.id,title:"Parent",mainAgentId:agent.agentId});
   const child=store.createWorkerSession({id:"session:child",projectId:project.id,title:"Child",parentWorkerSessionId:parent.id,mainAgentId:agent.agentId},{},
     {expectedParentResourceVersion:store.getWorkerSession(parent.id).ownership_revision});
+  if (nested) {
+    // Simulate a pre-existing hierarchy without submitting a new grandchild.
+    store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",[grandparent.id,parent.id]);
+    parent=store.getWorkerSession(parent.id);
+  }
   store.upsertSession({id:"session:parent",title:"Parent",provider,status:"idle",sessionKind:"worker",projectId:project.id,logicalSessionId:parent.id,workerSessionId:parent.id,agentId:agent.agentId});
   store.bindSessionToWorkerSession("session:parent",parent.id,project.id);
   store.upsertSession({id:"session:child",title:"Child",provider,status:"idle",sessionKind:"worker",projectId:project.id,logicalSessionId:child.id,workerSessionId:child.id,agentId:agent.agentId});
@@ -296,12 +300,18 @@ test("child acceptance waits for the active turn and replays the same delivery w
   assert.equal(f.store.getSession(sessionId).archived, false);
   assert.equal(waiting.approvalOperationId, result.operation.operationId);
   assert.equal((await complete()).childDelivery.operationId, id);
+  const reopen = key => f.completion.approveFromUser(f.child.id, {
+    requestId:receipt.requestId, intentToken:receipt.intentToken, idempotencyKey:key
+  }, actor);
+  assert.equal((await reopen("reopen-waiting")).childDelivery.operationId, id);
   f.store.upsertSession({ ...f.store.getSession(sessionId), status: "idle" });
   await f.service.onRuntimeEvent("AgentTurnCompleted", { sessionId });
   const final = await settled(f, id);
   assert.equal(final.state, "completed", final.errorMessage);
   assert.equal(f.store.getArtifact(file.artifactId).boundSessionId, "session:parent");
   assert.equal(f.store.getWorkerSession(f.child.id), null);
+  assert.equal((await reopen("reopen-retired")).childDelivery.operationId, id);
+  assert.equal(f.store.listWorkerSessionCompletionOperations(f.child.id).filter(op=>op.result==="succeeded").length, 1);
   assert.ok(f.store.getWorkerSession(f.parent.id));
 });
 

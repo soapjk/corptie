@@ -11,8 +11,7 @@ export function createProjectToolsetAuthority({
 }) {
   async function authenticatedSession(sessionId) {
     const reference = await requireSessionReference(sessionId);
-    const logical = reference.logicalSessionId
-      ? await store.getLogicalSession(reference.logicalSessionId)
+    const logical = reference.logicalSessionId ? reference
       : await store.getLogicalSessionByLegacySessionId(reference.sessionId);
     if (!logical?.logicalSessionId) throw Object.assign(new Error("Project Toolset requires an authenticated logical Session."), { code: "TOOLSET_PERMISSION_DENIED", statusCode: 403 });
     const ownership = await store.assertLogicalProjectSessionBinding(logical.logicalSessionId);

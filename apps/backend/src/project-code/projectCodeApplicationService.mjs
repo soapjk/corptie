@@ -1,5 +1,4 @@
 import { startupReceiptWorkerId } from "../contracts/projectSessionStartupReceipt.mjs";
-import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { randomUUID } from "node:crypto";
 import { contractError, validateProjectCodeReceipt, validateToolsetValidationReceipt } from "./projectCodeContracts.mjs";
 import { createValidatedSnapshotLease } from "./projectCodeValidationLease.mjs";
@@ -67,7 +66,7 @@ export class ProjectCodeSearchApplicationService {
   async pointRead(input = {}) {
     if (input.targetSessionId && input.targetSessionId !== input.logicalSessionId) {
       const logical = await this.store.getLogicalSession(requiredText(input.logicalSessionId, "logicalSessionId"));
-      requireAccess({session:logical && {id:logical.logicalSessionId}}, "read");
+      if (!logical) throw contractError("SESSION_AUTHENTICATION_REQUIRED", "Source Session not found.");
       const target = await this.#context({logicalSessionId:input.targetSessionId});
       if (input.snapshotReceiptId || input.snapshotPolicy === "require_exact")
         throw contractError("INVALID_INPUT", "Peer worktree reads require a current snapshot.");

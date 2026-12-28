@@ -1013,7 +1013,7 @@ export function handleEntityHttpRequest({
           defaultProviderId: defaultSessionProviderId,
           projectService,
           startProjectSession,
-          taskInput: validateWorkerSessionInput(desktopCreate ? await resolveCreationParent(projectService.store, taskInput) : taskInput),
+          taskInput: validateWorkerSessionInput(await resolveCreationParent(projectService.store, taskInput)),
           creationOrigin: desktopCreate ? { originType: "direct_user", operationId: idempotencyKey } : {
             originType: "session",
             creatorSessionId: sourceSessionId,

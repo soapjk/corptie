@@ -223,7 +223,7 @@ export class TaskWorktreeHierarchyService {
         ownHierarchyRevision:task.hierarchy_revision,ownBindingRevision:task.binding_revision ?? 0,
         comparison:{kind:parent?"parent":"main",worktreeId:baseline?.worktreeId ?? "",branchName:baseline?.branchName ?? null,headOid:baseline?.headOid ?? null,ahead,behind,merged:ahead===null?null:ahead===0},
         childCount:counts.get(task.id) ?? 0,integratedChildCount:null,
-        actions:{createChild:action(!task.archived && task.lifecycle_state!=="done"),mergeChildren:action(available && counts.has(task.id)),syncChildren:action(available && counts.has(task.id)),
+        actions:{createChild:action(!task.parent_logical_session_id && !task.archived && task.lifecycle_state!=="done"),mergeChildren:action(available && counts.has(task.id)),syncChildren:action(available && counts.has(task.id)),
           mergeToParent:action(parent && available),syncFromParent:action(parent && available),syncFromMain:action(!parent && available),promoteToMain:action(!parent && operable)}}});
     }
     const integratedCounts=new Map();
@@ -245,7 +245,7 @@ export class TaskWorktreeHierarchyService {
       tree.hierarchy.integrationRequirement=states.length!==tree.hierarchy.childCount || states.some(state=>["dirty","unavailable"].includes(state))
         ? "blocked" : states.some(state=>state==="code_changes") ? "required" : "none";
     }
-    return {...inspection,deliveryNotices,taskHierarchyCapabilities:{version:1,maxDepth:null,createChild:true,worktreeOperations:true,integrationAcceptance:true},worktrees:result};
+    return {...inspection,deliveryNotices,taskHierarchyCapabilities:{version:1,maxDepth:1,createChild:true,worktreeOperations:true,integrationAcceptance:true},worktrees:result};
   }
 
   async resolveWorkerSessionDelivery(workerSessionId, { allowAdoption = true } = {}) {

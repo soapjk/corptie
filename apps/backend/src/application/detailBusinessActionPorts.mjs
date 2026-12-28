@@ -29,22 +29,14 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
     if (revision(current) !== revision(previous)) deny("DETAIL_REVISION_CONFLICT");
     return current;
   };
-  const requireCurrentReference = async (scope, target, previous, get) => {
-    scope.revalidateSync?.(); scope.readGuard?.();
-    const current = await get(scope, target);
-    await refreshDetailScope();
-    scope.revalidateSync?.(); scope.readGuard?.();
-    if (revision(current) !== revision(previous)) deny("DETAIL_REVISION_CONFLICT");
-    return current;
-  };
   const memoryPort = operation => ({
     capability: () => typeof inspector.perform === "function",
     resource: memory, revision,
-    authorize: async (scope, target) => Boolean(await memory(scope, target)),
+    authorize: (_scope, _target, row) => Boolean(row),
     validateFields: (_scope, _target, fields, row) => operation === "memory.update"
       ? !row.revoked_at && typeof fields.content === "string" && Boolean(fields.content.trim())
         && fields.content.length <= 16000 && (!fields.tags || fields.tags.every(tag => tag.trim().length > 0 && tag.length <= 256))
-      : fields.confirmed === true,
+      : true,
     execute: async (scope, target, fields, { resource, fingerprint }) => {
       const current = await requireCurrent(scope, target, resource, memory);
       return inspector.perform(bound(scope), operation === "memory.delete" ? "memory.revoke" : operation,
@@ -117,10 +109,10 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
         } catch { return false; }
       },
       execute: async (scope, target, fields, { resource }) => {
-        await requireCurrentReference(scope, target, resource, referenceOwner);
+        await requireCurrent(scope, target, resource, referenceOwner);
         return inspector.references.create(bound(scope).sessionId,
           { targetType: "webURL", locator: fields.locator, ...(fields.displayName ? { displayName: fields.displayName } : {}) },
-          { beforeWrite: () => requireCurrentReference(scope, target, resource, referenceOwner) });
+          { beforeWrite: () => requireCurrent(scope, target, resource, referenceOwner) });
       }
     },
     "memory.update": memoryPort("memory.update"),
@@ -129,10 +121,10 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
     "reference.remove": {
       capability: () => typeof inspector.references?.delete === "function",
       resource: reference, revision,
-      authorize: async (scope, target) => Boolean(await reference(scope, target)),
-      validateFields: (_scope, _target, fields) => fields.confirmed === true,
+      authorize: (_scope, _target, row) => Boolean(row),
+      validateFields: () => true,
       execute: async (scope, target, _fields, { resource }) => {
-        await requireCurrentReference(scope, target, resource, reference);
+        await requireCurrent(scope, target, resource, reference);
         await inspector.references.delete(bound(scope).sessionId, target.id);
         return { removed: true };
       }
@@ -142,7 +134,7 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
       resource: (_scope, target) => inspector.store.getScheduledSessionTask(target.id),
       revision: row => String(row.resourceVersion),
       authorize: (scope, _target, row) => Boolean(row && row.logicalSessionId === bound(scope).logicalSessionId),
-      validateFields: (_scope, _target, fields, row) => fields.confirmed === true && Number.isSafeInteger(row.resourceVersion),
+      validateFields: (_scope, _target, _fields, row) => Number.isSafeInteger(row.resourceVersion),
       execute: (scope, target, _fields, { resource }) => {
         scope.revalidateSync?.();
         scope.readGuard?.();

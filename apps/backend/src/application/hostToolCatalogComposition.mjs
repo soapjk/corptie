@@ -21,8 +21,7 @@ import { integrationRegistryDynamicTools, callIntegrationRegistryDynamicTool } f
 
 // Discovery also runs without a Session. Execution checks the Session once in the catalog.
 const hasBoundSession = ({ metadata }) => Boolean(metadata?.sessionId);
-const hasWorker = ({ metadata }) => Boolean(metadata?.workerSessionId);
-const hasBoundWorkerSession = input => hasBoundSession(input) && hasWorker(input);
+const hasBoundWorkerSession = input => hasBoundSession(input) && Boolean(input.metadata.workerSessionId);
 
 export function createHostToolCatalog({
   executionChecklistService, verificationBudgetService, memoryOperationService, artifactService, callWorkspaceDynamicTool,
@@ -37,18 +36,16 @@ export function createHostToolCatalog({
     { id: "interaction", tools: interactionDynamicTools, authorizeDiscover: hasBoundSession,
       execute: callInteractionTool },
     ...(verificationBudgetService ? [{ id: "verification", domainRevision: "3", tools: verificationBudgetDynamicTools,
-      authorizeDiscover: hasBoundWorkerSession, authorize: hasWorker,
+      authorizeDiscover: hasBoundWorkerSession,
       execute: input => callVerificationBudgetTool(verificationBudgetService, input) }] : []),
     { id: "execution-checklist", domainRevision: "3", tools: executionChecklistDynamicTools,
-      authorizeDiscover: hasBoundWorkerSession, authorize: hasWorker,
+      authorizeDiscover: hasBoundWorkerSession,
       execute: input => callExecutionChecklistTool(executionChecklistService, input) },
     { id: "mailbox", tools: sessionMailboxDynamicTools,
-      authorize: ({ actorId }) => Boolean(actorId),
       execute: input => callSessionMailboxTool(getSessionMailboxService(), input) },
     {
       id: "integration-registry",
       tools: integrationRegistryDynamicTools,
-      authorize: ({ actorId }) => Boolean(actorId),
       execute: (input) => callIntegrationRegistryDynamicTool({ mcpRegistryService,
         skillRegistryService, onChanged: onIntegrationChanged }, input)
     },
@@ -81,10 +78,9 @@ export function createHostToolCatalog({
         : collaborationDynamicTools.filter((tool) => !tool.name.startsWith("corptie_sessions_")
           && !tool.name.startsWith("corptie_collaboration_worker_sessions_")
           && tool.name !== "corptie_collaboration_capabilities"),
-      authorizeDiscover: authorizeCollaborationTool, authorize: authorizeCollaborationTool,
+      authorizeDiscover: authorizeCollaborationTool,
       execute: (input) => {
         const client = new CollaborationHttpClient({
-          roleId: input.actorId,
           baseUrl: `http://127.0.0.1:${port}`,
           sessionScope: {
             sessionId: input.metadata?.sessionId,
@@ -104,14 +100,14 @@ export function createHostToolCatalog({
     {
       id: "scheduled-tasks",
       tools: scheduledSessionTaskDynamicTools,
-      authorize: ({ metadata }) => Boolean(metadata?.logicalSessionId && metadata.providerBindingId),
+      authorizeDiscover: ({ metadata }) => Boolean(metadata?.logicalSessionId && metadata.providerBindingId),
       execute: (input) => callScheduledSessionTaskDynamicTool(scheduledSessionTaskService, input)
     },
     {
       id: "task-acceptance",
       domainRevision: "3",
       tools: taskAcceptanceDynamicTools,
-      authorizeDiscover: hasBoundWorkerSession, authorize: hasWorker,
+      authorizeDiscover: hasBoundWorkerSession,
       execute: (input) => callTaskAcceptanceDynamicTool({
         getBoundWorkerSession: getBoundWorkerSessionForAgent,
         reportAcceptance: reportWorkerSessionAcceptanceForAgent,
@@ -125,12 +121,12 @@ export function createHostToolCatalog({
       // Do not recommend administration as a fallback to ordinary Sessions.
       // Execution independently revalidates the same capability.
       authorizeDiscover: (input) => getPlatformOperationService()?.canAccess(input) === true,
-      authorize: (input) => getPlatformOperationService()?.canAccess(input) === true,
       execute: (input) => callPlatformDynamicTool(getPlatformOperationService(), input)
     },
     {
       id: "project-chat",
       tools: projectChatDynamicTools,
+      authorizeDiscover: ({metadata}) => Boolean(metadata?.projectId),
       execute: (input) => callProjectChatDynamicTool(getProjectChatOperationService(), input)
     },
     {

@@ -244,7 +244,7 @@ export class ClientInspectorAPI {
           versionPolicy: "fixed", reuseExisting: true });
       }
       case "artifact.acknowledge": case "artifact.unreference": {
-        if (fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
+        if (action === "artifact.unreference" && fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
         // Recheck the audience alongside the mutation, not in a separate lookup.
         return action === "artifact.acknowledge" ? this.artifacts.acknowledgePendingReference(context, fields.id)
           : this.artifacts.revokeReference(context, fields.id, fields.reason ?? "user");

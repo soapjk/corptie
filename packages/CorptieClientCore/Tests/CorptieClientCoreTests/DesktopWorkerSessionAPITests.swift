@@ -35,6 +35,13 @@ struct DesktopWorkerSessionAPITests {
         var creation = ClientWorkerSessionCreation(requestId: "session:a", projectId: "project:one", title: "Child",
                                                    mainRoleId: "agent:a", providerId: "provider:a")
         creation.parentWorkerSessionId = "session:parent"
+        _ = try await api("POST", "/desktop/worker-sessions/create") { request in
+            #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == nil)
+            #expect(request.value(forHTTPHeaderField: "X-Corptie-Operation-Id") == "session:a")
+            let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+            #expect(body["sourceSessionId"] == nil)
+            #expect(body["parentLogicalSessionId"] == "session:parent")
+        }.create(creation, sourceSessionID: nil)
         _ = try await api("POST", "/worker-sessions") { request in
             #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == "session:source")
             #expect(request.value(forHTTPHeaderField: "X-Corptie-Operation-Id") == "session:a")

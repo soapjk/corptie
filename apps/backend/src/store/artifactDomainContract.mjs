@@ -12,7 +12,7 @@ export const artifactDomainOperations = Object.freeze(Object.fromEntries([...Obj
     ...["readArtifactStorageMigrationPage", "readArtifactMaintenancePage", "readArtifactIncompleteContentPage", "readArtifactStartupMaintenanceState"].map(method => [method, "read"]),
     ...["indexArtifactMetadata", "markArtifactMaintenanceComplete", "recoverArtifactContentOperation", "claimArtifactOrphan"].map(method => [method, "write"]),
     ["recordArtifactSearchUsage", "write"], ["readArtifactPatchPlan", "read"], ["prepareArtifactPatch", "write"], ["prepareArtifactStorageMigration", "write"], ["prepareArtifactVisibility", "write"], ["readArtifactIntegrityVersions", "read"], ["readArtifactMessageImage", "read"], ["drainArtifactIndexJobs", "write"],
-    ...["Download", "Export", "Materialize", "Promotion", "LocalFile"].map(name => [`readArtifact${name}Plan`, "read"]),
+    ...["Download", "Export", "Materialize", "LocalFile"].map(name => [`readArtifact${name}Plan`, "read"]),
     ...["Download", "Export", "Materialize", "Promotion"].map(name => [`commitArtifact${name}`, "write"]),
     ["prepareArtifactCreate", "write"], ["prepareArtifactOwnership", "write"], ["prepareArtifactRetiredRelocation", "write"], ["prepareArtifactPublish", "write"], ["prepareArtifactPublishAndRepin", "write"], ["commitArtifactMutation", "write"], ["readArtifactMutation", "read"], ["prepareArtifactPage", "write"], ["commitArtifactPage", "write"], ["cancelArtifactPage", "write"], ["reconcileArtifactReadReservations", "write"], ["commitArtifactEvidence", "write"]]
     .map(([method, kind]) => [method, Object.freeze({method, kind})])

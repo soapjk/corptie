@@ -19,31 +19,43 @@ export function isDirectUserMessageSource(sourceType) {
   return resolveDirectMessageSourceCategory(sourceType) !== null;
 }
 
-// Resolve the authenticated binding's current turn on the database worker.
-// A previous direct user message cannot authorize a different turn.
-export function authorizeDirectUserTaskCreation({ store, session, logical, ttlMs = 30 * 60_000, now = () => new Date() }) {
+// Record a direct turn when present. Ordinary Task creation also accepts
+// collaboration, automation and work that outlives the initiating user turn.
+export function currentDirectUserEventId(store, session, logical) {
   const binding = logical?.activeBinding;
-  if (!session || logical?.legacySessionId !== session.id || binding?.state !== "active"
-      || binding.routingVersion !== logical.routingVersion) {
-    throw coded("STALE_SESSION_ROUTE", "Task creation requires the current Session binding.", 409);
-  }
+  if (!session || binding?.state !== "active" || logical.legacySessionId !== session.id) return null;
   const activeId = session.external?.activeTurnId ?? session.rawStatus?.activeTurnId;
   const turns = store.listUnsettledSessionTurns(session.id).filter(row =>
     row.binding_id === binding.bindingId && row.routing_version === binding.routingVersion
     && (!activeId || row.turn_id === activeId));
-  const turnId = turns.length === 1 ? turns[0].turn_id : null;
-  const delivery = turnId && store.getMessageDeliveryForProviderTurn(session.id, binding.bindingId, turnId);
+  if (turns.length !== 1) return null;
+  const delivery = store.getMessageDeliveryForProviderTurn(session.id, binding.bindingId, turns[0].turn_id);
   const event = delivery && store.getSessionEvent(`user-message:${delivery.messageId}`);
-  const sourceRejection = directUserTaskCreationRejection(event);
-  if (sourceRejection) throw coded(sourceRejection.code, sourceRejection.message, 403);
-  if (!matchesUserMessageDelivery(event, delivery, session.id)) {
-    throw coded("USER_MESSAGE_TURN_MISMATCH", "The direct user message does not belong to the current turn.", 403);
-  }
-  const eventAge = now().getTime() - Date.parse(event.createdAt);
-  if (!Number.isFinite(eventAge) || eventAge < -5_000 || eventAge > ttlMs) {
-    throw coded("TASK_CREATION_INTENT_EXPIRED", "The direct user message is outside the allowed Task-creation window.", 410);
-  }
-  return { logicalSessionId: logical.logicalSessionId, eventId: event.eventId, sequence: event.sequence, turnId };
+  return event && !directUserTaskCreationRejection(event) && matchesUserMessageDelivery(event, delivery, session.id)
+    ? event.eventId : null;
+}
+
+// An independently spawned TaskSession has no parent link. Its persisted
+// origin still identifies a second automatic generation, including via a shadow.
+export function creationDenial(store, session, parentId, eventId) {
+  const workerId = session?.workerSessionId;
+  if (!workerId) return null;
+  const worker = store.getWorkerSession(workerId);
+  if (worker?.parent_logical_session_id && parentId) return "CHILD_TASK_MANAGEMENT_FORBIDDEN";
+  if (eventId) return null;
+  if (worker?.parent_logical_session_id || store.getWorkerSessionCreationOrigin(workerId)?.originType === "session")
+    return "AUTOMATIC_TASK_RECURSION_FORBIDDEN";
+  return null;
+}
+
+export function sessionCreationOrigin(store, input, parentId) {
+  if (input?.originType !== "session") return input;
+  const logical = store.getLogicalSession(input.creatorSessionId) ?? store.getLogicalSessionByLegacySessionId(input.creatorSessionId);
+  const session = logical?.legacySessionId && store.getSession(logical.legacySessionId);
+  const eventId = currentDirectUserEventId(store, session, logical);
+  const code = creationDenial(store, session, parentId, eventId);
+  if (code) throw Object.assign(new Error("An automatically assigned TaskSession cannot recursively create more tasks."), {code, statusCode:403});
+  return {...input, creationContextMessageId:parentId ? null : eventId};
 }
 
 export function matchesUserMessageDelivery(event, delivery, sessionId) {
@@ -84,11 +96,4 @@ export function directUserTaskCreationRejection(event) {
     code: "DIRECT_USER_MESSAGE_REQUIRED",
     message: "Task creation evidence is not a direct user message."
   };
-}
-
-function coded(code, message, statusCode = 400) {
-  const error = new Error(message);
-  error.code = code;
-  error.statusCode = statusCode;
-  return error;
 }

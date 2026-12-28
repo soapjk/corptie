@@ -11,7 +11,7 @@ function tool(name, description, properties = {}, required = []) {
 }
 
 export const projectChatDynamicTools = Object.freeze([
-  tool("corptie_project_context", "Read the current Project Chat scope and its task sessions. Use only authorized Session tools for changes.")
+  tool("corptie_project_context", "Read the current Project and its TaskSessions. Use only authorized Session tools for changes.")
 ]);
 
 export function callProjectChatDynamicTool(service, input = {}) {

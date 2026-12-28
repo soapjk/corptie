@@ -88,3 +88,24 @@ test("Session automation uses the transport binding and rejects a different targ
   await assert.rejects(boundary.authorizeScheduledSessionTask({...scope, actor:{...actor,providerBindingId:"retired"}}), {code:"SESSION_TOOL_SCOPE_REQUIRED"});
   await assert.rejects(boundary.scheduledSessionHttpActor({headers:{"x-corptie-agent-id":"old-role"}}), {code:"SESSION_TOOL_SCOPE_REQUIRED"});
 });
+
+test("same-Project scheduling verifies the source binding and returns the target", async () => {
+  const checked = [];
+  const boundary = createScheduledSessionBoundary({
+    environmentName: "development",
+    store: {
+      getSessionReferenceData: id => ({
+        logical: { logicalSessionId: id, activeBinding: { bindingId: "binding:" + id } },
+        session: { id: "provider:" + id, projectId: id === "outside" ? "other" : "work", archived: id === "archived" }
+      }),
+      readSessionToolInvocation: ({ evidence }) => checked.push(evidence)
+    }
+  });
+  const authorize = logicalSessionId => boundary.authorizeScheduledSessionTask({
+    actor: { type: "session", id: "source" }, environment: "development", logicalSessionId
+  });
+  assert.equal((await authorize("peer")).session.id, "provider:peer");
+  assert.deepEqual(checked, [{ kind: "session-binding", sessionId: "provider:source", providerBindingId: "binding:source" }]);
+  await assert.rejects(authorize("outside"), { code: "AUTHORIZATION_REVOKED" });
+  await assert.rejects(authorize("archived"), { code: "AUTHORIZATION_REVOKED" });
+});

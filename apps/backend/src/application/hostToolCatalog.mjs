@@ -338,6 +338,8 @@ export class HostToolCatalog {
   }
 
   #isAuthorized(registered, context, phase) {
+    if (phase === "execute" && registered.authorizeDiscover && registered.authorizeDiscover !== registered.authorizeExecute
+        && !this.#isAuthorized(registered, context, "discover")) return false;
     const authorize = phase === "execute" ? registered.authorizeExecute : registered.authorizeDiscover;
     if (!authorize) return true;
     try {

@@ -35,9 +35,6 @@ export class SessionAuthorizationResolver {
     const session = claimedProductSessionId ? claimedSession : productSessionId ? this.store.getSession(productSessionId) : null;
     if (!session || session.id !== productSessionId || session.deletedAt || logical?.deletedAt)
       throw bindingError("Artifact access requires an authenticated active Session.");
-    const agent = session.agentId ? this.store.getAgent(session.agentId) : null;
-    if (!agent) throw bindingError("Session Agent binding is invalid.");
-    if (!invocation && input.actorId && input.actorId !== session.agentId) throw bindingError("Authenticated Agent does not match the Session binding.");
     const sessionKind = session.sessionKind;
     if (!["worker", "projectChat", "assistantChat"].includes(sessionKind)) throw bindingError("Session kind is invalid.");
     if (input.expectedSessionKind && input.expectedSessionKind !== sessionKind) throw bindingError("Session kind changed.");

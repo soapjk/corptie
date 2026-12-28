@@ -1,5 +1,4 @@
 import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
-import { requestRoleId } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "../application/desktopChatCreationHttp.mjs";
 
 export function handleCollaborationHttpRequest({
@@ -89,8 +88,11 @@ export function handleCollaborationHttpRequest({
         return sendJson(response, 202, await onSwitchWorkspace(null, await readJson(request), sessionMetadata));
       }
 
-      const sessionRead = request.method === "GET" && /^\/internal\/collaboration\/(?:session-capabilities|(?:worker-sessions|sessions|channels)(?:\/[^/]+)?)$/.test(url.pathname);
-      const actorAgentId = sessionRead ? null : await requiredActor(request, core);
+      if (!sessionMetadata.sessionId) throw apiError("SESSION_AUTHENTICATION_REQUIRED", "A bound Session is required.", 401);
+      // Role metadata is needed for resource presentation and memory only.
+      const needsRole = /^\/internal\/collaboration\/(agents|skills|memory|memories|acceptance)(\/|$)/.test(url.pathname)
+        || url.pathname.endsWith("/acceptance");
+      const actorAgentId = needsRole ? (await core.getAgentForSession(sessionMetadata.sessionId))?.agentId ?? null : null;
 
       if (request.method === "GET" && url.pathname === "/internal/collaboration/session-capabilities") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Session collaboration tools are unavailable.", 503);
@@ -137,7 +139,6 @@ export function handleCollaborationHttpRequest({
       if (request.method === "POST" && url.pathname === "/internal/collaboration/worker-sessions") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
         const input = await readJson(request);
-        if (input.parentWorkerSessionId != null) throw apiError("INVALID_INPUT", "Use child creation for a child Task.", 400);
         return sendJson(response, 201, await sessionCollaborationService.createWorkerSessionAndSession(
           dispatchMetadata(request, sessionMetadata), actorAgentId, input
         ));
@@ -587,13 +588,6 @@ async function handleProductRequest({ request, response, url, core, sessionChann
   }
 
   throw apiError("NOT_FOUND", "Collaboration product endpoint was not found.", 404);
-}
-
-async function requiredActor(request, core) {
-  const actorAgentId = requestRoleId(request);
-  if (!actorAgentId) throw apiError("ROLE_ID_REQUIRED", "A role resource reference is required.", 401);
-  if (!(await core.getAgent(actorAgentId))) throw apiError("AGENT_NOT_FOUND", `Agent ${actorAgentId} was not found.`, 403);
-  return actorAgentId;
 }
 
 function statusForCode(code) {

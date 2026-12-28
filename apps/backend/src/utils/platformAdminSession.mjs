@@ -1,10 +1,13 @@
+import { projectPlatformAction } from "../application/platformCatalogPermission.mjs";
 export function resolvePlatformAdminSession(store, input = {}) {
   const sessionId = text(input.sessionId);
   const session = sessionId ? store?.getSession(sessionId) : null;
+  const admin = session && store.sessionHasCapability(session.id, "platform.manage");
+  const projectScope = !admin && projectPlatformAction(input.tool, input.action) ? session?.projectId : null;
   if (!session || session.archived
     || session.deletedAt
     || session.deleted_at
-    || !store.sessionHasCapability(session.id, "platform.manage")) {
+    || (!projectScope && !admin)) {
     const error = new Error("Platform administration requires an authenticated Session with the platform.manage capability.");
     error.code = "PLATFORM_ADMIN_SESSION_REQUIRED";
     throw error;
@@ -15,7 +18,16 @@ export function resolvePlatformAdminSession(store, input = {}) {
     error.code = "PLATFORM_ADMIN_SESSION_REQUIRED";
     throw error;
   }
+  if (projectScope) {
+    const target = input.targetSessionId && (store.getSession(input.targetSessionId)
+      ?? store.getSession(store.getLogicalSession(input.targetSessionId)?.legacySessionId));
+    if ((input.projectId && input.projectId !== projectScope) || logical.projectId !== projectScope
+        || (input.taskId && store.getWorkerSession(input.taskId)?.project_id !== projectScope)
+        || (input.targetSessionId && target?.projectId !== projectScope))
+      throw Object.assign(new Error("The target belongs to another Project."), {code:"TASK_OUTSIDE_PROJECT",statusCode:403});
+  }
   return Object.freeze({
+    ...(projectScope && {projectScope}),
     session,
     actorSessionId: session.id,
     logicalSessionId: logical.logicalSessionId

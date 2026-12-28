@@ -1,3 +1,4 @@
+import { sessionCreationOrigin } from "../application/directUserTaskCreationAuthorization.mjs";
 import { validateSessionAutomation } from "../domain/projectSessionAutomation.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import {CollaborationCore} from "../collaboration/collaborationCore.mjs";
@@ -109,7 +110,8 @@ class ProjectTaskDatabaseService {
         return existing;
       }
     }
-    const workerSession = this.store.createWorkerSession(normalized, options.creationOrigin ?? {}, {
+    const origin = sessionCreationOrigin(this.store, options.creationOrigin, normalized.parentWorkerSessionId);
+    const workerSession = this.store.createWorkerSession(normalized, origin ?? {}, {
       processingSource: options.processingSource, processingJobId: options.processingJobId,
       creationPending: options.creationPending === true
     });
@@ -329,7 +331,7 @@ function workerSessionCreationMatches(existing, input) {
 
 function creationOriginMatches(existing, input = {}) {
   if (!existing || existing.originType !== (input.originType ?? "system")) return false;
-  return ["creatorSessionId", "creationContextWorkerSessionId", "creationContextMessageId", "operationId"]
+  return ["creatorSessionId", "creationContextWorkerSessionId", "operationId"]
     .every(key => existing[key] === (input[key] ?? null));
 }
 
