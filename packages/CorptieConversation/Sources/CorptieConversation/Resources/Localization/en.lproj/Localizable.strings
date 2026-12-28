@@ -890,6 +890,11 @@
 "筛选引擎" = "Filter engines";
 "设备管理" = "Device Management";
 "筛选设备" = "Filter devices";
+"已选全部 %lld 台" = "All selected (%lld)";
+"已选 %lld / %lld 台" = "%lld of %lld selected";
+"匹配 %lld 台 · 已选 %lld / %lld 台" = "Matches: %lld · %lld of %lld selected";
+"至少保留一台设备" = "Keep at least one device selected";
+"全选" = "Select all";
 "管理" = "Manage";
 "管理 Worktree" = "Manage Worktree";
 "管理与操作" = "Management and actions";

@@ -11,12 +11,37 @@ struct PadStandardTimelineFixture: View {
     var body: some View {
         if ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_FIXTURE"] == "1" {
             OutlineFixture()
+        } else if let scenario = ProcessInfo.processInfo.environment["CORPTIE_DEVICE_FILTER_FIXTURE"] {
+            DeviceFilterFixture(failed: scenario == "retry")
         } else if let scene = ProcessInfo.processInfo.environment["CORPTIE_CREATION_FIXTURE"] {
             CreationComposerFixture(task: scene == "task")
         } else if ProcessInfo.processInfo.environment["CORPTIE_REASONING_FIXTURE"] == "1" {
             ComposerReasoningFixture()
         } else {
             StandardTimelineContent()
+        }
+    }
+}
+
+private struct DeviceFilterFixture: View {
+    @State var failed: Bool
+    @State private var selection: Set<String>?
+    @State private var managing = false
+
+    var body: some View {
+        let devices = [
+            GlobalDeviceOption(id: "host", name: "Studio Mac mini", icon: .macMini, detail: "已连接",
+                               routes: [.cloud], state: .online),
+            GlobalDeviceOption(id: "build", name: "Build", icon: .ubuntu, detail: failed ? "已离线" : "已连接",
+                               routeDetail: "经 Studio Mac mini 转接", routes: [.relay],
+                               state: failed ? .offline : .online, issue: failed ? "设备连接失败" : nil)
+        ]
+        VStack {
+            if managing { Text("已打开设备管理") }
+            GlobalDeviceSelector(devices: devices, selection: $selection, diameter: PadBottomTabBar.phoneHeight,
+                                 retry: { if $0 == "build" { failed = false } },
+                                 manageDevices: { managing = true })
+                .accessibilityIdentifier("fixture-device-filter")
         }
     }
 }

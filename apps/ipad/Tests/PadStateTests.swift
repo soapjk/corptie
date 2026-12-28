@@ -237,7 +237,8 @@ struct PadStateTests {
         #expect(online.row.relayStatus?.state == .online)
         #expect(online.row.subtitle == viaMac)
         #expect(online.option.state == .online)
-        #expect(online.option.detail == PadL10n("已连接") + " · " + viaMac)
+        #expect(online.option.detail == PadL10n("已连接"))
+        #expect(online.option.routeDetail == viaMac)
 
         remote.realtimeConnected = false
         remote.realtimePausedAt = Date()
@@ -250,7 +251,8 @@ struct PadStateTests {
         #expect(failed.row.relayStatus?.state == .offline)
         #expect(failed.option.state == .offline)
         #expect(failed.option.issue != nil)
-        #expect(failed.option.detail?.contains(viaMac) == true)
+        #expect(failed.option.detail == failed.row.relayStatus?.text)
+        #expect(failed.option.routeDetail == viaMac)
         #expect(gateway.deviceStatus(in: primary).state == .online)
 
         remote.realtimeReconnectFailed = false
@@ -286,12 +288,15 @@ struct PadStateTests {
         let unselected = inactive.selectorOption(connection: gateway, workspace: workspace, loading: false, issue: nil)
         #expect(unselected?.state == nil)
         #expect(unselected?.detail == PadL10n("已配对 · 可转接"))
+        #expect(unselected?.routeDetail == nil)
         #expect(direct.relayStatus == nil)
         #expect(direct.subtitle == "局域网 · 转接")
         let relayed = try row(using: PadConnection(gateway: gateway, host: host))
         #expect(relayed.id == direct.id)
         #expect(relayed.relayStatus?.state == .online)
         #expect(relayed.subtitle == String(format: PadL10n("经 %@ 转接"), "Mac"))
+        let selected = relayed.selectorOption(connection: gateway, workspace: workspace, loading: false, issue: nil)
+        #expect(selected?.routeDetail == relayed.subtitle)
     }
 
     @Test func relayStatusCannotOutliveItsGrantOrGateway() {

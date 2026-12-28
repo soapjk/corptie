@@ -305,6 +305,35 @@ public extension ButtonStyle where Self == CorptieInlineButtonStyle {
     static var corptieContainer: Self { Self(.container) }
 }
 
+#if os(iOS)
+struct PhoneSearchField: View {
+    let prompt: String
+    @Binding var query: String
+    let identifier: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField(prompt, text: $query, prompt: Text(prompt).foregroundStyle(.secondary))
+                .submitLabel(.search)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier(identifier)
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieInline)
+                .accessibilityLabel(Text("清除搜索", bundle: .module))
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, query.isEmpty ? 12 : 0)
+        .frame(minHeight: 44)
+    }
+}
+#endif
+
 public struct ClearAllButton: View {
     private let action: @MainActor () -> Void
 
