@@ -172,6 +172,14 @@ public struct ConversationModelButton<Picker: View>: View {
     public func trigger(highlighted: Bool) -> some View {
         let logoSize: CGFloat = compact || compactCreation ? 14 : 18
         let minimumWidth = compact ? ComposerShellMetrics.actionGlyphEdge : nil
+        #if os(macOS)
+        // Reuse the logo slot while waiting. Only a change in content should move the toolbar.
+        let progressInLogo = busy && !compact && !compactCreation
+        let widthLimit = minimumWidth ?? maxWidth
+        #else
+        let progressInLogo = false
+        let widthLimit = maxWidth
+        #endif
         return Button { showsPicker.toggle() } label: {
             HStack(spacing: 3) {
                 if ComposerServiceTier.isFast(serviceTier) {
@@ -184,6 +192,8 @@ public struct ConversationModelButton<Picker: View>: View {
                     ComposerReasoningIndicator(value: reasoning, labels: reasoningLabels, height: 14, fontSize: 10)
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .accessibilityHidden(true)
+                } else if progressInLogo {
+                    ComposerModelMenuLabel.activity.frame(width: logoSize, height: logoSize)
                 } else {
                     Group {
                         if let logo { logo.resizable().interpolation(.high).scaledToFit() }
@@ -193,23 +203,15 @@ public struct ConversationModelButton<Picker: View>: View {
                     .accessibilityHidden(true)
                 }
                 if !compact {
-                    ComposerModelMenuLabel(modelLabel: model, reasoningShortLabel: reasoning, isBusy: busy,
+                    ComposerModelMenuLabel(modelLabel: model, reasoningShortLabel: reasoning, isBusy: busy && !progressInLogo,
                         maxWidth: maxWidth, showsSurface: false, presentation: compactCreation ? .compact : .regular,
-                        reasoningLabels: reasoningLabels, reservesNameSpace: !compactCreation)
+                        reasoningLabels: reasoningLabels)
                         .transition(.opacity)
                 }
             }
             .padding(.horizontal, compact || compactCreation ? 0 : 3)
-            #if os(macOS)
-            // Preserve compact creation's flexible width. A longer reasoning
-            // label may still use the remaining toolbar space.
-            .frame(minWidth: compactCreation ? 84 : (minimumWidth ?? min(158, maxWidth)),
-                   maxWidth: compact ? minimumWidth : maxWidth)
+            .frame(minWidth: compactCreation ? 84 : minimumWidth, maxWidth: widthLimit)
             .fixedSize(horizontal: !compactCreation, vertical: false)
-            #else
-            .frame(minWidth: compactCreation ? 84 : minimumWidth, maxWidth: maxWidth)
-            .fixedSize(horizontal: !compactCreation, vertical: false)
-            #endif
             .frame(height: max(ComposerShellMetrics.modelMenuHeight, creationControlHeight))
             .contentShape(Rectangle())
         }

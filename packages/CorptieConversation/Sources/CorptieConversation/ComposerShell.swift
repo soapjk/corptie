@@ -602,12 +602,10 @@ public struct ComposerModelMenuLabel: View {
     private let maxWidth: CGFloat
     private let showsSurface: Bool
     private let presentation: ComposerModelMenuPresentation
-    private let reservesNameSpace: Bool
 
     public init(modelLabel: String, reasoningShortLabel: String, isBusy: Bool, maxWidth: CGFloat,
                 showsSurface: Bool = true, presentation: ComposerModelMenuPresentation = .compact,
-                isFast: Bool = false, reasoningLabels: [String] = [], reservesNameSpace: Bool = false) {
-        self.reservesNameSpace = reservesNameSpace
+                isFast: Bool = false, reasoningLabels: [String] = []) {
         self.presentation = presentation
         self.isFast = isFast
         self.modelLabel = modelLabel
@@ -653,7 +651,7 @@ public struct ComposerModelMenuLabel: View {
 
     private var menuText: some View {
         HStack(spacing: 4) {
-            if isBusy && presentation == .compact { activity }
+            if isBusy && presentation == .compact { Self.activity }
             if isFast {
                 Image(systemName: "bolt.fill").font(.caption)
                     .foregroundStyle(ComposerPalette.modelAccent)
@@ -664,11 +662,6 @@ public struct ComposerModelMenuLabel: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 #if os(macOS)
-                // A regular model name gets a stable proposal, including the
-                // pending spinner (16 pt plus spacing). Narrow toolbars may compress it.
-                .frame(minWidth: reservesNameSpace ? 0 : nil,
-                       idealWidth: reservesNameSpace ? (isBusy ? 80 : 100) : nil,
-                       maxWidth: reservesNameSpace ? .infinity : nil, alignment: .leading)
                 .contentTransition(.opacity)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: modelLabel)
                 #endif
@@ -682,12 +675,12 @@ public struct ComposerModelMenuLabel: View {
                     .lineLimit(1)
                     .layoutPriority(1)
             }
-            if isBusy && presentation == .regular { activity }
+            if isBusy && presentation == .regular { Self.activity }
         }
         .foregroundStyle(ComposerPalette.primaryText)
     }
 
-    private var activity: some View {
+    static var activity: some View {
         ProgressView().controlSize(.small).frame(width: 16, height: 16)
     }
 }
