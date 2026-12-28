@@ -858,7 +858,7 @@ struct PadProjectOutline: View {
             }
             if rows.hiddenCount > 0 {
                 showAllTasksButton(source: source, projectID: projectID, hiddenCount: rows.hiddenCount)
-                    .padGroupGuide(phone: isPhone)
+                    .padGroupMoreButton(phone: isPhone)
             }
         }
     }
@@ -877,7 +877,6 @@ struct PadProjectOutline: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
-        .padding(.leading, isPhone ? 0 : PadOutlineMetrics.tabletTextInset)
         .accessibilityLabel("展开全部会话，还剩 \(hiddenCount) 个")
     }
 
@@ -1415,9 +1414,8 @@ struct PadProjectOutline: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: isPhone ? .center : .leading)
             }
             .buttonStyle(.corptieInline)
-            .padding(.leading, isPhone ? 0 : PadOutlineMetrics.tabletTextInset)
             .accessibilityIdentifier("outline-more-" + source.key(key.outlineID) + "-history")
-            .padGroupGuide(phone: isPhone)
+            .padGroupMoreButton(phone: isPhone)
         }
     }
 
@@ -1510,9 +1508,9 @@ struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
     }
 
     var body: some View {
-        let edge: CGFloat = phone ? 31 : PadOutlineMetrics.tabletAvatar
+        let column = PadOutlineMetrics.GroupColumn(phone: phone)
+        let edge = column.avatarSize
         let height: CGFloat = phone ? 55 : 48
-        let leading: CGFloat = phone ? 9 : PadOutlineMetrics.tabletHeaderLeading
         let titleSpacing: CGFloat = 10
         ProjectOutlineHeaderRow(minimumHeight: height, toggleExpanded: action) {
             Button { action?() } label: {
@@ -1549,12 +1547,12 @@ struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
                 trailing()
             }
         }
-        .padding(.leading, leading)
+        .padding(.leading, column.headerLeading)
         .padding(.trailing, phone ? 16 : 12)
         .overlay(alignment: .bottom) {
             if !firstRowSelected {
                 Rectangle().fill(.primary.opacity(0.10)).frame(height: pixel)
-                    .padding(.leading, leading + edge + titleSpacing).allowsHitTesting(false)
+                    .padding(.leading, column.headerLeading + edge + titleSpacing).allowsHitTesting(false)
             }
         }
     }
@@ -2252,8 +2250,9 @@ private struct PadOutlineRow: View {
             }
             if let parentID = hierarchyProjection.footerParentByRowID[task.id],
                let parentTask = hierarchyProjection.taskByID[parentID] {
+                let column = PadOutlineMetrics.GroupColumn(phone: isPhone)
                 childrenFooter(parentTask)
-                    .padding(.leading, isPhone ? 64 : 64 - PadOutlineMetrics.tabletGroupInset)
+                    .padding(.leading, layout.grouped || layout.tablet ? 64 - column.width : 64)
             }
         }
     }

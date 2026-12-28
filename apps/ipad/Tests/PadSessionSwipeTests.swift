@@ -95,6 +95,52 @@ struct PadSessionSwipeTests {
     }
 
     #if os(macOS)
+    @Test func groupedPhoneSwipesLeaveTheGuideAndItsGutterClear() throws {
+        for (scheme, scale, unread, dx) in [
+            (ColorScheme.dark, 3, false, CGFloat(76)), // Rename only.
+            (.light, 2, true, 68), (.dark, 3, true, 136), (.light, 2, true, 205),
+            (.dark, 3, false, -136), (.light, 2, false, -205)
+        ] {
+            let options = PadSessionSwipeOptions(kind: .task, unread: unread)
+            var motion = PadSessionSwipeMotion()
+            motion.drag(dx, options: options)
+            let leading = motion.offset > 0
+            let distance = abs(motion.offset)
+            let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true)
+            let row = Color.primary.frame(height: 55)
+                .padding(.leading, layout.titleLeadingInset(card: false))
+                .modifier(layout)
+                .offset(x: motion.offset)
+                .overlay(alignment: leading ? .leading : .trailing) {
+                    PadSessionSwipeButtons(options: options, leading: leading, distance: distance,
+                                           armed: motion.armed, perform: { _ in })
+                }
+                .clipped()
+                .padGroupGuide(phone: true, last: false)
+                .frame(width: 288)
+                .environment(\.layoutDirection, .leftToRight)
+                .environment(\.colorScheme, scheme)
+                .environment(\.displayScale, CGFloat(scale))
+            let renderer = ImageRenderer(content: row)
+            renderer.scale = CGFloat(scale)
+            let image = try #require(renderer.cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            func alpha(_ x: Int, _ y: Int) -> CGFloat {
+                bitmap.colorAt(x: x, y: y)?.alphaComponent ?? -1
+            }
+            #expect(image.width == 288 * scale && image.height == 55 * scale)
+            for x in (24 * scale)..<(25 * scale) {
+                #expect((0..<image.height).allSatisfy { (0.15...0.21).contains(alpha(x, $0)) })
+            }
+            #expect(((25 * scale)..<(30 * scale)).allSatisfy { x in
+                (0..<image.height).allSatisfy { alpha(x, $0) == 0 }
+            })
+            let center = motion.armed ? Int(distance / 2) : 38
+            let buttonX = (leading ? 30 + center : 288 - center) * scale
+            #expect((0..<image.height).contains { alpha(buttonX, $0) > 0.8 })
+        }
+    }
+
     @Test func actionsRevealFromTheCorrectEdgeAndStayInsideTheRow() throws {
         for leading in [true, false] {
             for distance: CGFloat in [68, 136, 205] {
