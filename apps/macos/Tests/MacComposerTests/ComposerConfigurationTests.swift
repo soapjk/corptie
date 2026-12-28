@@ -97,9 +97,9 @@ final class ComposerConfigurationTests: XCTestCase {
         func updateNSView(_ nsView: NSView, context: Context) {}
     }
 
-    func testLongReasoningMovesLeadingControlsAndKeepsVoiceAnchored() throws {
+    func testModelAndReasoningMoveLeadingControlsAndKeepVoiceAndSendAnchored() throws {
         _ = NSApplication.shared
-        let mode = NSView(), permission = NSView(), voice = NSView()
+        let mode = NSView(), permission = NSView(), voice = NSView(), send = NSView()
         func toolbar(_ value: String, model: String, busy: Bool) -> some View {
             SessionComposerToolbar {
                 ToolbarAnchor(view: mode).frame(width: 24, height: 24)
@@ -108,7 +108,9 @@ final class ComposerConfigurationTests: XCTestCase {
                     busy: busy, maxWidth: 220, reasoningLabels: ["高", "极高", "Extra High"]) { EmptyView() }
             } usage: { EmptyView() } voice: {
                 ToolbarAnchor(view: voice).frame(width: 24, height: 24)
-            } action: { Text("Send") }
+            } action: {
+                ToolbarAnchor(view: send).frame(width: 28, height: 28)
+            }
             .frame(width: 600, height: 48)
             .transaction { $0.disablesAnimations = true }
         }
@@ -123,7 +125,7 @@ final class ComposerConfigurationTests: XCTestCase {
             host.rootView = toolbar(label, model: model, busy: busy)
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            return try [mode, permission, voice].map { anchor in
+            return try [mode, permission, voice, send].map { anchor in
                 _ = try XCTUnwrap(anchor.window)
                 return anchor.convert(anchor.bounds, to: host).midX
             }
@@ -133,11 +135,14 @@ final class ComposerConfigurationTests: XCTestCase {
         let wide = try positions("Extra High")
         XCTAssertLessThan(wide[0], initial[0] - 15)
         XCTAssertEqual(initial[0] - wide[0], initial[1] - wide[1], accuracy: 1)
-        XCTAssertEqual(wide[2], initial[2], accuracy: 1)
+        XCTAssertEqual(wide.suffix(2), initial.suffix(2))
         // Exercise one mounted toolbar through submission, confirmation and rollback.
         for (reason, expected) in [("Extra High", wide), ("高", initial)] {
             XCTAssertEqual(try positions(reason, busy: true), expected)
-            XCTAssertEqual(try positions(reason, model: String(repeating: "Model ", count: 8)), expected)
+            let longer = try positions(reason, model: String(repeating: "Model ", count: 8))
+            XCTAssertLessThan(longer[0], expected[0] - 15)
+            XCTAssertEqual(expected[0] - longer[0], expected[1] - longer[1], accuracy: 1)
+            XCTAssertEqual(longer.suffix(2), expected.suffix(2))
             XCTAssertEqual(try positions(reason), expected)
         }
     }

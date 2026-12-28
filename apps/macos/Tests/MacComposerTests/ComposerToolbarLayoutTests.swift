@@ -90,9 +90,11 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         XCTAssertEqual(image.bounds.size, NSSize(width: 14, height: 14))
     }
 
-    func testModelTriggerKeepsLogoAndNameTogetherInBothAppearances() throws {
+    func testModelTriggerKeepsLogoNameAndReasoningTogetherInBothAppearances() throws {
         let model = ComposerModelPickerButton(currentProvider: "codex", providers: [],
             currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) { EmptyView() }
+        let nameWidth = NSHostingView(rootView: Text("6.3 Astra")
+            .font(.system(size: 13.5, weight: .semibold, design: .rounded))).fittingSize.width
         for scheme in [ColorScheme.light, .dark] {
             func render(_ highlighted: Bool) throws -> NSBitmapImageRep {
                 let renderer = ImageRenderer(content: model.trigger(highlighted: highlighted)
@@ -104,15 +106,28 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             XCTAssertEqual(idle.pixelsHigh, 60)
             XCTAssertEqual(idle.pixelsWide, active.pixelsWide)
             XCTAssertEqual(idle.pixelsHigh, active.pixelsHigh)
+            // At 2x the logo ends at x=42 and the name starts at x=48.
+            let split = 48 + Int((nameWidth * 2).rounded()) + 4
+            guard idle.pixelsWide > split else { return XCTFail("Missing space for the reasoning label") }
             func hasInk(_ x: Int) -> Bool {
-                (0..<idle.pixelsHigh).contains { (idle.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.5 }
+                let threshold: CGFloat = x < split ? 0.5 : 0.2 // The reasoning label uses secondary ink.
+                return (0..<idle.pixelsHigh).contains { (idle.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > threshold }
             }
-            // At 2x the leading 3pt inset and 18pt logo end at x=42.
             let logoEdge = try XCTUnwrap((0..<42).last(where: hasInk))
-            let firstLetter = try XCTUnwrap((42..<idle.pixelsWide).first(where: hasInk))
+            let firstLetter = try XCTUnwrap((42..<split).first(where: hasInk))
             let gap = CGFloat(firstLetter - logoEdge - 1) / 2
             XCTAssertGreaterThanOrEqual(gap, 2)
             XCTAssertLessThanOrEqual(gap, 6)
+            // Split at the middle of the 4 pt gap. Check both sides so spare
+            // space can't move from between the labels to the end of the button.
+            let lastLetter = try XCTUnwrap((firstLetter..<split).last(where: hasInk))
+            let levelStart = try XCTUnwrap((split..<idle.pixelsWide).first(where: hasInk))
+            let levelEnd = try XCTUnwrap((levelStart..<idle.pixelsWide).last(where: hasInk))
+            let levelGap = CGFloat(levelStart - lastLetter - 1) / 2
+            XCTAssertGreaterThanOrEqual(levelGap, 3)
+            XCTAssertLessThanOrEqual(levelGap, 8)
+            XCTAssertLessThanOrEqual(CGFloat(idle.pixelsWide - levelEnd - 1) / 2, 6)
+            print("6.3 Astra / max \(scheme) width=\(CGFloat(idle.pixelsWide) / 2)pt inkGap=\(levelGap)pt")
             for x in [3, 45, idle.pixelsWide - 4] {
                 let mid = idle.pixelsHigh / 2
                 XCTAssertEqual(try XCTUnwrap(idle.colorAt(x: x, y: mid)).alphaComponent, 0)
@@ -146,25 +161,31 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         }
     }
 
-    func testModelTriggerKeepsItsAnchorAcrossLabelsAndPendingStates() throws {
+    func testModelTriggerFitsItsContentAndKeepsItsWidthWhilePending() throws {
         func size(_ name: String, provider: String = "codex", fast: Bool = false, busy: Bool = false,
                   compact: Bool = false, limit: CGFloat = 176) -> CGSize {
             NSHostingView(rootView: ComposerModelPickerButton(currentProvider: provider, providers: [],
                 currentModelLabel: name, reasoning: fast ? "Extra High" : "", serviceTier: fast ? "fast" : nil,
                 busy: busy, maxWidth: limit, compact: compact) { EmptyView() }).fittingSize
         }
+        let label = NSHostingView(rootView: Text("6.3 Astra")
+            .font(.system(size: 13.5, weight: .semibold, design: .rounded))).fittingSize
         let short = size("6.3 Astra")
-        XCTAssertEqual(short.width, 158, accuracy: 1)
+        XCTAssertEqual(short.width, 3 + 18 + 3 + label.width + 3, accuracy: 1)
+        XCTAssertLessThan(size("A").width, short.width)
+        XCTAssertEqual(size("6.3 Astra", busy: true), short)
         XCTAssertEqual(short.height, 30)
         XCTAssertEqual(size("6.3 Astra", limit: 240), short)
         let long = String(repeating: "Long model ", count: 8)
         for provider in ["codex", "claude-sdk", "openclacky", "unknown"] {
-            for limit: CGFloat in [144, 176, 194] {
+            for limit: CGFloat in [128, 144, 176, 194] {
                 let full = size(long, provider: provider, fast: true, busy: true, limit: limit)
                 XCTAssertLessThanOrEqual(full.width, limit + 1)
-                XCTAssertEqual(full.width, size("A", provider: provider, fast: true, limit: limit).width, accuracy: 0.5)
-                XCTAssertEqual(size(long, provider: provider, busy: true, limit: limit).width,
-                               size("A", provider: provider, limit: limit).width, accuracy: 0.5)
+                XCTAssertEqual(full, size(long, provider: provider, fast: true, limit: limit))
+                let capped = size(long, provider: provider, limit: limit)
+                XCTAssertGreaterThan(capped.width, short.width)
+                XCTAssertLessThanOrEqual(capped.width, limit + 1)
+                XCTAssertEqual(capped, size(long, provider: provider, busy: true, limit: limit))
                 XCTAssertEqual(full.height, short.height)
             }
             let compact = size(long, provider: provider, compact: true)
