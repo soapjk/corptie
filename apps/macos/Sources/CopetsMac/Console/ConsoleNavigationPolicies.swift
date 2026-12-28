@@ -342,7 +342,7 @@ struct ConsoleGroupStatusIndicators: View {
     var body: some View {
         if !isExpanded && (isProcessing || hasUnread) {
             HStack(spacing: 6) {
-                if isProcessing { TaskActivityIndicator(activity: .processing, isActive: false, runningColor: .green) }
+                if isProcessing { TaskActivityIndicator(activity: .processing, isActive: isActive, runningColor: .green) }
                 if hasUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
             }
         }

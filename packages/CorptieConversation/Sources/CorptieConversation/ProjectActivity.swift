@@ -145,16 +145,11 @@ class ProjectActivityFlowView: NSView {
         stopObservingWindow()
         if tracksVisibility, let window {
             observedWindow = window
+            let center = NotificationCenter.default
             for name in [NSWindow.didChangeOcclusionStateNotification,
                          NSWindow.didMiniaturizeNotification,
                          NSWindow.didDeminiaturizeNotification] {
-                NotificationCenter.default.addObserver(
-                    self, selector: #selector(windowVisibilityChanged(_:)), name: name, object: window
-                )
-            }
-            let center = NotificationCenter.default
-            for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
-                center.addObserver(self, selector: #selector(windowVisibilityChanged(_:)), name: name, object: NSApp)
+                center.addObserver(self, selector: #selector(windowVisibilityChanged(_:)), name: name, object: window)
             }
             if let clip = enclosingScrollView?.contentView {
                 center.addObserver(self, selector: #selector(windowVisibilityChanged(_:)),
@@ -168,8 +163,6 @@ class ProjectActivityFlowView: NSView {
         if let observedWindow {
             let center = NotificationCenter.default
             center.removeObserver(self, name: nil, object: observedWindow)
-            center.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: NSApp)
-            center.removeObserver(self, name: NSApplication.didResignActiveNotification, object: NSApp)
             center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
             self.observedWindow = nil
         }

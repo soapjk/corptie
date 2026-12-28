@@ -250,18 +250,22 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         }
     }
 
+    private func childHierarchy(_ states: [String], childCount: Int) throws -> TaskHierarchySummary {
+        let pending = states.enumerated().map { index, state in
+            #"{"id":"\#(index)","title":"Child","activity":{"phase":"preparation","state":"\#(state)","reason":""}}"#
+        }.joined(separator: ",")
+        return try JSONDecoder().decode(TaskHierarchySummary.self, from: Data("""
+            {"version":1,"rootWorkerSessionId":"root","depth":0,"revision":1,
+             "childCount":\(childCount),"completedChildCount":0,"activeChildCount":\(childCount),
+             "pendingChildren":[\(pending)],"actions":{"createChild":{"available":true}},
+             "acceptance":{"state":"not_applicable"}}
+            """.utf8))
+    }
+
     func testPendingChildProgressCountsOnlyActiveCreationsAndPrioritizesBlockers() throws {
         func progress(_ states: [String], childCount: Int = 0) throws -> ConsoleChildProgress? {
-            let pending = states.enumerated().map { index, state in
-                #"{"id":"\#(index)","title":"Child","activity":{"phase":"preparation","state":"\#(state)","reason":""}}"#
-            }.joined(separator: ",")
-            let hierarchy = try JSONDecoder().decode(TaskHierarchySummary.self, from: Data("""
-                {"version":1,"rootWorkerSessionId":"root","depth":0,"revision":1,
-                 "childCount":\(childCount),"completedChildCount":0,"activeChildCount":\(childCount),
-                 "pendingChildren":[\(pending)],"actions":{"createChild":{"available":true}},
-                 "acceptance":{"state":"not_applicable"}}
-                """.utf8))
-            return ConsoleChildProgress(hierarchy: hierarchy, runningChildren: 0)
+            let hierarchy = try childHierarchy(states, childCount: childCount)
+            return ConsoleChildProgress(hierarchy: hierarchy, runningChildren: 0, isActive: true)
         }
         XCTAssertNil(try progress([]))
         XCTAssertNil(try progress(["waiting_dependency", "cancelled"]))
@@ -474,6 +478,113 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         host.rootView = root(2, showsAll: true)
         settle(0.1)
         XCTAssertEqual(outline.numberOfRows, 3, "Show more changes must not be mistaken for layout-only updates")
+    }
+
+    // The test runner need not be in front for its real outline and layers to play.
+    private final class RunningListWindow: NSWindow {
+        override var occlusionState: NSWindow.OcclusionState { .visible }
+    }
+
+    func testRunningRingsFollowVisibleRowsAcrossSelectionScrollAndCollapse() throws {
+        _ = NSApplication.shared
+        let rows = (0..<120).map { index in
+            SessionRowModel(session: TaskSession(id: "ring-\(index)", title: "Session \(index)", agent: "Fixture",
+                roleId: nil, sessionKind: index == 0 ? .worker : .assistantChat, status: .running, progress: 0,
+                summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "",
+                accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil))
+        }
+        var parent = motionTasks(count: 1, session: rows[0].session)[0]
+        parent.hierarchy = try childHierarchy([], childCount: 1)
+        func list(selected: Int, expanded: Bool = true, active: Bool = true) -> some View {
+            let status = ConsoleGroupStatusIndicators(isExpanded: expanded, isProcessing: true,
+                                                       hasUnread: false, isActive: active)
+            let group = ConsoleNativeOutlineGroup(id: "running", header: AnyView(status), rows: rows,
+                isExpanded: expanded, rowTrailingDisclosureIndicator: { $0 === rows[0] }, rowHeight: { _ in 44 })
+            return ConsoleNativeOutline(groups: { [group] }) { row in
+                ConsoleSidebarSessionRow(row: row, runningChildren: row === rows[0] ? 1 : 0,
+                    task: row === rows[0] ? parent : nil, isActive: active, isSelected: row === rows[selected],
+                    select: { _ in }, menuContent: { _, _ in EmptyView() })
+                    .environmentObject(BackendClient.shared)
+            }
+        }
+        let host = NSHostingView(rootView: list(selected: 0))
+        host.sizingOptions = []
+        let window = RunningListWindow(contentRect: .init(x: 24, y: 80, width: 296, height: 206),
+                                       styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = true
+        window.animationBehavior = .none
+        window.orderBack(nil)
+        window.contentView = host
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        settle(0.15)
+        let table = try XCTUnwrap(findTable(in: host))
+        func rotations(_ view: NSView) -> [CALayer] {
+            let local = (view.layer?.sublayers ?? []).filter { $0.animation(forKey: "runningRotation") != nil }
+            return local + view.subviews.flatMap { rotations($0) }
+        }
+        func rings(_ row: Int) throws -> [CALayer] {
+            rotations(try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: false)))
+        }
+        XCTAssertEqual(table.numberOfRows, rows.count + 1)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.isKeyWindow)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertTrue(rotations(table).isEmpty)
+            return
+        }
+        XCTAssertEqual(try rings(1).count, 2, "Running parent and child summary")
+        let unselected = try XCTUnwrap(rings(2).first)
+        for selected in [1, 2, 0] {
+            host.rootView = list(selected: selected)
+            settle(0.06)
+            XCTAssertEqual(try rings(1).count, 2)
+            XCTAssertTrue(try rings(2).first === unselected)
+            let before = try XCTUnwrap(unselected.presentation()?.transform)
+            settle(0.10)
+            let after = try XCTUnwrap(unselected.presentation()?.transform)
+            XCTAssertGreaterThan(abs(atan2(after.m12, after.m11) - atan2(before.m12, before.m11)), 0.1)
+        }
+        var scrollCosts = [Double]()
+        for index in 6...26 {
+            let start = CACurrentMediaTime()
+            table.scrollRowToVisible(index)
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+            scrollCosts.append((CACurrentMediaTime() - start) * 1000)
+            settle(0.016)
+        }
+        let median = scrollCosts.sorted()[scrollCosts.count / 2]
+        print("Running rings: \(rows.count) rows, scroll + layout median \(median) ms, app active \(NSApp.isActive)")
+        for index in [26, 60, 119, 2] {
+            table.scrollRowToVisible(index)
+            settle(0.08)
+            XCTAssertEqual(try rings(index).count, 1)
+            XCTAssertLessThanOrEqual(rotations(table).count, table.rows(in: table.visibleRect).length + 1)
+        }
+        table.scrollRowToVisible(0)
+        settle(0.06)
+        host.rootView = list(selected: 1, active: false)
+        settle(0.06)
+        XCTAssertTrue(rotations(table).isEmpty)
+        host.rootView = list(selected: 1, expanded: false)
+        settle(0.35)
+        XCTAssertEqual(table.numberOfRows, 1)
+        XCTAssertEqual(try rings(0).count, 1)
+        host.rootView = list(selected: 1, expanded: false, active: false)
+        settle(0.05)
+        XCTAssertTrue(rotations(table).isEmpty)
+        host.rootView = list(selected: 1)
+        settle(0.35)
+        XCTAssertTrue(try rings(0).isEmpty)
+        XCTAssertEqual(try rings(1).count, 2)
+        var finished = rows[1].session
+        finished.executionStatus = "complete"
+        rows[1].apply(.init(sessionID: finished.id, changedFields: .status, session: finished))
+        settle(0.06)
+        XCTAssertTrue(try rings(2).isEmpty)
+        XCTAssertEqual(try rings(3).count, 1)
     }
 
     func testRunningProjectTitlesSurviveNativeOutlineScrollingAndResize() throws {

@@ -6,47 +6,106 @@ import AppKit
 
 @MainActor
 struct TaskActivityIndicatorTests {
-    @Test func nativeHostRespectsAppVisibilityAndSelection() throws {
+    // A background test process can have every window occluded. Drive the
+    // window notifications without forcing the ring to start or stop.
+    private final class RingWindow: NSWindow {
+        var reportedOcclusion: NSWindow.OcclusionState = [] {
+            didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) }
+        }
+        override var occlusionState: NSWindow.OcclusionState { reportedOcclusion }
+        var minimized = false {
+            didSet {
+                let name = minimized ? NSWindow.didMiniaturizeNotification : NSWindow.didDeminiaturizeNotification
+                NotificationCenter.default.post(name: name, object: self)
+            }
+        }
+        override var isMiniaturized: Bool { minimized }
+    }
+
+    @Test func nativeHostTracksTheViewportAndWindowWithoutTakingFocus() throws {
+        _ = NSApplication.shared
         let host = NSHostingView(rootView: TaskActivityIndicator(activity: .processing)
             .environment(\.scenePhase, .background))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let frame = NSRect(x: 0, y: 0, width: 40, height: 40)
+        let scroll = NSScrollView(frame: frame)
+        let document = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 120))
+        host.frame = frame
+        document.addSubview(host)
+        scroll.documentView = document
+        let window = RingWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = host
+        window.setFrameOrigin(NSPoint(x: 24, y: 80))
+        window.contentView = scroll
+        window.ignoresMouseEvents = true
+        window.animationBehavior = .none
         window.orderBack(nil)
+        window.reportedOcclusion = .visible
         defer { window.contentView = nil; window.close() }
-        host.layoutSubtreeIfNeeded()
+        func settle() {
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        scroll.contentView.scroll(to: .zero)
+        settle()
         let view = try #require(findRing(host))
-        view.updatePlaybackState()
-        let visible = NSApp.isActive && view.hasVisibleWindow && !view.visibleRect.isEmpty
-        #expect((view.ring.animation(forKey: "runningRotation") != nil) == (visible && view.animates))
-        // Exercise the compositor without activating a background test application.
-        view.setRotating(true)
+        #expect(!window.isKeyWindow)
+        try #require(view.hasVisibleWindow && !view.bounds.intersection(view.visibleRect).isEmpty)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            #expect(!view.animates)
+            #expect(view.ring.animation(forKey: "runningRotation") == nil)
+            return
+        }
         let animation = try #require(view.ring.animation(forKey: "runningRotation") as? CABasicAnimation)
         #expect(animation.keyPath == "transform.rotation.z")
         #expect(animation.duration == 0.8)
         #expect(animation.repeatCount.isInfinite)
         #expect(view.ring.strokeEnd == 0.75)
         #expect(view.ring.lineCap == CAShapeLayerLineCap.round)
-        CATransaction.flush()
-        func presentedAngle() throws -> Double {
-            let transform = try #require(view.ring.presentation()?.transform)
-            return atan2(transform.m12, transform.m11)
+        func checkRotation() throws {
+            let current = try #require(view.ring.animation(forKey: "runningRotation"))
+            #expect(abs(current.beginTime - animation.beginTime) < 0.000001)
+            let a = try #require(view.ring.presentation()?.transform)
+            settle()
+            let b = try #require(view.ring.presentation()?.transform)
+            #expect(abs(atan2(a.m12, a.m11) - atan2(b.m12, b.m11)) > 0.1)
         }
-        let beginTime = animation.beginTime
-        view.setRotating(true)
-        #expect(view.ring.animation(forKey: "runningRotation")?.beginTime == beginTime)
-        if visible && view.animates {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-            let initialAngle = try presentedAngle()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-            #expect(abs(try presentedAngle() - initialAngle) > 0.1)
-        }
-        view.updatePlaybackState()
+        try checkRotation()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 20))
+        settle()
+        let partial = view.visibleRect.intersection(view.bounds)
+        #expect(partial.height > 0 && partial.height < view.bounds.height)
+        try checkRotation()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 80))
+        settle()
+        #expect(!scroll.documentVisibleRect.intersects(host.frame))
+        #expect(view.ring.animation(forKey: "runningRotation") == nil)
+        scroll.contentView.scroll(to: .zero)
+        settle()
+        try checkRotation()
+        window.reportedOcclusion = []
+        settle()
+        #expect(view.ring.animation(forKey: "runningRotation") == nil)
+        window.reportedOcclusion = .visible
+        settle()
+        try checkRotation()
+        window.minimized = true
+        #expect(view.ring.animation(forKey: "runningRotation") == nil)
+        window.minimized = false
+        settle()
+        try checkRotation()
+        window.orderOut(nil)
+        window.reportedOcclusion = .visible
+        #expect(!window.isVisible)
+        #expect(view.ring.animation(forKey: "runningRotation") == nil)
+        window.orderBack(nil)
+        window.reportedOcclusion = .visible
+        settle()
+        try checkRotation()
         host.rootView = TaskActivityIndicator(activity: .processing, isActive: false)
             .environment(\.scenePhase, .background)
-        host.layoutSubtreeIfNeeded()
-        #expect(try #require(findRing(host)) === view)
+        settle()
+        #expect(findRing(host) === view)
         #expect(view.ring.animationKeys()?.isEmpty != false)
     }
 
@@ -71,7 +130,7 @@ struct TaskActivityIndicatorTests {
         #expect(view.ring.animation(forKey: "runningRotation") == nil)
     }
 
-    @Test func hiddenDetachedAndUnselectedRingsReleaseAnimation() {
+    @Test func hiddenDetachedAndDisabledRingsReleaseAnimation() {
         let view = TaskRunningRingView()
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless],
                               backing: .buffered, defer: false)
