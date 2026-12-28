@@ -733,7 +733,8 @@ struct ConversationView: View {
     @State private var nativeHistoryGeneration: UInt64 = 0
     @State private var phaseStates: [String: ExecutionPhaseDisclosure] = [:]
     @State private var phaseRevisions: [String: Int] = [:]
-    @State private var expandedProcessEntryIDs: Set<String> = []
+    // Timeline IDs stay stable when the live log becomes a completed disclosure.
+    @State private var expandedProcesses: [String: String] = [:]
     @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var attachmentPreview: PadAttachmentPreview?
     @State private var feedback: PadBriefFeedback?
@@ -952,9 +953,15 @@ struct ConversationView: View {
                     phaseRevisions[resolved] = revision
                 }
             }
-            expandedProcessEntryIDs = Set(expandedProcessEntryIDs.compactMap {
-                workspace.resolveTimelineRowID($0)
-            })
+            for id in Array(expandedProcesses.keys) {
+                let resolved = workspace.resolveTimelineRowID(id)
+                guard resolved != id else { continue }
+                expandedProcesses.removeValue(forKey: id)
+                if let resolved, let entry = workspace.displayEntryByID[resolved], entry.isProcessGroup {
+                    let turn = ConversationExecutionTurn.resolve(entry, current: workspace.syncTurn)
+                    expandedProcesses[resolved] = entry.processDisclosureID(resolvedTurn: turn)
+                }
+            }
         }
         .onChange(of: sessionID) { previous, _ in ConversationVoicePlayback.stop(in: previous) }
         .onDisappear {
@@ -980,10 +987,6 @@ struct ConversationView: View {
 
     }
 
-    private var timelineCoordinateSpace: String {
-        "conversation-timeline-\(sessionID)"
-    }
-
     @ViewBuilder
     private func processCard(entry: ConversationEntry<ClientMessage>, laneWidth: CGFloat) -> some View {
         let entryID = entry.id
@@ -995,9 +998,11 @@ struct ConversationView: View {
             let duration = start.flatMap { start in end.flatMap { ConversationProcessPresentation.durationText(startedAt: start, endingAt: $0) } }
             let presentation = ConversationProcessPresentation(state: state, count: cached.count, duration: duration ?? cached.duration,
                 currentStepTitle: state == .running ? cached.currentStepTitle : nil, subagentCount: cached.subagentCount)
-            PadProcessCard(entryID: entryID,
-                           steps: workspace.processRows[entryID]?.steps ?? [], phases: workspace.processRows[entryID]?.phases ?? [], failureDetail: entry.processFailureDetail, presentation: presentation,
-                           laneWidth: laneWidth, coordinateSpace: timelineCoordinateSpace,
+            let disclosureID = entry.processDisclosureID(resolvedTurn: turn)
+            PadProcessCard(steps: workspace.processRows[entryID]?.steps ?? [],
+                           phases: workspace.processRows[entryID]?.phases ?? [],
+                           failureDetail: entry.processFailureDetail, presentation: presentation,
+                           laneWidth: laneWidth,
                            startedAt: presentation.state == .running
                                ? start : nil,
                            canAdvance: PadProcessClockPolicy.canAdvance(
@@ -1008,19 +1013,19 @@ struct ConversationView: View {
                            phaseState: phaseStates[entryID], changePhases: { state in
                                phaseStates[entryID] = state
                                phaseRevisions[entryID, default: 0] += 1
-                           }, expanded: expandedProcessEntryIDs.contains(entryID),
-                           toggle: { toggleProcess(entryID) })
+                           }, expanded: expandedProcesses[entryID] == disclosureID,
+                           toggle: { toggleProcess(entryID, disclosureID: disclosureID) })
         }
     }
 
-    private func toggleProcess(_ entryID: String) {
-        if expandedProcessEntryIDs.contains(entryID) {
-            expandedProcessEntryIDs.remove(entryID)
+    private func toggleProcess(_ entryID: String, disclosureID: String) {
+        if expandedProcesses[entryID] == disclosureID {
+            expandedProcesses.removeValue(forKey: entryID)
         } else {
             if phaseStates[entryID] == nil {
                 phaseStates[entryID] = ExecutionPhaseDisclosure(phases: workspace.processRows[entryID]?.phases ?? [])
             }
-            expandedProcessEntryIDs.insert(entryID)
+            expandedProcesses[entryID] = disclosureID
         }
     }
 
@@ -1056,12 +1061,14 @@ struct ConversationView: View {
                 "\(workspace.outgoingStates[$0.id] ?? "")"
                     + ($0.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] } ?? "")
             }.joined(separator: "|") + ":\(connection.connected):\(connection.busy):\(scenePhase == .active)"
+            let turn = ConversationExecutionTurn.resolve(entry, current: currentTurn)
+            let expanded = expandedProcesses[entry.id].map { $0 == entry.processDisclosureID(resolvedTurn: turn) } ?? false
             result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)",
-                expanded: expandedProcessEntryIDs.contains(entry.id) || (messages.first.map {
+                expanded: expanded || (messages.first.map {
                     $0.type == "automationEvent" && workspace.automationDisclosures.contains(ConversationAutomationRow.detailKey($0.id))
                 } ?? false),
                 canRespond: connection.canWriteWorkspace && workspace.capabilities?.collaborationConfirmation?.available == true, canFork: canFork,
-                executionTurn: ConversationExecutionTurn.resolve(entry, current: currentTurn), failureDetail: entry.processFailureDetail, replyState: entry.processReplyState,
+                executionTurn: turn, failureDetail: entry.processFailureDetail, replyState: entry.processReplyState,
                 replyStartedAt: workspace.processReplyBounds[entry.id]?.startedAt,
                 replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt)
         }
@@ -1827,7 +1834,6 @@ private struct PadCommandConfirmationView: View {
 }
 
 private struct PadProcessCard: View {
-    let entryID: String
     let steps: [ConversationExecutionStep]
     let phases: [ExecutionPhase]
     let failureDetail: String?
@@ -1835,7 +1841,6 @@ private struct PadProcessCard: View {
     @Environment(\.locale) private var locale
     private var languageCode: String { locale.identifier }
     let laneWidth: CGFloat
-    let coordinateSpace: String
     let startedAt: Date?
     let canAdvance: Bool
     let phaseState: ExecutionPhaseDisclosure?
@@ -1843,38 +1848,25 @@ private struct PadProcessCard: View {
     let expanded: Bool
     let toggle: () -> Void
     @State private var locallyPausedAt: Date?
-    private var latestPlan: ConversationExecutionPlan? { steps.compactMap(\.plan).last }
-    private var state: ConversationProcessState { presentation.state }
-    private var summary: String {
-        ConversationProcessPresentation(
-            state: presentation.state,
-            count: presentation.count,
-            duration: presentation.duration, subagentCount: presentation.subagentCount
-        ).summary(languageCode: languageCode)
-    }
     private var progressLabel: String? {
-        latestPlan.flatMap { plan in
-            plan.completionFraction == nil ? nil : plan.progressLabel(locale: locale)
-        }
+        guard let plan = steps.last(where: { $0.plan != nil })?.plan, plan.completionFraction != nil else { return nil }
+        return plan.progressLabel(locale: locale)
     }
-    private var tint: Color {
-        switch state {
-        case .sending, .waiting, .confirmingDelivery: .secondary
-        case .running: .accentColor
-        case .completed: .green
-        case .failed: .red
-        case .cancelled: .secondary
-        }
-    }
+
     var body: some View {
-        Group {
-            if !steps.isEmpty, canAdvance, state == .running, let startedAt {
-                processCard(summary: summary(at: Date(), startedAt: startedAt),
-                    liveSummary: { summary(at: $0, startedAt: startedAt) })
-            } else {
-                processCard(summary: pausedSummary)
+        let hasBody = !steps.isEmpty || !(failureDetail ?? "").isEmpty
+        let clockStart = presentation.state == .running && !steps.isEmpty ? startedAt : nil
+        ProcessCardLayout(expanded: expanded && hasBody, laneWidth: laneWidth - MessageCardMetrics.contentInset) {
+            ProcessCard(presentation: clockPresentation(start: clockStart), phases: phases, languageCode: languageCode,
+                        failureDetail: failureDetail, liveElapsed: liveElapsed(start: clockStart), isActive: canAdvance,
+                        expanded: expanded, progressLabel: progressLabel, toggle: hasBody ? toggle : nil) {
+                ExecutionPhaseList(steps: steps, phases: phases, phaseState: phaseState,
+                    languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases) { step in
+                    PadExecutionStepCard(step: step)
+                }
             }
         }
+        .padding(.leading, MessageCardMetrics.contentInset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("conversation-process")
         .onChange(of: canAdvance, initial: true) { previous, current in
@@ -1886,40 +1878,21 @@ private struct PadProcessCard: View {
         }
     }
 
-    private var staticSummary: String {
-        ConversationProcessPresentation(state: presentation.state, count: presentation.count,
-            duration: presentation.duration, subagentCount: presentation.subagentCount).summary(languageCode: languageCode)
-    }
-
-    private var pausedSummary: String {
-        guard state == .running, let startedAt, let locallyPausedAt else {
-            return staticSummary
-        }
-        return summary(at: locallyPausedAt, startedAt: startedAt)
-    }
-
-    private func summary(at date: Date, startedAt: Date) -> String {
-        let duration = ConversationProcessPresentation.durationText(
-            startedAt: startedAt, endingAt: date, showSeconds: true, fractionDigits: 0)
-            ?? presentation.duration
+    private func clockPresentation(start: Date?) -> ConversationProcessPresentation {
+        guard !canAdvance, let start, let locallyPausedAt else { return presentation }
+        let duration = ConversationProcessPresentation.durationText(startedAt: start, endingAt: locallyPausedAt, showSeconds: true)
         return ConversationProcessPresentation(state: presentation.state, count: presentation.count,
-            duration: duration, subagentCount: presentation.subagentCount).summary(languageCode: languageCode)
+            duration: duration ?? presentation.duration, currentStepTitle: presentation.currentStepTitle,
+            subagentCount: presentation.subagentCount)
     }
 
-    private func processCard(summary: String, liveSummary: ((Date) -> String)? = nil) -> some View {
-        let hasBody = !steps.isEmpty || !(failureDetail ?? "").isEmpty
-        return ProcessCardLayout(expanded: expanded && hasBody, laneWidth: laneWidth) {
-            ProcessCard(summary: summary, liveSummary: liveSummary,
-                        secondary: presentation.currentStepTitle,
-                        symbol: state.symbolName, tint: tint, expanded: expanded,
-                        progress: latestPlan?.completionFraction,
-                        progressLabel: progressLabel,
-                        toggle: hasBody ? toggle : nil) {
-                ExecutionPhaseList(steps: steps, phases: phases, phaseState: phaseState,
-                    languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases) { step in
-                    PadExecutionStepCard(step: step)
-                }
-            }
+    private func liveElapsed(start: Date?) -> ((Date) -> String)? {
+        guard canAdvance, let start else { return nil }
+        let language = languageCode
+        let initialDuration = presentation.duration
+        return { date in
+            let duration = ConversationProcessPresentation.durationText(startedAt: start, endingAt: date, showSeconds: true)
+            return ConversationProcessPresentation.elapsedLabel(duration ?? initialDuration ?? "0s", languageCode: language)
         }
     }
 }

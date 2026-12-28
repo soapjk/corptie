@@ -21,15 +21,6 @@ public struct ExecutionStepCard<TextContent: View>: View {
         self.textContent = textContent
     }
 
-    var tint: Color {
-        switch step.state {
-        case .running: .accentColor
-        case .completed: .green
-        case .failed: .red
-        case .cancelled, .unknown: .secondary
-        }
-    }
-
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if isCommentary {
@@ -59,9 +50,13 @@ public struct ExecutionStepCard<TextContent: View>: View {
                     .accessibilityIdentifier("execution-step-full-details")
             }
         }
-        .padding(8)
+        .padding(.vertical, 4)
+        .padding(.leading, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .leading) {
+            Rectangle().fill(step.state == .failed ? Color.red : Color.secondary.opacity(0.22))
+                .frame(width: 1).padding(.leading, 5).accessibilityHidden(true)
+        }
         .sheet(isPresented: $showsFull) {
             ExecutionFullDetails(step: step)
         }

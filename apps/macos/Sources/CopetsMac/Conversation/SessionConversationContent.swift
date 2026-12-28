@@ -1439,8 +1439,9 @@ struct SessionConversationSurface: View {
         let group = ConversationReplyProgressProjection.containingRow(forRowID: rowID, in: projected)
         let destinationRowID = group?.id ?? rowID
         let receiptTarget = group?.automationGroup.flatMap { revealAutomation(target.messageID, in: $0) }
-        if let group, case .process(let turnID, _) = group.kind {
-            expandedProcessTurnIds.insert(turnID)
+        if let group, group.isProcessGroup {
+            let turn = ConversationExecutionTurn.resolve(group, current: nativeRowBuilder.executionTurn)
+            expandedProcessTurnIds.insert(group.processDisclosureID(resolvedTurn: turn))
         } else if let first = group?.coordinationFailures.first {
             expandedProcessTurnIds.insert(CoordinationSummaryContent.expansionID(for: first.id))
         }

@@ -69,7 +69,7 @@ import CorptieClientCore
         workspace.selection = "session:a"
         let old = try message("old"), latest = try message("latest")
         workspace.messages = [old, latest]
-        #expect(workspace.displayEntries.map(\.id) == ["process:commentary:old", "message:latest"])
+        #expect(workspace.displayEntries.map(\.id) == ["message:latest", "process:commentary:old"])
         workspace.saveReadingPosition(.init(followsLatest: false, entryID: "message:latest", minY: -12),
             serverID: "server", deviceID: "device", sessionID: "session:a")
         workspace.messages.append(try message("final", role: "final_answer", status: "completed"))

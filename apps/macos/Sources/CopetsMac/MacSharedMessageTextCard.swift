@@ -295,7 +295,7 @@ struct MacSharedMessageTextCard: View {
     let row: AppKitChatTimelineRow
     let layout: NativeTimelineLayoutCache.Layout
     var mountedLayout: MountedMessageLayout? = nil
-    var processSummaryOverride: ProcessCardSummary? = nil
+    var processElapsedOverride: ProcessElapsedTime? = nil
     var baseDirectory: String?
     var copy: () -> Void = {}
     var toggle: () -> Void = {}
@@ -412,13 +412,10 @@ struct MacSharedMessageTextCard: View {
                         .environment(\.locale, AppLanguageController.shared.locale)
                 }
                 else if row.nativeStyle == .process {
-                    MacProcessCardRegion(summary: row.processPrimarySummary, summaryOverride: processSummaryOverride,
-                        secondary: row.processCurrentStepTitle, state: row.processState, expanded: row.isExpanded,
-                        progress: row.processPlanProgress, progressLabel: row.processPlanProgressLabel,
+                    MacProcessCardRegion(row: row, elapsedOverride: processElapsedOverride,
                         blocks: layout.processBlocks, text: layout.attributedText,
-                        rawStatusText: layout.rawStatusText,
-                        cardWidth: layout.cardWidth,
-                        baseDirectory: baseDirectory, toggle: row.expandableTurnId == nil ? nil : toggle, hasVirtualChildren: row.hasVirtualProcessChildren)
+                        rawStatusText: layout.rawStatusText, cardWidth: layout.cardWidth,
+                        baseDirectory: baseDirectory, toggle: row.expandableTurnId == nil ? nil : toggle)
                         .environment(\.locale, AppLanguageController.shared.locale)
                 }
                 else {
@@ -751,38 +748,31 @@ private struct MacExecutionPlanCard: View {
 }
 
 private struct MacProcessCardRegion: View {
-    let summary: String
-    let summaryOverride: ProcessCardSummary?
-    let secondary: String?
-    let state: ConversationProcessState
-    let expanded: Bool
-    let progress: Double?
-    let progressLabel: String?
+    let row: AppKitChatTimelineRow
+    let elapsedOverride: ProcessElapsedTime?
     let blocks: [NativeTimelineLayoutCache.Layout.ProcessBlock]
     let text: NSAttributedString
     let rawStatusText: NSAttributedString?
     let cardWidth: CGFloat
     let baseDirectory: String?
     let toggle: (() -> Void)?
-    var hasVirtualChildren = false
 
     var body: some View {
-        if !expanded && state == .running {
-            ProcessCardLayout(expanded: false, laneWidth: cardWidth) { card }
-        } else {
+        if row.isExpanded {
             card.frame(width: cardWidth, alignment: .topLeading)
+        } else {
+            ProcessCardLayout(expanded: false, laneWidth: cardWidth) { card }
         }
     }
 
     private var card: some View {
-        ProcessCard(summary: summary, summaryOverride: summaryOverride, secondary: secondary,
-                    symbol: state.symbolName,
-                    tint: Color(nsColor: state.color), expanded: expanded,
-                    progress: progress, progressLabel: progressLabel,
-                    toggle: toggle) {
-            if !hasVirtualChildren || rawStatusText != nil {
+        ProcessCard(presentation: row.processPresentation, phases: row.processPhases,
+                    languageCode: row.processLanguageCode ?? AppLanguageController.shared.languageCode,
+                    failureDetail: row.processFailureDetail, elapsedOverride: elapsedOverride,
+                    expanded: row.isExpanded, progressLabel: row.processPlanProgressLabel, toggle: toggle) {
+            if !row.hasVirtualProcessChildren || rawStatusText != nil {
                 VStack(alignment: .leading, spacing: 8) {
-                    if blocks.isEmpty && !hasVirtualChildren {
+                    if blocks.isEmpty && !row.hasVirtualProcessChildren {
                         MeasuredMessageText(text: text,
                             size: nil,
                             baseDirectory: baseDirectory)
@@ -1030,8 +1020,12 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         resizeGeneration &+= 1
         resizeSources.removeAll(keepingCapacity: true)
     }
-    private let elapsedSummary = ProcessCardSummary()
-    var displayedProcessSummary: String? { elapsedSummary.text }
+    private let elapsedTime = ProcessElapsedTime()
+    var displayedProcessElapsed: String? { elapsedTime.text }
+    var processClockActive: Bool {
+        get { elapsedTime.isActive }
+        set { elapsedTime.isActive = newValue }
+    }
     private var onToggleExpansion: (String) -> Void = { _ in }
     private var onAction: (AppKitChatTimelineRow.Action) -> Void = { _ in }
     private(set) var contentConfigurationCount = 0
@@ -1066,7 +1060,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         measuredLayout = nil
         measuredWidth = nil
         representedImageGeometries.removeAll(keepingCapacity: true)
-        elapsedSummary.text = nil
+        elapsedTime.text = nil
         mountedLayout.value = nil
         onToggleExpansion = { _ in }
         onAction = { _ in }
@@ -1229,7 +1223,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
             && self.row?.nativeStyle == row.nativeStyle && representedImageGeometries == row.imageGeometries
         self.row = row; self.baseDirectory = baseDirectory
         representedImageGeometries = row.imageGeometries
-        elapsedSummary.text = nil
+        elapsedTime.text = nil
         self.onToggleExpansion = onToggleExpansion
         self.onAction = onAction
         measuredWidth = availableWidth
@@ -1477,7 +1471,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         hostUpdateCount += 1
         mountedLayout.value = measuredLayout
         let root = MacSharedMessageTextCard(skin: skin, row: row, layout: measuredLayout, mountedLayout: mountedLayout,
-            processSummaryOverride: elapsedSummary, baseDirectory: baseDirectory,
+            processElapsedOverride: elapsedTime, baseDirectory: baseDirectory,
             copy: { [weak self] in self?.copyRepresentedMessage() },
             toggle: { [weak self] in self?.toggleRepresentedProcess() },
             performAction: { [weak self] action in self?.onAction(action) },
@@ -1520,10 +1514,12 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
 
     func refreshProcessElapsed(now: Date) {
         guard let row, row.nativeStyle == .process, row.processState == .running,
-              row.processStartedAt != nil else { return }
-        let summary = row.processSummaryText(now: now, advancing: true, includesCurrentStep: false)
-        guard elapsedSummary.text != summary else { return }
-        elapsedSummary.text = summary
+              let start = row.processStartedAt,
+              let duration = ConversationProcessPresentation.durationText(
+                startedAt: start, endingAt: now, showSeconds: true) else { return }
+        let label = ConversationProcessPresentation.elapsedLabel(duration, languageCode: row.processLanguageCode ?? "en")
+        guard elapsedTime.text != label else { return }
+        elapsedTime.text = label
     }
 
     @objc func copyRepresentedMessage() {

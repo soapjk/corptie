@@ -64,14 +64,19 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     public let processReplyCompleted: Bool
     /// Whole-reply lifecycle, independent of already closed process segments.
     public let processReplyState: ConversationProcessState?
-    /// Failure reason for a process segment that produced no steps. The step
-    /// list is the only other body a process card can expand into, so without
-    /// this an empty failed reply opens to nothing.
+    /// A request-level failure can also follow successful tool steps.
     public let processFailureDetail: String?
     public let executionTurn: ConversationExecutionTurn?
     public let replyStartedAt: String?
     public let processRowIdentity: String?
-    public var processDisclosureID: String { processRowIdentity ?? { if case .process(let turn, _) = kind { return turn }; return id }() }
+    public func processDisclosureID(resolvedTurn: ConversationExecutionTurn? = nil) -> String {
+        guard case .process(let turn, _) = kind else { return id }
+        let key = processRowIdentity ?? turn
+        // Finishing a reply collapses its live log without replacing the row.
+        let completed = resolvedTurn?.processState.map { $0 == .completed }
+            ?? (processReplyCompleted || processReplyState == .completed)
+        return completed ? "completed:" + key : key
+    }
     public init(kind: Kind, mediaItems: [Item] = [], processReplyCompleted: Bool = false,
                 processReplyState: ConversationProcessState? = nil, processFailureDetail: String? = nil,
                 processRowIdentity: String? = nil, replyStartedAt: String? = nil, executionTurn: ConversationExecutionTurn? = nil) {

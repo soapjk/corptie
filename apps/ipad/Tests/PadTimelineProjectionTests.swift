@@ -29,7 +29,8 @@ struct PadTimelineProjectionTests {
         let card = contents[start.lowerBound..<end.lowerBound]
         #expect(card.contains("@Environment(\\.locale) private var locale"))
         #expect(card.contains("locale.identifier"))
-        #expect(card.components(separatedBy: ".summary(languageCode: languageCode)").count - 1 == 3)
+        #expect(card.contains("phases: phases, languageCode: languageCode"))
+        #expect(card.contains("ConversationProcessPresentation.elapsedLabel("))
     }
 
     @Test func projectExpansionStartsCollapsedAndRestoresOnlySavedProjectIDs() {
@@ -295,6 +296,12 @@ struct PadTimelineProjectionTests {
         workspace.messages = running
         #expect(workspace.activeProcessEntryID == "process:turn")
         #expect(workspace.processPresentations["process:turn"]?.currentStepTitle == "Fetch records")
+
+        let finishedTool = try JSONDecoder().decode([ClientMessage].self, from: Data(
+            #"[{"id":"tool","turnId":"turn","type":"mcpToolCall","title":"Fetch records","text":"Done","turnStatus":"running","status":"completed"}]"#.utf8))
+        workspace.messages = finishedTool
+        #expect(workspace.activeProcessEntryID == "process:turn")
+        #expect(workspace.processPresentations["process:turn"]?.currentStepTitle == nil)
 
         let completed = try JSONDecoder().decode([ClientMessage].self, from: Data(
             #"[{"id":"tool","turnId":"turn","type":"mcpToolCall","title":"Fetch records","text":"Fetched","turnStatus":"completed","status":"completed"}]"#.utf8))

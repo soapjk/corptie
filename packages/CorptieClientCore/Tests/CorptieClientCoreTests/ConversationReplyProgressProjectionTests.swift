@@ -76,11 +76,11 @@ struct ConversationReplyProgressProjectionTests {
         if case .process(_, let items) = waiting.entries.last?.kind { #expect(items.isEmpty) }
         else { Issue.record("Missing pending process card") }
         let commentary = try message("commentary")
-        #expect(project([running, commentary]).entries.map(\.id) == ["message:user", "process:input:user", "message:commentary"])
+        #expect(project([running, commentary]).entries.map(\.id) == ["message:user", "message:commentary", "process:input:user"])
         let step = try message("step", type: "mcpToolCall", role: nil)
         let started = project([running, step, commentary])
         #expect(started.entries.filter { $0.id == "process:input:user" }.count == 1)
-        #expect(started.entries.last?.id == "message:commentary")
+        #expect(started.entries.map(\.id) == ["message:user", "message:commentary", "process:input:user"])
         let final = try message("final", role: "final_answer", status: "completed")
         #expect(project([running, final]).entries.map(\.id) == ["message:user", "message:final"])
         #expect(project([running, step, final]).entries.map(\.id) == ["message:user", "process:input:user", "message:final"])
@@ -105,7 +105,7 @@ struct ConversationReplyProgressProjectionTests {
     }
 
     @Test(arguments: ["executionPlan", "executionChecklist", "plan"])
-    func keepsOnePlanBetweenTheProcessAndTheReply(type: String) throws {
+    func keepsOnePlanBesideTheProcessAndBeforeTheFinalAnswer(type: String) throws {
         let user = try message("user", type: "userMessage", role: nil)
         let plan = try message("plan", type: type, role: nil, status: "completed")
         let tool = try message("tool", type: "mcpToolCall", role: nil)
@@ -115,24 +115,62 @@ struct ConversationReplyProgressProjectionTests {
         for items in [[user, plan, tool, old], [user, tool, old, plan, more],
                       [user, tool, old, more, latest, plan], [user, tool, old, more, plan, latest, final]] {
             let result = project(items)
-            let prefix = ["message:user", "process:turn", "message:plan"]
-            let tail = items.contains(where: { $0.id == "answer" }) ? "answer"
-                : (items.contains(where: { $0.id == "latest" }) ? "latest" : "old")
-            #expect(result.entries.map(\.id) == prefix + ["message:" + tail])
+            let liveID = items.contains(where: { $0.id == "latest" }) ? "message:latest" : "message:old"
+            let expected = items.contains(where: { $0.id == "answer" })
+                ? ["message:user", "process:turn", "message:plan", "message:answer"]
+                : ["message:user", liveID, "process:turn", "message:plan"]
+            #expect(result.entries.map(\.id) == expected)
             #expect(result.resolveRowID("message:plan") == "message:plan")
             #expect(ConversationReplyProgressProjection.entries(result.entries).map(\.id) == result.entries.map(\.id))
         }
+    }
+
+    @Test func completionClosesLiveHistoryWithoutChangingRowOrLosingActions() throws {
+        let step = try message("cmd", type: "commandExecution", role: nil)
+        let note = try message("note")
+        let prompt = try message("approval", type: "approval", role: nil)
+        let live = project([step, note, prompt])
+        #expect(live.entries.map(\.id) == ["message:note", "process:turn", "message:approval"])
+        let done = project([step, note, prompt, try message("answer", role: "final_answer", status: "completed")])
+        #expect(done.entries.map(\.id) == ["process:turn", "message:approval", "message:answer"])
+        #expect(done.entries[0].processDisclosureID() != live.entries[1].processDisclosureID())
+        #expect(done.resolveRowID("message:note") == live.entries[1].id)
+        #expect(ConversationReplyProgressProjection.entries(done.entries).map(\.id) == done.entries.map(\.id))
+    }
+
+    @Test func failureAfterStepsRetainsRequestReasonAndNeverReusesItAcrossTurns() throws {
+        let user = try JSONDecoder().decode(ClientMessage.self, from: Data(
+            #"{"id":"user","type":"userMessage","text":"check","turnId":"turn","turnStatus":"failed","processingError":"Remote lookup timed out"}"#.utf8))
+        let tool = try message("step", type: "commandExecution", role: nil, status: "failed")
+        let failure = try #require(project([user, tool]).entries.last)
+        #expect(failure.processReplyState == .failed)
+        #expect(failure.processFailureDetail == "Remote lookup timed out")
+        let fresh = try message("other", type: "commandExecution", role: nil, status: "failed", turn: "other")
+        #expect(project([user, fresh]).entries.last?.processFailureDetail == nil)
+    }
+
+    @Test func usesTurnDiagnosisButDoesNotPromoteAnIncidentalWarning() throws {
+        let warning = try message("early", type: "warning", role: nil, status: "failed")
+        let timeout = try message("provider-response-timeout:turn", type: "system", role: nil, status: "failed")
+        let failureRow = project([timeout, warning]).entries.first(where: \.isProcessGroup)
+        let failed = try #require(failureRow)
+        #expect(failed.processFailureDetail == timeout.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let cancelled = try message("stopped", type: "warning", role: nil, status: "cancelled")
+        let stoppedRow = project([cancelled]).entries.first(where: \.isProcessGroup)
+        let stopped = try #require(stoppedRow)
+        #expect(stopped.processReplyState == .cancelled)
+        #expect(stopped.processFailureDetail == nil)
     }
 
     @Test func runningKeepsOnlyLatestExplanationAndPreservesFullPayload() throws {
         let old = try message("old"), latest = try message("latest")
         let tool = try message("tool", type: "mcpToolCall", role: nil)
         let result = project([old, tool, latest])
-        #expect(result.entries.map(\.id) == ["process:turn", "message:latest"])
-        guard case .process(_, let archived) = result.entries[0].kind else { Issue.record("Missing archive"); return }
+        #expect(result.entries.map(\.id) == ["message:latest", "process:turn"])
+        guard case .process(_, let archived) = result.entries[1].kind else { Issue.record("Missing archive"); return }
         #expect(archived.map(\.id) == ["old", "tool"])
         #expect(archived[0].text == old.text)
-        #expect(result.entries[0].processReplyState == .running)
+        #expect(result.entries[1].processReplyState == .running)
         #expect(result.resolveRowID("message:old") == "process:turn")
         #expect(result.resolveRowID("message:latest") == "message:latest")
     }
@@ -188,10 +226,10 @@ struct ConversationReplyProgressProjectionTests {
             date: "2026-10-31T00:00:01Z", end: "2026-10-31T00:00:02Z")
         let comment = try message("comment", date: "2026-10-31T00:00:03Z")
         let live = project([user, tool, comment])
-        #expect(live.entries[1].processReplyState == .running)
-        #expect(live.entries[1].replyStartedAt == user.processStartedAt)
-        #expect(live.boundsByRowID[live.entries[1].id]?.startedAt == ConversationTimestampText.date(from: user.processStartedAt!))
-        #expect(live.boundsByRowID[live.entries[1].id]?.endedAt == nil)
+        #expect(live.entries[2].processReplyState == .running)
+        #expect(live.entries[2].replyStartedAt == user.processStartedAt)
+        #expect(live.boundsByRowID[live.entries[2].id]?.startedAt == ConversationTimestampText.date(from: user.processStartedAt!))
+        #expect(live.boundsByRowID[live.entries[2].id]?.endedAt == nil)
         let final = try message("final", role: "final_answer", status: "completed", date: "2026-10-31T00:00:10Z")
         let ended = project([user, tool, comment, final])
         let bounds = try #require(ended.boundsByRowID[ended.entries[1].id])

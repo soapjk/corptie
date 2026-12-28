@@ -46,9 +46,13 @@ public struct ExecutionPhase: Identifiable, Sendable {
 
     public func label(first: ConversationExecutionStep, language: String) -> String {
         let zh = language.hasPrefix("zh")
-        var parts = [range.count == 1 ? first.title : category.label(chinese: zh)]
+        let showTitle = range.count == 1 && category != .command
+        var parts = [showTitle ? first.title : category.label(chinese: zh)]
         if range.count > 1 { parts.append(zh ? "\(range.count) 步" : "\(range.count) steps") }
-        if let current { parts.append(zh ? "进行中" : "Running"); if current != parts.first { parts.append(current) } }
+        if let current {
+            parts.append(zh ? "进行中" : "Running")
+            if category != .command && current != parts.first { parts.append(current) }
+        }
         if failures > 0 {
             parts.append(zh ? "\(failures) 项失败" : "\(failures) failed")
             if let failureReason, !failureReason.isEmpty { parts.append(failureReason) }
@@ -58,6 +62,19 @@ public struct ExecutionPhase: Identifiable, Sendable {
 }
 
 extension ConversationExecutionStep {
+    /// Command lines and reasoning payloads belong inside the disclosure.
+    public var currentActionTitle: String? {
+        guard state == .running, !isCommentary else { return nil }
+        if let plan {
+            return plan.steps.first(where: { $0.status == "inProgress" })?.text
+                ?? plan.steps.first(where: { $0.status == "pending" })?.text
+        }
+        switch phaseCategory {
+        case .command, .think: return nil
+        default: return title
+        }
+    }
+
     fileprivate var phaseCategory: ExecutionPhase.Category {
         if subagent != nil { return .collaborate }
         if changeSet != nil { return .edit }
@@ -65,7 +82,7 @@ extension ConversationExecutionStep {
         switch tool?.name.lowercased() {
         case "read", "read_file", "grep", "glob", "search", "web_search": return .read
         case "apply_patch", "edit", "write", "edit_file", "write_file": return .edit
-        case "bash", "exec_command", "shell_command": return .command
+        case "bash", "exec_command", "shell_command", "shell", "terminal": return .command
         case "run_tests", "corptie_verification": return .verify
         default: break
         }

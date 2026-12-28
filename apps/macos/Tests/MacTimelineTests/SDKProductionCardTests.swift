@@ -287,13 +287,13 @@ final class SDKProductionCardTests: XCTestCase {
             XCTAssertGreaterThan(contentHeight, 0)
             let hostUpdates = harness.cell.hostUpdateCount
             let configurations = harness.cell.contentConfigurationCount
-            for (seconds, chinese, english) in [(5, "处理中 5秒 · 1 步", "Working for 5s · 1 step"),
-                                                (142, "处理中 2分钟 22秒 · 1 步", "Working for 2m 22s · 1 step"),
-                                                (3_722, "处理中 1小时 2分钟 2秒 · 1 步", "Working for 1h 2m 2s · 1 step")] {
+            for (seconds, chinese, english) in [(5, "5 秒", "5s"),
+                                                (142, "2 分 22 秒", "2m 22s"),
+                                                (3_722, "1 小时 2 分 2 秒", "1h 2m 2s")] {
                 harness.cell.refreshProcessElapsed(now: start.addingTimeInterval(Double(seconds)))
                 await harness.settle()
                 let expected = language == "en" ? english : chinese
-                XCTAssertEqual(harness.cell.displayedProcessSummary, expected)
+                XCTAssertEqual(harness.cell.displayedProcessElapsed, expected)
                 XCTAssertEqual(host.intrinsicContentSize.height, contentHeight, accuracy: 1, expected)
                 XCTAssertEqual(harness.height, singleLineHeight, accuracy: 1, expected)
             }

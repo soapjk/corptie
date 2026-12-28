@@ -127,9 +127,16 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         let entry = ChatDisplayEntry(kind: .process(turnId: step.turnId, items: [step]), processReplyState: .running)
         var projection = builder()
         let before = projection.nativeAppKitRow(entry, expandedTurnIds: [])
+        let activeKey = try XCTUnwrap(before.expandableTurnId)
+        XCTAssertTrue(projection.nativeAppKitRow(entry, expandedTurnIds: [activeKey]).isExpanded)
         projection.executionTurn = try JSONDecoder().decode(ConversationExecutionTurn.self, from: Data(
             #"{"turnId":"turn:one","bindingId":"b","status":"completed","startedAt":"2026-11-26T06:35:05.254Z","endedAt":"2026-11-26T06:42:14.403Z"}"#.utf8))
-        let after = projection.nativeAppKitRow(entry, expandedTurnIds: [])
+        let after = projection.nativeAppKitRow(entry, expandedTurnIds: [activeKey])
+        XCTAssertEqual(after.id, before.id)
+        XCTAssertFalse(after.isExpanded)
+        let completedKey = try XCTUnwrap(after.expandableTurnId)
+        XCTAssertNotEqual(completedKey, activeKey)
+        XCTAssertTrue(projection.nativeAppKitRow(entry, expandedTurnIds: [completedKey]).isExpanded)
         XCTAssertEqual(before.processState, .running)
         XCTAssertEqual(after.processState, .completed)
         XCTAssertEqual(after.processDuration, "7m 9s")
@@ -402,15 +409,15 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         let entries: [ChatDisplayEntry] = [.init(kind: .process(turnId: "turn:one", items: [first])),
             .init(kind: .message(explanation)), .init(kind: .process(turnId: "turn:one:process-segment:1", items: [last]))]
         let projected = ConversationReplyProgressProjection.entries(entries)
-        let running = builder().nativeAppKitRow(projected[0], expandedTurnIds: [])
+        let running = builder().nativeAppKitRow(projected[1], expandedTurnIds: [])
         XCTAssertEqual(running.processState, .running)
         let start = try XCTUnwrap(running.processStartedAt)
         XCTAssertTrue(running.processSummaryText(now: start.addingTimeInterval(5), advancing: true, languageCode: "en").contains("Working for 5s"))
         XCTAssertTrue(running.processSummaryText(now: start.addingTimeInterval(6), advancing: true, languageCode: "en").contains("Working for 6s"))
-        guard case .process(_, let source) = projected[0].kind else { return XCTFail("Missing aggregate") }
+        guard case .process(_, let source) = projected[1].kind else { return XCTFail("Missing aggregate") }
         XCTAssertEqual(source[0].processEndedAt, first.processEndedAt)
         let again = ConversationReplyProgressProjection.entries(projected)
-        XCTAssertEqual(again[0].processReplyState, .running)
+        XCTAssertEqual(again[1].processReplyState, .running)
         for (status, expected) in [("completed", ConversationProcessState.completed), ("failed", .failed), ("interrupted", .cancelled)] {
             let final = ChatDisplayEntry(kind: .message(try item(["id": "final", "turnStatus": status,
                 "createdAt": "2026-10-29T12:00:10Z"])))
@@ -431,16 +438,16 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         let original: [ChatDisplayEntry] = [.init(kind: .message(old)), .init(kind: .process(turnId: "turn:one", items: [tool])), .init(kind: .message(latest))]
         let projected = ConversationReplyProgressProjection.entries(original)
         XCTAssertEqual(projected.count, 2)
-        XCTAssertEqual(projected.last?.id, "message:latest")
-        guard case .process(let id, let items) = projected[0].kind else { return XCTFail("Expected the original process card") }
+        XCTAssertEqual(projected.first?.id, "message:latest")
+        guard case .process(let id, let items) = projected[1].kind else { return XCTFail("Expected the original process card") }
         XCTAssertEqual(id, "turn:one")
         XCTAssertEqual(items.map(\.id), ["old", "tool"])
         XCTAssertEqual(items[0].text, oldText)
-        let expanded = builder().nativeAppKitRow(projected[0], expandedTurnIds: [id])
+        let expanded = builder().nativeAppKitRow(projected[1], expandedTurnIds: [id])
         XCTAssertTrue(expanded.copyText.contains(oldText))
         let again = ConversationReplyProgressProjection.entries(projected)
         XCTAssertEqual(again.map(\.id), projected.map(\.id))
-        guard case .process(_, let repeatedItems) = again[0].kind else { return XCTFail("Missing process") }
+        guard case .process(_, let repeatedItems) = again[1].kind else { return XCTFail("Missing process") }
         XCTAssertEqual(repeatedItems.map(\.id), items.map(\.id))
         let final = ChatDisplayEntry(kind: .message(try item(["id": "final", "turnStatus": "completed"])))
         let completed = ConversationReplyProgressProjection.entries(original + [final])
@@ -1044,7 +1051,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
     func testEmptyProcessHasNoDisclosureEvenWithRestoredExpansion() {
         for state in [ConversationProcessState.running, .failed] {
             let entry = ChatDisplayEntry(kind: .process(turnId: "turn:one", items: []), processReplyState: state)
-            let row = builder().nativeAppKitRow(entry, expandedTurnIds: [entry.processDisclosureID])
+            let row = builder().nativeAppKitRow(entry, expandedTurnIds: [entry.processDisclosureID()])
             XCTAssertNil(row.expandableTurnId)
             XCTAssertFalse(row.isExpanded)
             XCTAssertNil(row.processCurrentStepTitle)
@@ -1058,12 +1065,13 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
             processReplyState: .failed, processFailureDetail: reason)
         let projection = builder()
         let collapsed = projection.nativeAppKitRow(entry, expandedTurnIds: [])
-        XCTAssertEqual(collapsed.expandableTurnId, entry.processDisclosureID)
+        XCTAssertEqual(collapsed.expandableTurnId, entry.processDisclosureID())
+        XCTAssertEqual(collapsed.processFailureDetail, reason)
         XCTAssertNil(collapsed.processCurrentStepTitle)
         XCTAssertFalse(collapsed.isExpanded)
         XCTAssertTrue(MacSharedMessageTextCard.supportsProcess(collapsed))
 
-        let expanded = projection.nativeAppKitRow(entry, expandedTurnIds: [entry.processDisclosureID])
+        let expanded = projection.nativeAppKitRow(entry, expandedTurnIds: [entry.processDisclosureID()])
         XCTAssertTrue(expanded.isExpanded)
         XCTAssertEqual(expanded.nativeText, reason)
         XCTAssertEqual(expanded.copyText, reason)
@@ -1078,9 +1086,9 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         }
         let projection = builder(), original = try entry("Earlier output")
         let collapsed = projection.nativeAppKitRow(original, expandedTurnIds: [])
-        let expanded = projection.nativeAppKitRow(original, expandedTurnIds: [original.processDisclosureID])
+        let expanded = projection.nativeAppKitRow(original, expandedTurnIds: [original.processDisclosureID()])
         let updated = projection.nativeAppKitRow(try entry("Updated earlier output"),
-            expandedTurnIds: [original.processDisclosureID])
+            expandedTurnIds: [original.processDisclosureID()])
         XCTAssertEqual(collapsed.id, expanded.id)
         XCTAssertEqual(expanded.expandableTurnId, "input:stable")
         XCTAssertTrue(expanded.isExpanded)

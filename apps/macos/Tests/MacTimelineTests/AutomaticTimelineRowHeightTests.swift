@@ -223,7 +223,7 @@ private struct SDKProbeMessageRow: View {
                     MeasuredMessageText(text: text)
                 }
             case .process:
-                ProcessCard(summary: "Working · 12 steps", symbol: "gear", tint: .blue,
+                ProcessCard(presentation: .init(state: .running, count: 12), phases: [], languageCode: "en",
                     expanded: expanded, toggle: {}) {
                     VStack(alignment: .leading, spacing: 8) {
                         ExecutionPlanChecklist(plan: plan)

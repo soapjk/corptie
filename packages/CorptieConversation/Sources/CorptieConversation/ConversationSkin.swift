@@ -10,10 +10,10 @@ public enum ConversationSkin: String, CaseIterable, Sendable {
 
     public func surface(for role: ConversationSurfaceRole) -> ConversationSurfaceStyle {
         switch role {
-        case .assistant, .project: return .plain
+        case .assistant, .project, .process: return .plain
         case .user: return .bubble
         case .composer: return .neutral
-        case .process, .plan, .structured, .inspector, .interaction: return .legacy
+        case .plan, .structured, .inspector, .interaction: return .legacy
         }
     }
 }

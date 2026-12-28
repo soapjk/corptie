@@ -1959,15 +1959,7 @@ final class PadWorkspace {
         processPresentations = Dictionary(displayEntries.compactMap { entry in
             guard case let .process(_, items) = entry.kind else { return nil }
             let state = entry.processReplyState ?? ConversationProcessPresentation.state(for: items)
-            let currentStepTitle: String? = if state == .running,
-                                               let lastStep = processRows[entry.id]?.steps.last {
-                if let plan = lastStep.plan {
-                    plan.steps.first(where: { $0.status == "inProgress" })?.text
-                        ?? plan.steps.first(where: { $0.status == "pending" })?.text
-                } else {
-                    lastStep.title
-                }
-            } else { nil }
+            let currentStepTitle = state == .running ? processRows[entry.id]?.steps.last?.currentActionTitle : nil
             let bounds = processReplyBounds[entry.id]
             let duration = bounds?.startedAt.flatMap { start in
                 (state == .running ? now : bounds?.endedAt).flatMap { end in

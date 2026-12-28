@@ -241,7 +241,7 @@ struct ConversationTimelineTests {
             let cards = rows(snapshot).filter(\.isProcessGroup)
             #expect(cards.count == 1)
             #expect(cards.first?.id == "process:input:stable")
-            #expect(cards.first?.processDisclosureID == "input:stable")
+            #expect(cards.first?.processDisclosureID() == "input:stable")
             #expect(cards.first?.processReplyState == .running)
         }
         // A late HTTP acknowledgement cannot replace authoritative execution.
