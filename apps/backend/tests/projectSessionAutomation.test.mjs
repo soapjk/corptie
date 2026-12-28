@@ -8,9 +8,11 @@ const id="session:one", projectId="project:one";
 
 function fixture(automatic=true) {
   let now=0;
-  const item={projectId,sessionId:id,workerSessionId:id,logicalSessionId:id,workspace:"tree",head:"123",
-    branch:"task/1",revision:4,repositoryId:"repository",stamp:"a".repeat(64),automatic,intent:"completed"};
-  const tree={worktreeId:"tree",headOid:"123",branchName:"task/1",path:"/work/one",dirty:false,mergedIntoMain:true};
+  const projectGitBinding={projectId,repositoryId:"repository",worktreeId:"maintenance",branchName:"main",revision:2,status:"ready"};
+  const item={projectId,sessionId:id,workerSessionId:id,logicalSessionId:id,workspace:"tree",lastActivityAt:0,
+    projectGitBinding,revision:4,repositoryId:"repository",stamp:"a".repeat(64),automatic,intent:"completed"};
+  const tree={worktreeId:"tree",headOid:"123",branchName:"task/1",path:"/work/one",dirty:false,mergedIntoMain:true,
+    projectGitBinding:{...projectGitBinding}};
   const settings={autoCleanupSessions:automatic,revision:4};
   const starts=[];
   const store={
@@ -36,21 +38,19 @@ function fixture(automatic=true) {
     clear:(actor,stamp)=>cleanup.handle("protection",{projectId,intent:"batch",targets:[{workerSessionId:id,logicalSessionId:id,stamp}]},actor)};
 }
 
-test("grace resets on a changed proof or Git checkout and requires fresh clearance from every device",async()=>{
+test("grace follows the last activity while Git changes invalidate the approval of every device",async()=>{
   const f=fixture();
   await f.step(0);
   await f.step(10);
   f.item.stamp="b".repeat(64);
+  f.item.lastActivityAt=20*60_000;
   await f.step(10);
   await f.step(10);
   assert.deepEqual((await f.check(mac)).items,[]);
   f.tree.dirty=true;
   await f.step(10);
+  assert.equal(f.service.windows.size,0);
   f.tree.dirty=false;
-  await f.step(10);
-  await f.step(10);
-  await f.step(10);
-  assert.equal((await f.check(mac)).items.length,0);
   await f.step(10);
   const [{stamp}]=(await f.check(mac)).items;
   await f.clear(mac,stamp);
@@ -77,9 +77,9 @@ test("a draft, missing device, missed scan or changed checkout cannot promote a 
   await f.step(20);
   await f.clear(mac,stamp);
   await f.clear(phone,stamp);
-  assert.equal((await f.check(mac)).items.length,0);
-  for (const minutes of [10,10,10]) await f.step(minutes);
   const [newItem]=(await f.check(mac)).items;
+  assert.notEqual(newItem.stamp,stamp);
+  assert.equal(f.starts.length,0);
   f.tree.headOid="456";
   await f.clear(mac,newItem.stamp);
   await f.clear(phone,newItem.stamp);
@@ -121,6 +121,7 @@ test("manual completed cleanup shares grace, live Git checks and every device gr
   const row={...f.item};
   f.store.enqueueSessionCleanup=async (actor,request,project,targets,intent)=>{
     assert.equal(intent,"completed");
+    row.stamp=targets[0].stamp;
     delete row.reason;
     return [row];
   };
@@ -134,8 +135,7 @@ test("manual completed cleanup shares grace, live Git checks and every device gr
   assert.equal(row.reason,"WORKSPACE_CHANGED");
   assert.equal(f.starts.length,0);
   f.tree.dirty=false;
-  assert.equal((await preview()).reason,"CLEANUP_GRACE");
-  for (const n of [10,10,10,10]) await f.step(n);
+  assert.equal((await preview()).reason,"CLEANUP_DEVICE_PROTECTION");
   const [fresh]=(await f.check(mac)).items;
   assert.notEqual(fresh.stamp,token.stamp);
   await f.clear(mac,fresh.stamp);
@@ -148,6 +148,91 @@ test("manual completed cleanup shares grace, live Git checks and every device gr
   assert.equal(f.starts.length,1);
   assert.equal(f.starts[0].actor.id,mac.id);
   assert.equal(f.starts[0].value.intent,"completed");
+  await f.service.stop();
+});
+
+test("opening completed cleanup after restart immediately joins one review and can get fresh grants without an automatic delete",async()=>{
+  const f=fixture(false);
+  f.item.lastActivityAt=-60*60_000;
+  f.item.reason="CLEANUP_PENDING_REVIEW";
+  const review=Promise.withResolvers(), calls=[];
+  f.service.review=async projects=>{
+    calls.push([...projects]);
+    await review.promise;
+    delete f.item.reason;
+  };
+  f.store.readProjectAutomationPage=async()=>({items:[{id,projectId,needsReview:1,disposition:"complete"}]});
+  const scope={projectId,intent:"completed"};
+  const page=async()=> (await f.cleanup.handle("preview",scope,mac)).items[0];
+  const target={workerSessionId:id,logicalSessionId:id};
+  const verify=async()=> (await f.cleanup.handle("preview",{...scope,verify:true,targets:[target]},mac)).items[0];
+  assert.equal((await page()).reviewing,true);
+  await f.service.tick();
+  assert.equal((await page()).reason,"CLEANUP_PENDING_REVIEW");
+  assert.equal((await verify()).reviewing,true);
+  assert.deepEqual(calls,[[[projectId,[id]]]]);
+  // The last read of the old snapshot can arrive after the write completes.
+  const read=f.store.readSessionCleanupCandidates;
+  const snapshot=Promise.withResolvers();
+  f.store.readSessionCleanupCandidates=()=>snapshot.promise;
+  const lastPoll=verify();
+  f.store.readSessionCleanupCandidates=read;
+  review.resolve();
+  await Promise.all([...f.service.pending]);
+  snapshot.resolve([{...f.item,reason:"CLEANUP_PENDING_REVIEW"}]);
+  assert.equal((await lastPoll).reviewing,true);
+  const verified=await verify();
+  assert.equal(verified.reason,"CLEANUP_DEVICE_PROTECTION");
+  assert.ok(verified.protectionStamp);
+  const confirm=(actor,stamp)=>f.cleanup.handle("protection",{...scope,targets:[{...target,stamp}]},actor);
+  assert.deepEqual((await confirm(mac,verified.protectionStamp)).items,[]);
+  assert.deepEqual((await confirm(phone,"wrong-device-token")).items,[]);
+  const [grant]=(await confirm(phone,verified.protectionStamp)).items;
+  assert.equal(grant.state,"eligible");
+  assert.equal(grant.stamp,(await verify()).stamp);
+  assert.notEqual(grant.stamp,f.item.stamp);
+  assert.equal(f.starts.length,0);
+  f.tree.branchName="task/another";
+  const moved=await verify();
+  assert.notEqual(moved.protectionStamp,verified.protectionStamp);
+  assert.deepEqual((await confirm(mac,verified.protectionStamp)).items,[]);
+  f.tree.projectGitBinding.revision++;
+  assert.equal((await verify()).reason,"WORKSPACE_CHANGED");
+  assert.equal(f.service.windows.size,0);
+  await f.service.stop();
+});
+
+test("manual draft acknowledgement never schedules deletion and auto review does not wait for the next scan",async()=>{
+  const f=fixture();
+  f.item.lastActivityAt=-60*60_000;
+  f.store.readProjectAutomationPage=async()=>({items:[{id,projectId,needsReview:1,disposition:"complete"}]});
+  f.service.review=async()=>{};
+  await f.service.tick();
+  await Promise.all([...f.service.pending]);
+  const [{stamp}]=(await f.check(mac)).items;
+  const input={projectId,intent:"completed",targets:[{workerSessionId:id,logicalSessionId:id,stamp}]};
+  await f.cleanup.handle("protection",input,phone);
+  const result=await f.cleanup.handle("protection",input,mac);
+  assert.equal(result.items[0].state,"eligible");
+  assert.equal(f.service.removing,0);
+  assert.equal(f.starts.length,0);
+  await f.clear(mac,stamp);
+  await Promise.all([...f.service.pending]);
+  assert.equal(f.starts.length,1);
+  await f.service.stop();
+});
+
+test("an unavailable model ends the pending indication without additional requests from targeted previews",async()=>{
+  const f=fixture(false);
+  let count=0;
+  f.item.reason="CLEANUP_PENDING_REVIEW";
+  f.service.review=async()=>{count++;};
+  const scope={projectId,intent:"completed"};
+  await f.cleanup.handle("preview",scope,mac);
+  await Promise.all([...f.service.pending]);
+  const r=await f.cleanup.handle("preview",{...scope,targets:[{workerSessionId:id,logicalSessionId:id}],verify:true},mac);
+  assert.equal(r.items[0].reason,"CLEANUP_REVIEW_UNAVAILABLE");
+  assert.equal(count,1);
   await f.service.stop();
 });
 

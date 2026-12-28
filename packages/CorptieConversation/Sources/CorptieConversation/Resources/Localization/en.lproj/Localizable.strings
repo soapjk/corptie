@@ -1181,7 +1181,7 @@
 "离线期间仅可查看，重新连接后可编辑。" = "Read only while offline. Reconnect to edit these settings.";
 "当前连接无法修改自动化设置。" = "Automation settings are read only for this connection.";
 "自动清理会话" = "Automatically clean up sessions";
-"与“清理已完成会话”共用筛选条件。模型建议清理、工作树已合并且干净，保持 30 分钟并确认无草稿后自动永久删除。关闭后仍会批量评估。" = "Uses the same criteria as Clean Up Completed Sessions. Automatically deletes recommended sessions after 30 minutes with a clean, merged worktree and confirmation of no drafts. Batch reviews continue when off.";
+"与“清理已完成会话”共用筛选条件。任务停止活动满 30 分钟后，模型建议清理、工作树干净且已合入、所有设备均无草稿时自动永久删除。关闭后仍会批量评估。" = "Uses the same criteria as Clean Up Completed Sessions. Permanently deletes recommended sessions after 30 minutes of inactivity if the worktree is clean and merged and all devices confirm there are no drafts. Batch reviews continue when off.";
 "开启自动清理会话？" = "Enable automatic session cleanup?";
 "没有清单的任务会话也会参与评估。有清单时须全部完成。保护期内收到新消息或检测到工作树有改动，就会取消本次清理。" = "Sessions without checklists are included. Any checklists must be complete. A new message or a detected worktree change during the grace period cancels cleanup.";
 "到期后将永久删除会话历史、专属工作树和本地分支，无法恢复。" = "The session history, dedicated worktree, and local branch will then be permanently deleted. This cannot be undone.";

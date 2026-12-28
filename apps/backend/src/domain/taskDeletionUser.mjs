@@ -1,3 +1,12 @@
+import { createHash } from "node:crypto";
+
+// The store can rebind its own evidence to the exact checkout inspected by
+// the host, without querying Git inside the deletion transaction.
+export function completedCleanupStamp(item, tree) {
+  if (!tree?.headOid || !tree.branchName) return null;
+  return createHash("sha256").update(JSON.stringify([item.stamp,tree.headOid,tree.branchName])).digest("hex");
+}
+
 export function isTaskDeletionUser(actor) {
   return actor?.type === "user" && (actor.id === "user:local-macos" ||
     /^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id ?? "")));

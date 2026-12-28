@@ -60,7 +60,7 @@ public struct ProjectSessionAutomationSettings: View {
             }
         })) {
             label("自动清理会话", icon: "trash",
-                  detail: "与“清理已完成会话”共用筛选条件。模型建议清理、工作树已合并且干净，保持 30 分钟并确认无草稿后自动永久删除。关闭后仍会批量评估。")
+                  detail: "与“清理已完成会话”共用筛选条件。任务停止活动满 30 分钟后，模型建议清理、工作树干净且已合入、所有设备均无草稿时自动永久删除。关闭后仍会批量评估。")
         }
         .toggleStyle(.switch)
         .disabled(!editable)

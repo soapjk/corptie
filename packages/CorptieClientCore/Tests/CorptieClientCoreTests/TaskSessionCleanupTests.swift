@@ -99,7 +99,8 @@ struct TaskSessionCleanupTests {
             let host = CleanupHost()
             let page = try await cleanup.page(scope, cursor: nil, client: host.client, protected: { _ in [] })
             #expect(page.items.map(\.reviewReason) == ["Small fix delivered", "Still discussing"])
-            let ready = try await cleanup.previewCompleted("p", items: page.items.filter { $0.state == .eligible }, client: host.client)
+            let ready = try await cleanup.previewCompleted("p", items: page.items.filter { $0.state == .eligible },
+                                                           client: host.client, protected: { _ in [] })
             #expect(ready.map(\.id) == ["one"])
             let started = cleanup.begin(projectId: "p", selected: ready, completedOnly: scope.completedOnly, open: { host.client },
                 protected: { _ in draft ? ["one"] : [] }, review: { _ in Issue.record("never switch to single"); return false },
@@ -110,6 +111,67 @@ struct TaskSessionCleanupTests {
             #expect(await host.submits.count == (draft ? 0 : 1))
             #expect(cleanup.notices.first?.items.first?.reason == (draft ? "LOCAL_DRAFT" : nil))
         }
+    }
+
+    @Test func waitingRowsUseTargetedReviewsAndDraftGrantsWithoutRepeatingGitOrDroppingLocalDrafts() async throws {
+        let cleanup = TaskSessionCleanup()
+        let client = TaskSessionCleanupClient { input, path in
+            let body = try #require(input)
+            #expect(body.intent == .completed)
+            #expect(body.requestId == nil)
+            let json: String
+            if path == "protection" {
+                #expect(body.targets?.map(\.workerSessionId) == ["one"])
+                #expect(body.targets?.first?.stamp == "token")
+                json = #"[{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"eligible","stamp":"selection"}]"#
+            } else if body.targets != nil {
+                #expect(body.verify == true)
+                #expect(body.targets?.map(\.workerSessionId) == ["one","two"])
+                json = """
+                    [{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"retained",
+                      "reason":"CLEANUP_DEVICE_PROTECTION","protectionStamp":"token","reviewReason":"Delivered","pinned":false},
+                     {"workerSessionId":"two","logicalSessionId":"two","sessionId":"s2","state":"retained",
+                      "reason":"CLEANUP_DEVICE_PROTECTION","protectionStamp":"draft","pinned":false}]
+                    """
+            } else {
+                json = """
+                    [{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"retained",
+                      "reason":"CLEANUP_PENDING_REVIEW","reviewing":true,"title":"Small change"},
+                     {"workerSessionId":"two","logicalSessionId":"two","sessionId":"s2","state":"retained",
+                      "reason":"CLEANUP_PENDING_REVIEW","reviewing":true}]
+                    """
+            }
+            return .init(requestId: nil, items: try JSONDecoder().decode([TaskSessionCleanupItem].self, from: Data(json.utf8)),
+                         next: nil, finished: nil)
+        }
+        let page = try await cleanup.page(.init(projectId: "p", completedOnly: true), cursor: nil, client: client,
+                                          protected: { _ in [] })
+        try #require(page.items.count == 2)
+        for item in page.items { #expect(item.waitingForReview) }
+        let ready = try await cleanup.previewCompleted("p", items: page.items, client: client, protected: { _ in ["two"] })
+        #expect(ready[0].state == .eligible)
+        #expect(ready[0].title == "Small change")
+        #expect(ready[0].reviewReason == "Delivered")
+        #expect(ready[0].stamp == "selection")
+        #expect(ready[0].pinned == false)
+        #expect(!ready[0].waitingForDevices)
+        #expect(ready[1].reason == "LOCAL_DRAFT")
+        #expect(ready[1].stamp == nil)
+    }
+
+    @Test func deviceWaitRechecksTheDraftTokenOnly() async throws {
+        let pending = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+            {"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"retained",
+             "reason":"CLEANUP_DEVICE_PROTECTION","protectionStamp":"approval"}
+            """.utf8))
+        let client = TaskSessionCleanupClient { input, path in
+            #expect(path == "protection")
+            #expect(input?.targets?.first?.stamp == "approval")
+            return .init(requestId: nil, items: [], next: nil, finished: nil)
+        }
+        let result = try await TaskSessionCleanup().previewCompleted("p", items: [pending], client: client, protected: { _ in [] })
+        #expect(result[0].waitingForDevices)
+        #expect(result[0].state == .retained)
     }
 
     @Test func oldHostRefusalCannotFallBackToOrdinaryBatch() async throws {
