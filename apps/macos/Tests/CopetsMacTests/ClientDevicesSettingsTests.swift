@@ -6,6 +6,53 @@ import CorptieConversation
 @testable import CorptieMac
 
 struct ClientDevicesSettingsTests {
+    @MainActor @Test func stoppedInspectionOffersStartAndNormalUpgradeWithoutForce() throws {
+        let upgrade = BackendUpgradeController()
+        let host = SSHConnectionResource(connectionId: "ssh-connection:" + UUID().uuidString,
+            label: String(repeating: "远端设备", count: 15), hostIdentity: "pin", hostAlias: "example")
+        let data = Data("""
+        {"state":"available","inspectionId":"\(UUID())","offline":true,"adoption":false,"canInterruptApprovals":false,
+         "current":{"version":"1.0.0","buildId":"installed"},"target":{"version":"1.0.1","buildId":"target"}}
+        """.utf8)
+        upgrade.applyInspection(try JSONDecoder().decode(BackendUpgradePacket.self, from: data))
+        #expect(upgrade.canStart && upgrade.canUpgrade)
+        let row = SavedSSHDeviceRow(host: host, mutual: false, directory: DesktopProjectDirectory(), upgrade: upgrade) {
+            Issue.record("Layout must not initiate an action")
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            let view = NSHostingController(rootView: row.environment(\.colorScheme, scheme))
+            let started = ContinuousClock.now
+            for width: CGFloat in [660, 420, 660] {
+                let size = view.sizeThatFits(in: NSSize(width: width, height: 400))
+                #expect(size.width <= width + 1 && size.height > 0 && size.height < 180)
+            }
+            print("Stopped SSH row layouts:", started.duration(to: .now))
+        }
+        upgrade.requestUpgrade(host)
+        #expect(upgrade.confirming && !upgrade.canStart)
+        #expect(upgrade.forceTarget == nil)
+        #expect(upgrade.warning.hasPrefix(L10n("后端已停止。升级后将自动启动新版本。")))
+        upgrade.confirming = false
+        #expect(upgrade.canStart)
+        upgrade.invalidateStoppedInspection()
+        #expect(!upgrade.canStart && !upgrade.canUpgrade)
+    }
+
+    @MainActor @Test func backendReadinessRespectsManualDisconnect() async throws {
+        let suite = "SSHRecovery." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = DesktopProjectDirectory(defaults: defaults)
+        let host = SSHConnectionResource(connectionId: "ssh-connection:test", label: "host", hostIdentity: "pin", hostAlias: "alias")
+        await directory.discover(loadProjects: false) { [.configured(host)] }
+        directory.disconnect(host)
+        directory.backendReady(host)
+        await Task.yield()
+        #expect(directory.intent(host) == .disconnected)
+        #expect(directory.pages[host.id] == nil)
+        #expect(directory.connection(to: .configured(host)) == nil)
+    }
+
     @MainActor @Test func upgradeProgressSeparatesReusedBytesAndHidesStaleSpeedOnDisconnect() throws {
         let upgrade = BackendUpgradeController()
         func report(_ state: String, rate: Int64) throws {

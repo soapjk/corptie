@@ -9,7 +9,7 @@ struct BackendUpgradeTests {
 
     private func offer() throws -> BackendUpgradePacket {
         let json = """
-        {"state":"available","inspectionId":"\(id)","adoption":false,"canInterruptApprovals":true,
+        {"state":"available","inspectionId":"\(id)","offline":false,"adoption":false,"canInterruptApprovals":true,
          "current":{"version":"0.5.4","commit":"aaaaaaaa","buildId":"first","schemaVersion":43},"target":\(target)}
         """
         return try JSONDecoder().decode(BackendUpgradePacket.self, from: Data(json.utf8))
@@ -25,6 +25,7 @@ struct BackendUpgradeTests {
     @Test func offerDistinguishesBuildsWithTheSameVersion() throws {
         let result = try offer()
         #expect(result.canUpgrade)
+        #expect(!result.canStart)
         #expect(result.canInterruptApprovals == true)
         #expect(result.needsBackup)
         #expect(result.current?.label != result.target?.label)
@@ -34,6 +35,24 @@ struct BackendUpgradeTests {
         #expect(!BackendUpgradePacket.State.activating.canCancel)
         #expect(!BackendUpgradePacket.State.backingUp.canCancel)
         #expect(!BackendUpgradePacket.State.recoveryRequired.canCancel)
+    }
+
+    @Test func startupRequiresAnInspectedStoppedReleaseButNoUpdatePackage() throws {
+        func packet(_ fields: String) throws -> BackendUpgradePacket {
+            try JSONDecoder().decode(BackendUpgradePacket.self, from: Data(("{\"current\":" + target + "," + fields + "}").utf8))
+        }
+        let pin = "\"inspectionId\":\"\(id)\",\"offline\":true"
+        let stopped = try packet("\"state\":\"service_offline\"," + pin)
+        #expect(stopped.canStart)
+        #expect(!stopped.canUpgrade)
+        let noUpdate = try packet("\"state\":\"release_unavailable\"," + pin)
+        #expect(noUpdate.canStart)
+        let missingInspection = try packet(#""state":"service_offline","offline":true"#)
+        #expect(!missingInspection.canStart)
+        for state in ["service_unresponsive", "running", "startup_failed", "busy"] {
+            let result = try packet("\"state\":\"\(state)\"")
+            #expect(!result.canStart && !result.canUpgrade)
+        }
     }
 
     @Test(arguments: [BackendUpgradePacket.WorkloadPolicy.interruptPendingApprovals, .interruptAll])

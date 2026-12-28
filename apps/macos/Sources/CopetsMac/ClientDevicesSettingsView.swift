@@ -134,7 +134,9 @@ enum LocalDeviceAdminClient {
         if action != nil {
             request.httpMethod = "POST"
             request.setValue("desktop", forHTTPHeaderField: "X-Corptie-Local-Client")
-            if action?.hasPrefix("backend-") == true || action == "connected-host" {
+            if action == "backend-start" {
+                request.timeoutInterval = 165
+            } else if action?.hasPrefix("backend-") == true || action == "connected-host" {
                 request.timeoutInterval = 90
             }
             var value: [String: Any] = body ?? [:]
@@ -242,7 +244,7 @@ struct ClientDevicesSettingsView: View {
                     }
                 }
                 ForEach(hosts) { host in
-                    SavedSSHDeviceRow(host: host, mutual: hasReverseGrant(host)) {
+                    SavedSSHDeviceRow(host: host, mutual: hasReverseGrant(host), directory: AppStateStore.shared.deviceProjects) {
                         selectedSSHConnection = host.connectionId
                         showHostSetup = true
                     }
@@ -571,13 +573,13 @@ struct ClientDevicesSettingsView: View {
     }
 }
 
-private struct SavedSSHDeviceRow: View {
+struct SavedSSHDeviceRow: View {
     let host: SSHConnectionResource
     let mutual: Bool
+    @ObservedObject var directory: DesktopProjectDirectory
+    @State var upgrade = BackendUpgradeController()
     let manage: () -> Void
-    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
     @State private var details = false
-    @State private var upgrade = BackendUpgradeController()
     @State private var testing: Task<Void, Never>?
     @State private var lastTest: String?
 
@@ -587,11 +589,12 @@ private struct SavedSSHDeviceRow: View {
         let status = directory.sshStatus(host)
         let connected = status.state == .online
         let connecting = status.state == .connecting
+        let stopped = upgrade.stopped && !connected
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                ConnectedDeviceRow(host.label, status: status.text,
+                ConnectedDeviceRow(host.label, status: stopped ? L10n("后端已停止") : status.text,
                     badge: DeviceBadge(id: host.id, icon: SSHDeviceIcons.shared.icon(for: host.id)),
-                    route: .ssh, state: status.state,
+                    route: .ssh, state: stopped ? nil : status.state,
                     direction: mutual ? .mutual : .outgoing) {
                     Button(L10n("设备详情")) { details.toggle() }
                     Button(L10n("管理 SSH 连接…"), action: manage)
@@ -599,12 +602,24 @@ private struct SavedSSHDeviceRow: View {
                         Button(L10n("停止自动连接")) { directory.disconnect(host) }
                     }
                 }
+                if stopped && upgrade.canStart {
+                    Button {
+                        details = true
+                        upgrade.startBackend(host)
+                    } label: {
+                        Image(systemName: "play.fill")
+                    }
+                    .buttonStyle(.corptiePrimary)
+                    .accessibilityLabel(L10nFormat("启动 %@ 的后端", host.label))
+                    .help(L10n("启动后端"))
+                }
                 if !upgrade.installing && !upgrade.confirming {
                     Button(L10n("升级后端")) {
                         details = true
                         upgrade.requestUpgrade(host)
                     }
                         .buttonStyle(.corptieAction)
+                        .disabled(testing != nil || upgrade.checking)
                 }
                 if connected || connecting {
                     Button(connected ? L10n("断开连接") : L10n("取消连接")) { directory.disconnect(host) }
@@ -621,14 +636,15 @@ private struct SavedSSHDeviceRow: View {
                 }
             }
             if details {
-                if let reason = page?.error ?? directory.discoveryError {
+                if !stopped, let reason = page?.error ?? directory.discoveryError {
                     Text(reason).font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
                     Text(lastTest ?? L10n("尚未测试")).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button(L10n("测试连接")) { test() }
-                        .buttonStyle(.corptieAction).disabled(testing != nil)
+                        .buttonStyle(.corptieAction)
+                        .disabled(testing != nil || upgrade.checking || upgrade.installing || upgrade.confirming)
                         .accessibilityLabel(L10nFormat("测试与 %@ 的连接", host.label))
                 }
             }
@@ -640,15 +656,26 @@ private struct SavedSSHDeviceRow: View {
             if let active = BackendUpgradeController.active(for: host) { upgrade = active }
             else { upgrade.resume(host) }
         }
+        .onChange(of: connected) { _, online in
+            if online { upgrade.invalidateStoppedInspection() }
+        }
+        .onChange(of: upgrade.installing) { _, inProgress in
+            if inProgress { lastTest = nil }
+        }
         .onDisappear { testing?.cancel(); testing = nil; upgrade.confirming = false }
     }
 
     private func test() {
         guard testing == nil else { return }
+        upgrade.invalidateStoppedInspection()
         testing = Task { @MainActor in
             let result: String
-            do { result = try await SSHWorkspaceHTTPClient().checkHost(host.id) }
-            catch { result = error.localizedDescription }
+            do {
+                let health = try await SSHWorkspaceHTTPClient().checkHost(host.id)
+                guard !Task.isCancelled else { return }
+                result = health.message
+                if !health.serviceDetected { upgrade.check(host, statusOnly: true) }
+            } catch { result = error.localizedDescription }
             guard !Task.isCancelled else { return }
             lastTest = L10n("上次测试") + " · " + Date.now.formatted(date: .abbreviated, time: .shortened) + " · " + result
             testing = nil

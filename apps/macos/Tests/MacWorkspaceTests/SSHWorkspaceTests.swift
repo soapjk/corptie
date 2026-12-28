@@ -68,9 +68,12 @@ final class SSHWorkspaceTests: XCTestCase {
         let ready = try await client.checkHost("ready")
         let starting = try await client.checkHost("starting")
         let absent = try await client.checkHost("absent")
-        XCTAssertEqual(ready, "Corptie 1.2.3 · " + L10n("主机已就绪"))
-        XCTAssertEqual(starting, L10n("SSH 已连通，主机正在初始化"))
-        XCTAssertEqual(absent, L10n("SSH 已连通，未检测到 Corptie 服务"))
+        XCTAssertTrue(ready.serviceDetected && ready.ready)
+        XCTAssertTrue(starting.serviceDetected && !starting.ready)
+        XCTAssertFalse(absent.serviceDetected)
+        XCTAssertEqual(ready.message, "Corptie 1.2.3 · " + L10n("主机已就绪"))
+        XCTAssertEqual(starting.message, L10n("SSH 已连通，主机正在初始化"))
+        XCTAssertEqual(absent.message, L10n("SSH 已连通，未检测到 Corptie 服务"))
         do {
             _ = try await client.checkHost("offline")
             XCTFail("An SSH failure must not appear as a successful service check")
@@ -242,9 +245,9 @@ final class SSHWorkspaceTests: XCTestCase {
         let afterSave = try await ready.listConnections()
         XCTAssertEqual(afterSave.connections, [saved])
         let status = try await ready.checkHost(saved.id)
-        XCTAssertTrue(status.hasSuffix(" · " + L10n("主机已就绪")))
+        XCTAssertTrue(status.message.hasSuffix(" · " + L10n("主机已就绪")))
         let missing = try await absent.checkHost(saved.id)
-        XCTAssertEqual(missing, L10n("SSH 已连通，未检测到 Corptie 服务"))
+        XCTAssertEqual(missing.message, L10n("SSH 已连通，未检测到 Corptie 服务"))
         input.selectAlias(fixture.alias)
         try await input.test(using: ready)
         do {
@@ -252,7 +255,7 @@ final class SSHWorkspaceTests: XCTestCase {
             XCTFail("Registration must fail once the fixture sshd has stopped")
         } catch {
             XCTAssertEqual((error as NSError).domain, "SSHWorkspace")
-            XCTAssertTrue(error.localizedDescription.contains("SSH login failed"))
+            XCTAssertEqual(error.localizedDescription, "SSH 连接失败，请检查用户、密钥、主机指纹和远端服务。")
         }
         XCTAssertNil(input.savedConnection)
         XCTAssertNil(input.serviceDetected)
@@ -338,7 +341,7 @@ final class SSHWorkspaceTests: XCTestCase {
 
 @MainActor
 private struct OfflineSSHWorkspaceAPI: SSHWorkspaceAPI {
-    func checkHost(_ connectionId: String) async throws -> String { throw URLError(.notConnectedToInternet) }
+    func checkHost(_ connectionId: String) async throws -> SSHHostHealth { throw URLError(.notConnectedToInternet) }
     func removeConnection(_ id: String) async throws { throw URLError(.notConnectedToInternet) }
     func observation(workspaceId: String) async throws -> SSHWorkspaceObservationEnvelope { .init(observation: nil) }
     func probe(workspaceId: String) async throws -> SSHWorkspaceObservationEnvelope { throw CancellationError() }

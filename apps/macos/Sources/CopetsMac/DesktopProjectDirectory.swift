@@ -447,6 +447,21 @@ final class DesktopProjectDirectory: ObservableObject {
         revision &+= 1
     }
 
+    // Skip the current reconnect delay without changing the user's connection intent.
+    func backendReady(_ host: SSHConnectionResource) {
+        guard intent(host) == .automatic, pages[host.id]?.accessIssue == nil,
+              pages[host.id]?.loading != true, pages[host.id]?.loaded != true,
+              hosts.contains(where: { $0.hasSameAccess(as: .configured(host)) }) else { return }
+        if let route = routes[host.id] {
+            guard pages[host.id]?.error != nil else { return }
+            inventoryStreams[host.id]?.cancel()
+            inventoryStreams[host.id] = observeInventory(host.id, route: route)
+        } else {
+            reconnectTasks.removeValue(forKey: host.id)?.cancel()
+            scheduleConnection(host, immediate: true)
+        }
+    }
+
     private func restoreConfiguredHosts() {
         guard defaults != nil else { return }
         for case .configured(let host) in hosts where routes[host.id] == nil && intent(host) == .automatic {

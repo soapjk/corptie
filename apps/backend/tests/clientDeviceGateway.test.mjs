@@ -529,7 +529,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/internal/client-devices", { local: true })).status, 403);
     const token = f.authority.adminToken;
     const relayIdentity = await call("/client/v1/me", { local: true, token });
-    for (const action of ["backend-check", "backend-upgrade", "backend-upgrade-watch", "backend-upgrade-cancel", "backend-upgrade-force"]) {
+    for (const action of ["backend-check", "backend-start", "backend-upgrade", "backend-upgrade-watch", "backend-upgrade-cancel", "backend-upgrade-force"]) {
       const path = "/internal/client-devices/" + action;
       for (const headers of [{}, { "x-corptie-local-client": "desktop", "x-corptie-host-key": "other" },
         { "x-corptie-local-client": "desktop", "x-corptie-relay-cloud-device-id": "cloud" }]) {

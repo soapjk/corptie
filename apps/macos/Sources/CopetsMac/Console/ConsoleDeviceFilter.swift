@@ -7,6 +7,7 @@ import CorptieClientCore
 extension DesktopProjectDirectory {
     func sshStatus(_ host: SSHConnectionResource) -> (text: String, state: DeviceConnectionState?) {
         if connection(to: .configured(host)) != nil {
+            if pages[host.id]?.error != nil { return (L10n("Reconnecting"), .connecting) }
             return pages[host.id]?.loaded == true ? (L10n("已连接"), .online) : (L10n("正在同步"), .connecting)
         }
         if pages[host.id]?.loading == true { return (L10n("正在连接"), .connecting) }

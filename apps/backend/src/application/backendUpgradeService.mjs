@@ -10,9 +10,10 @@ import { archiveName, componentName, assertUpgradeReady, assertUpgradeTarget, ca
 const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const phases = new Set(["draining", "backing_up", "switching", "migrating", "starting"]);
 const failures = new Set(["requires_adoption", "unsupported_platform", "unsafe_installation", "launcher_unsupported",
-  "not_installed", "service_mismatch", "supervisor_unsupported", "gateway_unavailable", "busy", "in_progress",
+  "not_installed", "service_mismatch", "service_unresponsive", "supervisor_unsupported", "gateway_unavailable",
+  "busy", "offline_work_pending", "in_progress",
   "invalid_signature", "invalid_archive", "release_conflict", "insufficient_space", "inspection_changed",
-  "release_exists", "schema_conflict", "backup_failed", "stop_timeout", "startup_timeout", "installation_failed",
+  "release_exists", "schema_conflict", "backup_failed", "stop_timeout", "startup_timeout", "startup_failed", "installation_failed",
   "recovery_required", "ssh_unavailable", "ssh_authentication_failed", "transfer_interrupted", "transfer_stalled", "transfer_locked", "release_unavailable", "cancelled", "failed"]);
 const failure = code => failures.has(code) ? code : "failed";
 const fail = code => { throw Object.assign(new Error(code), { upgradeCode: code }); };
@@ -213,11 +214,12 @@ export class BackendUpgradeService {
 
   async #remote(host, input, { signal, stream, report } = {}) {
     const activate = input.action === "activate";
+    const starting = input.action === "start";
     const args = ["node", "--input-type=module", "-e", await program(),
       Buffer.from(JSON.stringify(input)).toString("base64url")];
     let pending = "", reply;
     const options = { connectionRef: host.connectionId, expectedHostIdentity: host.expectedHostIdentity,
-      cwd: "/", argv: args, fresh: true, timeoutMs: activate ? 600000 : stream ? 60000 : 30000, signal,
+      cwd: "/", argv: args, fresh: true, timeoutMs: activate ? 600000 : starting ? 150000 : stream ? 60000 : 30000, signal,
       onOutput: activate || stream ? ({ data }) => {
         pending += data.toString();
         const lines = pending.split("\n");
@@ -238,11 +240,12 @@ export class BackendUpgradeService {
         : await this.transport.execute(options);
       if (result.state !== "completed" || result.exitCode !== 0) {
         if (result.state === "not_started" && result.reason === "host_unreachable") {
-          fail(activate ? "activation_not_started" : "transfer_interrupted");
+          fail(activate ? "activation_not_started" : starting ? "ssh_unavailable" : "transfer_interrupted");
         }
         if (result.diagnostic === "SSH_AUTHENTICATION_FAILED") fail("ssh_authentication_failed");
         if (result.diagnostic === "SSH_HOST_VERIFICATION_FAILED") fail("service_mismatch");
         if (activate && result.state !== "not_started") return { state: "reconciling" };
+        if (starting) fail(result.state === "not_started" ? "ssh_unavailable" : "startup_timeout");
         if (result.reason === "timeout" && stream) fail("transfer_stalled");
         if (["timeout", "connection_lost", "transfer_interrupted", "input_closed"].includes(result.reason) ||
             result.state === "transfer_interrupted" && !result.reason) fail("transfer_interrupted");
@@ -264,7 +267,7 @@ export class BackendUpgradeService {
     }
   }
 
-  async inspect(host, expectedServerId) {
+  async inspect(host, expectedServerId, statusOnly = false) {
     await this.ready;
     if (this.storageUnavailable) return { state: "failed" };
     const key = host.expectedHostIdentity;
@@ -275,7 +278,7 @@ export class BackendUpgradeService {
     try {
       const info = await this.#remote(host, { action: "inspect" });
       view.current = version(info.current);
-      if (info.state === "requires_adoption") {
+      if (info.state === "requires_adoption" && !statusOnly) {
         // Never ask the user to stop a legacy instance before the matching
         // signed installer is actually available for this architecture.
         const release = await signedRelease(this.fetcher, this.source, this.build, info.arch);
@@ -283,8 +286,19 @@ export class BackendUpgradeService {
         return { ...view, state: "requires_adoption" };
       }
       if (info.state !== "inspected") return { ...view, state: failure(info.state) };
-      if ((info.serverId && !id.test(info.serverId)) ||
+      const offline = info.pid === null;
+      const installed = isRelease(info.current);
+      if ((!offline && (!Number.isSafeInteger(info.pid) || info.pid < 2)) ||
+          ((installed || info.serverId) && !id.test(info.serverId)) ||
           (info.serverId && expectedServerId && info.serverId !== expectedServerId)) fail("service_mismatch");
+      const plan = { host, expectedServerId, info };
+      // A stopped installation can be started even without a local update source.
+      view.offline = offline;
+      if (installed && offline) view.inspectionId = this.#remember(plan);
+      if (statusOnly) {
+        if (offline && !view.inspectionId) return { ...view, state: "launcher_unsupported" };
+        return { ...view, state: offline ? "service_offline" : "running" };
+      }
       if (info.lastOperation && id.test(info.lastOperation)) {
         view.lastOperation = info.lastOperation;
         view.lastState = ["completed", "rolled_back"].includes(info.lastState) ? info.lastState : failure(info.lastState);
@@ -293,8 +307,6 @@ export class BackendUpgradeService {
       const first = compareBackendRelease(info.current, this.build);
       const adoption = first === "requires_adoption";
       if (adoption && (info.pid || info.current?.buildId)) fail("release_conflict");
-      if (!adoption && info.pid && !id.test(info.serverId)) fail("service_mismatch");
-      if (!adoption && !info.pid) return { ...view, state: "service_offline" };
       if (!adoption && !["available", "release_conflict"].includes(first)) {
         return { ...view, state: first, serverId: info.serverId };
       }
@@ -305,14 +317,43 @@ export class BackendUpgradeService {
         const state = compareBackendRelease(info.current, this.build, release.metadata.supersedes);
         if (state !== "available") return { ...view, state };
       }
-      const inspectionId = randomUUID();
-      const plan = { host, inspectionId, info, release, expectedServerId, expires: Date.now() + 300000 };
-      this.#inspections.set(key, plan);
-      setTimeout(() => {
-        if (this.#inspections.get(key) === plan) this.#inspections.delete(key);
-      }, 300000).unref();
+      plan.release = release;
+      const inspectionId = view.inspectionId ?? this.#remember(plan);
       return { ...view, state: "available", inspectionId, adoption, canInterruptApprovals: info.canInterruptApprovals === true };
     } catch (error) { return { ...view, state: failure(error.upgradeCode) }; }
+  }
+
+  #remember(plan) {
+    const key = plan.host.expectedHostIdentity;
+    plan.inspectionId = randomUUID();
+    plan.expires = Date.now() + 300000;
+    this.#inspections.set(key, plan);
+    setTimeout(() => {
+      if (this.#inspections.get(key) === plan) this.#inspections.delete(key);
+    }, 300000).unref();
+    return plan.inspectionId;
+  }
+
+  async start(host, expectedServerId, inspectionId) {
+    await this.ready;
+    const key = host.expectedHostIdentity;
+    const job = this.#jobs.get(key);
+    if (job && !job.finished) return { state: "in_progress" };
+    const plan = this.#inspections.get(key);
+    if (!plan || plan.inspectionId !== inspectionId || !match(plan.host, host) || plan.expires <= Date.now() ||
+        plan.expectedServerId !== expectedServerId || plan.info.pid !== null || !isRelease(plan.info.current)) {
+      return { state: "inspection_changed" };
+    }
+    this.#inspections.delete(key);
+    try {
+      this.#checkBinding(plan);
+      const result = await this.#remote(host, { action: "start", operationId: randomUUID(),
+        current: plan.info, expectedServerId });
+      if (result.state === "transfer_locked") return { state: "busy" };
+      if (result.state !== "running") return { state: failure(result.state) };
+      if (result.serverId !== plan.info.serverId) fail("service_mismatch");
+      return { state: "running", serverId: result.serverId, current: version(plan.info.current) };
+    } catch (error) { return { state: failure(error.upgradeCode) }; }
   }
 
   cancel(host, operationId) {
@@ -370,7 +411,7 @@ export class BackendUpgradeService {
     }
     if (active && !active.finished) return { state: "in_progress" };
     const plan = this.#inspections.get(key);
-    if (!id.test(operationId) || !plan || plan.inspectionId !== inspectionId || !match(plan.host, host)
+    if (!id.test(operationId) || !plan?.release || plan.inspectionId !== inspectionId || !match(plan.host, host)
         || plan.info.lastOperation === operationId
         || plan.expectedServerId !== expectedServerId || plan.expires <= Date.now()
         || (!plan.info.pid && workloadPolicy === "interruptAll")) return { state: "inspection_changed" };
@@ -586,18 +627,20 @@ export class BackendUpgradeService {
 
 export async function handleBackendUpgrade(path, input, response, relay, localServerId, reply) {
   const check = path === "/internal/client-devices/backend-check";
-  const start = path === "/internal/client-devices/backend-upgrade";
+  const start = path === "/internal/client-devices/backend-start";
+  const upgrade = path === "/internal/client-devices/backend-upgrade";
   const watch = path === "/internal/client-devices/backend-upgrade-watch";
   const cancel = path === "/internal/client-devices/backend-upgrade-cancel";
   const force = path === "/internal/client-devices/backend-upgrade-force";
   const { connectionId, expectedHostIdentity, inspectionId, operationId, workloadPolicy } = input ?? {};
-  const fields = ["connectionId", "expectedHostIdentity", ...(check ? [] : ["operationId"]),
-    ...(start || force ? ["inspectionId", "workloadPolicy"] : [])];
-  if (!(check || start || watch || cancel || force) || !input || Object.keys(input).length !== fields.length ||
+  const fields = ["connectionId", "expectedHostIdentity", ...(check ? ["purpose"] : start ? ["inspectionId"] : ["operationId"]),
+    ...(upgrade || force ? ["inspectionId", "workloadPolicy"] : [])];
+  if (!(check || start || upgrade || watch || cancel || force) || !input || Object.keys(input).length !== fields.length ||
       !fields.every(k => typeof input[k] === "string") ||
       !connectionId.startsWith("ssh-connection:") || !id.test(connectionId.slice("ssh-connection:".length)) ||
       !/^ssh-host:[a-f0-9]{64}$/u.test(expectedHostIdentity) ||
-      (!check && !id.test(operationId)) || ((start || force) && (!id.test(inspectionId) || !validWorkloadPolicy(workloadPolicy)))
+      (check && !["status", "upgrade"].includes(input.purpose)) || ((start || upgrade || force) && !id.test(inspectionId)) ||
+      (!check && !start && !id.test(operationId)) || ((upgrade || force) && !validWorkloadPolicy(workloadPolicy))
       || (force && workloadPolicy !== "interruptAll")) {
     return reply(response, 400, { code: "INVALID_BACKEND_UPGRADE" });
   }
@@ -612,7 +655,8 @@ export async function handleBackendUpgrade(path, input, response, relay, localSe
   const service = relay.ssh().upgrades;
   if (cancel || force) await service.ready;
   if (cancel) return reply(response, 200, service.cancel(host, operationId));
-  if (check) return reply(response, 200, await service.inspect(host, serverId));
+  if (check) return reply(response, 200, await service.inspect(host, serverId, input.purpose === "status"));
+  if (start) return reply(response, 200, await service.start(host, serverId, inspectionId));
   if (force) return reply(response, 200, service.force(host, serverId, inspectionId, operationId));
   response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store",
     "x-content-type-options": "nosniff" });

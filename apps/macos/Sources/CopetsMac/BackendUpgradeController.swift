@@ -40,7 +40,11 @@ private extension BackendUpgradePacket.State {
         case .launcherUnsupported: "当前启动脚本不支持自动升级"
         case .notInstalled: "未找到受支持的后端安装"
         case .serviceMismatch: "远端身份或运行版本与检查结果不符"
-        case .serviceOffline: "后端未运行，请先恢复服务"
+        case .serviceOffline: "后端已停止"
+        case .serviceUnresponsive: "后端数据目录仍被占用，服务尚未响应"
+        case .offlineWorkPending: "有未完成的任务。请先测试连接并启动当前版本，任务恢复后再升级。"
+        case .running: "Backend ready"
+        case .startupFailed: "后端启动失败，请检查远端服务日志"
         case .supervisorUnsupported: "远端服务管理方式不支持自动升级"
         case .gatewayUnavailable: "远端设备服务尚未就绪"
         case .invalidSignature: "发行清单签名无效，已中止"
@@ -133,6 +137,7 @@ final class BackendUpgradeController {
     private var offer: BackendUpgradePacket?
     private var confirmAfterCheck = false
     private(set) var checking = false
+    private(set) var starting = false
     private(set) var cancelling = false
     private(set) var forcing = false
     private(set) var message = ""
@@ -146,12 +151,14 @@ final class BackendUpgradeController {
         running[host.id + host.hostIdentity]
     }
 
-    var installing: Bool { operation != nil }
+    var installing: Bool { operation != nil || starting }
+    var stopped: Bool { packet?.offline == true }
+    var canStart: Bool { !checking && !installing && !confirming && packet?.canStart == true }
     var canUpgrade: Bool { !checking && !installing && offer?.canUpgrade == true }
     var canCancel: Bool { installing && packet?.state.canCancel == true && !cancelling && !forcing }
     var waiting: Bool { packet?.state == .waitingForIdle }
     var forceTarget: ForceTarget? {
-        if confirming, canUpgrade, offer?.adoption == false, let inspection = offer?.inspectionId {
+        if confirming, canUpgrade, offer?.offline == false, let inspection = offer?.inspectionId {
             return ForceTarget(inspection: inspection, operation: nil)
         }
         guard waiting, canCancel, packet?.canForce == true, let operation, let activeInspection else { return nil }
@@ -162,6 +169,8 @@ final class BackendUpgradeController {
         var text = ""
         if offer?.adoption == true {
             text = L10n("将接管已停机的旧版服务并启动新版本。")
+        } else if offer?.offline == true {
+            text = L10n("后端已停止。升级后将自动启动新版本。")
         } else {
             text = offer?.canInterruptApprovals == true
                 ? L10n("确认后，等待权限审批的轮次可能被中断，原审批将失效，取消升级也无法恢复。")
@@ -186,11 +195,11 @@ final class BackendUpgradeController {
         if !checking { check(host) }
     }
 
-    func check(_ host: SSHConnectionResource) {
+    func check(_ host: SSHConnectionResource, statusOnly: Bool = false) {
         guard !checking, !installing else { return }
         checking = true
         confirming = false
-        message = L10n("正在检查远端版本")
+        message = statusOnly ? L10n("正在检查后端状态") : L10n("正在检查远端版本")
         offer = nil
         packet = nil
         version = ""
@@ -201,25 +210,70 @@ final class BackendUpgradeController {
             }
             do {
                 guard let root = BackendClient.shared.settings?.dataRoot else { throw ClientConnectionError.invalidCredential }
-                let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "backend-check", body: arguments(host))
+                var body = arguments(host)
+                body["purpose"] = statusOnly ? "status" : "upgrade"
+                let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "backend-check", body: body)
                 let result = try JSONDecoder().decode(BackendUpgradePacket.self, from: data)
-                packet = result
-                message = L10n(result.state.title)
-                version = result.current?.label ?? ""
+                applyInspection(result)
                 if let last = pendingResult, result.lastOperation == last, let state = result.lastState {
                     pendingResult = nil
-                    if state == .completed && result.state == .current {
+                    if state == .completed && result.state == .current && result.offline == false {
                         _ = await checkProvider(host, result.serverId)
                         return
                     }
                     if state == .rolledBack { message = L10n(state.title) }
                 }
-                if result.canUpgrade, let target = result.target {
-                    version += " → " + target.label
-                    offer = result
-                    confirming = confirmAfterCheck
-                }
             } catch { message = L10n("无法检查本机管理服务，请稍后重试") }
+        }
+    }
+
+    func applyInspection(_ result: BackendUpgradePacket) {
+        packet = result
+        message = L10n(result.state.title)
+        version = result.current?.label ?? ""
+        offer = result.canUpgrade ? result : nil
+        if let target = offer?.target { version += " → " + target.label }
+        confirming = confirmAfterCheck && offer != nil
+    }
+
+    func invalidateStoppedInspection() {
+        guard packet?.offline == true else { return }
+        packet = nil
+        offer = nil
+        confirming = false
+        version = ""
+        message = ""
+    }
+
+    func startBackend(_ host: SSHConnectionResource) {
+        guard canStart, let inspection = packet?.inspectionId, let current = packet?.current,
+              Self.active(for: host) == nil else { return }
+        let key = host.id + host.hostIdentity
+        Self.running[key] = self
+        starting = true
+        packet = nil
+        offer = nil
+        version = current.label
+        message = L10n("正在启动并核对版本")
+        Task {
+            defer { starting = false; Self.running[key] = nil }
+            do {
+                guard let root = BackendClient.shared.settings?.dataRoot else { throw ClientConnectionError.invalidCredential }
+                var body = arguments(host)
+                body["inspectionId"] = inspection.uuidString.lowercased()
+                let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "backend-start", body: body)
+                let result = try JSONDecoder().decode(BackendUpgradePacket.self, from: data)
+                guard result.state == .running else {
+                    message = L10n(result.state.title)
+                    return
+                }
+                guard result.current == current, result.serverId != nil else {
+                    message = L10n(BackendUpgradePacket.State.serviceMismatch.title)
+                    return
+                }
+                message = L10n(result.state.title)
+                AppStateStore.shared.deviceProjects.backendReady(host)
+            } catch { message = L10n("未能确认后端启动结果，请测试连接") }
         }
     }
 
@@ -271,6 +325,7 @@ final class BackendUpgradeController {
     private func observe(_ host: SSHConnectionResource, root: String, receipt: Receipt,
                          policy: BackendUpgradePacket.WorkloadPolicy?) {
         let id = receipt.operation, target = receipt.target
+        let offline = offer?.offline == true
         let key = host.id + host.hostIdentity
         let savedKey = "backendUpgrade." + key
         confirming = false
@@ -285,7 +340,8 @@ final class BackendUpgradeController {
         if policy == nil {
             message = L10n("正在重新连接本机升级服务")
         } else {
-            message = policy == .interruptAll ? L10n("正在核对强制升级目标") : L10n("正在检查远端是否空闲")
+            message = offline ? L10n("正在准备升级") :
+                (policy == .interruptAll ? L10n("正在核对强制升级目标") : L10n("正在检查远端是否空闲"))
             CorptieAppEnvironment.userDefaults.set(try? JSONEncoder().encode(receipt), forKey: savedKey)
         }
         Task {
@@ -420,6 +476,7 @@ final class BackendUpgradeController {
     // Use only a matching, already enrolled workspace grant. A successful
     // installation must not imply that a new grant was created on the host.
     private func checkProvider(_ host: SSHConnectionResource, _ serverId: UUID?) async -> OperationNotificationOutcome {
+        AppStateStore.shared.deviceProjects.backendReady(host)
         message = L10n("正在核对 Provider 配置和额度接口")
         do {
             let devices = try await ProjectDevice.available(enrolledOnly: true)

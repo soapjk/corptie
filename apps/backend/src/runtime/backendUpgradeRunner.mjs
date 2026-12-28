@@ -179,6 +179,19 @@ async function health() {
   }
 }
 
+// An unclean shutdown leaves owner.json behind. Only ESRCH proves the
+// recorded process is gone. The backend itself retires the lock on startup.
+async function offlineOwner() {
+  const text = await optional(ownerFile);
+  if (text === null) return null;
+  let owner;
+  try { owner = JSON.parse(text); } catch { fail("unsafe_installation"); }
+  if (!Number.isSafeInteger(owner?.pid) || owner.pid < 1) fail("unsafe_installation");
+  try { process.kill(owner.pid, 0); }
+  catch (error) { if (error.code === "ESRCH") return null; }
+  return owner;
+}
+
 async function supervisor(pid) {
   const init = (await readFile("/proc/1/comm", "utf8")).trim();
   if (init === "sshd" && (await readFile("/proc/self/cgroup", "utf8")).trim() === "0::/") {
@@ -222,8 +235,8 @@ async function inspect(checkIdle = false) {
   const current = pkg.corptieRelease ?? { version: pkg.version, buildId: null };
   const base = { arch: process.arch, release, current,
     lastOperation: previous?.operationId, lastState: previous?.state, lastReason: previous?.reason };
-  const owner = JSON.parse(await optional(ownerFile) ?? "null");
-  if (!live && owner) return { ...base, state: "busy" };
+  const owner = live ? JSON.parse(await optional(ownerFile) ?? "null") : await offlineOwner();
+  if (!live && owner) return { ...base, state: "service_unresponsive" };
   if (live && !current.buildId) {
     try { await supervisor(owner?.pid); }
     catch { return { ...base, state: "supervisor_unsupported" }; }
@@ -242,9 +255,19 @@ async function inspect(checkIdle = false) {
   if (live && !live.deviceGatewayReady) return { ...base, state: "gateway_unavailable" };
   const identity = live && await admin(checkIdle ? "inspect" : "identity", current.buildId);
   if (identity && identity.pid !== owner.pid) fail("service_mismatch");
+  let serverId = identity?.serverId ?? null;
+  if (!live && current.buildId) {
+    // Pin the installed data root even while its owner socket is unavailable.
+    const devices = join(dataRoot, "client-devices/devices.json");
+    try {
+      await privatePath(devices);
+      serverId = JSON.parse(await readFile(devices, "utf8")).serverId;
+    } catch (error) { fail(error.upgradeCode ?? "service_mismatch"); }
+    if (typeof serverId !== "string" || !uuid.test(serverId)) fail("service_mismatch");
+  }
   const inspected = { ...base, manager, pid: owner?.pid ?? null,
     canInterruptApprovals: identity?.canInterruptApprovals === true,
-    serverId: identity?.serverId ?? null, ownershipId: owner?.ownershipId ?? null };
+    serverId, ownershipId: owner?.ownershipId ?? null };
   if (identity?.blockers?.length) return { ...inspected, state: "busy", blockers: identity.blockers };
   return { ...inspected, state: "inspected" };
 }
@@ -480,7 +503,7 @@ async function waitReady(expected, serverId, restoring = false, onBackup) {
       const identity = await admin("identity", expected.buildId, serverId);
       const owner = JSON.parse(await readFile(ownerFile, "utf8"));
       const executable = await readlink("/proc/" + identity.pid + "/exe");
-      if (identity.pid !== owner.pid || executable !== join(releases, restoring ? expected.release : expected.buildId, "node") ||
+      if (identity.pid !== owner.pid || executable !== join(releases, expected.release ?? expected.buildId, "node") ||
           (serverId && identity.serverId !== serverId)) fail("service_mismatch");
       return identity.serverId;
     }
@@ -522,9 +545,9 @@ async function activate(input) {
       await stop(info, operationId, workloadPolicy);
       stopped = true;
     }
-    if (await optional(ownerFile) || await health()) fail("busy");
+    if (await offlineOwner() || await health()) fail("busy");
     const { schemaVersion, blockers } = await database("upgradeCheck", { sourcePath: db, checkIdle: workloadPolicy !== "interruptAll" });
-    if (blockers.length) fail("busy");
+    if (blockers.length) fail(info.pid ? "busy" : "offline_work_pending");
     if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > target.schemaVersion) fail("schema_conflict");
     // The stopped database is authoritative, even if the previous release
     // advertised a different version. Match the candidate migration worker.
@@ -532,7 +555,7 @@ async function activate(input) {
     const sourceFile = backupRequired ? await stat(db) : null;
     if (backupRequired) await ensureCapacity(dataRoot, sourceFile.size * 3);
     await close();
-    if (await readFile(launcher, "utf8") !== source || await optional(ownerFile) || await health()) fail("inspection_changed");
+    if (await readFile(launcher, "utf8") !== source || await offlineOwner() || await health()) fail("inspection_changed");
     await record("switching");
     await rename(next, destination);
     moved = true;
@@ -568,7 +591,7 @@ async function activate(input) {
       await record("recovery_required", true, reason);
     } else if (stopped || moved) {
       try {
-        if (await optional(ownerFile) || await health()) fail("busy");
+        if (await offlineOwner() || await health()) fail("busy");
         const activeLauncher = await readFile(launcher, "utf8");
         if (activeLauncher === replacement) await atomic(launcher, source, originalMode);
         else if (activeLauncher !== source) fail("inspection_changed");
@@ -649,10 +672,24 @@ export async function remoteBackendTask(input, report) {
   if (!uuid.test(input.operationId)) fail("invalid_request");
   if (["wait", "activate"].includes(input.action) && !validWorkloadPolicy(input.workloadPolicy)) fail("invalid_request");
   if (input.action === "wait") return waitForUpgradeTarget(input, await inspect(input.workloadPolicy !== "interruptAll"));
-  const metadata = verifyManifest(input.manifest, input.key, input.target, process.arch);
-  if (!input.current.current.buildId && !metadata.supersedes.includes(input.current.release)) fail("release_conflict");
+  const boot = input.action === "start";
+  const metadata = boot ? null : verifyManifest(input.manifest, input.key, input.target, process.arch);
+  if (boot) await privatePath(root, true);
+  else if (!input.current.current.buildId && !metadata.supersedes.includes(input.current.release)) fail("release_conflict");
   await mkdir(work, { mode: 0o700, recursive: true });
   if ((await privatePath(work, true)).mode & 0o077) fail("unsafe_installation");
+  if (boot) {
+    return withStageLock(async () => {
+      const info = await inspect();
+      if (info.state !== "inspected") fail(info.state);
+      if (info.pid !== null || !info.current.buildId || !info.serverId) fail("inspection_changed");
+      assertUpgradeTarget(info, input.current, input.operationId, input.expectedServerId);
+      try { await start(info.manager); }
+      catch (error) { fail(error.upgradeCode ?? (error.killed ? "startup_timeout" : "startup_failed")); }
+      const serverId = await waitReady({ ...info.current, release: info.release }, info.serverId);
+      return { state: "running", serverId };
+    });
+  }
   if (["plan", "stage", "discard"].includes(input.action)) {
     return withStageLock(async () => {
       const previous = JSON.parse(await optional(receipt) ?? "null");
