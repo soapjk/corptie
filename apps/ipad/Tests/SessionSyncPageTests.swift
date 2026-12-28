@@ -203,13 +203,18 @@ struct SessionSyncPageTests {
     }
 
     #if !canImport(CorptieMac)
+    private func waitUntil(_ ready: () -> Bool) async throws {
+        for _ in 0..<200 where !ready() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let reached = ready()
+        try #require(reached)
+    }
+
     @Test(.timeLimit(.minutes(1)))
-    func catchUpKeepsOnePageThenCommitsAllFramesWithoutRestartingComposerReads() async throws {
+    func catchUpShowsBatchedRepliesBeforeReadyWithoutRestartingComposerReads() async throws {
         let id = "catch-up-\(UUID().uuidString)"
-        let socket = PageSocket(fixture: .object([
-            "initial": .object(["sessionId": .string(id), "revision": .string("1"), "activeTurnId": .string("t7")]),
-            "holdCatchUp": .bool(true)
-        ]))
+        let socket = PageSocket(session: id)
         let client = SessionSyncClient(connect: { socket }, history: { _, _ in
             Issue.record("Opening the tail must not fetch history")
             throw CancellationError()
@@ -222,9 +227,7 @@ struct SessionSyncPageTests {
         defer { observation.cancel() }
         var subscriptions = socket.subscriptions.stream.makeAsyncIterator()
         let subscription = try #require(await subscriptions.next())
-        for _ in 0..<200 where workspace.syncPageRevision != "1" {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitUntil { workspace.syncPageRevision == "1" }
         try #require(workspace.messages.map(\.id) == ["prompt-t7"])
         let first = workspace.messageRevision
         let key = workspace.presentationReadKey(connection)
@@ -234,34 +237,179 @@ struct SessionSyncPageTests {
             {"op":"message.upsert","messageId":"m\#(revision)","turnId":"t7","role":"assistant","phase":"final","text":"row \#(revision)"},
             {"op":"queue.update","messageQueue":{"schemaVersion":1,"revision":\#(revision),"generation":1,"count":1,"paused":false}}
             """#)
-            // A queue watermark proves that the page has consumed this frame.
+            // Prove that the observer has consumed each burst. Neither the
+            // reply nor subsequent changes may depend on a final caughtUp.
             if revision % 8 == 1 {
-                for _ in 0..<200 where workspace.messageQueue.summary?.revision != revision {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-                try #require(workspace.messageQueue.summary?.revision == revision)
-                #expect(workspace.messageRevision == first)
-                #expect(workspace.messages.map(\.id) == ["prompt-t7"])
+                try await waitUntil { workspace.messageQueue.summary?.revision == revision }
+            }
+            if revision == 2 || revision == 25 || revision == 49 {
+                try await waitUntil { workspace.syncPageRevision == String(revision) }
+                #expect(workspace.displayEntryByID["message:m\(revision)"]?.messageItems.first?.text == "row \(revision)")
+                #expect(workspace.syncStatus == .synchronizing)
+                #expect(workspace.syncExecutionStatus == "running")
+                #expect(!workspace.messageQueue.live)
+                #expect(!workspace.selectedTimelineIsAuthoritative(connection))
             }
         }
-        try socket.caughtUp(subscription, revision: "49")
-        for _ in 0..<200 where workspace.syncPageRevision != "49" {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(workspace.messageQueue.live)
-        #expect(workspace.messageRevision == first + 1)
+        #expect(workspace.messageRevision - first < 48)
         #expect(workspace.messages.map(\.id) == ["prompt-t7"] + (2...49).map { "m\($0)" })
         #expect(workspace.presentationReadKey(connection) == key)
         #expect(workspace.usageReadKey(connection) == usage)
         try socket.delta(subscription, revision: 50, ops:
             #"{"op":"turn.finish","turnId":"t7","outcome":"succeeded","finalMessageIds":["m49"]}"#)
-        for _ in 0..<200 where workspace.syncPageRevision != "50" {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(workspace.syncPageRevision == "50")
+        try await waitUntil { workspace.syncPageRevision == "50" }
         #expect(workspace.syncActiveTurnID == nil)
+        #expect(workspace.syncExecutionStatus == "completed")
+        #expect(workspace.messages.first?.userMessageStatus == "consumed")
+        #expect(workspace.activeProcessEntryID == nil)
+        #expect(workspace.displayEntries.last?.id == "message:m49")
         #expect(workspace.usageReadKey(connection) != usage)
         #expect(workspace.presentationReadKey(connection) == key)
+        let rendered = workspace.messageRevision
+        try socket.caughtUp(subscription, revision: "50")
+        try await waitUntil { workspace.syncStatus == .live }
+        #expect(workspace.messageQueue.live)
+        #expect(workspace.selectedTimelineIsAuthoritative(connection))
+        #expect(workspace.messageRevision == rendered)
+        await client.shutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func returningToCachedTurnIgnoresOldObserverAndOlderCheckpoint() async throws {
+        let id = "resident-\(UUID().uuidString)"
+        let first = PageSocket(session: id, revision: "10")
+        let original = SessionSyncClient(connect: { first }, history: { _, _ in throw CancellationError() })
+        let connection = PadConnection()
+        connection.connected = true
+        let workspace = PadWorkspace()
+        workspace.selection = id
+        let old = Task { await workspace.observeSessionPage(connection, id: id, client: original) }
+        defer { old.cancel() }
+        var initial = first.subscriptions.stream.makeAsyncIterator()
+        let slot = try #require(await initial.next())
+        try await waitUntil { workspace.syncPageRevision == "10" }
+        let turn = try #require(workspace.syncTurn)
+        workspace.selection = "other"
+        #expect(workspace.syncExecutionStatus == nil && workspace.displayEntries.isEmpty)
+        workspace.selection = id
+        #expect(workspace.syncExecutionStatus == "running")
+        #expect(workspace.syncTurn == turn)
+        #expect(workspace.messages.first?.userMessageStatus == "processing")
+        #expect(!workspace.stopControlEnabled(connection))
+        #expect(!workspace.messageQueue.live)
+        try first.delta(slot, revision: 11, ops:
+            #"{"op":"message.upsert","messageId":"stale","turnId":"t7","role":"assistant","phase":"partial","text":"old observer"}"#)
+        await old.value
+        #expect(workspace.syncPageRevision == "10")
+        await original.shutdown()
+
+        let socket = PageSocket(session: id, revision: "8")
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let observation = Task { await workspace.observeSessionPage(connection, id: id, client: client) }
+        defer { observation.cancel() }
+        var subscriptions = socket.subscriptions.stream.makeAsyncIterator()
+        let subscription = try #require(await subscriptions.next())
+        try socket.delta(subscription, revision: 9, ops: #"""
+            {"op":"message.upsert","messageId":"obsolete","turnId":"t7","role":"assistant","phase":"partial","text":"older"},
+            {"op":"queue.update","messageQueue":{"schemaVersion":1,"revision":9,"generation":1,"count":0,"paused":false}}
+            """#)
+        try await waitUntil { workspace.messageQueue.summary?.revision == 9 }
+        #expect(workspace.syncPageRevision == "10")
+        #expect(workspace.messages.map(\.id) == ["prompt-t7"])
+        try socket.delta(subscription, revision: 10, ops:
+            #"{"op":"timeline.delete","itemId":"obsolete"}"#)
+        try socket.delta(subscription, revision: 11, ops: #"""
+            {"op":"message.upsert","messageId":"reply","turnId":"t7","role":"assistant","phase":"final","text":"ready"},
+            {"op":"turn.finish","turnId":"t7","outcome":"succeeded","finalMessageIds":["reply"]}
+            """#)
+        try await waitUntil { workspace.syncPageRevision == "11" }
+        #expect(workspace.syncStatus == .synchronizing)
+        #expect(workspace.syncExecutionStatus == "completed")
+        #expect(workspace.displayEntries.map(\.id) == ["message:prompt-t7", "message:reply"])
+        #expect(workspace.displayEntryByID["message:reply"]?.messageItems.first?.text == "ready")
+        await client.shutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func reconnectDisplaysCommittedTextWhileWaitingForCaughtUp() async throws {
+        let id = "reconnect-\(UUID().uuidString)"
+        let first = PageSocket(session: id, holdCatchUp: false)
+        let second = PageSocket(session: id)
+        let sockets = AsyncStream<PageSocket>.makeStream()
+        sockets.continuation.yield(first)
+        sockets.continuation.yield(second)
+        sockets.continuation.finish()
+        let client = SessionSyncClient(connect: {
+            var iterator = sockets.stream.makeAsyncIterator()
+            guard let socket = await iterator.next() else { throw CancellationError() }
+            return socket
+        }, history: { _, _ in throw CancellationError() })
+        let connection = PadConnection()
+        connection.connected = true
+        let workspace = PadWorkspace()
+        workspace.selection = id
+        let observation = Task { await workspace.observeSessionPage(connection, id: id, client: client) }
+        defer { observation.cancel() }
+        try await waitUntil { workspace.syncStatus == .live }
+        first.close()
+        try await waitUntil { workspace.syncStatus == .reconnecting }
+        await client.resume()
+        var subscriptions = second.subscriptions.stream.makeAsyncIterator()
+        let subscription = try #require(await subscriptions.next())
+        try second.delta(subscription, revision: 2, ops:
+            #"{"op":"message.upsert","messageId":"reply","turnId":"t7","role":"assistant","phase":"partial","text":"part"}"#)
+        try await waitUntil { workspace.syncPageRevision == "2" }
+        #expect(workspace.syncStatus == .reconnecting)
+        #expect(!workspace.messageQueue.live)
+        #expect(workspace.displayEntryByID["message:reply"]?.messageItems.first?.text == "part")
+        try second.delta(subscription, revision: 3, ops: #"""
+            {"op":"message.append","messageId":"reply","turnId":"t7","baseContentRevision":"2","contentRevision":"3","text":" two"},
+            {"op":"queue.update","messageQueue":{"schemaVersion":1,"revision":3,"generation":1,"count":0,"paused":false}}
+            """#)
+        try await waitUntil { workspace.messageQueue.summary?.revision == 3 }
+        try second.caughtUp(subscription, revision: "3")
+        try await waitUntil { workspace.syncStatus == .live }
+        #expect(workspace.displayEntryByID["message:reply"]?.messageItems.first?.text == "part two")
+        try second.delta(subscription, revision: 4, ops:
+            #"{"op":"message.append","messageId":"reply","turnId":"t7","baseContentRevision":"3","contentRevision":"4","text":" live"}"#)
+        try await waitUntil { workspace.syncPageRevision == "4" }
+        // A scheduled replay must never replace a newer live edit.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(workspace.displayEntryByID["message:reply"]?.messageItems.first?.text == "part two live")
+        #expect(workspace.displayEntries.filter { $0.id == "message:reply" }.count == 1)
+        await client.shutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["SYNC_UNAVAILABLE", "ACCESS_REVOKED"])
+    func pendingCatchUpRespectsSubscriptionFailureAndRevocation(code: String) async throws {
+        let id = "failure-\(UUID().uuidString)"
+        let socket = PageSocket(session: id)
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let connection = PadConnection()
+        connection.connected = true
+        let workspace = PadWorkspace()
+        workspace.selection = id
+        let observation = Task { await workspace.observeSessionPage(connection, id: id, client: client) }
+        defer { observation.cancel() }
+        var subscriptions = socket.subscriptions.stream.makeAsyncIterator()
+        let subscription = try #require(await subscriptions.next())
+        try await waitUntil { workspace.syncPageRevision == "1" }
+        try socket.delta(subscription, revision: 2, ops: #"""
+            {"op":"message.upsert","messageId":"reply","turnId":"t7","role":"assistant","phase":"partial","text":"committed"},
+            {"op":"queue.update","messageQueue":{"schemaVersion":1,"revision":2,"generation":1,"count":0,"paused":false}}
+            """#)
+        try await waitUntil { workspace.messageQueue.summary?.revision == 2 }
+        try socket.fail(subscription, code: code)
+        await observation.value
+        #expect(!workspace.messageQueue.live)
+        if code == "ACCESS_REVOKED" {
+            #expect(workspace.syncPageRevision == nil && workspace.syncExecutionStatus == nil)
+            #expect(workspace.messages.isEmpty && workspace.displayEntries.isEmpty)
+        } else {
+            #expect(workspace.syncStatus == .failed(code))
+            #expect(workspace.syncPageRevision == "2")
+            #expect(workspace.displayEntryByID["message:reply"]?.messageItems.first?.text == "committed")
+        }
         await client.shutdown()
     }
     #endif
@@ -341,6 +489,19 @@ private final class PageSocket: SessionSyncSocket {
     private let input = AsyncStream<Data>.makeStream()
     init(fixture: ClientInspectorValue) { self.fixture = fixture }
 
+    convenience init(session: String, revision: String = "1", holdCatchUp: Bool = true) {
+        self.init(fixture: .object([
+            "initial": .object(["sessionId": .string(session), "revision": .string(revision), "activeTurnId": .string("t7")]),
+            "expect": .object(["revision": .string(revision)]),
+            "holdCatchUp": .bool(holdCatchUp)
+        ]))
+    }
+
+    func fail(_ subscription: String, code: String) throws {
+        try push(["type": .string("error"), "subscriptionId": .string(subscription),
+                  "error": .object(["code": .string(code), "message": .string(code), "retryable": .bool(false)])])
+    }
+
     static func fixture(_ name: String) throws -> ClientInspectorValue {
         var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         while root.path != "/" {
@@ -367,7 +528,8 @@ private final class PageSocket: SessionSyncSocket {
                       "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)])
         case "subscribe":
             #expect(frame["messageQueue"].flag)
-            subscriptions.continuation.yield(try #require(frame["subscriptionId"].text))
+            let subscription = try #require(frame["subscriptionId"].text)
+            defer { subscriptions.continuation.yield(subscription) }
             if fixture["empty"].flag {
                 try push(["type": .string("page"), "sessionId": frame["sessionId"],
                           "subscriptionId": frame["subscriptionId"], "revision": .string("0"),

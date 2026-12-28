@@ -2135,14 +2135,18 @@ final class PadWorkspace {
     }
 
     func saveResidentState(for sessionID: String) {
-        timelineRepository.store(ClientResidentTimeline(
+        var state = ClientResidentTimeline(
             messages: messages,
             before: before,
             revision: lastTimelineRevision,
             capabilities: capabilities,
             usage: selectedSessionUsage,
             composer: composerConfiguration
-        ), for: sessionID)
+        )
+        if let syncPageRevision, let syncExecutionStatus {
+            state.syncPage = (syncPageRevision, syncTurn, syncExecutionStatus)
+        }
+        timelineRepository.store(state, for: sessionID)
     }
 
     func prepareTimelineScope(_ connection: PadConnection) {
@@ -2158,6 +2162,7 @@ final class PadWorkspace {
             realtimeStateRevision = 0
             inventoryComplete = false
             timelineRepository = ClientTimelineRepository(capacity: 48)
+            resetSessionSync(for: selection)
             disclosuresBySession.removeAll()
             automationDisclosures.removeAll()
             navigationEpoch = UUID()
@@ -2378,18 +2383,85 @@ final class PadWorkspace {
             return
         }
         syncHandle = handle
-        var wasLive = false
+        func isCurrent() -> Bool {
+            !Task.isCancelled && syncHandle === handle && selection == id
+                && scope == connection.automationNotificationScope
+        }
+        func present(_ update: SessionViewUpdate) async {
+            do {
+                let page = try await Task.detached(priority: .userInitiated) {
+                    try SessionSyncPagePresentation(update)
+                }.value
+                guard isCurrent() else { return }
+                applySyncPage(page, update: update, connection: connection)
+            } catch {
+                guard isCurrent() else { return }
+                reportConversationReadFailure(error, operation: .messages)
+                syncStatus = .failed(conversationNotice.isEmpty ? "消息加载失败" : conversationNotice)
+                isLoadingDetail = false
+            }
+        }
+
+        // Each published update already contains all committed changes. During
+        // catch-up, keep only the latest one for a fixed interval. New frames
+        // must not postpone the deadline or block queue and access changes.
+        var pendingPage: SessionViewUpdate?
+        var flush: Task<Void, Never>?
+        func coalesce(_ update: SessionViewUpdate) {
+            pendingPage = update
+            guard flush == nil else { return }
+            flush = Task { @MainActor in
+                repeat {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    guard isCurrent(), let latest = pendingPage else { return }
+                    pendingPage = nil
+                    await present(latest)
+                    guard !Task.isCancelled else { return }
+                } while pendingPage != nil
+                flush = nil
+            }
+        }
+
         for await update in handle.updates {
-            guard !Task.isCancelled, syncHandle === handle, selection == id,
-                  scope == connection.automationNotificationScope else { break }
+            guard isCurrent() else { break }
             if update.status == .removed || update.status == .authenticationRequired {
                 clearSelectionState()
                 conversationNotice = update.status == .removed ? "无法访问该会话" : "请重新连接账户"
                 break
             }
             messageQueue.receive(update)
+            let continuous = syncStatus == .live && update.status == .live
             if update.status != .live, syncStatus != update.status { syncStatus = update.status }
+            if (update.status == .synchronizing || update.status == .reconnecting),
+               let revision = update.revision, let displayed = syncPageRevision {
+                syncActivity = update.status == .synchronizing ? "正在同步" : "正在重新连接"
+                // A fresh subscription can start from an older checkpoint.
+                // Only the live host can confirm a rebase to a lower cursor.
+                if (revision.utf8.count, revision) < (displayed.utf8.count, displayed) { continue }
+                if !isLoadingEarlier, update.before == before,
+                   update.stoppingTurnID == syncStoppingTurnID, update.rejectedCommands.isEmpty {
+                    if revision == displayed { continue }
+                    if update.activeTurnID == syncActiveTurnID {
+                        coalesce(update)
+                        continue
+                    }
+                }
+            }
+            // First page, turn transitions and caughtUp supersede any batch,
+            // including a projection still being prepared off the main actor.
+            if let task = flush {
+                task.cancel()
+                flush = nil
+                pendingPage = nil
+            }
             if let error = update.status.pageLoadError {
+                // A failed subscription retains its last valid commit. Access
+                // revocation is handled above and never reaches this path.
+                if let revision = update.revision,
+                   syncPageRevision.map({ ($0.utf8.count, $0) < (revision.utf8.count, revision) }) ?? true {
+                    await present(update)
+                    guard isCurrent() else { break }
+                }
                 isLoadingDetail = false
                 syncActivity = error
                 if !displayEntries.isEmpty {
@@ -2398,18 +2470,6 @@ final class PadWorkspace {
                 }
                 break
             }
-            let continuous = wasLive && update.status == .live
-            wasLive = update.status == .live
-            // A subscription merges every frame. Keep the first usable page on
-            // screen until caughtUp publishes the complete projection. Queue,
-            // connection and command state still reach their consumers immediately.
-            if (update.status == .synchronizing || update.status == .reconnecting),
-               update.revision != nil, syncPageRevision != nil || !messages.isEmpty,
-               !isLoadingEarlier, update.stoppingTurnID == syncStoppingTurnID,
-               update.rejectedCommands.isEmpty {
-                syncActivity = update.status == .synchronizing ? "正在同步" : "正在重新连接"
-                continue
-            }
             if continuous, update.onlyQueueChanged(after: syncPageRevision), update.before == before,
                update.stoppingTurnID == syncStoppingTurnID {
                 syncPageRevision = update.revision
@@ -2417,21 +2477,9 @@ final class PadWorkspace {
                 continue
             }
             if continuous, applyVisibleTextChange(update) { continue }
-            do {
-                let page = try await Task.detached(priority: .userInitiated) {
-                    try SessionSyncPagePresentation(update)
-                }.value
-                guard !Task.isCancelled, syncHandle === handle, selection == id,
-                      scope == connection.automationNotificationScope else { break }
-                applySyncPage(page, update: update, connection: connection)
-            } catch {
-                guard !Task.isCancelled, syncHandle === handle, selection == id,
-                      scope == connection.automationNotificationScope else { break }
-                reportConversationReadFailure(error, operation: .messages)
-                syncStatus = .failed(conversationNotice.isEmpty ? "消息加载失败" : conversationNotice)
-                isLoadingDetail = false
-            }
+            await present(update)
         }
+        flush?.cancel()
         if syncHandle === handle { syncHandle = nil }
         await handle.close()
     }
@@ -2498,10 +2546,9 @@ final class PadWorkspace {
         if windowChanged || contentChanged { saveResidentState(for: id) }
     }
 
-    func selectSession(from oldID: String?, to newID: String?) {
+    private func resetSessionSync(for id: String?) {
         syncStatus = .synchronizing
-        holdsReadingWindow = false
-        messageQueue = ClientMessageQueueState(sessionID: newID ?? "")
+        messageQueue = ClientMessageQueueState(sessionID: id ?? "")
         syncTurn = nil
         syncExecutionStatus = nil
         syncActivity = nil
@@ -2509,6 +2556,10 @@ final class PadWorkspace {
         syncStoppingTurnID = nil
         syncPageRevision = nil
         syncHandle = nil
+    }
+
+    func selectSession(from oldID: String?, to newID: String?) {
+        holdsReadingWindow = false
         capabilityRequestToken = nil
         capabilityRequestKey = nil
         verifiedCapabilityKey = nil
@@ -2520,6 +2571,7 @@ final class PadWorkspace {
             let resident = Set(timelineRepository.sessionIDs)
             disclosuresBySession = disclosuresBySession.filter { resident.contains($0.key) }
         }
+        resetSessionSync(for: newID)
         automationDisclosures = newID.flatMap { disclosuresBySession[$0] } ?? []
         timelineRepository.pinSessions(Set([newID].compactMap { $0 }))
         commandConfirmation = nil
@@ -2536,6 +2588,9 @@ final class PadWorkspace {
         visibleMessageLimit = newID.flatMap { visibleMessageLimits[$0] } ?? Self.initialDisplayWeight
 
         if let newID, let cached = timelineRepository.state(for: newID) {
+            syncPageRevision = cached.syncPage?.revision
+            syncTurn = cached.syncPage?.turn
+            syncExecutionStatus = cached.syncPage?.executionStatus
             messages = cached.messages
             before = cached.before
             lastTimelineRevision = cached.revision
@@ -3251,15 +3306,7 @@ final class PadWorkspace {
     }
 
     func clearSelectionState() {
-        syncStatus = .synchronizing
-        messageQueue = ClientMessageQueueState(sessionID: selection ?? "")
-        syncTurn = nil
-        syncExecutionStatus = nil
-        syncActivity = nil
-        syncActiveTurnID = nil
-        syncStoppingTurnID = nil
-        syncPageRevision = nil
-        syncHandle = nil
+        resetSessionSync(for: selection)
         if let id = selection {
             timelineRepository.remove(id)
             inspectorStores.removeValue(forKey: id)
