@@ -756,6 +756,7 @@ final class ConversationNavigationTests: XCTestCase {
         if bot.value as? String != "已展开" { bot.tap() }
         let chat = app.buttons["outline-session-existing"]
         XCTAssertTrue(chat.waitForExistence(timeout: 3))
+        let rowBounds = chat.frame
         // The 1 pt guide is centered under the 31 pt header avatar.
         let guideEnd = bot.frame.minX + 16
         let start = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
@@ -765,6 +766,9 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(rename.waitForExistence(timeout: 3))
         XCTAssertTrue(rename.isHittable)
         XCTAssertGreaterThan(rename.frame.minX, guideEnd)
+        XCTAssertGreaterThanOrEqual(rename.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(rename.frame.minY, rowBounds.minY)
+        XCTAssertLessThanOrEqual(rename.frame.maxY, rowBounds.maxY)
         let list = app.scrollViews["project-outline-scroll"]
         list.swipeUp()
         XCTAssertTrue(rename.waitForNonExistence(timeout: 3))

@@ -125,14 +125,22 @@ struct PadSessionSwipeButtons: View {
                 let primary = index == 0
                 Button { perform(action) } label: {
                     VStack(spacing: 3) {
-                        Image(systemName: action.symbol)
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(action.color, in: Circle())
+                        Circle().fill(action.color)
+                            .overlay {
+                                Image(systemName: action.symbol)
+                                    .resizable().scaledToFit()
+                                    .fontWeight(.medium)
+                                    .foregroundStyle(.white)
+                                    .scaleEffect(0.5)
+                            }
+                            .frame(maxWidth: 40, maxHeight: 40)
+                            .scaleEffect(armed && primary && !reduceMotion ? 1.1 : 1)
                         Text(action.title).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
                             .foregroundStyle(.secondary)
+                            .layoutPriority(1)
                     }
+                    // Leave room for the circle to grow on a full swipe without scaling the caption.
+                    .padding(.vertical, 4)
                     .frame(width: slot)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -141,13 +149,13 @@ struct PadSessionSwipeButtons: View {
                 .accessibilityLabel(Text(action.title))
                 .accessibilityIdentifier("session-swipe-\(action.rawValue)")
                 .opacity(armed && !primary ? 0 : progress)
-                .scaleEffect(reduceMotion ? 1 : armed && primary ? 1.1 : 0.65 + 0.35 * progress)
+                .scaleEffect(reduceMotion ? 1 : 0.65 + 0.35 * progress)
                 .offset(x: armed && primary ? (leading ? 1 : -1) * (distance / 2 - inset - slot / 2) : 0)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: armed)
             }
         }
         .padding(.horizontal, inset)
-        .fixedSize()
+        .fixedSize(horizontal: true, vertical: false)
         .frame(width: distance, alignment: leading ? .leading : .trailing)
         .clipped()
     }

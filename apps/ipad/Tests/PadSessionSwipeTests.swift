@@ -95,11 +95,14 @@ struct PadSessionSwipeTests {
     }
 
     #if os(macOS)
-    @Test func groupedPhoneSwipesLeaveTheGuideAndItsGutterClear() throws {
-        for (scheme, scale, unread, dx) in [
-            (ColorScheme.dark, 3, false, CGFloat(76)), // Rename only.
-            (.light, 2, true, 68), (.dark, 3, true, 136), (.light, 2, true, 205),
-            (.dark, 3, false, -136), (.light, 2, false, -205)
+    @Test func groupedPhoneSwipesClearTheGuideAndBothRowEdges() throws {
+        for (scheme, scale, unread, dx, height) in [
+            (ColorScheme.dark, 3, false, CGFloat(76), 55), // Rename below the project header.
+            (.dark, 3, false, 76, 44), (.light, 2, true, 68, 55),
+            (.dark, 3, true, 136, 55), (.light, 2, true, 205, 55),
+            (.dark, 3, false, -136, 55), (.light, 2, false, -205, 55),
+            (.light, 2, true, 205, 44), (.dark, 3, false, -205, 44),
+            (.dark, 3, false, 76, 88), (.light, 2, true, 205, 88)
         ] {
             let options = PadSessionSwipeOptions(kind: .task, unread: unread)
             var motion = PadSessionSwipeMotion()
@@ -107,7 +110,7 @@ struct PadSessionSwipeTests {
             let leading = motion.offset > 0
             let distance = abs(motion.offset)
             let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true)
-            let row = Color.primary.frame(height: 55)
+            let row = Color.primary.frame(height: CGFloat(height))
                 .padding(.leading, layout.titleLeadingInset(card: false))
                 .modifier(layout)
                 .offset(x: motion.offset)
@@ -119,6 +122,7 @@ struct PadSessionSwipeTests {
                 .padGroupGuide(phone: true, last: false)
                 .frame(width: 288)
                 .environment(\.layoutDirection, .leftToRight)
+                .environment(\.dynamicTypeSize, height > 55 ? .accessibility3 : .large)
                 .environment(\.colorScheme, scheme)
                 .environment(\.displayScale, CGFloat(scale))
             let renderer = ImageRenderer(content: row)
@@ -128,16 +132,29 @@ struct PadSessionSwipeTests {
             func alpha(_ x: Int, _ y: Int) -> CGFloat {
                 bitmap.colorAt(x: x, y: y)?.alphaComponent ?? -1
             }
-            #expect(image.width == 288 * scale && image.height == 55 * scale)
+            #expect(image.width == 288 * scale && image.height == height * scale)
             for x in (24 * scale)..<(25 * scale) {
                 #expect((0..<image.height).allSatisfy { (0.15...0.21).contains(alpha(x, $0)) })
             }
             #expect(((25 * scale)..<(30 * scale)).allSatisfy { x in
                 (0..<image.height).allSatisfy { alpha(x, $0) == 0 }
             })
-            let center = motion.armed ? Int(distance / 2) : 38
-            let buttonX = (leading ? 30 + center : 288 - center) * scale
-            #expect((0..<image.height).contains { alpha(buttonX, $0) > 0.8 })
+            // A clipped circle can still have a visible center. Check both diameters and the caption.
+            let centers = motion.armed ? [Int(distance / 2)] : (distance == 136 ? [38, 98] : [38])
+            for center in centers {
+                let x = (leading ? 30 + center : 288 - center) * scale
+                let slot = (x - 30 * scale)..<(x + 30 * scale)
+                let top = try #require((0..<image.height).first { alpha(x, $0) > 0.8 })
+                let end = try #require((top..<image.height).first { alpha(x, $0) <= 0.8 })
+                let width = slot.filter { alpha($0, (top + end) / 2) > 0.8 }.count
+                #expect(top >= 2 * scale)
+                #expect(width >= 16 * scale)
+                #expect(abs(width - (end - top)) <= 2)
+                #expect(((end + 1)..<image.height).contains { y in
+                    slot.contains { alpha($0, y) > 0.15 }
+                })
+                #expect(slot.allSatisfy { alpha($0, 0) == 0 && alpha($0, image.height - 1) == 0 })
+            }
         }
     }
 
