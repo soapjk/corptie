@@ -125,7 +125,9 @@ public struct ConversationReasoningSlider: View {
     private let select: (String) -> Void
     private let fastMode: ConversationFastModeToggle?
     @Environment(\.isEnabled) private var enabled
+    #if os(iOS)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
     @State private var edit = ReasoningSliderEdit()
 
     public init(_ title: String, levels: [String], current: String?, defaultLevel: String? = nil,
@@ -187,7 +189,11 @@ public struct ConversationReasoningSlider: View {
 
     private func commit(_ index: Int?) {
         guard enabled, let index else { return }
+        #if os(iOS)
         withAnimation(ReasoningMotion.animation(reduceMotion: reduceMotion)) { select(steps.values[index]) }
+        #else
+        select(steps.values[index])
+        #endif
     }
 }
 

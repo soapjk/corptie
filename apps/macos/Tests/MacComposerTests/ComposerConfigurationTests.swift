@@ -95,55 +95,81 @@ final class ComposerConfigurationTests: XCTestCase {
         let view: NSView
         func makeNSView(context: Context) -> NSView { view }
         func updateNSView(_ nsView: NSView, context: Context) {}
+        func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+            guard let width = proposal.width, width.isFinite,
+                  let height = proposal.height, height.isFinite else { return nil }
+            return CGSize(width: width, height: height)
+        }
     }
 
-    func testModelAndReasoningMoveLeadingControlsAndKeepVoiceAndSendAnchored() throws {
+    func testModelAndReasoningKeepTheSplitViewEditorAndToolbarAnchored() async throws {
         _ = NSApplication.shared
+        let transcript = NSView(), editor = NSView(), trigger = NSView()
         let mode = NSView(), permission = NSView(), voice = NSView(), send = NSView()
-        func toolbar(_ value: String, model: String, busy: Bool) -> some View {
-            SessionComposerToolbar {
-                ToolbarAnchor(view: mode).frame(width: 24, height: 24)
-                ToolbarAnchor(view: permission).frame(width: 24, height: 24)
-                ConversationModelButton(logo: nil, model: model, reasoning: value, serviceTier: nil,
-                    busy: busy, maxWidth: 220, reasoningLabels: ["高", "极高", "Extra High"]) { EmptyView() }
-            } usage: { EmptyView() } voice: {
-                ToolbarAnchor(view: voice).frame(width: 24, height: 24)
-            } action: {
-                ToolbarAnchor(view: send).frame(width: 28, height: 28)
+        let usage = try JSONDecoder().decode(SessionUsageResponse.self, from: Data(
+            #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":18}}},"context":{"usedTokens":368,"contextWindow":1000}}"#.utf8))
+        func detail(_ name: String, level: String, busy: Bool = false, fast: Bool = false) -> some View {
+            VStack(spacing: 0) {
+                Color.clear.background(ToolbarAnchor(view: transcript))
+                SessionComposerLayout {
+                    Color.clear.frame(height: 44).background(ToolbarAnchor(view: editor))
+                } toolbar: {
+                    SessionComposerToolbar {
+                        ToolbarAnchor(view: mode).frame(width: 24, height: 24)
+                        ToolbarAnchor(view: permission).frame(width: 24, height: 24)
+                        ConversationModelButton(logo: nil, model: name, reasoning: level,
+                            serviceTier: fast ? "fast" : nil, busy: busy, maxWidth: ComposerModelWidthPolicy.toolbarWidth,
+                            reasoningLabels: ["高", "极高", "max", "Extra High"]) { EmptyView() }
+                            .background(ToolbarAnchor(view: trigger))
+                    } usage: {
+                        ChatUsageBar(sessionID: "fixture", usage: busy || level.isEmpty ? nil : usage,
+                                     loadState: busy ? .loading : .ready, inline: true)
+                    } voice: {
+                        ToolbarAnchor(view: voice).frame(width: 24, height: 24)
+                    } action: {
+                        ToolbarAnchor(view: send).frame(width: 28, height: 28)
+                    }
+                }
             }
-            .frame(width: 600, height: 48)
-            .transaction { $0.disablesAnimations = true }
         }
-        let host = NSHostingView(rootView: toolbar("高", model: "6.3 Astra", busy: false))
-        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 600, height: 48),
+        let suite = "ComposerConfigurationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let initial = detail("6.3 Astra", level: "max")
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Color.clear,
+            detail: initial, defaults: defaults)
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 1100, height: 620),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = host
+        window.contentViewController = controller
+        window.setContentSize(NSSize(width: 1100, height: 620))
         window.orderBack(nil)
-        defer { window.contentView = nil; window.close() }
-        func positions(_ label: String, model: String = "6.3 Astra", busy: Bool = false) throws -> [CGFloat] {
-            host.rootView = toolbar(label, model: model, busy: busy)
-            host.layoutSubtreeIfNeeded()
+        defer { window.contentViewController = nil; window.close() }
+        let sidebar = try XCTUnwrap(controller.splitViewItems.first?.viewController.view)
+        func frames() throws -> [NSRect] {
+            controller.view.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            return try [mode, permission, voice, send].map { anchor in
-                _ = try XCTUnwrap(anchor.window)
-                return anchor.convert(anchor.bounds, to: host).midX
+            return try [sidebar, transcript, editor, mode, permission, trigger, voice, send].enumerated().map { index, view in
+                let owner = try XCTUnwrap(view.window)
+                XCTAssertTrue(owner === window)
+                XCTAssertFalse(view.bounds.isEmpty, "Empty region \(index) in \(window.frame): \(view.frame)")
+                return view.convert(view.bounds, to: nil)
             }
         }
-        let initial = try positions("高")
-        XCTAssertEqual(try positions("极高"), initial)
-        let wide = try positions("Extra High")
-        XCTAssertLessThan(wide[0], initial[0] - 15)
-        XCTAssertEqual(initial[0] - wide[0], initial[1] - wide[1], accuracy: 1)
-        XCTAssertEqual(wide.suffix(2), initial.suffix(2))
-        // Exercise one mounted toolbar through submission, confirmation and rollback.
-        for (reason, expected) in [("Extra High", wide), ("高", initial)] {
-            XCTAssertEqual(try positions(reason, busy: true), expected)
-            let longer = try positions(reason, model: String(repeating: "Model ", count: 8))
-            XCTAssertLessThan(longer[0], expected[0] - 15)
-            XCTAssertEqual(expected[0] - longer[0], expected[1] - longer[1], accuracy: 1)
-            XCTAssertEqual(longer.suffix(2), expected.suffix(2))
-            XCTAssertEqual(try positions(reason), expected)
+        try await Task.sleep(for: .milliseconds(60))
+        let expected = try frames()
+        XCTAssertEqual(trigger.bounds.width, ComposerModelWidthPolicy.toolbarWidth, accuracy: 0.5)
+        // Keep animations enabled and sample both during and after the label transition.
+        let long = String(repeating: "Long model ", count: 8)
+        for next in [detail("6.3 Astra", level: "高"), detail("6.3 Astra", level: "Extra High"),
+                     detail("6.3 Astra", level: "max", busy: true), detail(long, level: "极高", fast: true),
+                     detail(long, level: "Extra High"), detail("A", level: ""), initial] {
+            controller.update(mode: .projectOutline, isActive: true, sidebar: Color.clear, detail: next)
+            XCTAssertEqual(try frames(), expected)
+            try await Task.sleep(for: .milliseconds(60))
+            XCTAssertEqual(try frames(), expected)
+            try await Task.sleep(for: .milliseconds(130))
+            XCTAssertEqual(try frames(), expected)
         }
     }
 

@@ -11,15 +11,18 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
             models: true, serviceTier: true, permissions: true)
         for scheme in [ColorScheme.light, .dark] {
-            func size(_ width: CGFloat) -> CGSize {
+            func size(_ width: CGFloat, short: Bool = false) -> CGSize {
                 let composer = ConversationCreationComposer(destinationID: 0, providers: [provider],
-                    selection: .init(providerId: provider.id, model: String(repeating: "Long model ", count: 10),
-                                     reasoningLevel: "xhigh", serviceTier: "fast"),
+                    selection: .init(providerId: provider.id, model: short ? "A" : String(repeating: "Long model ", count: 10),
+                                     reasoningLevel: short ? nil : "xhigh", serviceTier: short ? nil : "fast"),
                     catalog: nil, permission: .init(sandbox: "workspace-write", approval: "on-request"),
                     selectPermission: { _ in }, load: { _, _ in throw CancellationError() }, select: { _, _ in },
                     attachments: .init(chooseFiles: {}, takeScreenshot: {}), canSend: true, busy: false, submit: {}) {
                         ConversationCreationEditor { Color.clear } attachments: { EmptyView() }
-                    } usage: { Text("96%") }
+                    } usage: {
+                        if short { ProgressView().controlSize(.small) }
+                        else { ConversationComposerUsageSlot { SessionUsageItem.quota(remainingPercent: 96.5, scheme: scheme) } }
+                    }
                 return NSHostingView(rootView: composer.frame(width: width).environment(\.colorScheme, scheme)).fittingSize
             }
             let narrow = size(300), wide = size(704)
@@ -27,6 +30,10 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             XCTAssertEqual(wide.width, 704, accuracy: 1)
             XCTAssertGreaterThan(narrow.height, wide.height + 20)
             XCTAssertLessThan(narrow.height, 240)
+            // Only resizing the window may wrap the model/send group.
+            for width: CGFloat in [300, 360, 400, 440, 704] {
+                XCTAssertEqual(size(width, short: true), size(width), "Creation width \(width)")
+            }
         }
     }
 
@@ -92,7 +99,8 @@ final class ComposerToolbarLayoutTests: XCTestCase {
 
     func testModelTriggerKeepsLogoNameAndReasoningTogetherInBothAppearances() throws {
         let model = ComposerModelPickerButton(currentProvider: "codex", providers: [],
-            currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) { EmptyView() }
+            currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil,
+            maxWidth: ComposerModelWidthPolicy.toolbarWidth) { EmptyView() }
         let nameWidth = NSHostingView(rootView: Text("6.3 Astra")
             .font(.system(size: 13.5, weight: .semibold, design: .rounded))).fittingSize.width
         for scheme in [ColorScheme.light, .dark] {
@@ -118,15 +126,13 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             let gap = CGFloat(firstLetter - logoEdge - 1) / 2
             XCTAssertGreaterThanOrEqual(gap, 2)
             XCTAssertLessThanOrEqual(gap, 6)
-            // Split at the middle of the 4 pt gap. Check both sides so spare
-            // space can't move from between the labels to the end of the button.
+            // The width belongs to the button. The two labels still use a 4 pt gap.
             let lastLetter = try XCTUnwrap((firstLetter..<split).last(where: hasInk))
             let levelStart = try XCTUnwrap((split..<idle.pixelsWide).first(where: hasInk))
-            let levelEnd = try XCTUnwrap((levelStart..<idle.pixelsWide).last(where: hasInk))
             let levelGap = CGFloat(levelStart - lastLetter - 1) / 2
             XCTAssertGreaterThanOrEqual(levelGap, 3)
             XCTAssertLessThanOrEqual(levelGap, 8)
-            XCTAssertLessThanOrEqual(CGFloat(idle.pixelsWide - levelEnd - 1) / 2, 6)
+            XCTAssertEqual(idle.pixelsWide, Int(2 * ComposerModelWidthPolicy.toolbarWidth))
             print("6.3 Astra / max \(scheme) width=\(CGFloat(idle.pixelsWide) / 2)pt inkGap=\(levelGap)pt")
             for x in [3, 45, idle.pixelsWide - 4] {
                 let mid = idle.pixelsHigh / 2
@@ -161,42 +167,34 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         }
     }
 
-    func testModelTriggerFitsItsContentAndKeepsItsWidthWhilePending() throws {
+    func testModelTriggerKeepsItsToolbarWidthAcrossSelectionAndProgress() {
         func size(_ name: String, provider: String = "codex", fast: Bool = false, busy: Bool = false,
-                  compact: Bool = false, limit: CGFloat = 176) -> CGSize {
+                  compact: Bool = false, limit: CGFloat = ComposerModelWidthPolicy.toolbarWidth) -> CGSize {
             NSHostingView(rootView: ComposerModelPickerButton(currentProvider: provider, providers: [],
                 currentModelLabel: name, reasoning: fast ? "Extra High" : "", serviceTier: fast ? "fast" : nil,
                 busy: busy, maxWidth: limit, compact: compact) { EmptyView() }).fittingSize
         }
-        let label = NSHostingView(rootView: Text("6.3 Astra")
-            .font(.system(size: 13.5, weight: .semibold, design: .rounded))).fittingSize
-        let short = size("6.3 Astra")
-        XCTAssertEqual(short.width, 3 + 18 + 3 + label.width + 3, accuracy: 1)
-        XCTAssertLessThan(size("A").width, short.width)
-        XCTAssertEqual(size("6.3 Astra", busy: true), short)
-        XCTAssertEqual(short.height, 30)
-        XCTAssertEqual(size("6.3 Astra", limit: 240), short)
         let long = String(repeating: "Long model ", count: 8)
         for provider in ["codex", "claude-sdk", "openclacky", "unknown"] {
-            for limit: CGFloat in [128, 144, 176, 194] {
-                let full = size(long, provider: provider, fast: true, busy: true, limit: limit)
-                XCTAssertLessThanOrEqual(full.width, limit + 1)
-                XCTAssertEqual(full, size(long, provider: provider, fast: true, limit: limit))
-                let capped = size(long, provider: provider, limit: limit)
-                XCTAssertGreaterThan(capped.width, short.width)
-                XCTAssertLessThanOrEqual(capped.width, limit + 1)
-                XCTAssertEqual(capped, size(long, provider: provider, busy: true, limit: limit))
-                XCTAssertEqual(full.height, short.height)
+            for limit: CGFloat in [128, 144, ComposerModelWidthPolicy.toolbarWidth, 176, 194, 240] {
+                let expected = CGSize(width: limit, height: 30)
+                for name in ["A", "6.3 Astra", long] {
+                    XCTAssertEqual(size(name, provider: provider, limit: limit), expected)
+                    XCTAssertEqual(size(name, provider: provider, fast: true, limit: limit), expected)
+                    XCTAssertEqual(size(name, provider: provider, fast: true, busy: true, limit: limit), expected)
+                }
             }
             let compact = size(long, provider: provider, compact: true)
             XCTAssertEqual(compact.width, ComposerShellMetrics.actionGlyphEdge, accuracy: 1)
             XCTAssertEqual(compact.height, 30)
+            XCTAssertEqual(compact, size("A", provider: provider, fast: true, compact: true))
         }
     }
 
     func testModelHighlightKeepsTheSameLayout() {
         let model = ComposerModelPickerButton(currentProvider: "codex", providers: [],
-            currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) { EmptyView() }
+            currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil,
+            maxWidth: ComposerModelWidthPolicy.toolbarWidth) { EmptyView() }
         let host = NSHostingView(rootView: model.trigger(highlighted: false))
         let size = host.fittingSize
         host.setFrameSize(size)
@@ -239,8 +237,12 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":18}}},"context":{"usedTokens":368,"contextWindow":1000}}"#.utf8))
         let fractional = try JSONDecoder().decode(SessionUsageResponse.self, from: Data(
             #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":17.5}}},"context":{"usedTokens":368,"contextWindow":1000}}"#.utf8))
-        let cases: [(CGFloat, SessionUsageResponse)] = [(240, data), (240, fractional), (340, data), (420, data), (700, data)]
-        for (width, sample) in cases {
+        let cases: [(CGFloat, SessionUsageResponse, Bool)] = [
+            (240, data, false), (240, fractional, false), (340, data, false), (420, data, false),
+            (520, fractional, false), (520, fractional, true), (600, data, false), (700, data, false)
+        ]
+        var baseline: [CGFloat: NSRect] = [:]
+        for (width, sample, long) in cases {
             let compact = width < ComposerToolbarDensity.collapseBelow
             let usage = NSView(), mode = NSView(), permission = NSView(), model = NSView()
             let add = NSView(), mic = NSView(), send = NSView()
@@ -251,8 +253,10 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                 ComposerPermissionMenu(selection: .init(sandbox: "workspace-write", approval: "on-request"),
                     disabled: false, compact: compact) { _ in }
                     .background(BoundsProbe(view: permission))
-                ComposerModelPickerButton(currentProvider: "codex", providers: [], currentModelLabel: "GPT-6",
-                    reasoning: "高", serviceTier: nil, maxWidth: 176, compact: compact) { EmptyView() }
+                ComposerModelPickerButton(currentProvider: "codex", providers: [],
+                    currentModelLabel: long ? String(repeating: "Model ", count: 8) : "GPT-6",
+                    reasoning: long ? "Extra High" : "高", serviceTier: nil,
+                    maxWidth: ComposerModelWidthPolicy.toolbarWidth, compact: compact) { EmptyView() }
                     .background(BoundsProbe(view: model))
             } usage: {
                 ComposerActionGlyph(systemName: "plus", tint: .secondary, weight: .semibold, showsSurface: false)
@@ -295,6 +299,11 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                 rightEdge = frame.maxX
             }
             XCTAssertEqual(rightEdge, width + 14, accuracy: 1)
+            let modelFrame = model.convert(model.bounds, to: host)
+            XCTAssertEqual(modelFrame.width, compact ? ComposerShellMetrics.actionGlyphEdge : ComposerModelWidthPolicy.toolbarWidth,
+                           accuracy: 0.5)
+            if let previous = baseline[width] { XCTAssertEqual(modelFrame, previous) }
+            baseline[width] = modelFrame
             if let path = ProcessInfo.processInfo.environment["CORPTIE_CONTROL_PREVIEW_DIR"] {
                 let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -337,7 +346,8 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                                        disabled: false) { _ in }
                     .background(BoundsProbe(view: permission))
                 ComposerModelPickerButton(currentProvider: "codex", providers: [],
-                    currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) {
+                    currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil,
+                    maxWidth: ComposerModelWidthPolicy.toolbarWidth) {
                     EmptyView()
                 }.background(BoundsProbe(view: model))
                 Image(systemName: "mic.fill").frame(width: 28, height: 28)

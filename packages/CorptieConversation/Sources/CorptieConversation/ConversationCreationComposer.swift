@@ -171,14 +171,12 @@ public struct ConversationModelButton<Picker: View>: View {
 
     public func trigger(highlighted: Bool) -> some View {
         let logoSize: CGFloat = compact || compactCreation ? 14 : 18
-        let minimumWidth = compact ? ComposerShellMetrics.actionGlyphEdge : nil
         #if os(macOS)
-        // Reuse the logo slot while waiting. Only a change in content should move the toolbar.
         let progressInLogo = busy && !compact && !compactCreation
-        let widthLimit = minimumWidth ?? maxWidth
+        let buttonWidth = compact ? ComposerShellMetrics.actionGlyphEdge : maxWidth
         #else
         let progressInLogo = false
-        let widthLimit = maxWidth
+        let minimumWidth = compact ? ComposerShellMetrics.actionGlyphEdge : nil
         #endif
         return Button { showsPicker.toggle() } label: {
             HStack(spacing: 3) {
@@ -210,8 +208,15 @@ public struct ConversationModelButton<Picker: View>: View {
                 }
             }
             .padding(.horizontal, compact || compactCreation ? 0 : 3)
-            .frame(minWidth: compactCreation ? 84 : minimumWidth, maxWidth: widthLimit)
+            #if os(macOS)
+            // The toolbar and card anchor share one stable width. Leave any
+            // spare space after the group, never between the name and level.
+            .frame(minWidth: compactCreation ? 84 : buttonWidth, maxWidth: buttonWidth,
+                   alignment: compact || compactCreation ? .center : .leading)
+            #else
+            .frame(minWidth: compactCreation ? 84 : minimumWidth, maxWidth: maxWidth)
             .fixedSize(horizontal: !compactCreation, vertical: false)
+            #endif
             .frame(height: max(ComposerShellMetrics.modelMenuHeight, creationControlHeight))
             .contentShape(Rectangle())
         }
@@ -313,6 +318,11 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
                         .accessibilityLabel(Text("添加图片", bundle: .module))
                         .help(Text("添加图片", bundle: .module))
                     usage.fixedSize(horizontal: compact, vertical: false)
+                        #if os(macOS)
+                        // A pending quota must not change the toolbar's wrapping threshold.
+                        .frame(minWidth: compact ? nil : 64, minHeight: compact ? nil : ComposerShellMetrics.usageSlotHeight,
+                               alignment: .leading)
+                        #endif
                     Spacer(minLength: 0)
                     let editable = provider?.supports("configuration.permissions.update") == true
                     ComposerPermissionMenu(selection: editable ? permission : nil, disabled: provider == nil,

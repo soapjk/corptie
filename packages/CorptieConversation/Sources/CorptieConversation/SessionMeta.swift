@@ -327,11 +327,7 @@ public struct ConversationComposerUsageSlot<Content: View>: View {
 
     public var body: some View {
         content.padding(.horizontal, compact ? 1 : 2)
-            #if os(macOS)
-            .frame(height: 32)
-            #else
-            .frame(height: 44)
-            #endif
+            .frame(height: ComposerShellMetrics.usageSlotHeight)
     }
 }
 
