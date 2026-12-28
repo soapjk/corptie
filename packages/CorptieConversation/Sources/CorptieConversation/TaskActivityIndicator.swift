@@ -162,8 +162,9 @@ final class TaskRunningRingView: ProjectActivityFlowView {
     }
 
     override func updatePlaybackState() {
-        setRotating(animates && hasVisibleWindow && NSApp.isActive
-                    && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty)
+        // AppKit can report a nonempty visibleRect entirely outside an unclipped view.
+        setRotating(animates && hasVisibleWindow
+                    && !isHiddenOrHasHiddenAncestor && NSIntersectsRect(bounds, visibleRect))
     }
 
     func setRotating(_ active: Bool) {

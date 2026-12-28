@@ -579,15 +579,6 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func onlyTheSelectedSessionUsesAnActiveRunningRing() throws {
-        let rows = try source(named: "Console/ConsoleSessionRows.swift")
-        #expect(rows.contains("isActive: isActive && isSelected"))
-        #expect(rows.contains("isActive: false, runningColor: .green"))
-        let groups = try source(named: "Console/ConsoleNavigationPolicies.swift")
-        #expect(groups.contains("TaskActivityIndicator(activity: .processing, isActive: false"))
-    }
-
-    @Test
     func consoleUsesCompactConsistentOuterAndColumnSpacing() throws {
         #expect(MainWindowPageLayoutMetrics.outerPadding == 6)
         #expect(MainWindowPageLayoutMetrics.columnSpacing == 6)

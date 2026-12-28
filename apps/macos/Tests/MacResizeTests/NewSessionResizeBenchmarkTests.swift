@@ -14,6 +14,8 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
     private final class DragWindow: MainWindow {
         var dragging = false
         override var inLiveResize: Bool { dragging }
+        // Keep the synthetic window transparent, but exercise the visible sidebar.
+        override var occlusionState: NSWindow.OcclusionState { .visible }
     }
 
     private enum Scenario: String, CaseIterable {
@@ -179,6 +181,7 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
             window.contentView = surface
         }
         window.orderBack(nil)
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         window.layoutIfNeeded()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.20))
         window.layoutIfNeeded()
@@ -190,13 +193,18 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         XCTAssertEqual(page.bounds.width, 1110, accuracy: 1)
         XCTAssertEqual(draft.isPresented, scenario != .emptySplit)
         let mounted = descendants(sidebar).compactMap { $0 as? NSTableRowView }.count
-        let rotations = descendants(sidebar).flatMap { $0.layer?.sublayers ?? [] }
+        let rings = descendants(sidebar).filter { NSStringFromClass(type(of: $0)).hasSuffix(".TaskRunningRingView") }
+        let rotations = rings.flatMap { $0.layer?.sublayers ?? [] }
             .filter { $0.animation(forKey: "runningRotation") != nil }.count
         if scenario.hasRows {
             XCTAssertGreaterThan(mounted, 5)
             XCTAssertLessThan(mounted, 120)
-            // The resize fixture keeps every row unselected, including processing rows.
-            XCTAssertEqual(rotations, 0)
+            // The fixture keeps every row unselected. Only visible, active rings spin.
+            XCTAssertFalse(rings.isEmpty)
+            let plays = scenario != .staticRows && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let visible = rings.filter { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.intersection($0.bounds).isEmpty }
+            XCTAssertFalse(visible.isEmpty)
+            XCTAssertEqual(rotations, plays ? visible.count : 0)
         } else {
             XCTAssertEqual(mounted, 0)
         }
