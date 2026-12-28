@@ -3,6 +3,10 @@ import CorptieClientCore
 
 #if os(macOS)
 private let modelControlHeight: CGFloat = 26
+
+extension EnvironmentValues {
+    @Entry var modelSelectionNamespace: Namespace.ID?
+}
 #else
 private let modelControlHeight: CGFloat = 44
 #endif
@@ -182,6 +186,10 @@ public struct ConversationReasoningSlider: View {
 }
 
 public struct ConversationModelPicker<Providers: View, Models: View, Options: View>: View {
+    #if os(macOS)
+    @Namespace private var providerSelection
+    @Namespace private var modelSelection
+    #endif
     @Binding var search: String
     let searchTitle: String
     let refreshTitle: String
@@ -209,6 +217,9 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
         HStack(alignment: .top, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) { providers }.padding(6)
+                    #if os(macOS)
+                    .environment(\.modelSelectionNamespace, providerSelection)
+                    #endif
             }.frame(width: 122).disabled(reasoningPending)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -221,6 +232,9 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) { models }
+                        #if os(macOS)
+                        .environment(\.modelSelectionNamespace, modelSelection)
+                        #endif
                 }
                 .disabled(reasoningPending)
                 options
@@ -233,11 +247,14 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
 public struct ConversationModelRow: View {
     let title: String
     let selected: Bool
+    let highlighted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let action: () -> Void
 
-    public init(_ title: String, selected: Bool, action: @escaping () -> Void) {
+    public init(_ title: String, selected: Bool, highlighted: Bool? = nil, action: @escaping () -> Void) {
         self.title = title
         self.selected = selected
+        self.highlighted = highlighted ?? selected
         self.action = action
     }
 
@@ -249,7 +266,15 @@ public struct ConversationModelRow: View {
                 #if os(iOS)
                 if selected { Image(systemName: "checkmark.circle.fill").font(.title3) }
                 #else
-                if selected { Image(systemName: "checkmark") }
+                Group {
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .transition(.scale(scale: 0.58).combined(with: .opacity))
+                    } else if highlighted {
+                        Image(systemName: "clock").foregroundStyle(.secondary)
+                    }
+                }
+                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.12), value: selected)
                 #endif
             }
             #if os(iOS)
@@ -265,7 +290,7 @@ public struct ConversationModelRow: View {
         #if os(iOS)
         .buttonStyle(.corptieShaped)
         #else
-        .buttonStyle(.corptieRow(selected: selected))
+        .buttonStyle(.corptieRow(selected: highlighted))
         #endif
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

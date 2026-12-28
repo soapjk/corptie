@@ -4,6 +4,10 @@ import CorptieClientCore
 /// The exact same content in Detail and Timeline; containers supply width and
 /// commands, never independent fonts, markers or row styling.
 public struct TaskExecutionChecklist: View {
+    #if os(macOS)
+    // The card and its disclosure indicator finish in the same transaction.
+    public static let disclosureAnimation = Animation.timingCurve(0.22, 0.66, 0.25, 1, duration: 0.28)
+    #endif
     @Environment(\.conversationStrings) private var strings
     public let plan: ConversationExecutionPlan
     private let columns: Int
@@ -84,6 +88,10 @@ public struct TaskExecutionChecklist: View {
                 headerAccessory
                 Text(isCompact ? "\(completed)/\(plan.steps.count)" : strings.format("已完成 %lld/%lld", completed, plan.steps.count))
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
+                    #if os(macOS)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: completed)
+                    #endif
                 if !isClosed && canEdit && (!isCompact || expanded) {
                     Button { editor = Editor(itemID: nil, text: "", condition: "") } label: { Image(systemName: "plus") }
                         .help(Text("添加事项", bundle: .module)).accessibilityLabel(Text("添加事项", bundle: .module))
@@ -94,7 +102,11 @@ public struct TaskExecutionChecklist: View {
                     } label: {
                         Image(systemName: "chevron.right")
                             .rotationEffect(.degrees(expanded ? 90 : 0))
+                            #if os(macOS)
+                            .animation(reduceMotion ? nil : Self.disclosureAnimation, value: expanded)
+                            #else
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
+                            #endif
                             .frame(width: 18, height: 20).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("task-execution-checklist.disclosure")
@@ -208,6 +220,10 @@ public struct TaskExecutionChecklist: View {
             } label: {
                 Text(Image(systemName: symbol(item.status))).font(.system(size: 12))
                     .foregroundStyle(item.status == "completed" ? Color.green : item.status == "blocked" ? .orange : .secondary)
+                    #if os(macOS)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: item.status)
+                    #endif
                     .frame(width: 16, height: 20).contentShape(Rectangle())
             }
             .disabled(!canEdit || isClosed)

@@ -1,5 +1,14 @@
 import SwiftUI
 
+private func pressAnimation(pressed: Bool, reduceMotion: Bool) -> Animation? {
+    guard !reduceMotion else { return nil }
+    #if os(macOS)
+    return pressed ? .easeOut(duration: 0.075) : .spring(duration: 0.22, bounce: 0.14)
+    #else
+    return .easeOut(duration: 0.1)
+    #endif
+}
+
 /// Keep pointer state on the individual control. List rows use their existing
 /// selection and hover owners instead of installing an observer per row.
 struct ControlHover<Content: View>: View {
@@ -92,7 +101,7 @@ public struct CorptieButtonStyle: ButtonStyle {
                     .shadow(color: .black.opacity(enabled && !pressed ? (dark ? 0.24 : 0.10) : 0),
                             radius: 1.5, y: 1)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.1)) { content in
+            .animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion)) { content in
                 content.scaleEffect(prominent && pressed && !reduceMotion ? 0.98 : 1)
             }
             .frame(minWidth: minimumHitSize, minHeight: minimumHitSize)
@@ -170,6 +179,9 @@ struct CorptieInlineFeedback: ViewModifier {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.modelSelectionNamespace) private var picker
+    #endif
     let pressed: Bool
     let selected: Bool
     var kind: CorptieInlineButtonStyle.Kind = .row
@@ -207,7 +219,7 @@ struct CorptieInlineFeedback: ViewModifier {
             ControlHover { hovered in
                 content
                     .opacity(pressed ? 0.70 : (focused ? 0.78 : (hovered && enabled ? 0.88 : 1)))
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.1)) { content in
+                    .animation(pressAnimation(pressed: pressed, reduceMotion: reduceMotion)) { content in
                         content.scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
                     }
             }
@@ -219,10 +231,25 @@ struct CorptieInlineFeedback: ViewModifier {
                 }
         case .row, .actionRow, .formRow:
             content.background {
-                if emphasis > 0 {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(Color.primary.opacity(emphasis))
+                let fill = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color.primary.opacity(emphasis))
+                #if os(macOS)
+                if let picker, !reduceMotion, kind == .row {
+                    // Only the tint is shared across mounted choices in this column.
+                    // Text, focus and lazy row layout keep their normal transactions.
+                    ZStack {
+                        if selected {
+                            fill.matchedGeometryEffect(id: "selection", in: picker)
+                                .transition(.identity)
+                        } else if emphasis > 0 { fill }
+                    }
+                    .animation(.smooth(duration: 0.225), value: selected)
+                } else if emphasis > 0 {
+                    fill
                 }
+                #else
+                if emphasis > 0 { fill }
+                #endif
             }
         case .container:
             // Keep the card's selection, hover shape, and intrinsic layout intact.

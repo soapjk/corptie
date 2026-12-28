@@ -6,9 +6,15 @@ import CorptieClientCore
 struct CreationConversationTimeline<Footer: View>: View {
     @ObservedObject var draft: UnifiedCreationDraft
     @ViewBuilder let footer: () -> Footer
+    @State private var entered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        SessionConversationPage {
+        let requestID = draft.submission?.requestID ?? draft.requestID
+        let transition = ComposerCreationTransition.shared
+        let moving = !reduceMotion && transition.concealedSessionID == requestID
+        let entering = moving && !entered
+        return SessionConversationPage {
             EmptyView()
         } timeline: { _ in
             if let input = draft.submission {
@@ -21,6 +27,12 @@ struct CreationConversationTimeline<Footer: View>: View {
                         })
                 ], scrollToBottomRevision: 0, followsLatest: .constant(true),
                    onToggleExpansion: { _ in }, centersReadingLane: true, awaitsFirstSubmission: true)
+                .animation(moving ? .smooth(duration: 0.28).delay(0.055) : nil) { content in
+                    content.offset(y: entering ? 14 : 0)
+                }
+                .animation(moving ? .easeOut(duration: 0.127).delay(0.055) : nil) { content in
+                    content.opacity(entering ? 0 : 1)
+                }
             }
         } jump: {
             EmptyView()
@@ -55,10 +67,24 @@ struct CreationConversationTimeline<Footer: View>: View {
                     .disabled(draft.busy)
                 }
                 footer()
+                    .background(ComposerTransitionAnchor(sessionID: requestID))
+                    .animation(moving ? .easeOut(duration: 0.136) : nil) { content in
+                        content.opacity(moving && !transition.revealing ? 0 : 1)
+                    }
             }
             .fixedSize(horizontal: false, vertical: true)
             .modifier(WorkbenchReadingLane())
         }
-        .onAppear { draft.followupEditor.resumePresentation() }
+        .onAppear {
+            entered = true
+            draft.followupEditor.resumePresentation()
+        }
+        .onChange(of: draft.error) { _, error in
+            if error != nil { transition.cancel(sessionID: requestID) }
+        }
+        .onChange(of: reduceMotion) { _, reduced in
+            if reduced { transition.cancel(sessionID: requestID) }
+        }
+        .onDisappear { transition.cancel(sessionID: requestID) }
     }
 }

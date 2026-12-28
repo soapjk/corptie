@@ -540,6 +540,73 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertEqual(server.writes, ["high", "medium", "low"])
     }
 
+    func testPendingModelHighlightDoesNotMoveConfirmedCheckmark() {
+        let old = ConversationModelRow("A", selected: true, highlighted: false) {}
+        let pending = ConversationModelRow("B", selected: false, highlighted: true) {}
+        XCTAssertTrue(old.selected && !old.highlighted)
+        XCTAssertTrue(pending.highlighted && !pending.selected)
+    }
+
+    func testCardKeepsButtonEdgeFixedAndShowsContentBeforeSettling() throws {
+        for pivot in [CGPoint(x: -150, y: 120), CGPoint(x: 91, y: -120), .zero] {
+            let t = CardMotion.transform(scale: 0.42, pivot: pivot)
+            XCTAssertEqual(t.m11 * pivot.x + t.m41, pivot.x, accuracy: 0.001)
+            XCTAssertEqual(t.m22 * pivot.y + t.m42, pivot.y, accuracy: 0.001)
+        }
+        let opening = CardMotion.animation(opening: true, suggestion: false, pivot: .zero)
+        XCTAssertEqual(opening.duration, 0.408, accuracy: 0.001)
+        let spring = try XCTUnwrap(opening.animations?.first as? CASpringAnimation)
+        XCTAssertEqual(spring.stiffness, 400)
+        XCTAssertEqual(spring.damping, 33.6, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(opening.animations?.last?.duration), 0.060, accuracy: 0.001)
+        let suggestion = CardMotion.animation(opening: true, suggestion: true, pivot: .zero)
+        XCTAssertEqual(suggestion.duration, 0.24, accuracy: 0.001)
+        let reverse = CardMotion.animation(opening: false, suggestion: false, pivot: .zero, from: (0.72, 0.8))
+        XCTAssertEqual(reverse.duration, 0.2, accuracy: 0.001)
+        let transform = try XCTUnwrap((reverse.animations?.first as? CABasicAnimation)?.fromValue as? NSValue)
+        XCTAssertEqual(transform.caTransform3DValue.m11, 0.72, accuracy: 0.001)
+    }
+
+    func testCardReversesWithoutReplayingOnRefreshOrClosingNewPanel() async throws {
+        _ = NSApplication.shared
+        let owner = NSWindow(contentRect: CGRect(x: 100, y: 320, width: 420, height: 180),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        let anchor = try XCTUnwrap(owner.contentView)
+        owner.orderBack(nil)
+        defer { owner.close() }
+        let panel = ConversationCardPanel()
+        var dismissed = 0
+        let content = Text("Model").frame(width: 260, height: 120)
+        panel.show(content, at: anchor) { dismissed += 1 }
+        let original = try XCTUnwrap(panel.contentView)
+        let frame = panel.frame
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertNotNil(original.layer?.animation(forKey: CardMotion.key))
+        }
+        original.layer?.removeAnimation(forKey: CardMotion.key)
+        panel.show(content, at: anchor) { dismissed += 1 }
+        XCTAssertTrue(original === panel.contentView)
+        XCTAssertEqual(panel.frame, frame)
+        XCTAssertNil(original.layer?.animation(forKey: CardMotion.key))
+        panel.close()
+        XCTAssertNil(panel.parent)
+        XCTAssertEqual(dismissed, 1)
+        let reopened = ConversationCardPanel()
+        reopened.show(content, at: anchor) { dismissed += 1 }
+        XCTAssertNil(panel.contentView)
+        XCTAssertEqual(reopened.frame, frame)
+        try await Task.sleep(for: .milliseconds(265))
+        XCTAssertTrue(reopened.parent === owner)
+        XCTAssertEqual(dismissed, 1)
+        reopened.reduceMotion = true
+        reopened.show(content, at: anchor) { dismissed += 1 }
+        XCTAssertNil(reopened.contentView?.layer?.animation(forKey: CardMotion.key))
+        reopened.close()
+        XCTAssertNil(reopened.contentView)
+        XCTAssertEqual(dismissed, 2)
+    }
+
     func testTransitionReleasesSnapshotAndRevealsDestination() async throws {
         let root = NSView(frame: .init(x: 0, y: 0, width: 800, height: 600))
         let source = NSView(frame: .init(x: 100, y: 300, width: 600, height: 160))
@@ -547,20 +614,36 @@ final class ComposerConfigurationTests: XCTestCase {
         root.addSubview(source); root.addSubview(destination)
         let window = NSWindow(contentRect: root.bounds, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = root
+        window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
         let transition = ComposerCreationTransition()
         transition.source = source
+        transition.canvas = root
         transition.begin(sessionID: "s")
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             XCTAssertEqual(transition.concealedSessionID, "s")
             XCTAssertEqual(root.subviews.count, 3)
+            let shell = try XCTUnwrap(root.subviews.last as? NSImageView)
+            XCTAssertNil(shell.image, "The editor contents must not be stretched or duplicated")
+            transition.destinationReady(destination, sessionID: "unrelated")
+            transition.cancel(sessionID: "unrelated")
+            XCTAssertEqual(transition.concealedSessionID, "s")
             transition.destinationReady(destination, sessionID: "s")
-            try await Task.sleep(for: .milliseconds(350))
+            try await Task.sleep(for: .milliseconds(60))
+            XCTAssertEqual(shell.frame, destination.frame)
+            XCTAssertEqual(try XCTUnwrap(shell.layer?.animation(forKey: "position")?.duration), 0.36, accuracy: 0.001)
+            try await Task.sleep(for: .milliseconds(400))
         }
         XCTAssertNil(transition.concealedSessionID)
         XCTAssertEqual(root.subviews.count, 2)
         transition.begin(sessionID: "next")
+        transition.destinationReady(destination, sessionID: "next")
         transition.cancel(sessionID: "next")
+        await Task.yield()
+        XCTAssertNil(transition.concealedSessionID)
+        XCTAssertEqual(root.subviews.count, 2)
+        window.orderOut(nil)
+        transition.begin(sessionID: "hidden")
         XCTAssertNil(transition.concealedSessionID)
         XCTAssertEqual(root.subviews.count, 2)
     }

@@ -232,6 +232,7 @@ public struct ConversationInputFields: View {
 }
 
 struct ConversationOptionLabel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let label: String
     let description: String
     let selected: Bool
@@ -242,6 +243,10 @@ struct ConversationOptionLabel: View {
                 .font(.system(size: 16))
                 .frame(width: 18)
                 .foregroundStyle(selected ? Color.primary : Color.secondary)
+                #if os(macOS)
+                .contentTransition(.opacity)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: selected)
+                #endif
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).fontWeight(selected ? .semibold : .regular)

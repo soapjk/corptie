@@ -172,7 +172,7 @@ struct PinnedExecutionChecklistCard: View {
                 jumpControl.offset(y: -(ConversationJumpToLatestButton.standardDiameter + 8))
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
+        .animation(disclosureAnimation, value: expanded)
         // Native ideal size changes only at expansion start / collapse end.
         // The interpolated card stays bottom-aligned inside that safe envelope.
         .frame(height: expandedHeight, alignment: .bottom)
@@ -189,11 +189,15 @@ struct PinnedExecutionChecklistCard: View {
         .accessibilityIdentifier("conversation.pinned-execution-checklist")
     }
 
+    private var disclosureAnimation: Animation? {
+        reduceMotion ? nil : TaskExecutionChecklist.disclosureAnimation
+    }
+
     private func toggleExpansion() {
         guard active else { return }
         // Close the gate outside the animation transaction, including collapse.
         let token = disclosureVisibility.begin(animated: !reduceMotion)
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2), completionCriteria: .removed) {
+        withAnimation(disclosureAnimation, completionCriteria: .removed) {
             expanded.toggle()
         } completion: {
             disclosureVisibility.complete(token)

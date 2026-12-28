@@ -130,7 +130,8 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
             let envelope = region.floatingHost.frame.height
             if !reduceMotion { assertGateClosed() }
             assertGap()
-            try await Task.sleep(for: .milliseconds(210))
+            // Allow the 280 ms disclosure and its native completion transaction to finish.
+            try await Task.sleep(for: .milliseconds(290))
             let fullHeight = scroll.frame.height
             XCTAssertGreaterThan(fullHeight, 36)
             if !reduceMotion {
@@ -141,6 +142,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
             XCTAssertEqual(scroll.scrollerStyle, .overlay)
             XCTAssertTrue(scroll.autohidesScrollers)
             if count == 80 {
+                XCTAssertTrue(scrollerProbe.allowsVerticalIndicator, "The indicator gate must reopen at rest")
                 XCTAssertTrue(scroll.hasVerticalScroller)
                 XCTAssertTrue(scroll.verticalScroller is ProjectOutlineThinScroller)
                 XCTAssertEqual(scroll.verticalScroller?.controlSize, .small)
@@ -156,7 +158,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
             assertGateClosed()
             assertGap()
             if !reduceMotion { XCTAssertEqual(region.floatingHost.frame.height, envelope, accuracy: 0.5) }
-            try await Task.sleep(for: .milliseconds(210))
+            try await Task.sleep(for: .milliseconds(290))
             XCTAssertEqual(scroll.frame.height, 36, accuracy: 0.5)
             assertGateClosed()
             XCTAssertEqual(region.floatingHost.frame.height, 74, accuracy: 0.5)

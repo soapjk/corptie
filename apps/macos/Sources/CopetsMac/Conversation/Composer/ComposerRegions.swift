@@ -71,6 +71,8 @@ struct ComposerModelSelectionSurface: View {
 }
 
 struct ComposerAttachmentsSurface: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
     let images: [ComposerDraftImage]
     let files: [ComposerDraftFile]
     let onRemoveFile: (ComposerDraftFile) -> Void
@@ -125,6 +127,10 @@ struct ComposerAttachmentsSurface: View {
             .padding(.bottom, 4)
         }
         .frame(height: ComposerShellMetrics.attachmentStripHeight)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.1)) { strip in
+            strip.opacity(appeared || reduceMotion ? 1 : 0)
+        }
+        .onAppear { appeared = true }
     }
 
 }

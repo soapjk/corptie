@@ -53,9 +53,12 @@ final class MainSidebar: ObservableObject {
 }
 enum SidebarMotion {
     static let slide: TimeInterval = 0.22
-    static let disclosure: TimeInterval = 0.2
-    static let reveal: TimeInterval = 0.18
-    static let search = Animation.easeOut(duration: 0.15)
+    static let disclosure: TimeInterval = 0.30
+    static let reveal: TimeInterval = 0.28
+    static let filter: TimeInterval = 0.20
+    static let searchDuration: TimeInterval = 0.25
+    static let search = Animation.timingCurve(0.22, 0.66, 0.25, 1, duration: searchDuration)
+    static var settle: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.22, 0.66, 0.25, 1) }
     static let glide = Animation.timingCurve(0.25, 0.08, 0.22, 1, duration: slide)
 }
 

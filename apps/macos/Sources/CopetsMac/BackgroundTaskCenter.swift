@@ -250,6 +250,7 @@ struct WindowTaskCard: View {
 
     let notice: WindowTaskNotice
     let center: BackgroundTaskCenter
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
     @State private var expanded = false
@@ -261,6 +262,7 @@ struct WindowTaskCard: View {
         HStack(alignment: .top, spacing: 10) {
             WindowTaskIcon(status: notice.status)
                 .frame(width: 22, height: 22)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: notice.status)
                 .background(Color.primary.opacity(0.065), in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {

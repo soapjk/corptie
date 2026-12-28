@@ -468,10 +468,10 @@ struct AdaptiveConversationColumnsTests {
         #expect(visibleRail.railAlphaValue == 1)
         #expect(visibleRail.modelFrameIsStable)
         let narrow = Columns.minimumDockedWidth - 1
-        // Sample a rendered frame as in the reversal test. A fixed wakeup
-        // can miss the entire slide when the main actor is busy.
+        // Stretch the slide to two seconds for sampling. Leave the remaining
+        // second for the compositor to deliver the completion callback.
         host.wantsLayer = true
-        host.layer?.speed = 0.1
+        host.layer?.speed = Float(Columns.railSlideDuration / 2)
         window.setContentSize(NSSize(width: narrow, height: 600))
         host.layoutSubtreeIfNeeded()
         let deadline = ContinuousClock.now + .seconds(3)
@@ -723,11 +723,10 @@ struct AdaptiveConversationColumnsTests {
         host.layoutSubtreeIfNeeded()
         #expect(inspector.window === window)
 
-        // Sample a rendered frame instead of assuming the test runner schedules
-        // a 70 ms wakeup inside the 200 ms animation.
+        // Match the slide-out test's sampling interval for reversal.
         let rail = try railPosition()
         host.wantsLayer = true
-        host.layer?.speed = 0.1
+        host.layer?.speed = Float(Columns.railSlideDuration / 2)
         window.setContentSize(NSSize(width: Columns.minimumDockedWidth - 1, height: 600))
         host.layoutSubtreeIfNeeded()
         let deadline = ContinuousClock.now + .seconds(3)
@@ -744,6 +743,21 @@ struct AdaptiveConversationColumnsTests {
         #expect(rail.slideOffset < midpoint + 2,
             "Reversing must continue from the on-screen position, not snap back to the far edge")
         #expect(rail.railAlphaValue == 1)
+        #expect(inspector.window === window)
+
+        // The release of the interrupted animation must not retire this slide.
+        window.setContentSize(NSSize(width: Columns.minimumDockedWidth - 1, height: 600))
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(inspector.window === window)
+        #expect(rail.hasSlideAnimation)
+        #expect(rail.slideOffset > 0 && rail.slideOffset < DetailRailGeometry.viewportWidth)
+        let completion = ContinuousClock.now + .seconds(3)
+        while inspector.window != nil && ContinuousClock.now < completion {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(inspector.window == nil)
+        #expect(transcript.window === window)
     }
 
     private enum TestError: Error { case railHostNotFound }

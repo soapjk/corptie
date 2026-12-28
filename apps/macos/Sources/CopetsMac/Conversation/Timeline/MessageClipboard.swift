@@ -26,14 +26,14 @@ enum MessageClipboard {
         guard board.setData(bytes, forType: .init(type.identifier)) else { throw CocoaError(.fileWriteUnknown) }
     }
 
-    static func copy(_ row: AppKitChatTimelineRow) {
+    static func copy(_ row: AppKitChatTimelineRow, onSuccess: (@MainActor () -> Void)? = nil) {
         pending?.cancel()
         let board = NSPasteboard.general
         let text = MessageImageGalleryLayout.bodyText(row.copyText, hasImages: !row.images.isEmpty)
         let images = row.images
         if images.isEmpty {
             board.clearContents()
-            board.setString(text, forType: .string)
+            if board.setString(text, forType: .string) { onSuccess?() }
             pending = nil
             return
         }
@@ -52,6 +52,7 @@ enum MessageClipboard {
                 }.value
                 guard !Task.isCancelled, board.changeCount == revision else { return }
                 try publish(payload, text: text, to: board)
+                onSuccess?()
             } catch {
                 guard !Task.isCancelled, board.changeCount == revision else { return }
                 NSApp.presentError(error)

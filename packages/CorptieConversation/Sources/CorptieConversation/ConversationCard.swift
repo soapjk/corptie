@@ -6,6 +6,10 @@ public enum ConversationCardSurface: Sendable {
     case modelPicker
 }
 
+public enum ConversationCardToggle: Sendable {
+    case rectangle, circle
+}
+
 private struct CardBody<Content: View>: View {
     let content: Content
     let surface: ConversationCardSurface
@@ -54,7 +58,7 @@ public extension View {
                                          mobileAlignment: Alignment = .center,
                                          surface: ConversationCardSurface = .message,
                                          dismissOnDeactivate: (@MainActor () -> Bool)? = nil,
-                                         circularToggle: Bool = false,
+                                         toggle: ConversationCardToggle? = nil,
                                          onMobileDismiss: (() -> Void)? = nil,
                                          @ViewBuilder content: @escaping () -> Content) -> some View {
         #if os(macOS)
@@ -62,7 +66,7 @@ public extension View {
             if isPresented.wrappedValue {
                 CardAnchor(presented: isPresented, point: anchor, above: above,
                            alignLeading: alignLeading, surface: surface,
-                           dismissOnDeactivate: dismissOnDeactivate, circularToggle: circularToggle, content: content())
+                           dismissOnDeactivate: dismissOnDeactivate, toggle: toggle, content: content())
             }
         }
         #else
@@ -93,6 +97,54 @@ public extension View {
 #if os(macOS)
 import AppKit
 
+/// Animate the child window's existing content layer about the *placed* edge.
+/// The model stays at its final geometry for AppKit layout and keyboard focus.
+enum CardMotion {
+    static let key = "corptie.card"
+
+    static func transform(scale: CGFloat, pivot: CGPoint) -> CATransform3D {
+        var value = CATransform3DMakeScale(scale, scale, 1)
+        value.m41 = pivot.x * (1 - scale)
+        value.m42 = pivot.y * (1 - scale)
+        return value
+    }
+
+    static func animation(opening: Bool, suggestion: Bool, pivot: CGPoint,
+                          from: (scale: CGFloat, opacity: Float)? = nil) -> CAAnimationGroup {
+        let duration = opening ? (suggestion ? 0.24 : 0.408) : 0.20
+        let minimum: CGFloat = suggestion ? 0.82 : 0.42
+        let movement: CABasicAnimation
+        if opening {
+            // Same physical response as TGUIKit's MenuBubbleSpring (ω 20, damping ratio 0.84).
+            let spring = CASpringAnimation(keyPath: "transform")
+            let frequency: CGFloat = suggestion ? 34 : 20
+            spring.mass = 1
+            spring.stiffness = frequency * frequency
+            spring.damping = 2 * frequency * (suggestion ? 0.89 : 0.84)
+            movement = spring
+        } else {
+            movement = CABasicAnimation(keyPath: "transform")
+            movement.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        }
+        movement.fromValue = transform(scale: from?.scale ?? (opening ? minimum : 1), pivot: pivot)
+        movement.toValue = transform(scale: opening ? 1 : minimum, pivot: pivot)
+        movement.duration = duration
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = from?.opacity ?? (opening ? Float(0) : Float(1))
+        fade.toValue = opening ? 1 : 0
+        fade.duration = opening ? (suggestion ? 0.095 : 0.06) : 0.09
+        fade.beginTime = opening ? 0 : duration - fade.duration
+        fade.fillMode = .both
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        let group = CAAnimationGroup()
+        group.animations = [movement, fade]
+        group.duration = duration
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = opening
+        return group
+    }
+}
+
 enum CardPlacement {
     // Let the trigger's Button handle the entire click, including mouse-up.
     static func hitsToggle(_ location: CGPoint, in bounds: CGRect) -> Bool {
@@ -119,6 +171,15 @@ enum CardPlacement {
 /// A child window keeps the card outside scroll clipping. Only live cards monitor events.
 @MainActor
 public final class ConversationCardPanel: NSPanel {
+    // A SwiftUI anchor can be dismantled and recreated between two clicks.
+    // Never retain a window or look up a presentation belonging to another owner.
+    private static let closing = NSMapTable<NSWindow, ConversationCardPanel>.weakToWeakObjects()
+    private weak var closingOwner: NSWindow?
+    private var generation = 0
+    private var pointAnchor = false
+    private var pivot = CGPoint.zero
+    private var anchorFrame = CGRect.zero
+    var reduceMotion = false
     private var monitor: Any?
     private var onClose: (() -> Void)?
     fileprivate var dismissOnDeactivate: (@MainActor () -> Bool)? {
@@ -129,7 +190,7 @@ public final class ConversationCardPanel: NSPanel {
             else if oldValue != nil { hidesOnDeactivate = true }
         }
     }
-    public override var canBecomeKey: Bool { true }
+    public override var canBecomeKey: Bool { !ignoresMouseEvents }
 
     public init() {
         super.init(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -142,8 +203,12 @@ public final class ConversationCardPanel: NSPanel {
 
     public func show<Content: View>(_ content: Content, at view: NSView, point: UnitPoint? = nil,
                                     above: Bool = false, alignLeading: Bool = false,
-                                    surface: ConversationCardSurface = .message, circularToggle: Bool = false, dismiss: (() -> Void)? = nil) {
+                                    surface: ConversationCardSurface = .message, toggle: ConversationCardToggle? = nil, dismiss: (() -> Void)? = nil) {
         guard let owner = view.window, let screen = owner.screen else { return }
+        let retiring = Self.closing.object(forKey: owner)
+        let previous = retiring?.presentation
+        let previousAnchor = retiring?.anchorFrame
+        retiring?.finishClosing()
         onClose = dismiss
         let root = CardBody(content: content, surface: surface)
         if let host = contentView as? NSHostingView<CardBody<Content>> {
@@ -151,6 +216,7 @@ public final class ConversationCardPanel: NSPanel {
         } else {
             let host = NSHostingView(rootView: root)
             host.sizingOptions = [.intrinsicContentSize]
+            host.wantsLayer = true
             contentView = host
         }
         var anchor = owner.convertToScreen(view.convert(view.bounds, to: nil))
@@ -160,8 +226,26 @@ public final class ConversationCardPanel: NSPanel {
         }
         let frame = CardPlacement.frame(size: contentView?.intrinsicContentSize ?? .zero, anchor: anchor,
                                         area: screen.visibleFrame, above: above, alignLeading: alignLeading)
-        if self.frame != frame { setFrame(frame, display: true) }
+        let moved = self.frame != frame || anchor != anchorFrame
+        if self.frame != frame { setFrame(frame, display: false) }
+        anchorFrame = anchor
+        pointAnchor = point != nil
+        if moved, let host = contentView, let layer = host.layer {
+            // Conversion through the hosting view handles flipped coordinates and screen edges.
+            let center = convertPoint(fromScreen: CGPoint(x: anchor.midX, y: anchor.midY))
+            let p = host.convert(center, from: nil)
+            let size = frame.size
+            pivot = CGPoint(x: min(size.width, max(0, p.x)) - size.width * layer.anchorPoint.x,
+                            y: min(size.height, max(0, p.y)) - size.height * layer.anchorPoint.y)
+            layer.removeAnimation(forKey: CardMotion.key)
+        }
+        if reduceMotion { contentView?.layer?.removeAnimation(forKey: CardMotion.key) }
         guard monitor == nil else { return }
+        if allowsMotion(owner), let layer = contentView?.layer {
+            let from = previousAnchor == anchor ? previous : nil
+            layer.add(CardMotion.animation(opening: true, suggestion: pointAnchor, pivot: pivot, from: from),
+                      forKey: CardMotion.key)
+        }
         owner.addChildWindow(self, ordered: .above)
         if point == nil { makeKeyAndOrderFront(nil) } else { orderFront(nil) }
         NotificationCenter.default.addObserver(self, selector: #selector(deactivated),
@@ -179,10 +263,12 @@ public final class ConversationCardPanel: NSPanel {
                     return nil
                 }
             } else if event.window !== self && event.window?.parent !== self {
-                if circularToggle, event.type == .leftMouseDown, let owner, event.window === owner,
-                   let view, view.window === owner,
-                   CardPlacement.hitsToggle(view.convert(event.locationInWindow, from: nil), in: view.bounds) {
-                    return event
+                if let toggle, event.type == .leftMouseDown, let owner, event.window === owner,
+                   let view, view.window === owner {
+                    let location = view.convert(event.locationInWindow, from: nil)
+                    if toggle == .circle ? CardPlacement.hitsToggle(location, in: view.bounds) : view.bounds.contains(location) {
+                        return event
+                    }
                 }
                 self.close()
             }
@@ -193,24 +279,69 @@ public final class ConversationCardPanel: NSPanel {
     @objc private func deactivated(_ notification: Notification) {
         if notification.name == NSApplication.didResignActiveNotification,
            attachedSheet != nil || dismissOnDeactivate?() == false { return }
-        close()
+        dismiss(animated: false)
     }
 
     public override func close() {
+        dismiss(animated: true)
+    }
+
+    private func allowsMotion(_ owner: NSWindow) -> Bool {
+        !reduceMotion && owner.isVisible && !owner.inLiveResize && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private var presentation: (scale: CGFloat, opacity: Float)? {
+        guard let layer = contentView?.layer?.presentation() else { return nil }
+        return (layer.transform.m11, layer.opacity)
+    }
+
+    private func dismiss(animated: Bool) {
+        guard !ignoresMouseEvents else {
+            if !animated { finishClosing() }
+            return
+        }
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: parent)
         let owner = parent
         let restoreFocus = isKeyWindow
-        owner?.removeChildWindow(self)
-        super.close()
-        contentView = nil
-        if restoreFocus && owner?.isVisible == true { owner?.makeKey() }
         let callback = onClose
         onClose = nil
         dismissOnDeactivate = nil
+        owner?.removeChildWindow(self)
+        // Release interaction immediately. Cursor suggestions and sheets must disappear synchronously.
+        if animated, !pointAnchor, attachedSheet == nil, isVisible, let owner, allowsMotion(owner),
+           let layer = contentView?.layer {
+            Self.closing.object(forKey: owner)?.finishClosing()
+            Self.closing.setObject(self, forKey: owner)
+            closingOwner = owner
+            ignoresMouseEvents = true
+            let token = generation
+            let animation = CardMotion.animation(opening: false, suggestion: false, pivot: pivot, from: presentation)
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [self] in
+                MainActor.assumeIsolated {
+                    if generation == token { finishClosing() }
+                }
+            }
+            layer.add(animation, forKey: CardMotion.key)
+            CATransaction.commit()
+        } else {
+            finishClosing()
+        }
+        if restoreFocus && owner?.isVisible == true { owner?.makeKey() }
         callback?()
+    }
+
+    private func finishClosing() {
+        generation &+= 1
+        if let closingOwner { Self.closing.removeObject(forKey: closingOwner) }
+        closingOwner = nil
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        contentView?.layer?.removeAnimation(forKey: CardMotion.key)
+        super.close()
+        contentView = nil
+        ignoresMouseEvents = false
     }
 
     fileprivate func detach() {
@@ -230,7 +361,7 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
     let alignLeading: Bool
     let surface: ConversationCardSurface
     let dismissOnDeactivate: (@MainActor () -> Bool)?
-    let circularToggle: Bool
+    let toggle: ConversationCardToggle?
     let content: Content
 
     func makeCoordinator() -> ConversationCardPanel { ConversationCardPanel() }
@@ -241,9 +372,10 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
         let environment = context.environment
         DispatchQueue.main.async { [weak view, weak panel] in
             guard let view, presented else { return }
+            panel?.reduceMotion = environment.accessibilityReduceMotion
             panel?.dismissOnDeactivate = dismissOnDeactivate
             panel?.show(content.environment(\.self, environment), at: view, point: point, above: above,
-                        alignLeading: alignLeading, surface: surface, circularToggle: circularToggle) {
+                        alignLeading: alignLeading, surface: surface, toggle: toggle) {
                 presented = false
             }
         }

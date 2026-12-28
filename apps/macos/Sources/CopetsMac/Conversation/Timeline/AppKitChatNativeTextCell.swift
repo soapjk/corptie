@@ -550,8 +550,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         withdrawnEditButton.isHidden = row.withdrawnMessageID == nil
         configureContextMenu()
         configureMessageStatus(row.messageStatus)
-        messageActionBar.configure(row, copy: { [weak self] in self?.copyText() },
-            fork: { [weak self] in self?.forkMessage() })
+        messageActionBar.configure(row, fork: { [weak self] in self?.forkMessage() })
         let showsMessageStatus = row.showsReplyActions
         NSLayoutConstraint.deactivate([
             cardBottomStandardConstraint,

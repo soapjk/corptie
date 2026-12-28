@@ -423,7 +423,16 @@ final class UnifiedCreationOperationTests: XCTestCase {
         let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
         service.createDelay = .seconds(2)
         let intent = input()
-        let host = NSHostingView(rootView: CreationClickHarness(draft: draft) { draft.start(intent, service: service) })
+        draft.requestID = intent.requestID
+        let transition = ComposerCreationTransition.shared
+        defer { transition.cancel(sessionID: intent.requestID) }
+        let host = NSHostingView(rootView: CreationClickHarness(draft: draft) {
+            transition.begin(sessionID: intent.requestID)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                XCTAssertEqual(transition.concealedSessionID, intent.requestID)
+            }
+            draft.start(intent, service: service)
+        })
         let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 640, height: 480),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -432,6 +441,9 @@ final class UnifiedCreationOperationTests: XCTestCase {
         defer { window.contentView = nil; window.close() }
         host.layoutSubtreeIfNeeded()
         let button = try XCTUnwrap(findButton(host))
+        let canvas = try XCTUnwrap(transition.canvas)
+        XCTAssertTrue(canvas.window === window)
+        XCTAssertNil(canvas.hitTest(.zero))
         let started = ContinuousClock.now
         button.performClick(nil)
         try await Task.sleep(for: .milliseconds(60))
@@ -440,11 +452,21 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertTrue(draft.submissionStarted)
         XCTAssertNil(draft.createdSession)
         XCTAssertEqual(service.inputs.count, 1)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertTrue(transition.canvas === canvas)
+            XCTAssertTrue(canvas.window === window)
+            XCTAssertTrue(canvas.subviews.contains { $0.layer?.animation(forKey: "position") != nil })
+        }
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let elapsed = started.duration(to: .now)
         print("[creation-ui-evidence] native control activation to pending view capture: \(elapsed); injected create delay: 2 seconds; Session still absent")
         XCTAssertLessThan(elapsed, .seconds(1))
+        try await Task.sleep(for: .milliseconds(460))
+        XCTAssertNil(transition.concealedSessionID)
+        XCTAssertTrue(canvas.subviews.isEmpty)
+        XCTAssertNil(draft.createdSession, "The local handoff finishes independently of the backend")
+        XCTAssertEqual(service.inputs.count, 1)
         if let directory = ProcessInfo.processInfo.environment["CORPTIE_CREATION_CAPTURE_DIR"],
            let png = bitmap.representation(using: .png, properties: [:]) {
             try png.write(to: URL(fileURLWithPath: directory).appending(path: "pending-creation.png"))
@@ -519,15 +541,19 @@ private struct CreationClickHarness: View {
     @ObservedObject var draft: UnifiedCreationDraft
     let send: () -> Void
     var body: some View {
-        Group {
+        ZStack {
             if draft.submissionStarted {
                 CreationConversationTimeline(draft: draft) {
                     ComposerInputTextView(controller: draft.followupEditor, placeholder: "Next message",
                         font: .systemFont(ofSize: 13), onSubmit: { _ in }).frame(height: 60)
                 }
-            } else { NativeCreationTestButton(action: send) }
+            } else {
+                NativeCreationTestButton(action: send)
+                    .background(ComposerTransitionAnchor(sessionID: nil, requestID: draft.requestID))
+            }
         }
         .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
+        .creationTransitionCanvas(requestID: draft.requestID)
     }
 }
 
