@@ -38,6 +38,8 @@ struct SessionConversationContent: View {
         let publishers: [AnyPublisher<Void, Never>] = [
             backendClient.objectWillChange.eraseToAnyPublisher(),
             backendClient.timelineHistoryController.objectWillChange.eraseToAnyPublisher(),
+            LegacyComposerInvalidation.commandUpdates(backendClient.sessionCommandController, sessionID: sessionId)
+                .map { _ in () }.eraseToAnyPublisher(),
             backendClient.archivedSessionController.objectWillChange.eraseToAnyPublisher(),
             backendClient.sessionSelectionController.objectWillChange.eraseToAnyPublisher(),
             presentationCache.objectWillChange.eraseToAnyPublisher(),
@@ -803,7 +805,7 @@ struct SessionConversationSurface: View {
     private var quickMessageTarget: TaskSession? {
         guard pageWorkspaceRecovery?.blocksSessionInput != true,
               let session = selectedSession, session.archived != true,
-              !(renderInputs?.sendingMessage ?? backendClient.isSendingMessage),
+              !(renderInputs?.sendingMessage ?? backendClient.isSendingMessage(in: session.id)),
               ComposerSendPolicy.canSend(session: session, sessionId: sessionId,
                   backendClient: backendClient, renderInputs: renderInputs) else { return nil }
         return session
@@ -816,7 +818,7 @@ struct SessionConversationSurface: View {
             enabled: quickMessageTarget != nil,
             cache: quickMessageCache,
             activity: renderInputs?.activity, load: { try await backendClient.quickMessages(for: sessionId) }) { text in
-            guard let session = quickMessageTarget else { return }
+            guard let session = quickMessageTarget, !backendClient.isSendingMessage(in: session.id) else { return }
             if backendClient.sendMessage(text, to: session, onSuccess: {
                 if let renderInputs { renderInputs.didSendMessage() }
                 else { quickMessagePresentation.refreshRevision &+= 1 }

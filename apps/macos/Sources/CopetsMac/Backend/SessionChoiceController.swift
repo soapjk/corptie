@@ -60,9 +60,9 @@ final class SessionChoiceController {
     }
 
     private func submitChoice(option: CodexApprovalOption, choiceId: String?, in session: TaskSession) async {
-        commands.isSendingMessage = true
+        commands.beginSending(in: session.id)
         commands.sendStatusMessage = L10n("Selecting option...")
-        defer { commands.isSendingMessage = false }
+        defer { commands.endSending(in: session.id) }
         do {
             guard let item = choiceId ?? SuggestedOptionRouting.pendingChoiceId(
                 for: option.id, items: cachedDetail(session.id)?.items ?? []) else {

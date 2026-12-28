@@ -328,6 +328,40 @@ final class LoopbackMessageSenderTests: XCTestCase {
         XCTAssertEqual(failed?.errorCode, "SESSION_BUSY")
     }
 
+    func testUnconfirmedImageIsSavedBeforeClearingAndRetryOnlyReadsAcceptedReceipt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256)
+        let base = URL(string: "http://localhost")!, request = UUID().uuidString, id = "message:" + request
+        let images = [ClientDraftImage(fileName: "draft.png", data: Data([1, 2, 3]))]
+        let sender = LoopbackMessageSender(outbox: ReliableMessageOutbox(directory: directory, key: key),
+            synchronizedSend: { _, _, _ in throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN") })
+        let persisted = expectation(description: "outbox owns the image")
+        do {
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id, deliveryID: "d",
+                text: "hello", managedImages: [], images: images, freshlyAllocated: true, onPersisted: {
+                    let record = try? await ReliableMessageOutbox(directory: directory, key: key).record(id: request)
+                    XCTAssertEqual(record?.images.first?.data, images[0].data)
+                    XCTAssertNotNil(record?.submissionStartedAt)
+                    persisted.fulfill()
+                })
+            XCTFail("Expected an unconfirmed send")
+        } catch let error as ClientServiceFailure { XCTAssertEqual(error.code, "COMMAND_OUTCOME_UNCERTAIN") }
+        await fulfillment(of: [persisted], timeout: 1)
+        let restored = LoopbackMessageSender(outbox: ReliableMessageOutbox(directory: directory, key: key),
+            synchronizedSend: { _, _, _ in XCTFail("Already accepted"); throw CancellationError() },
+            synchronizedReceipt: { record in
+                XCTAssertEqual(record.id, request)
+                let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": request,
+                    "sessionId": "s", "kind": "send", "status": "accepted", "messageId": "client:accepted", "updatedAt": "now"])
+                return try JSONDecoder().decode(ClientCommandReceipt.self, from: data)
+            })
+        let failure = try await restored.failedSubmission(baseURL: base, sessionID: "s", messageID: id)
+        XCTAssertEqual(failure?.outcomeUnknown, true)
+        let accepted = try await restored.resend(baseURL: base, sessionID: "s", messageID: id)
+        XCTAssertEqual(accepted, "client:accepted")
+    }
+
     func testManualRetryUsesOriginalRejectedReceiptAndLogicalSession() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

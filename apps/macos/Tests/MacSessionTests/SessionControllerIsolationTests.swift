@@ -12,7 +12,7 @@ final class SessionControllerIsolationTests: XCTestCase {
             backendInvalidations += 1
         }
 
-        client.sessionCommandController.isSendingMessage = true
+        client.sessionCommandController.beginSending(in: "session-a")
         client.supplementaryDataController.selectedContextReferences = []
         client.supplementaryDataController.isLoadingContextReferences = true
 

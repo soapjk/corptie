@@ -895,7 +895,7 @@ private struct DetachedSessionAccessoryView: View {
             if let confirmation = client.pendingCollaborationConfirmation(for: session.id) {
                 DetachedCollaborationConfirmationCard(
                     confirmation: confirmation,
-                    isSending: client.isSendingMessage,
+                    isSending: client.isSendingMessage(in: session.id),
                     approve: {
                         client.respondToCollaborationConfirmation(
                             confirmationId: confirmation.confirmationId,

@@ -98,11 +98,14 @@ final class CollaborationConfirmationController: ObservableObject {
         }
         guard inFlight.insert(confirmationId).inserted else { return }
         if let sourceSessionID {
+            commands.beginSending(in: sourceSessionID)
             publishStatus(approve ? "submitting" : "rejecting", confirmationID: confirmationId, sessionID: sourceSessionID)
         }
         Task {
-            commands.isSendingMessage = true
-            defer { commands.isSendingMessage = false; inFlight.remove(confirmationId) }
+            defer {
+                if let sourceSessionID { commands.endSending(in: sourceSessionID) }
+                inFlight.remove(confirmationId)
+            }
             do {
                 commands.sendStatusMessage = approve
                     ? L10n("正在确认协作请求…")

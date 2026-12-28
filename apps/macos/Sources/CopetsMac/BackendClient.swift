@@ -109,9 +109,8 @@ final class BackendClient: ObservableObject {
     @Published var isLoadingDetail = false
     @Published var selectedTimelineLoadError: String?
     @Published var bindingVerificationSessionIDs = Set<String>()
-    private(set) var isSendingMessage: Bool {
-        get { sessionCommandController.isSendingMessage }
-        set { sessionCommandController.isSendingMessage = newValue }
+    func isSendingMessage(in sessionID: String) -> Bool {
+        sessionCommandController.isSendingMessage(in: sessionID)
     }
     var sendStatusMessage: String? {
         get { sessionCommandController.sendStatusMessage }

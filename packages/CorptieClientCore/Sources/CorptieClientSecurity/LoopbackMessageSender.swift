@@ -192,6 +192,12 @@ public actor LoopbackMessageSender {
                     }
                     catch { ClientFailureDiagnostics.log(error, operation: "outbox.retainFailed", sessionID: sessionID) }
                 }
+                // An uncertain attachment belongs to the retry card only once the
+                // outbox owns its bytes. Keep the draft intact if persistence fails.
+                if failure.needsReceiptCheck, !images.isEmpty || !managedImages.isEmpty {
+                    await failureWrites[id]?.value
+                    if liveFailures[id]?.saved == true { await onPersisted() }
+                }
                 throw (error as? MessageDeliveryFailure)?.cause ?? error
             }
         }

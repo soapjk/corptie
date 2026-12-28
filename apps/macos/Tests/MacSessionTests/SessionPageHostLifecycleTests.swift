@@ -163,6 +163,14 @@ import class TGUIKit.TableView
             entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source, window: window)
         return (inputs, source, client, timeline)
     }
+    // Create acknowledgements only insert missing sessions. Route changes
+    // arrive through a new authoritative state revision.
+    private func updateBinding(_ value: TaskSession, in source: AppStateStore) {
+        let state = ControlPlaneStatePayload(sessions: [value], tasks: [], projects: [], roles: [],
+            skills: [], repositories: [], integrationRuns: [])
+        XCTAssertEqual(source.apply(snapshot: .init(revision: source.revision + 1, state: state)), .applied)
+    }
+
     private func detail(_ count: Int) -> SessionTimelineSnapshot {
         ChatPerformanceFixture.make(configuration: .init(turnCount: count, rawItemCount: count * 3,
             longMessageCharacters: 32)).detail
@@ -329,6 +337,38 @@ import class TGUIKit.TableView
         XCTAssertNil(inputs.actionSession(generation: current))
     }
 
+    func testBusyRemoteSessionDoesNotBlockMainPageAndEachSendFinishesIndependently() async {
+        let (main, source, client, _) = makeInputs()
+        let other = session("remote", task: "task-b")
+        source.acceptCreatedSession(other)
+        let scope = ClientDetailBusinessScope(serverID: client.baseURL.absoluteString,
+            ownerID: client.detailBusinessOwnerID, principalID: "local-user", sessionID: other.id,
+            workerSessionID: other.workerSessionId, projectID: other.projectId)
+        let remote = SessionPageRenderInputs(session: other, scope: scope, backend: client,
+            timeline: SessionTimelineState(sessionID: other.id), projection: SessionPresentationState(cache: nil),
+            sourceState: source, window: .detached)
+        defer { remote.retire(); main.retire() }
+        let commands = client.sessionCommandController
+        commands.beginSending(in: other.id)
+        main.resume()
+        remote.resume()
+        XCTAssertTrue(remote.sendingMessage)
+        XCTAssertFalse(main.sendingMessage)
+        commands.beginSending(in: main.session.id)
+        await settle()
+        XCTAssertTrue(main.sendingMessage)
+        XCTAssertTrue(remote.sendingMessage)
+        commands.endSending(in: main.session.id)
+        await settle()
+        XCTAssertFalse(main.sendingMessage)
+        XCTAssertTrue(remote.sendingMessage)
+        remote.freeze()
+        commands.endSending(in: other.id)
+        remote.resume()
+        XCTAssertFalse(remote.sendingMessage)
+        XCTAssertTrue(commands.sendingCounts.isEmpty)
+    }
+
     func testDetachedPageKeepsItsOwnSessionAndLifetimeWhenMainSelectionChanges() async {
         let (main, source, client, timeline) = makeInputs()
         let floating = SessionPageRenderInputs(session: main.session, scope: main.scope, backend: client,
@@ -365,7 +405,7 @@ import class TGUIKit.TableView
         floating.resume()
         XCTAssertNil(floating.actionSession(generation: generation))
         XCTAssertNotNil(floating.actionSession(generation: floating.activity.generation))
-        source.acceptCreatedSession(session(task: "another-task"))
+        updateBinding(session(task: "another-task"), in: source)
         XCTAssertNil(floating.actionSession(generation: floating.activity.generation))
         await settle()
         XCTAssertTrue(floating.retired)
@@ -389,7 +429,7 @@ import class TGUIKit.TableView
         let generation = first.activity.generation
         var replacement = first.session
         replacement.external = nil
-        source.acceptCreatedSession(replacement)
+        updateBinding(replacement, in: source)
         await settle()
         let current = try XCTUnwrap(controller.current?.inputs)
         XCTAssertTrue(first.retired)
@@ -479,7 +519,7 @@ import class TGUIKit.TableView
     func testFrozenBindingChangeRejectsActionsAndRetiresBeforeResume() async {
         let (inputs, source, _, timeline) = makeInputs()
         timeline.apply(detail(1)); inputs.resume(); await settle(); inputs.freeze()
-        source.acceptCreatedSession(session(task: "rebound-task"))
+        updateBinding(session(task: "rebound-task"), in: source)
         XCTAssertNil(inputs.actionSession(generation: inputs.activity.generation))
         await settle()
         XCTAssertFalse(inputs.retired, "Hidden pages do not subscribe to binding changes")

@@ -18,8 +18,10 @@ struct CollaborationConfirmationRequestTests {
             requests += 1
             return (200, #"{"request":{"status":"confirmed"}}"#)
         }
+        let commands = SessionCommandController()
+        commands.beginSending(in: "other")
         let controller = CollaborationConfirmationController(
-            baseURL: URL(string: "http://127.0.0.1:9999")!, commands: SessionCommandController(),
+            baseURL: URL(string: "http://127.0.0.1:9999")!, commands: commands,
             activeSessions: { [] }, cachedDetail: { _ in resident },
             storeDetail: { detail, _, _ in
                 resident = detail
@@ -29,10 +31,13 @@ struct CollaborationConfirmationRequestTests {
         controller.respondToCollaborationConfirmation(confirmationId: "confirmation:one", approve: true)
         controller.respondToCollaborationConfirmation(confirmationId: "confirmation:one", approve: true)
         #expect(resident.items[0].collaborationConfirmationStatus == "submitting")
+        #expect(commands.isSendingMessage(in: "session"))
         var iterator = events.makeAsyncIterator()
         #expect(await iterator.next() == "submitting")
         #expect(await iterator.next() == "confirmed")
         #expect(requests == 1)
+        #expect(!commands.isSendingMessage(in: "session"))
+        #expect(commands.isSendingMessage(in: "other"))
         let delayed = controller.reconcile(pending, for: "session")
         #expect(delayed.items[0].collaborationConfirmationStatus == "confirmed")
         #expect(BackendClient.pendingCollaborationConfirmation(in: delayed) == nil)

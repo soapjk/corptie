@@ -253,7 +253,7 @@ final class SessionPresentationCacheTests: XCTestCase {
         selection.select("session-a")
         supplementary.select("session-a")
         supplementary.update("session-a") { $0.isLoading = true }
-        commands.begin(sessionID: "session-a", command: "send")
+        commands.beginSending(in: "session-a")
 
         XCTAssertEqual(selectionInvalidations, 1)
         XCTAssertEqual(supplementaryInvalidations, 2)
@@ -268,7 +268,7 @@ final class SessionPresentationCacheTests: XCTestCase {
             restartInvalidations += 1
         }
 
-        commands.isSendingMessage = true
+        commands.beginSending(in: "session-a")
         commands.sendStatusMessage = "Sending..."
 
         XCTAssertEqual(restartInvalidations, 0)
@@ -315,7 +315,7 @@ final class SessionPresentationCacheTests: XCTestCase {
         supplementary.isLoadingContextReferences = true
         supplementary.isLoadingRepositoryWorktrees = true
         supplementary.isLoadingScheduledTasks = true
-        commands.isSendingMessage = true
+        commands.beginSending(in: "session-a")
         commands.scheduledTaskMutationIds.insert("task-a")
 
         XCTAssertEqual(indexInvalidations, 0)

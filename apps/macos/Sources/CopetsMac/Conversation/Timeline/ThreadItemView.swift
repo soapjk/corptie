@@ -169,7 +169,7 @@ struct ThreadItemView: View {
                             .buttonStyle(.corptieAction)
                         }
                         .controlSize(.small)
-                        .disabled(backendClient.isSendingMessage)
+                        .disabled(backendClient.selectedSession.map { backendClient.isSendingMessage(in: $0.id) } ?? false)
 
                         Text(L10n("也可以直接回复“确认”或“取消”"))
                             .font(.system(size: 9, weight: .medium))
@@ -569,7 +569,7 @@ struct ThreadItemView: View {
                     }
                 }
                 .padding(.top, 2)
-                .disabled(backendClient.isSendingMessage)
+                .disabled(backendClient.selectedSession.map { backendClient.isSendingMessage(in: $0.id) } ?? false)
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
             }
 

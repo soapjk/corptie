@@ -24,10 +24,6 @@ final class SessionMessageController {
     private var selectedSession: TaskSession? { currentSession() }
     private var selectedDetail: SessionTimelineSnapshot? { currentDetail() }
     private var sessions: [TaskSession] { activeSessions() }
-    private var isSendingMessage: Bool {
-        get { commands.isSendingMessage }
-        set { commands.isSendingMessage = newValue }
-    }
     private var sendStatusMessage: String? {
         get { commands.sendStatusMessage }
         set { commands.sendStatusMessage = newValue }
@@ -83,7 +79,7 @@ final class SessionMessageController {
         reloadDetail: Bool,
         isChoiceSelection: Bool,
         onSuccess: @escaping () -> Void,
-        onFailure: @escaping () -> Void = {}
+        onFailure: @escaping (_ outcomeUnknown: Bool) -> Void = { _ in }
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty || !localImages.isEmpty || !localFiles.isEmpty || !voices.isEmpty else {
@@ -103,7 +99,7 @@ final class SessionMessageController {
         let resumeGeneration = ordinaryMessage && !isChoiceSelection && !trimmed.hasPrefix("/")
             && !DesktopSessionSync.stopPending(in: session.id) ? queue.pausedGeneration : nil
 
-        isSendingMessage = true
+        commands.beginSending(in: session.id)
         commands.setSendFailure(nil, sessionID: session.id)
         sendStatusMessage = L10n("Sending...")
 
@@ -114,7 +110,7 @@ final class SessionMessageController {
         }
 
         Task {
-            defer { isSendingMessage = false }
+            defer { commands.endSending(in: session.id) }
             var stage = "读取本机附件"
             do {
                 let outgoingImages = try await ComposerDraftImageStore.shared.outgoingImages(localImages)
@@ -205,7 +201,7 @@ final class SessionMessageController {
                     recordFailure(failure.failureReason, session: session, messageID: messageID,
                                   createdAt: failure.createdAt, outcomeUnknown: failure.outcomeUnknown)
                     sendStatusMessage = nil
-                    onFailure()
+                    onFailure(failure.outcomeUnknown)
                     return
                 }
                 let diagnostic = MessageDeliveryFailure(error, stage: stage, requestID: latencyTrace.traceId).detail
@@ -214,7 +210,7 @@ final class SessionMessageController {
                 latencyTrace.log(stage: "send_failed")
                 recordFailure(diagnostic, session: session, messageID: messageID)
                 commands.reconcileSendFailure(sessionID: session.id, items: cachedDetail(session.id)?.items ?? [])
-                onFailure()
+                onFailure(false)
                 if !ClientWorkspaceScope.isScoped(session.id), selectedSession?.id == session.id {
                     await loadWorkspaceRecoveryStatus(session)
                 }

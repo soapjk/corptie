@@ -481,6 +481,96 @@ struct SessionSyncTests {
         await client.shutdown()
     }
 
+    @Test func trackedSendExpiresBeforeReadyAndNeverFlushesAfterHandshake() async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() },
+                                       commandTimeout: .milliseconds(250))
+        let page = await client.openSession("s1")
+        do {
+            _ = try await client.submitMessage(.init(text: "unsent", clientMessageID: "m1"),
+                                               sessionID: "s1", commandID: "expired")
+            Issue.record("No handshake was received")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        }
+        _ = try await socket.handshake()
+        var outgoing = socket.outgoing.stream.makeAsyncIterator()
+        let next = Task {
+            try await client.submitMessage(.init(text: "next", clientMessageID: "m2"),
+                                           sessionID: "s1", commandID: "next")
+        }
+        #expect(await outgoing.next()?["commandId"].text == "next")
+        socket.push(["type": .string("receipt"), "commandId": .string("next"), "status": .string("accepted")])
+        #expect(try await next.value.status == "accepted")
+        await page.close()
+        await client.shutdown()
+    }
+
+    @Test func trackedSendExpiresDuringRepeatedConnectionFailures() async throws {
+        let client = SessionSyncClient(connect: { throw URLError(.networkConnectionLost) },
+                                       history: { _, _ in throw CancellationError() },
+                                       commandTimeout: .milliseconds(1150))
+        do {
+            _ = try await client.submitMessage(.init(text: "offline", clientMessageID: "m"),
+                                               sessionID: "s1", commandID: "offline")
+            Issue.record("The connection never opened")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        }
+        await client.shutdown()
+    }
+
+    @Test func expiredWriterCannotSendAgainWhenRetryReusesCommandID() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        let socket = TestSessionSocket(holdSubscription: gate.stream)
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() },
+                                       commandTimeout: .milliseconds(300))
+        let page = await client.openSession("s1")
+        _ = try await socket.handshake()
+        let draft = SessionSyncDraft(text: "hello", clientMessageID: "m")
+        do {
+            _ = try await client.submitMessage(draft, sessionID: "s1", commandID: "same")
+            Issue.record("The writer is blocked by the subscription")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        }
+        let retry = Task { try await client.submitMessage(draft, sessionID: "s1", commandID: "same") }
+        try await Task.sleep(for: .milliseconds(30))
+        gate.continuation.finish()
+        var outgoing = socket.outgoing.stream.makeAsyncIterator()
+        #expect(await outgoing.next()?["commandId"].text == "same")
+        let other = await client.openSession("other")
+        #expect(await outgoing.next()?["type"].text == "subscribe")
+        socket.push(["type": .string("receipt"), "commandId": .string("same"), "status": .string("accepted")])
+        #expect(try await retry.value.status == "accepted")
+        await other.close()
+        await page.close()
+        await client.shutdown()
+    }
+
+    @Test func receiptTimeoutReturnsUnconfirmedWithoutStartingAnotherNetworkWait() async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() },
+                                       commandTimeout: .milliseconds(200))
+        let page = await client.openSession("s1")
+        _ = try await socket.handshake()
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in
+                Issue.record("The send deadline has already expired")
+                throw URLError(.timedOut)
+            }, bytes: { _ in throw CancellationError() })
+        let sending = Task {
+            try await ClientSessionAPI(transport: transport).sendSynchronized(using: client, sessionID: "s1",
+                commandID: "original", messageID: "message", createdAt: "now", text: "hello", images: [], mentions: []) {}
+        }
+        var outgoing = socket.outgoing.stream.makeAsyncIterator()
+        #expect(await outgoing.next()?["commandId"].text == "original")
+        do { _ = try await sending.value; Issue.record("The receipt never arrived") }
+        catch let error as ClientServiceFailure { #expect(error.code == "COMMAND_OUTCOME_UNCERTAIN") }
+        await page.close()
+        await client.shutdown()
+    }
+
     @Test func lostReceiptEndsTheSendWithoutReplayingOnReconnect() async throws {
         let first = TestSessionSocket(), second = TestSessionSocket()
         let pool = SocketPool([first, second])
@@ -866,8 +956,14 @@ private actor SocketPool {
 private final class TestSessionSocket: SessionSyncSocket {
     let incoming = AsyncStream<Data>.makeStream()
     let outgoing = AsyncStream<SyncValue>.makeStream()
+    let holdSubscription: AsyncStream<Void>?
+    init(holdSubscription: AsyncStream<Void>? = nil) { self.holdSubscription = holdSubscription }
     func send(_ text: String) async throws {
-        outgoing.continuation.yield(try JSONDecoder().decode(SyncValue.self, from: Data(text.utf8)))
+        let frame = try JSONDecoder().decode(SyncValue.self, from: Data(text.utf8))
+        outgoing.continuation.yield(frame)
+        if frame["type"].text == "subscribe", let holdSubscription {
+            for await _ in holdSubscription { break }
+        }
     }
     func receive() async throws -> Data {
         var iterator = incoming.stream.makeAsyncIterator()

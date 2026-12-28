@@ -64,7 +64,7 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         let image = ComposerDraftImage(local: .init(id: UUID(), fileURL: url, thumbnailURL: url, byteLength: 1))
         var failed = false
         XCTAssertTrue(controller.sendText("private-input", images: [], localImages: [image], to: session,
-            reloadDetail: false, isChoiceSelection: false, onSuccess: { XCTFail() }, onFailure: { failed = true }))
+            reloadDetail: false, isChoiceSelection: false, onSuccess: { XCTFail() }, onFailure: { unknown in XCTAssertFalse(unknown); failed = true }))
         for _ in 0..<100 where !failed { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(failed)
         let rows = ConversationErrorProjection(items: try XCTUnwrap(current).items).records
@@ -254,9 +254,9 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
                 throw URLError(.timedOut)
             })
         XCTAssertTrue(controller.sendText("pending", images: [], to: session, reloadDetail: true,
-            isChoiceSelection: false, onSuccess: { acknowledged = true }, onFailure: { XCTFail("Admission failed") }))
+            isChoiceSelection: false, onSuccess: { acknowledged = true }, onFailure: { _ in XCTFail("Admission failed") }))
         XCTAssertEqual(current.items, fixture.detail.items)
-        for _ in 0..<500 where commands.isSendingMessage { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where commands.isSendingMessage(in: session.id) { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(acknowledged)
         XCTAssertEqual(resumes, 1)
         XCTAssertTrue(queue.resumeUnconfirmed)
@@ -298,11 +298,12 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
                 queueAPI: { XCTFail("Rejected or unknown sends cannot resume the queue"); throw CancellationError() })
             XCTAssertTrue(controller.sendText("instant request", images: [],
                 onPersisted: { callbacks.append("persisted") }, to: session, reloadDetail: reloadDetail,
-                isChoiceSelection: false, onSuccess: { callbacks.append("retained") }, onFailure: { callbacks.append("rejected") }))
+                isChoiceSelection: false, onSuccess: { callbacks.append("retained") }, onFailure: { callbacks.append($0 ? "unconfirmed" : "rejected") }))
             XCTAssertEqual(current.items, fixture.detail.items)
-            XCTAssertTrue(commands.isSendingMessage)
+            XCTAssertTrue(commands.isSendingMessage(in: session.id))
             for _ in 0..<500 where callbacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertEqual(callbacks, ["rejected"])
+            XCTAssertEqual(callbacks, [rejected ? "rejected" : "unconfirmed"])
+            XCTAssertFalse(commands.isSendingMessage(in: session.id))
             XCTAssertEqual(queue.pausedGeneration, 2)
             let failed = current.items.filter { $0.sourceType == "local_delivery_failed" }
             XCTAssertEqual(failed.count, 1)

@@ -38,7 +38,7 @@ extension BackendClient {
         _ text: String,
         images: [ChatImageReference] = [],
         onSuccess: @escaping () -> Void = {},
-        onFailure: @escaping () -> Void = {}
+        onFailure: @escaping (_ outcomeUnknown: Bool) -> Void = { _ in }
     ) -> Bool {
         if !selectedCanSendNow {
             sendStatusMessage = selectedNotReadyReason?.message
@@ -93,7 +93,9 @@ extension BackendClient {
 
     func respondToCollaborationConfirmation(confirmationId: String, approve: Bool, in session: TaskSession? = nil) {
         if let target = session ?? selectedSession, ClientWorkspaceScope.isScoped(target.id) {
+            sessionCommandController.beginSending(in: target.id)
             Task {
+                defer { sessionCommandController.endSending(in: target.id) }
                 do {
                     let route = try DesktopSessionSync.workspace(target.id)
                     _ = try await ClientSessionAPI(transport: route.transport).respondToCollaborationConfirmation(
@@ -126,7 +128,7 @@ extension BackendClient {
         mentions: [ConversationMention] = [],
         isChoiceSelection: Bool = false,
         onSuccess: @escaping () -> Void = {},
-        onFailure: @escaping () -> Void = {}
+        onFailure: @escaping (_ outcomeUnknown: Bool) -> Void = { _ in }
     ) -> Bool {
         sendText(
             text,
@@ -145,7 +147,7 @@ extension BackendClient {
     func sendMessage(_ text: String, to session: TaskSession, draftImages: [ComposerDraftImage],
                      draftFiles: [ComposerDraftFile] = [],
                      voices: [ClientVoiceClip] = [], mentions: [ConversationMention] = [], onPersisted: @escaping @MainActor () -> Void = {},
-                     onSuccess: @escaping () -> Void = {}, onFailure: @escaping () -> Void = {}) -> Bool {
+                     onSuccess: @escaping () -> Void = {}, onFailure: @escaping (_ outcomeUnknown: Bool) -> Void = { _ in }) -> Bool {
         messageController.sendText(text, images: draftImages.compactMap(\.server),
             localImages: draftImages.filter { $0.local != nil }, localFiles: draftFiles, voices: voices, onPersisted: onPersisted,
             mentions: mentions, to: session, reloadDetail: selectedSession?.id == session.id,
@@ -179,7 +181,7 @@ extension BackendClient {
         _ text: String, images: [ChatImageReference],
         mentions: [ConversationMention] = [], to session: TaskSession,
         reloadDetail: Bool, isChoiceSelection: Bool,
-        onSuccess: @escaping () -> Void, onFailure: @escaping () -> Void = {}
+        onSuccess: @escaping () -> Void, onFailure: @escaping (_ outcomeUnknown: Bool) -> Void = { _ in }
     ) -> Bool {
         messageController.sendText(
             text, images: images, mentions: mentions, to: session,

@@ -68,7 +68,7 @@ struct MessageComposer: View {
             backendClient.objectWillChange.map { false }.eraseToAnyPublisher(),
             backendClient.appState.objectWillChange.map { true }.eraseToAnyPublisher(),
             backendClient.archivedSessionController.$sessions.dropFirst().map { _ in false }.eraseToAnyPublisher(),
-            LegacyComposerInvalidation.commandUpdates(backendClient.sessionCommandController)
+            LegacyComposerInvalidation.commandUpdates(backendClient.sessionCommandController, sessionID: sessionId)
         ])) { metadataChanged in
             revision &+= 1
             if metadataChanged { mentionCatalogRevision &+= 1 }
@@ -79,8 +79,9 @@ struct MessageComposer: View {
 /// Only the legacy shell needs this signal. Model switching is observed inside
 /// CodexModelMenu; Git/schedule/other command changes do not concern the editor.
 @MainActor enum LegacyComposerInvalidation {
-    static func commandUpdates(_ commands: SessionCommandController) -> AnyPublisher<Bool, Never> {
-        commands.$isSendingMessage.removeDuplicates().dropFirst().map { _ in false }.eraseToAnyPublisher()
+    static func commandUpdates(_ commands: SessionCommandController, sessionID: String) -> AnyPublisher<Bool, Never> {
+        commands.$sendingCounts.map { $0[sessionID] != nil }
+            .removeDuplicates().dropFirst().map { _ in false }.eraseToAnyPublisher()
     }
 }
 
@@ -96,7 +97,7 @@ struct SessionMessageComposerSurface: View {
         return renderInputs.actionSession(generation: renderInputs.activity.generation) != nil
     }
     private var online: Bool { renderInputs?.online ?? backendClient.isOnline }
-    private var sendingMessage: Bool { renderInputs?.sendingMessage ?? backendClient.isSendingMessage }
+    private var sendingMessage: Bool { renderInputs?.sendingMessage ?? backendClient.isSendingMessage(in: sessionId) }
     let sessionId: String
     let draftRepository: ComposerDraftRepository
     let allowsModelSwitch: Bool
@@ -502,7 +503,7 @@ struct SessionMessageComposerSurface: View {
               voiceDraft.canSubmit(text: submission.text, imageCount: attachedImages.count + draft.files.count,
                   imageBytes: draft.attachmentBytes,
                   currentModel: session.external?.currentModel),
-              !sendingMessage else {
+              !backendClient.isSendingMessage(in: sessionId) else {
             return
         }
         if !draft.files.isEmpty && submission.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
@@ -540,8 +541,10 @@ struct SessionMessageComposerSurface: View {
                 }
                 didSendMessage()
             },
-            onFailure: {
-                guard renderInputs?.acceptsScopeResults ?? true,
+            onFailure: { outcomeUnknown in
+                // A restored draft would send with a new ID. Leave uncertain messages
+                // in the outbox so a retry checks the original receipt instead.
+                guard !outcomeUnknown, renderInputs?.acceptsScopeResults ?? true,
                       !draft.hasAttachments, draft.mentions.isEmpty, voiceDraft.isEmpty, !voiceDraft.busy,
                       editorController.restoreAfterFailedSubmission(submission) else { return }
                 voiceDraft.restore(submittedVoices)

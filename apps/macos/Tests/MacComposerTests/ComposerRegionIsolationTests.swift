@@ -37,18 +37,22 @@ final class ComposerRegionIsolationTests: XCTestCase {
     func testLegacyShellIgnoresUnrelatedCommandsAndDuplicateSendingValues() {
         let commands = SessionCommandController()
         var updates = 0
-        let subscription = LegacyComposerInvalidation.commandUpdates(commands).sink { _ in updates += 1 }
+        let subscription = LegacyComposerInvalidation.commandUpdates(commands, sessionID: "a").sink { _ in updates += 1 }
         defer { subscription.cancel() }
         XCTAssertEqual(updates, 0)
         commands.repositoryWorktreeActionError = "Unrelated Git action"
         commands.isSwitchingModel = true
         commands.scheduledTaskError = "Unrelated schedule action"
         XCTAssertEqual(updates, 0)
-        commands.isSendingMessage = true
+        commands.beginSending(in: "b")
+        XCTAssertEqual(updates, 0)
+        commands.beginSending(in: "a")
         XCTAssertEqual(updates, 1)
-        commands.isSendingMessage = true
+        commands.beginSending(in: "a")
+        commands.endSending(in: "a")
+        commands.endSending(in: "b")
         XCTAssertEqual(updates, 1)
-        commands.isSendingMessage = false
+        commands.endSending(in: "a")
         XCTAssertEqual(updates, 2)
     }
 
@@ -56,7 +60,7 @@ final class ComposerRegionIsolationTests: XCTestCase {
         let commands = SessionCommandController()
         var updates = 0
         for _ in 0..<20 {
-            let subscription = LegacyComposerInvalidation.commandUpdates(commands).sink { _ in updates += 1 }
+            let subscription = LegacyComposerInvalidation.commandUpdates(commands, sessionID: "a").sink { _ in updates += 1 }
             subscription.cancel()
         }
         XCTAssertEqual(updates, 0, "A body rebuild must not enqueue the next body rebuild")

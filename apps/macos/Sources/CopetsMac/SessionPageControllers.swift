@@ -78,9 +78,8 @@ final class SessionSupplementaryDataController: ObservableObject {
 /// Command in-flight state is isolated from selection and data projections.
 @MainActor
 final class SessionCommandController: ObservableObject {
-    struct Key: Hashable { let sessionID: String; let command: String }
-    @Published private(set) var inFlight: Set<Key> = []
-    @Published var isSendingMessage = false
+    // A choice or confirmation can overlap a text submission in the same session.
+    @Published private(set) var sendingCounts: [String: Int] = [:]
     @Published var sendStatusMessage: String?
     @Published private(set) var sendFailures: [String: String] = [:]
 
@@ -121,9 +120,18 @@ final class SessionCommandController: ObservableObject {
     @Published var isRecoveringWorkspace = false
     @Published var isGeneratingWorktreeCommitMessage = false
 
-    func begin(sessionID: String, command: String) { inFlight.insert(Key(sessionID: sessionID, command: command)) }
-    func end(sessionID: String, command: String) { inFlight.remove(Key(sessionID: sessionID, command: command)) }
-    func isRunning(sessionID: String, command: String) -> Bool { inFlight.contains(Key(sessionID: sessionID, command: command)) }
+    func beginSending(in sessionID: String) {
+        sendingCounts[sessionID, default: 0] += 1
+    }
+
+    func endSending(in sessionID: String) {
+        guard let count = sendingCounts[sessionID] else { return }
+        sendingCounts[sessionID] = count == 1 ? nil : count - 1
+    }
+
+    func isSendingMessage(in sessionID: String) -> Bool {
+        sendingCounts[sessionID] != nil
+    }
 }
 
 /// Restart presentation is isolated from unrelated command mutations so a

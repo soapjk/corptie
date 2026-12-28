@@ -443,7 +443,8 @@ final class SessionPageRenderInputs {
         if changes.contains(.commands) {
             let source = backend.sessionCommandController
             switchingModel = source.isSwitchingModel; switchingReasoning = source.isSwitchingReasoning
-            sendingMessage = source.isSendingMessage; sendFailure = source.sendFailures[scope.sessionID]
+            sendingMessage = source.isSendingMessage(in: scope.sessionID)
+            sendFailure = source.sendFailures[scope.sessionID]
             restarting = source.restartingSessionIds.contains(scope.sessionID)
         }
         if changes.contains(.catalog) {

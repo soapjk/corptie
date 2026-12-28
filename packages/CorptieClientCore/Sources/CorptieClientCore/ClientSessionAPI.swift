@@ -1121,6 +1121,12 @@ public struct ClientSessionAPI: Sendable {
             throw ClientServiceFailure(statusCode: error?.retryable == true ? 503 : 409,
                 code: error?.code ?? "COMMAND_REJECTED", message: error?.message)
         } catch let lost as SessionSyncClient.SubmittedWithoutReceipt {
+            // Do not start a second network wait after the command deadline. The
+            // outbox can still reconcile this exact command without replaying it.
+            if lost.cause.code == .timedOut {
+                throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN",
+                    message: "等待发送回执超时，消息可能已送达。请先核对原消息，避免重复发送。")
+            }
             let receipt: ClientCommandReceipt
             do {
                 receipt = try await synchronizedReceipt(commandID: commandID)

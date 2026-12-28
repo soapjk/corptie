@@ -139,12 +139,15 @@ public actor SessionSyncClient {
         let frame: SyncValue
         var sentOn: UUID?
         let continuation: CheckedContinuation<SessionSyncReceipt, Error>
-        var timeout: Task<Void, Never>?
+        let attemptID = UUID()
+        let deadline: ContinuousClock.Instant
+        let timeout: Task<Void, Never>
         var submitted = false
         let tracksSubmission: Bool
     }
 
     private static let logger = Logger(subsystem: "com.corptie.client", category: "SessionSync")
+    private let commandTimeout: Duration
     private let connect: SocketFactory
     private let history: HistoryLoader
     private static let cacheQueue = DispatchQueue(label: "com.corptie.session-sync.checkpoint", qos: .utility)
@@ -195,7 +198,8 @@ public actor SessionSyncClient {
 
     public init(connect: @escaping SocketFactory, history: @escaping HistoryLoader, cache: SessionSyncCache? = nil,
                 interactionReceipt: (@Sendable (String) async throws -> ClientCommandReceipt)? = nil,
-                stopGate: SessionStopGate = SessionStopGate()) {
+                stopGate: SessionStopGate = SessionStopGate(), commandTimeout: Duration = .seconds(60)) {
+        self.commandTimeout = commandTimeout
         self.interactionReceipt = interactionReceipt
         self.stopGate = stopGate
         self.connect = connect
@@ -451,14 +455,6 @@ public actor SessionSyncClient {
         return try await command("send", sessionID, commandID, params, tracksSubmission: tracksSubmission)
     }
 
-    private func timeout(for id: String) -> Task<Void, Never> {
-        Task {
-            try? await Task.sleep(for: .seconds(60))
-            guard !Task.isCancelled else { return }
-            fail(id, URLError(.timedOut))
-        }
-    }
-
     private func command(_ op: String, _ session: String, _ id: String, _ params: [String: SyncValue], tracksSubmission: Bool = false) async throws -> SessionSyncReceipt {
         try Task.checkCancellation()
         guard !stopped, !id.isEmpty, !session.isEmpty else { throw ClientConnectionError.invalidCredential }
@@ -473,8 +469,15 @@ public actor SessionSyncClient {
                                         "sessionId": .string(session), "params": .object(params)])
         return try await withTaskCancellationHandler {
             return try await withCheckedThrowingContinuation { continuation in
+                // Connecting, waiting for the writer and awaiting the receipt share one deadline.
+                let deadline = ContinuousClock.now.advanced(by: commandTimeout)
+                let timeout = Task {
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    fail(id, URLError(.timedOut))
+                }
                 pending[id] = Pending(sessionID: session, frame: frame, continuation: continuation,
-                    timeout: tracksSubmission ? nil : timeout(for: id), tracksSubmission: tracksSubmission)
+                    deadline: deadline, timeout: timeout, tracksSubmission: tracksSubmission)
                 commandOrder.append(id)
                 start()
                 sendPending(id)
@@ -555,13 +558,13 @@ public actor SessionSyncClient {
         }
         if p.frame["operation"].text == "send", stopGate.holds(p.sessionID) { return }
         pending[id]?.sentOn = generation
-        enqueue(p.frame)
+        enqueue(p.frame, attemptID: p.attemptID)
     }
 
     private func fail(_ id: String, _ error: Error) {
         guard let p = pending.removeValue(forKey: id) else { return }
         commandOrder.removeAll { $0 == id }
-        p.timeout?.cancel()
+        p.timeout.cancel()
         clearStopping(p)
         if p.tracksSubmission, p.submitted, !(error is CancellationError),
            let cause = error as? URLError {
@@ -699,13 +702,15 @@ public actor SessionSyncClient {
         }
     }
 
-    private func enqueue(_ frame: SyncValue) {
+    private func enqueue(_ frame: SyncValue, attemptID: UUID? = nil) {
         guard let socket else { return }
         let token = generation
         let previous = writer
         writer = Task {
             await previous?.value
             guard token == generation, !Task.isCancelled else { return }
+            // A manual retry can reuse a command ID while its expired write is still queued.
+            if let id = frame["commandId"].text, pending[id]?.attemptID != attemptID { return }
             do {
                 let bytes = try JSONEncoder().encode(frame)
                 guard bytes.count <= frameLimit else {
@@ -714,6 +719,10 @@ public actor SessionSyncClient {
                 }
                 if let id = frame["commandId"].text {
                     guard let command = pending[id], command.sentOn == token else { return }
+                    guard ContinuousClock.now < command.deadline else {
+                        fail(id, URLError(.timedOut))
+                        return
+                    }
                     // A send may have been enqueued before the click but still
                     // be waiting for the preceding WebSocket write.
                     if frame["operation"].text == "send", stopGate.holds(command.sessionID) {
@@ -721,7 +730,6 @@ public actor SessionSyncClient {
                         return
                     }
                     pending[id]?.submitted = true
-                    if command.tracksSubmission { pending[id]?.timeout = timeout(for: id) }
                 }
                 try await socket.send(String(decoding: bytes, as: UTF8.self))
             } catch { if generation == token { lost() } }
@@ -977,7 +985,7 @@ public actor SessionSyncClient {
         }
         pending[id] = nil
         commandOrder.removeAll { $0 == id }
-        p.timeout?.cancel()
+        p.timeout.cancel()
         if let error, p.frame["params"]["interaction"] == .null {
             clearStopping(p)
             let slot = slots[.init(scope: "session", id: p.sessionID)]
