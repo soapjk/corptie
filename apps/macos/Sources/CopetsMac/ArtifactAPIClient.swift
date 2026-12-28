@@ -526,32 +526,28 @@ final class ArtifactAPIClient: ObservableObject {
         }
     }
 
-    func localFile(artifact: ProjectArtifact, version: Int) async throws -> ArtifactLocalFileReceipt {
-        let pin = try pinnedReference(artifact: artifact, version: version)
-        return try await localFile(artifactID: artifact.artifactId, version: version,
-                                   referenceID: pin.referenceId, hash: pin.hash)
-    }
-
-    // The browser already holds an authorized detail page. Keep its exact
-    // reference and let the host reauthorize it on the local-file request.
-    func localFile(artifactID: String, version: Int, referenceID: String?, hash: String?) async throws -> ArtifactLocalFileReceipt {
-        guard let referenceID, !referenceID.isEmpty else {
-            throw EntityLaunchError(message: "此版本没有有效的文件访问引用，无法打开所在文件夹。", code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN")
+    func localFile(_ focus: ClientResourceFocus) async throws -> ArtifactLocalFileReceipt {
+        guard let version = focus.version, version > 0 else {
+            throw EntityLaunchError(message: "请选择要打开的文档版本。", code: "RESOURCE_VERSION_INVALID")
         }
         var components = URLComponents(url: Self.endpointURL(baseURL: baseURL,
-            path: "artifacts/\(artifactID)/local-file"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [.init(name: "version", value: String(version)),
-                                 .init(name: "referenceId", value: referenceID)]
-        if let hash { components.queryItems?.append(.init(name: "contentHash", value: hash)) }
+            path: "artifacts/\(focus.id)/local-file"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [.init(name: "version", value: String(version))]
+        if let reference = focus.referenceId { components.queryItems?.append(.init(name: "referenceId", value: reference)) }
+        if let hash = focus.hash { components.queryItems?.append(.init(name: "contentHash", value: hash)) }
         let receipt: ArtifactLocalFileReceipt
         do { receipt = try await get(components.url!) }
         catch let error as EntityLaunchError where ["ARTIFACT_NOT_FOUND_OR_FORBIDDEN", "ARTIFACT_VERSION_NOT_PINNED",
             "ARTIFACT_VERSION_HASH_MISMATCH", "ARTIFACT_SESSION_BINDING_INVALID"].contains(error.code ?? "") {
             throw ClientConnectionError.invalidResponse
         }
-        guard receipt.artifactId == artifactID, receipt.version == version, receipt.referenceId == referenceID,
-              hash == nil || receipt.contentHash == hash else {
+        try Task.checkCancellation()
+        guard receipt.artifactId == focus.id, receipt.version == version, receipt.referenceId == focus.referenceId,
+              focus.hash == nil || receipt.contentHash == focus.hash else {
             throw EntityLaunchError(message: "文档位置与所选版本不匹配。", code: "ARTIFACT_VERSION_HASH_MISMATCH")
+        }
+        guard (receipt.path as NSString).isAbsolutePath else {
+            throw EntityLaunchError(message: "文档位置不是有效的本机文件路径。", code: "ARTIFACT_PATH_INVALID")
         }
         return receipt
     }

@@ -108,18 +108,15 @@ public struct ClientResourceDetail: Decodable, Sendable {
     }
 
     public func fileFocus(for selected: Version, original: ClientResourceFocus) -> ClientResourceFocus {
-        // An explicit grant stays attached even if a refresh no longer
-        // lists it. Opening the file must then fail at the authority check.
+        // Only the originating selection can pin a reference. The bounded list of
+        // related sessions neither grants nor limits catalog access.
         let sameVersion = (original.version ?? resource.currentVersion) == selected.version
         if sameVersion, let referenceId = original.referenceId {
             return .init(id: original.id, version: selected.version, hash: original.hash ?? selected.contentHash,
                          projectId: original.projectId ?? resource.projectId, referenceId: referenceId)
         }
-        let reference = references.first {
-            $0.revokedAt == nil && $0.version == selected.version && ($0.hash == nil || $0.hash == selected.contentHash)
-        }
         return .init(id: resource.id, version: selected.version, hash: selected.contentHash,
-                     projectId: resource.projectId, referenceId: reference?.id)
+                     projectId: resource.projectId)
     }
 }
 

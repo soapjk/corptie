@@ -18,6 +18,14 @@ private final class ArtifactCollectionProtocol: URLProtocol, @unchecked Sendable
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
             httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         let url = request.url!
+        if url.path == "/artifacts/artifact:draft/local-file" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(items, [.init(name: "version", value: "2")])
+            let json = #"{"artifactId":"artifact:draft","version":2,"referenceId":null,"path":"/fixture/review.html","suggestedFilename":"review.html","mimeType":"text/html"}"#
+            client?.urlProtocol(self, didLoad: Data(json.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         if url.path == "/artifacts/artifact:one/local-file" {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             XCTAssertTrue(items.contains(.init(name: "version", value: "2")))
@@ -198,11 +206,14 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
         guard case .failed(_, nil)? = client.taskLoadStates["wrong"] else { return XCTFail("Expected owner rejection") }
     }
 
-    func testPinnedLocalFileReusesSelectedReferenceWithoutRefetchingDetails() async throws {
+    func testLocalFileUsesOnlyTheSelectedVersionAndExplicitReferenceWithoutRefetchingDetails() async throws {
         let (client, session) = makeClient()
         defer { session.invalidateAndCancel() }
-        let receipt = try await client.localFile(artifactID: "artifact:one", version: 2,
-            referenceID: "artifact_reference:second", hash: String(repeating: "e", count: 64))
+        let draft = try await client.localFile(.init(id: "artifact:draft", version: 2))
+        XCTAssertNil(draft.referenceId)
+        XCTAssertEqual(draft.fileURL.pathExtension, "html")
+        let receipt = try await client.localFile(.init(id: "artifact:one", version: 2,
+            hash: String(repeating: "e", count: 64), referenceId: "artifact_reference:second"))
         XCTAssertEqual(receipt.artifactId, "artifact:one")
         XCTAssertEqual(receipt.version, 2)
     }

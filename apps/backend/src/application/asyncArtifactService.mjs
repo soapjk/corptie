@@ -9,7 +9,7 @@ import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
 import { constants } from "node:fs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
 import { assertArtifactExportOutsideProjects, materializeArtifactBytes, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
-import { readDownloadChunk, readArtifactDocumentPages, verifyCreationReplay, verifyArtifactFile, readVerifiedArtifactPage, artifactSuggestedFilename, artifactMimeTypeForFilename } from "./artifactService.mjs";
+import { readDownloadChunk, readArtifactDocumentPages, verifyCreationReplay, verifyArtifactFile, readVerifiedArtifactPage, resolveArtifactLocalFile, artifactMimeTypeForFilename } from "./artifactService.mjs";
 import { AsyncChildArtifactCleanup } from "./asyncChildArtifactCleanup.mjs";
 import { artifactAuthorityDTO } from "./artifactAuthorityPort.mjs";
 import { artifactDatabaseMethods } from "../store/artifactDomainContract.mjs";
@@ -328,26 +328,8 @@ export class AsyncArtifactService {
       { ...input, repositoryPath, sourceRepositoryPath, jobProof: plan.jobProof }]);
   }
   async localFile(contextInput, id, input = {}) {
-    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactLocalFilePlan(context, id, input);
-    let path;
-    if (plan.version.storageKey) path = safeArtifactStoragePath(this.contentRoot, plan.version.storageKey);
-    else {
-      const locator = plan.artifact.repositoryLocator;
-      const paths = isAbsolute(locator) ? [resolve(locator)] : plan.repositories.map(root => {
-        const candidate = resolve(root, locator); return candidate.startsWith(`${resolve(root)}/`) ? candidate : null;
-      }).filter(Boolean);
-      for (const candidate of paths) { try { if ((await stat(candidate)).isFile()) { path = candidate; break; } } catch { /* Try the next configured repository. */ } }
-    }
-    if (!path) throw Object.assign(new Error("Artifact file is unavailable."), { code: "ARTIFACT_LOCAL_FILE_NOT_FOUND" });
-    const info = await stat(path);
-    if (!info.isFile()) throw Object.assign(new Error("Artifact file changed."), { code: "ARTIFACT_INTEGRITY_FAILED" });
-    await access(path, constants.R_OK);
-    const contentHash = await verifyArtifactFile(path, input.contentHash ?? plan.version.contentHash);
-    const current = await this.store.readArtifactLocalFilePlan(await artifactAuthorityDTO(contextInput), id, input);
-    if (current.version.storageKey !== plan.version.storageKey || current.artifact.repositoryLocator !== plan.artifact.repositoryLocator)
-      throw artifactError("ARTIFACT_READ_CONCURRENT_UPDATE", "Artifact location changed.", 409);
-    return { artifactId: id, referenceId: input.referenceId, version: plan.version.version, contentHash, path, mimeType: plan.version.mimeType,
-      suggestedFilename: artifactSuggestedFilename(plan.artifact.title, plan.version.mimeType) };
+    return resolveArtifactLocalFile(this.contentRoot, async () =>
+      this.store.readArtifactLocalFilePlan(await artifactAuthorityDTO(contextInput), id, input));
   }
   async backupProject(contextInput, input = {}) {
     const context = await artifactAuthorityDTO(contextInput), scope = await this.store.readArtifactBackupScope(context, input);

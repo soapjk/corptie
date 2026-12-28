@@ -239,25 +239,30 @@ import CorptieClientCore
         }
         var revealed: [ClientResourceFocus] = []
         let action = ResourceLibraryCommand(item: row, kind: .reveal)
-        _ = try await action.perform(api: api(revision: 2, referenced: true), reveal: { revealed.append($0) })
-        for (revision, linked) in [(3, true), (2, false)] {
-            do {
-                _ = try await action.perform(api: api(revision: revision, referenced: linked), reveal: { revealed.append($0) })
-                Issue.record("A stale or unreferenced selection reached Finder")
-            } catch is ResourceLibraryCommand.Failure { }
+        for linked in [true, false] {
+            _ = try await action.perform(api: api(revision: 2, referenced: linked), reveal: { revealed.append($0) })
         }
-        #expect(revealed == [ClientResourceFocus(id: row.id, version: 1, hash: "fixed", projectId: "work:one", referenceId: "pin")])
+        do {
+            _ = try await action.perform(api: api(revision: 3, referenced: true), reveal: { revealed.append($0) })
+            Issue.record("A stale selection reached Finder")
+        } catch is ResourceLibraryCommand.Failure { }
+        let selected = ClientResourceFocus(id: row.id, version: 1, hash: "fixed", projectId: "work:one")
+        #expect(revealed == [selected, selected])
     }
 
-    @Test func desktopReaderKeepsTheSessionPinAndDoesNotReloadOnResize() async throws {
+    @Test(arguments: [false, true])
+    func desktopReaderOpensTheDisplayedDraftOrSessionPinWithoutReloadingOnResize(pinned: Bool) async throws {
         _ = NSApplication.shared
         let catalog = try page()
         let payload = try #require(JSONSerialization.jsonObject(with: catalog) as? [String: Any])
         let rows = try #require(payload["items"] as? [[String: Any]])
-        let record = String(decoding: try JSONSerialization.data(withJSONObject: rows[3]), as: UTF8.self)
+        var row = rows[3]
+        row["currentVersion"] = 2
+        row["title"] = "Review.html"
+        let record = String(decoding: try JSONSerialization.data(withJSONObject: row), as: UTF8.self)
         let metadata = Data("""
         {"schemaVersion":1,"resource":\(record),"versions":[
-         {"version":3,"byteLength":18,"mimeType":"text/markdown","approvalStatus":"approved","createdAt":"2026-12-19T08:00:00Z"},
+         {"version":2,"byteLength":81887,"mimeType":"text/html","approvalStatus":"draft","createdAt":"2026-12-19T08:00:00Z"},
          {"version":1,"contentHash":"fixed","byteLength":32,"mimeType":"text/markdown","approvalStatus":"approved","createdAt":"2026-12-16T08:00:00Z"}],
          "references":[{"id":"r","logicalSessionId":"logical:main","version":1,"hash":"fixed","policy":"fixed"}],
          "targets":[],"versionsTruncated":false,"referencesTruncated":false}
@@ -272,17 +277,24 @@ import CorptieClientCore
             case "resources": data = catalog
             case "read":
                 await log.record(params)
-                data = Data(###"{"artifactId":"artifact:3","version":1,"referenceId":"r","contentHash":"fixed","mimeType":"text/markdown","content":"## 设备列表\n\n查看已登录的设备和当前连接状态。","encoding":"utf-8","range":{"offset":0,"nextOffset":null},"complete":true}"###.utf8)
+                if pinned {
+                    data = Data(###"{"artifactId":"artifact:3","version":1,"referenceId":"r","contentHash":"fixed","mimeType":"text/markdown","content":"## 设备列表\n\n查看已登录的设备和当前连接状态。","encoding":"utf-8","range":{"offset":0,"nextOffset":null},"complete":true}"###.utf8)
+                } else {
+                    data = Data(#"{"artifactId":"artifact:3","version":2,"referenceId":"work-scope","mimeType":"text/html","content":"<!doctype html>","encoding":"utf-8","range":{"offset":0,"nextOffset":15},"complete":false}"#.utf8)
+                }
             default:
-                #expect(params.contains(URLQueryItem(name: "referenceId", value: "r")))
-                #expect(params.contains(URLQueryItem(name: "version", value: "1")))
+                #expect(params.contains(URLQueryItem(name: "referenceId", value: "r")) == pinned)
+                #expect(params.contains(URLQueryItem(name: "version", value: pinned ? "1" : "2")))
                 data = metadata
             }
             return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-        let focus = ClientResourceFocus(id: "artifact:3", version: 1, hash: "fixed", projectId: "work:one", referenceId: "r")
+        let focus = ClientResourceFocus(id: "artifact:3", version: pinned ? 1 : 2, hash: pinned ? "fixed" : nil,
+                                        projectId: "work:one", referenceId: pinned ? "r" : nil)
+        var opened: [ClientResourceFocus] = []
         let browser = ResourceBrowser(focus: .constant(focus), active: true, projects: [("work:one", "Corptie")],
             api: { ClientResourceAPI(transport: transport, route: .desktop) }, openSession: { _ in },
+            openFile: { opened.append($0) },
             columnLayout: .init(sidebarBackground: Color(nsColor: .windowBackgroundColor),
                                 readingBackground: Color(nsColor: .textBackgroundColor)),
             desktopColumns: { sidebar, reader, _, _, _ in
@@ -291,14 +303,15 @@ import CorptieClientCore
                     reader.background(Color(nsColor: .textBackgroundColor))
                 })
             })
-        let host = NSHostingView(rootView: browser.environment(\.locale, Locale(identifier: "zh-Hans")))
+        let host = NSHostingView(rootView: browser.environment(\.locale, Locale(identifier: "zh-Hans"))
+            .environment(\.accessibilityEnabled, true))
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 1376, height: 790),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.contentView = nil; window.close() }
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: pinned ? .darkAqua : .aqua)
         window.orderBack(nil)
         for width: CGFloat in [1376, 1095, 720, 1376] {
             window.setContentSize(NSSize(width: width, height: 790))
@@ -306,12 +319,18 @@ import CorptieClientCore
             try await Task.sleep(for: .milliseconds(140))
             #expect(abs(host.frame.width - width) < 1)
         }
+        let buttons = conversationTestControls(host).filter { $0.role == .button }
+        let button: AnyObject = try #require(buttons.first { $0.text == "打开" }?.element,
+                                              "Reader buttons: \(buttons.map(\.text))")
+        try #require(button.accessibilityPerformPress?() == true)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(opened == [focus])
         let requests = await log.reads
         #expect(requests.count == 1)
         let query = try #require(requests.first)
-        #expect(query.contains(URLQueryItem(name: "version", value: "1")))
-        #expect(query.contains(URLQueryItem(name: "referenceId", value: "r")))
-        #expect(query.contains(URLQueryItem(name: "hash", value: "fixed")))
+        #expect(query.contains(URLQueryItem(name: "version", value: pinned ? "1" : "2")))
+        #expect(query.first { $0.name == "referenceId" }?.value == focus.referenceId)
+        #expect(query.first { $0.name == "hash" }?.value == focus.hash)
         if ProcessInfo.processInfo.environment["CORPTIE_CAPTURE_RESOURCE_LIBRARY"] == "1" {
             host.layoutSubtreeIfNeeded()
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))

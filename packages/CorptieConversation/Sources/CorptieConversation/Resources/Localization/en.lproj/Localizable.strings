@@ -70,7 +70,7 @@
 "确认交付" = "Confirm delivery";
 "读取可选提交" = "Load commits";
 "预览" = "Preview";
-"此版本没有有效的本机文件访问引用" = "No active file reference for this version";
+"当前版本不可读取" = "This version is unavailable for reading";
 "使用系统 App 打开" = "Open in the default app";
 "打开所在文件夹" = "Show in Finder";
 "更换维护分支" = "Change branch";

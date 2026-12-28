@@ -8,6 +8,7 @@ import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
+import { ClientResourceAPI } from "../src/application/clientResourceAPI.mjs";
 import { createHash } from "node:crypto";
 import { AsyncSceneApplicationService } from "../src/scenes/asyncSceneApplicationService.mjs";
 import { AsyncMemoryOperationService } from "../src/application/asyncMemoryOperationService.mjs";
@@ -173,6 +174,38 @@ test("lost Artifact commit ACK reconciles the durable receipt without publishing
     assert.equal(created.currentVersion, 1);
     assert.equal(await readFile(join(f.contentRoot, created.versions[0].storageKey), "utf8"), "committed");
   } finally { await service.close(); await f.close(); }
+});
+
+test("desktop opens an HTML draft before and after preview while a Session stays pinned to v1", async t => {
+  const f = await fixture({ bindWorker: true });
+  t.after(() => f.close());
+  const catalog = new ClientResourceAPI({ store: f.store, artifacts: f.artifacts });
+  const identity = { deviceId: "local-macos" };
+  const original = await f.artifacts.create(f.worker, { scope: "project", title: "Review.html",
+    content: "<p>one</p>", mimeType: "text/html", idempotencyKey: "draft-to-open" });
+  const id = original.artifactId;
+  const content = "<p>two</p>" + " ".repeat(80000);
+  await f.artifacts.publishVersion(f.local, id, { content, mimeType: "text/html", approvalStatus: "draft",
+    expectedResourceVersion: original.resourceVersion });
+  const detail = await catalog.detail(identity, id, 2);
+  assert.deepEqual(detail.references.map(ref => ref.version), [1]);
+  const referenceId = detail.references[0].id;
+  const opened = await f.artifacts.localFile(f.local, id, { version: 2 });
+  assert.equal(opened.referenceId, null);
+  assert.equal(opened.mimeType, "text/html");
+  assert.match(opened.path, /\.html$/);
+  assert.equal(await readFile(opened.path, "utf8"), content);
+  const page = await catalog.read(identity, id, new URLSearchParams({ version: "2", readId: "html-preview" }));
+  assert.equal(page.complete, false);
+  assert.ok(page.referenceId && page.referenceId !== referenceId);
+  assert.deepEqual((await catalog.detail(identity, id, 2)).references, detail.references);
+  assert.equal((await f.artifacts.localFile(f.local, id, { version: 2 })).path, opened.path);
+  assert.equal((await f.artifacts.localFile(f.local, id, { version: 2, referenceId: page.referenceId })).path, opened.path);
+  await assert.rejects(f.artifacts.localFile(f.local, id, { version: 2, referenceId }), { code: "ARTIFACT_VERSION_NOT_PINNED" });
+  const pinned = await f.artifacts.localFile(f.local, id, { version: 1, referenceId });
+  assert.equal(await readFile(pinned.path, "utf8"), "<p>one</p>");
+  await f.artifacts.revokeReference(f.local, referenceId, "withdraw");
+  await assert.rejects(f.artifacts.localFile(f.local, id, { version: 1, referenceId }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
 });
 
 test("host file delivery and local imports send only descriptors through the SQLite Worker", { timeout: 30000 }, async () => {

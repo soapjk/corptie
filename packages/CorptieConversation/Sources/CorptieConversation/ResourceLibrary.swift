@@ -548,9 +548,7 @@ struct ResourceLibraryCommand: Equatable {
             try await api.command(detail.resource, action: kind == .keep ? "keep" : "unkeep", fields: fields)
             NotificationCenter.default.post(name: .corptieResourceCatalogChanged, object: nil)
         case .reveal:
-            guard let reveal, target.referenceId?.isEmpty == false else {
-                throw Failure(message: String(localized: "此版本没有有效的本机文件访问引用", bundle: .module))
-            }
+            guard let reveal else { throw ClientConnectionError.invalidResponse }
             try await reveal(target)
         case .export:
             guard detail.resource.capabilities.contains("export") else {

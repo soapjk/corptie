@@ -856,6 +856,35 @@ test("Benchmark pinned evidence performs one complete authority read with fixed 
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
+test("direct desktop access checks the version, hash and live user scope without creating a reference", async t => {
+  const f = await fixture();
+  t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
+  const content = "no session attachment";
+  const artifact = await f.service.create(localUserContext, { title: "Notes", content });
+  const id = artifact.artifactId;
+  const contentHash = createHash("sha256").update(content).digest("hex");
+  const receipt = await f.service.localFile(localUserContext, id, { version: 1, contentHash });
+  assert.equal(receipt.contentHash, contentHash);
+  assert.equal(receipt.referenceId, null);
+  assert.deepEqual(f.store.listArtifactReferences({ artifactId: id }), []);
+  await assert.rejects(f.service.localFile(localUserContext, id, {}), { code: "ARTIFACT_INVALID_INPUT" });
+  await assert.rejects(f.service.localFile(localUserContext, id, { version: 2 }), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+  await assert.rejects(f.service.localFile(localUserContext, id, { version: 1, contentHash: "0".repeat(64) }),
+    { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+  for (const referenceId of ["", "artifact_reference:absent"]) {
+    await assert.rejects(f.service.localFile(localUserContext, id, { version: 1, referenceId }),
+      { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  }
+  for (const context of [workerContext(f), { ...localUserContext, projectId: "work:two" }]) {
+    await assert.rejects(f.service.localFile(context, id, { version: 1 }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  }
+  let checks = 0;
+  const context = { ...localUserContext, revalidateUser() {
+    if (++checks === 2) f.service.revokeArtifact(localUserContext, id, "revoked while opening");
+  } };
+  await assert.rejects(f.service.localFile(context, id, { version: 1 }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+});
+
 test("local file lookup reuses the stored Artifact object without reading or materializing another file", async () => {
   const f = await fixture();
   try {
