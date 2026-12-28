@@ -40,13 +40,13 @@ export function Modal({ label, close, children }: { label: string; close: () => 
       {children}
     </Dialog.Popup></Dialog.Portal></Dialog.Root>
 }
-export function useLoad<T>(load: () => Promise<T>, key: string) {
+export function useLoad<T>(load: (isCurrent: () => boolean) => Promise<T>, key: string) {
   const [state, set] = useState<{ key: string; value?: T; error?: string }>()
   const latest = useRef(load)
   latest.current = load
   useEffect(() => {
     let valid = true
-    latest.current().then(value => { if (valid) set({ key, value }) },
+    latest.current(() => valid).then(value => { if (valid) set({ key, value }) },
       e => { if (valid) set({ key, error: explain(e) }) })
     return () => { valid = false }
   }, [key])
@@ -84,6 +84,7 @@ export function explain(error: unknown) {
     MCP_CREDENTIALS_MANAGED_ON_HOST: '此绑定包含单独的凭据，需要在主机上管理。',
     RESOURCE_REVISION_CONFLICT: '交付物已有新版本，请核对后再编辑。', RESOURCE_NOT_FOUND: '交付物不存在或已被撤回。',
     RESOURCE_BINARY: '此版本不支持文本预览。', RESOURCE_READ_ONLY: '当前设备只能读取交付物。', RESOURCE_INPUT_INVALID: '请检查标题、正文和大小。',
+    HTML_PREVIEW_INCOMPLETE: '无法确认 HTML 内容完整，请重新读取此版本。',
     WORKTREE_HEAD_CHANGED: '工作树状态已变化，请重新核对。', REPOSITORY_UNAVAILABLE: '此仓库暂不可用。',
     GIT_MERGE_CONFLICT: '同步产生冲突，请在主机上处理。', GIT_SYNCHRONIZATION_FAILED: '同步失败，请检查主机上的工作树状态。',
     OUTCOME_UNKNOWN: '尚未确认结果，请先刷新核对，避免重复提交。', ROUTE_NOT_AVAILABLE: '当前主机未提供这项功能。',

@@ -84,3 +84,32 @@ export function syncRestriction(tree: Tree, writable: boolean) {
 export function isText(mime: string) {
   return /^(text\/|application\/(json|xml|yaml|toml|javascript)\b)/i.test(mime)
 }
+
+export const previewURL = 'corptie-ui://preview/'
+export const previewByteLimit = 2 * 1024 * 1024
+export function isHTML(mime: string) {
+  return mime.split(';', 1)[0].trim().toLowerCase() === 'text/html'
+}
+
+// Assemble only a complete immutable version. Offsets are UTF-8 bytes.
+export async function readHTML(version: Version, read: (offset: number) => ReturnType<Management['readVersion']>,
+  isCurrent: () => boolean) {
+  if (!isHTML(version.mimeType) || version.byteLength <= 0 || version.byteLength > previewByteLimit) throw new Error('RESOURCE_INPUT_INVALID')
+  const bytes = new Uint8Array(version.byteLength)
+  const encoder = new TextEncoder()
+  let offset = 0
+  for (let page = 0; page < 32 && isCurrent(); page++) {
+    const { text, next } = await read(offset)
+    if (!isCurrent() || !text) break
+    const chunk = encoder.encodeInto(text, bytes.subarray(offset))
+    offset += chunk.written
+    if (chunk.read !== text.length || next !== (offset === bytes.length ? undefined : offset)) break
+    if (next !== undefined) continue
+    if (version.contentHash) {
+      const hash = await crypto.subtle.digest('SHA-256', bytes)
+      if (Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('') !== version.contentHash) break
+    }
+    return { text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes), next: undefined }
+  }
+  throw new Error('HTML_PREVIEW_INCOMPLETE')
+}

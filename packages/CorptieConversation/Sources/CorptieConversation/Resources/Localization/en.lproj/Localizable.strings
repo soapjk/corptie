@@ -70,6 +70,10 @@
 "确认交付" = "Confirm delivery";
 "读取可选提交" = "Load commits";
 "预览" = "Preview";
+"HTML 视图" = "HTML view";
+"源码" = "Source";
+"HTML 预览加载失败，已显示源码。可选择“预览”重新加载。" = "HTML preview failed to load. Showing source. Select Preview to try again.";
+"HTML 超过 2 MiB，按源码分段显示。" = "This HTML file exceeds 2 MiB. Showing the source in sections.";
 "当前版本不可读取" = "This version is unavailable for reading";
 "使用系统 App 打开" = "Open in the default app";
 "打开所在文件夹" = "Show in Finder";

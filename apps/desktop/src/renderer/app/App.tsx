@@ -78,7 +78,7 @@ export function App({ initial }: { initial: Boot }) {
       {pages.map(([key]) => mounted.has(key) && <div className="page" key={key} hidden={current !== key}>
         {key === 'console' ? <Workbench host={host} navigation={nav} account={account}/> :
           key === 'settings' ? <Settings active={current === key} accountRequest={accountRequest} archive={archive} labels={labels} changeLabels={changeLabels} host={host} theme={theme} change={setTheme}/> :
-          <Manage host={host} type={key} open={thread}/>}
+          <Manage host={host} type={key} active={current === key} open={thread}/>}
       </div>)}
     </div>
     </DeviceProvider>

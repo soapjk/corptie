@@ -68,9 +68,9 @@ const api: Desktop = {
     return () => { ipcRenderer.removeListener('desktop:event', listener) }
   }
 }
-if (location.pathname === '/login' || location.pathname === '/recover') {
+if (process.isMainFrame && (location.pathname === '/login' || location.pathname === '/recover')) {
   const login: LoginBridge = { submit: action => ipcRenderer.invoke('desktop:cloud-login', action) }
   contextBridge.exposeInMainWorld('cloudLogin', login)
-} else {
+} else if (process.isMainFrame) {
   contextBridge.exposeInMainWorld('desktop', api)
 }

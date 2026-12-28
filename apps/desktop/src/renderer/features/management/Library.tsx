@@ -1,18 +1,18 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileText, Plus, Bookmark, FilePlus2 } from 'lucide-react'
 import type { Host, Project } from '../../../bridge/api'
-import { isText, type Resource, type ResourceFilter, type ResourceEdit, type ResourceDraft, type Version } from '../../../bridge/management'
+import { isText, isHTML, previewByteLimit, previewURL, readHTML, type Resource, type ResourceFilter, type ResourceEdit, type ResourceDraft, type Version } from '../../../bridge/management'
 import { cn, Field, IconButton, Modal, Status, useLoad } from '../../ui/common'
 import { date, label, Panel, usePages, type Operation } from './Panel'
 
 const filters: [ResourceFilter, string][] = [['all','全部'],['draft','草稿'],['approved','已批准'],['delivered','已交付'],['kept','已保留']]
-type Props = { host: Host; open: (id: string) => void; operation: Operation; tabs: ReactNode }
+type Props = { host: Host; active: boolean; open: (id: string) => void; operation: Operation; tabs: ReactNode }
 type Editor = { mode: 'create'; draft: ResourceDraft } | { mode: 'metadata'; item: Resource } |
   { mode: 'publish'; item: Resource; version: Version; text: string }
 type Command = { mode: 'create'; draft: ResourceDraft } | { mode: 'edit'; change: ResourceEdit }
 const newDraft = (): Editor => ({ mode: 'create', draft: { projectId: '', title: '', summary: '', content: '', requestId: crypto.randomUUID() } })
 
-export function Library({ host, open, operation, tabs }: Props) {
+export function Library({ host, active, open, operation, tabs }: Props) {
   const [q, search] = useState('')
   const [debounced, update] = useState('')
   const [status, filter] = useState<ResourceFilter>('all')
@@ -64,15 +64,15 @@ export function Library({ host, open, operation, tabs }: Props) {
       {page.footer}
     </div>
   </>}>
-    {item ? <ResourceView scope={host.scope} key={JSON.stringify([key,item.id])} id={item.id} open={open} refresh={refresh} busy={operation.busy}
+    {item ? <ResourceView scope={host.scope} active={active} key={JSON.stringify([key,item.id])} id={item.id} open={open} refresh={refresh} busy={operation.busy}
       edit={edit} recovering={!!recovery} keep={change => submit({ mode: 'edit', change })}/> :
       page.value && <div className="empty"><FileText size={26}/><p>{q || status !== 'all' ? '没有符合条件的交付物' : '暂无交付物'}</p></div>}
     {editor && <ResourceEditor editor={editor} submit={submit} close={() => { edit(undefined); recover(undefined) }}/>}
   </Panel>
 }
 
-function ResourceView({ scope, id, open, refresh, edit, keep, busy, recovering }: {
-  scope: string; id: string; open: (id: string) => void; refresh: () => void; edit: (editor: Editor) => void
+function ResourceView({ scope, active, id, open, refresh, edit, keep, busy, recovering }: {
+  scope: string; active: boolean; id: string; open: (id: string) => void; refresh: () => void; edit: (editor: Editor) => void
   keep: (input: ResourceEdit) => void; busy: boolean; recovering: boolean
 }) {
   const [saving, setSaving] = useState(false)
@@ -84,7 +84,8 @@ function ResourceView({ scope, id, open, refresh, edit, keep, busy, recovering }
   const { resource: item, versions } = value
   const version = versions.find(v => v.version === (chosen ?? item.currentVersion))
   const can = (action: string) => item.capabilities.includes(action)
-  return <div className="settings-body">
+  const html = !!version && can('read') && isHTML(version.mimeType) && version.byteLength > 0 && version.byteLength <= previewByteLimit
+  return <div className={cn('settings-body', html && 'html-document')}>
     <h1>{item.title}</h1>
     <div className="group">
       <section><FileText size={18}/><div><strong>{item.projectName || '交付物'} · {label(item.status)}</strong>
@@ -119,8 +120,8 @@ function ResourceView({ scope, id, open, refresh, edit, keep, busy, recovering }
       </section></div>
       {notice && <p role="status" className="caption">{notice}</p>}
       {value.versionsTruncated && <p className="caption">仅列出最近 100 个版本。</p>}
-      {can('read') && isText(version.mimeType) ? preview ?
-        <TextPreview key={version.version} item={item} version={version} edit={edit}
+      {can('read') && isText(version.mimeType) ? preview || html ?
+        <TextPreview key={version.version} item={item} version={version} edit={edit} html={html} active={active}
           canPublish={!busy && !recovering && can('publish') && version.version === item.currentVersion}/> :
         <button className="preview-btn" onClick={() => show(true)}>预览此版本</button> :
         <p className="caption">当前版本不支持文本预览。</p>}
@@ -128,25 +129,44 @@ function ResourceView({ scope, id, open, refresh, edit, keep, busy, recovering }
   </div>
 }
 
-function TextPreview({ item, version, canPublish, edit }: {
-  item: Resource; version: Version; canPublish: boolean; edit: (editor: Editor) => void
+function TextPreview({ item, version, canPublish, edit, html, active }: {
+  item: Resource; version: Version; canPublish: boolean; edit: (editor: Editor) => void; html: boolean; active: boolean
 }) {
   const [readId] = useState(() => crypto.randomUUID())
   const [offset, change] = useState(0)
   const [revision, retry] = useState(0)
-  const { value, error } = useLoad(() => window.desktop.readVersion({ id: item.id, version: version.version, hash: version.contentHash },
-    offset, readId), offset + ':' + revision)
+  const [source, showSource] = useState(false)
+  const { value, error } = useLoad(isCurrent => {
+    const pin = { id: item.id, version: version.version, hash: version.contentHash }
+    const read = (position: number) => window.desktop.readVersion(pin, position, readId)
+    return html ? readHTML(version, read, isCurrent) : read(offset)
+  }, offset + ':' + revision)
   if (!value) return <Status error={error} retry={() => retry(n => n + 1)}/>
   return <>
     <div className="manage-actions operations">
-      <span className="caption">v{version.version} · 第 {offset.toLocaleString()} 至 {(value.next ?? version.byteLength).toLocaleString()} 字节</span>
+      {html ? <div className="segmented" role="group" aria-label="HTML 视图">
+        <button aria-pressed={!source} onClick={() => showSource(false)}>预览</button>
+        <button aria-pressed={source} onClick={() => showSource(true)}>源码</button>
+      </div> : <span className="caption">v{version.version} · 第 {offset.toLocaleString()} 至 {(value.next ?? version.byteLength).toLocaleString()} 字节</span>}
       {offset > 0 && <button onClick={() => change(0)}>回到开头</button>}
       {value.next !== undefined && <button onClick={() => change(value.next!)}>下一段</button>}
-      {canPublish && offset === 0 && value.next == null && <button onClick={() => edit({ mode: 'publish', item, version, text: value.text })}>
+      {canPublish && offset === 0 && value.next == null && version.byteLength <= 131072 && <button onClick={() => edit({ mode: 'publish', item, version, text: value.text })}>
         <FilePlus2 size={14}/>新建版本</button>}
     </div>
-    <pre key={offset} className="text-version">{value.text}</pre>
+    {isHTML(version.mimeType) && version.byteLength > previewByteLimit && <p className="caption">HTML 超过 2 MiB，按源码分段显示。</p>}
+    {html && !source ? active && <HTMLPreview text={value.text}/> : <pre key={offset} className="text-version">{value.text}</pre>}
   </>
+}
+
+function HTMLPreview({ text }: { text: string }) {
+  const sent = useRef(false)
+  return <iframe title="HTML 预览" className="html-preview" sandbox="allow-scripts" referrerPolicy="no-referrer"
+    src={previewURL} onLoad={event => {
+      // The isolated frame has an opaque origin. Only send to its initial load.
+      if (sent.current) return
+      sent.current = true
+      event.currentTarget.contentWindow?.postMessage(text, '*')
+    }}/>
 }
 
 function ProjectField({ value, change }: { value: string; change: (id: string) => void }) {

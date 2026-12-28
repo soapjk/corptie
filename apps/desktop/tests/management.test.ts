@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { RemoteManagement, readHealth } from '../src/main/management'
-import { usageSummary, syncRestriction, isText, type AutomationRequest, type SyncRequest } from '../src/bridge/management'
+import { usageSummary, syncRestriction, isText, isHTML, readHTML, previewByteLimit, type AutomationRequest, type SyncRequest } from '../src/bridge/management'
 import type { Host } from '../src/bridge/api'
 
 const host: Host = { name: 'paired', scope: 'device', demo: false, online: true, chat: true, tasks: true,
@@ -134,6 +135,33 @@ test('resource pages are version-bound, paged and never expose private fields', 
   await client.editResource(host.scope, { ...pin, action: 'keep', expectedRevision: 4 })
   assert.equal(isText('image/png'), false)
   assert.equal(isText('text/markdown'), true)
+})
+
+test('HTML previews join only complete UTF-8 pages for the current version', async () => {
+  const first = '<!doctype html><!--' + '稿'.repeat(21837) + '-->'
+  const next = Buffer.byteLength(first)
+  const last = '<button>下一页</button><script>document.title = "就绪"</script>'
+  const text = first + last
+  const version = { version: 2, mimeType: 'Text/HTML; charset=utf-8', byteLength: Buffer.byteLength(text),
+    contentHash: createHash('sha256').update(text).digest('hex'), isKept: false }
+  assert.equal(isHTML('text/plain'), false)
+  assert.equal(isHTML('text/html-example'), false)
+  const calls: number[] = []
+  const read = async (offset: number) => {
+    calls.push(offset)
+    return offset ? { text: last } : { text: first, next }
+  }
+  assert.equal((await readHTML(version, read, () => true)).text, text)
+  assert.deepEqual(calls, [0, next])
+  calls.length = 0
+  await assert.rejects(readHTML(version, read, () => calls.length === 0), /HTML_PREVIEW_INCOMPLETE/)
+  assert.deepEqual(calls, [0])
+  await assert.rejects(readHTML({ ...version, byteLength: previewByteLimit + 1 }, read, () => true), /RESOURCE_INPUT_INVALID/)
+  await assert.rejects(readHTML({ ...version, mimeType: 'text/plain' }, read, () => true), /RESOURCE_INPUT_INVALID/)
+  assert.deepEqual(calls, [0])
+  for (const result of [{ text: first }, { text: first, next: first.length }, { text: text.replace('就绪', '替换') }]) {
+    await assert.rejects(readHTML(version, async () => result, () => true), /HTML_PREVIEW_INCOMPLETE/)
+  }
 })
 
 test('token usage validates device, time period and missing counts without requesting conversation data', async () => {

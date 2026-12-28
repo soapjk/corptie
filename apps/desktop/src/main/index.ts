@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { id } from '../client/session'
 import { recordRequest } from '../bridge/interaction'
+import { previewURL } from '../bridge/management'
 import { protectedRecord } from './interactionDrafts'
 import type { Boot, Desktop, Event } from '../bridge/api'
 import { Connection, decodeInvite } from './connection'
@@ -39,7 +40,18 @@ if (preferences !== userData) mkdirSync(preferences, { recursive: true, mode: 0o
 const placement = new WindowBounds(join(userData, 'window-positions.json'))
 protocol.registerSchemesAsPrivileged([{ scheme: 'corptie-ui', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
 const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Corptie</title><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>'
-const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'"
+const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; frame-src corptie-ui://preview; form-action 'none'"
+// Only the opaque sandbox may run inline scripts. A srcdoc directly on the
+// desktop would inherit the desktop's script policy.
+const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors corptie-ui://desktop"
+const previewFrame = `<!doctype html><meta charset="utf-8"><script>
+  addEventListener('message', event => {
+    if (event.source !== parent || event.origin !== 'corptie-ui://desktop' || typeof event.data !== 'string') return
+    document.open()
+    document.write(event.data)
+    document.close()
+  }, { once: true })
+</script>`
 const windowIcon = join(__dirname, 'ui', 'icon.png')
 const windows = new Map<number, { win: BrowserWindow; key: string | null; paused?: boolean; label?: Boot['label'] }>()
 const microphones = new Map<number, { id: string; expires: number }>()
@@ -119,9 +131,15 @@ function openWindow(key: string | null, label?: Boot['label']) {
   if (key) floatingChanged(key, true)
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', e => e.preventDefault())
+  contents.on('will-frame-navigate', e => {
+    if (!e.isMainFrame && e.url !== previewURL) e.preventDefault()
+  })
   contents.on('will-attach-webview', e => e.preventDefault())
   contents.on('render-process-gone', () => directory.release(reader))
-  contents.on('did-start-loading', () => directory.release(reader))
+  // Loading an embedded document must leave the window's session subscriptions intact.
+  contents.on('did-start-navigation', e => {
+    if (e.isMainFrame && !e.isSameDocument) directory.release(reader)
+  })
   win.on('close', () => placement.remember(key, win.getNormalBounds()))
   win.once('closed', () => {
     windows.delete(reader); microphones.delete(reader); directory.release(reader)
@@ -537,6 +555,10 @@ else app.whenReady().then(async () => {
   })
   profile.on('will-download', e => e.preventDefault())
   profile.protocol.handle('corptie-ui', async req => {
+    if (req.url === previewURL) return new Response(previewFrame, { headers: {
+      'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy, 'Cache-Control': 'no-store',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()'
+    } })
     if (req.url === home || req.url === home + 'login' || req.url === home + 'recover') return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': policy } })
     const file = req.url.slice(home.length)
     const avatar = /^avatar\/([0-9a-f-]{36})\/([^/]+)$/.exec(file)

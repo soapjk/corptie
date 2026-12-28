@@ -692,6 +692,10 @@ private struct ResourceDetail: View {
     @State private var version = 0
     @State private var loadedVersion = 0
     @State private var chunks: [ResourceDocumentChunk] = []
+    #if os(macOS)
+    private enum HTMLMode { case preview, source, failed }
+    @State private var htmlMode: HTMLMode?
+    #endif
     @State private var loadedPages = 0
     @State private var readTask: Task<Void, Never>?
     @State private var offset: Int? = 0
@@ -730,6 +734,14 @@ private struct ResourceDetail: View {
         let canOpen = selectedVersion != nil && detail.resource.capabilities.contains("read")
         let restricted = String(localized: "当前版本不可读取", bundle: .module)
         return HStack(spacing: 8) {
+            #if os(macOS)
+            if let mode = htmlMode, loadedVersion == version {
+                ProviderSegments(title: strings("HTML 视图")) {
+                    ProviderSegment(title: strings("预览"), icon: "eye", selected: mode == .preview) { htmlMode = .preview }
+                    ProviderSegment(title: strings("源码"), icon: "chevron.left.forwardslash.chevron.right", selected: mode != .preview) { htmlMode = .source }
+                }
+            }
+            #endif
             if openFile != nil {
                 Button(strings("打开"), systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
                     .buttonStyle(.corptieAction)
@@ -912,12 +924,37 @@ private struct ResourceDetail: View {
         .padding(.horizontal, width < 550 ? 10 : 18)
     }
 
-    private func document(width: CGFloat) -> some View {
+    @ViewBuilder private func document(width: CGFloat) -> some View {
+        if let detail, loadedVersion == version, htmlMode == .preview, let chunk = chunks.first {
+            VStack(alignment: .leading, spacing: 0) {
+                documentNotices(detail).padding(.horizontal, 16)
+                if let error { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 16) }
+                if active {
+                    ResourceHTMLPreview(html: chunk.text) { [readID] in
+                        if self.readID == readID { htmlMode = .failed }
+                    }.id(readID)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            scrollingDocument(width: width)
+        }
+    }
+
+    private func scrollingDocument(width: CGFloat) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if let detail {
                     if !binary && loadedVersion == version && !chunks.isEmpty {
                         documentHeading(detail)
+                        if htmlMode == .failed {
+                            Text("HTML 预览加载失败，已显示源码。可选择“预览”重新加载。", bundle: .module)
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else if let selectedVersion, selectedVersion.isHTML,
+                                  selectedVersion.byteLength > ClientResourceAPI.previewByteLimit {
+                            Text("HTML 超过 2 MiB，按源码分段显示。", bundle: .module)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     documentContents(detail)
                 } else if let error {
@@ -961,7 +998,7 @@ private struct ResourceDetail: View {
     }
     #endif
 
-    @ViewBuilder private func documentContents(_ detail: ClientResourceDetail) -> some View {
+    @ViewBuilder private func documentNotices(_ detail: ClientResourceDetail) -> some View {
         if exportTask != nil {
             HStack {
                 ProgressView(strings("正在准备文件…")).controlSize(.small)
@@ -971,6 +1008,10 @@ private struct ResourceDetail: View {
         if focus.referenceId != nil, focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新", bundle: .module).font(.caption).foregroundStyle(.secondary) }
         else if focus.referenceId != nil, focus.version != nil { Text("正在预览其他版本，原会话引用未改变", bundle: .module).font(.caption).foregroundStyle(.secondary) }
         if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变", bundle: .module).font(.caption).foregroundStyle(.secondary) }
+    }
+
+    @ViewBuilder private func documentContents(_ detail: ClientResourceDetail) -> some View {
+        documentNotices(detail)
         if let previewImage, loadedVersion == version {
             Image(decorative: previewImage, scale: 1)
                 .resizable().scaledToFit().frame(maxWidth: .infinity)
@@ -1146,6 +1187,9 @@ private struct ResourceDetail: View {
             guard active, version > 0 else { return }
             if loadedVersion == version && (!chunks.isEmpty || previewImage != nil) { return }
             chunks = []; previewImage = nil; loadedPages = 0; offset = 0; error = nil; binary = false; readID = UUID().uuidString
+            #if os(macOS)
+            htmlMode = nil
+            #endif
             loading = false; loadedVersion = version; readSelection = nil
             await loadNext()
         }
@@ -1231,6 +1275,21 @@ private struct ResourceDetail: View {
         defer { if readID == expectedRead { loading = false } }
         do {
             #if os(macOS)
+            if desktopHeader != nil, selectedVersion.isHTML,
+               (1...ClientResourceAPI.previewByteLimit).contains(selectedVersion.byteLength) {
+                let page = try await api().readHTML(target.id, version: selectedVersion,
+                                                    referenceId: target.referenceId, readId: expectedRead)
+                try Task.checkCancellation()
+                let source = try await ResourceDocumentChunk.prepare(id: 0, text: page.text, mimeType: "text/plain", title: "")
+                guard !Task.isCancelled, active, version == expectedVersion, readID == expectedRead else { return }
+                readSelection = .init(id: target.id, version: expectedVersion, hash: page.hash,
+                                      projectId: target.projectId, referenceId: page.referenceId)
+                chunks = [source]
+                htmlMode = .preview
+                offset = nil
+                error = nil
+                return
+            }
             if desktopHeader != nil, detail.resource.capabilities.contains("read"),
                selectedVersion.mimeType == "application/pdf", selectedVersion.byteLength <= 16 * 1024 * 1024,
                let previewImageFile {
