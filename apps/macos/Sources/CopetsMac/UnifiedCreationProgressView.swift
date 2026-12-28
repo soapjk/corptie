@@ -36,41 +36,20 @@ struct CreationConversationTimeline<Footer: View>: View {
         } actions: {
             EmptyView()
         } editor: {
-            VStack(spacing: 8) {
+            ConversationComposerDock {
                 if let error = draft.error {
-                    Text(error).foregroundStyle(.red).textSelection(.enabled).lineLimit(4).help(error)
-                    HStack {
-                        if draft.discardPending && draft.busy {
-                            ProgressView().controlSize(.small)
-                            Text(L10n("正在删除…"))
-                        } else {
-                            if !draft.discardPending && draft.failedCreation == nil {
-                                Button(L10n("返回编辑"), action: draft.editFailedSubmission).buttonStyle(.corptieAction)
-                            }
-                            if let receipt = draft.failedCreation, receipt.allowsDiscard {
-                                Button(L10n("删除失败的会话…"), role: .destructive) {
-                                    guard let input = draft.submission,
-                                          FailedCreationCleanup.confirm(receipt, title: input.initialTitle, restoringDraft: true),
-                                          draft.failedCreation == receipt else { return }
-                                    draft.discardFailedCreation { receipt in
-                                        try await FailedCreationCleanup.delete(receipt, baseURL: BackendClient.shared.baseURL)
-                                    }
-                                }
-                                .buttonStyle(.corptieAction)
-                                .accessibilityIdentifier("creation.discard")
-                            }
-                        }
-                    }
-                    .disabled(draft.busy)
+                    failureNotice(error)
+                        .padding(.bottom, 8)
                 }
+            } composer: {
                 footer()
                     .background(ComposerTransitionAnchor(sessionID: requestID))
                     .animation(moving ? .easeOut(duration: ComposerCreationTransition.revealDuration) : nil) { content in
                         content.opacity(moving && !transition.revealing ? 0 : 1)
                     }
             }
+            .inReadingLane(bottomInset: MainWindowPageLayoutMetrics.outerPadding)
             .fixedSize(horizontal: false, vertical: true)
-            .modifier(WorkbenchReadingLane())
         }
         .onAppear {
             entered = true
@@ -83,5 +62,34 @@ struct CreationConversationTimeline<Footer: View>: View {
             if reduced { transition.cancel(sessionID: requestID) }
         }
         .onDisappear { transition.cancel(sessionID: requestID) }
+    }
+
+    private func failureNotice(_ error: String) -> some View {
+        VStack(spacing: 8) {
+            Text(error).foregroundStyle(.red).textSelection(.enabled).lineLimit(4).help(error)
+            HStack {
+                if draft.discardPending && draft.busy {
+                    ProgressView().controlSize(.small)
+                    Text(L10n("正在删除…"))
+                } else {
+                    if !draft.discardPending && draft.failedCreation == nil {
+                        Button(L10n("返回编辑"), action: draft.editFailedSubmission).buttonStyle(.corptieAction)
+                    }
+                    if let receipt = draft.failedCreation, receipt.allowsDiscard {
+                        Button(L10n("删除失败的会话…"), role: .destructive) {
+                            guard let input = draft.submission,
+                                  FailedCreationCleanup.confirm(receipt, title: input.initialTitle, restoringDraft: true),
+                                  draft.failedCreation == receipt else { return }
+                            draft.discardFailedCreation { receipt in
+                                try await FailedCreationCleanup.delete(receipt, baseURL: BackendClient.shared.baseURL)
+                            }
+                        }
+                        .buttonStyle(.corptieAction)
+                        .accessibilityIdentifier("creation.discard")
+                    }
+                }
+            }
+            .disabled(draft.busy)
+        }
     }
 }

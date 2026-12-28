@@ -992,9 +992,9 @@ struct UnifiedConsoleControlSurfaceTests {
         let header = try self.source(named: "Conversation/ConversationHeader.swift")
         #expect(header.contains("ComposerStatusSurface(sessionID: selectedSession.id"))
         #expect(!header.contains("ComposerUsageSurface("))
-        #expect(composer.contains("ComposerSendControl(disabled: !canSend, busy: sendingMessage || isImportingImages"))
+        #expect(composer.contains("ComposerSendControl(disabled: !canSend || voiceDraft.busy, busy: sendingMessage || isImportingAttachments"))
         #expect(layout.contains("let disabled = self.disabled || busy"))
-        #expect(composer.contains("!sendingMessage else"))
+        #expect(composer.contains("!backendClient.isSendingMessage(in: sessionId) else"))
         #expect(!composer.contains(".opacity(!backendClient.selectedCanSendNow"))
         #expect(!composer.contains(".disabled(!isReady)"))
     }
@@ -1031,7 +1031,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func unavailableSessionShowsOneReasonWithNoInteractiveRecovery() throws {
+    func preparingSessionKeepsRecoveryButtonsOutOfTheWaitingNotice() throws {
         let source = try source(named: "Conversation/SessionConversationContent.swift")
             + source(named: "Conversation/ConversationEmptyStates.swift")
         let noticeStart = try #require(source.range(of: "struct SessionNotReadyComposerNotice: View"))
@@ -1047,9 +1047,17 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(notice.contains("SessionPreparationNotice"))
         #expect(notice.contains("fallbackReason"))
         #expect(notice.contains("reason.presentationMessage"))
-        #expect(!notice.contains("Button("))
-        #expect(!notice.contains("Restart Session"))
-        #expect(!notice.contains("shouldOfferRestartRecovery"))
+        // A failed startup or a lost provider session has separate recovery actions.
+        let waiting = try #require(notice.range(of: "ProgressView()"))
+        let recovery = try #require(notice[waiting.upperBound...].range(of: "else if reason.shouldOfferRestartRecovery"))
+        let automatic = try #require(notice[recovery.upperBound...].range(of: "SessionPreparationNotice("))
+        #expect(notice[..<waiting.lowerBound].contains("if session.status == .failed"))
+        #expect(notice[recovery.upperBound..<automatic.lowerBound].contains("if session.canRequestRestart"))
+        for branch in [notice[waiting.lowerBound..<recovery.lowerBound], notice[automatic.lowerBound...]] {
+            #expect(!branch.contains("Button("))
+            #expect(!branch.contains("Restart Session"))
+            #expect(!branch.contains("shouldOfferRestartRecovery"))
+        }
         #expect(!notice.contains("commandState"))
     }
 

@@ -11,8 +11,8 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
             models: true, serviceTier: true, permissions: true)
         for scheme in [ColorScheme.light, .dark] {
-            func size(_ width: CGFloat, short: Bool = false) -> CGSize {
-                let composer = ConversationCreationComposer(destinationID: 0, providers: [provider],
+            func size(_ width: CGFloat, short: Bool = false, locked: Bool = false) -> CGSize {
+                let composer = ConversationCreationComposer(destinationID: 0, locked: locked, providers: [provider],
                     selection: .init(providerId: provider.id, model: short ? "A" : String(repeating: "Long model ", count: 10),
                                      reasoningLevel: short ? nil : "xhigh", serviceTier: short ? nil : "fast"),
                     catalog: nil, permission: .init(sandbox: "workspace-write", approval: "on-request"),
@@ -33,6 +33,9 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             // Only resizing the window may wrap the model/send group.
             for width: CGFloat in [300, 360, 400, 440, 704] {
                 XCTAssertEqual(size(width, short: true), size(width), "Creation width \(width)")
+                let pending = size(width, locked: true)
+                XCTAssertEqual(pending.height, wide.height, accuracy: 0.5, "Pending width \(width)")
+                XCTAssertEqual(size(width, short: true, locked: true), pending)
             }
         }
     }

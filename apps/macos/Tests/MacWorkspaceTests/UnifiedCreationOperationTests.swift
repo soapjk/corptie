@@ -378,7 +378,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
         window.contentView = host
         window.orderFront(nil)
         defer { window.contentView = nil; window.close() }
-        var bottomOffset: CGFloat?
+        var mountedEditor: NSScrollView?
         for (index, size) in [NSSize(width: 610, height: 986), NSSize(width: 610, height: 986),
                               NSSize(width: 430, height: 496), NSSize(width: 980, height: 900)].enumerated() {
             if index == 1 {
@@ -395,14 +395,12 @@ final class UnifiedCreationOperationTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             let editor = try XCTUnwrap(composer(in: host))
+            if let mountedEditor { XCTAssertTrue(editor === mountedEditor) } else { mountedEditor = editor }
             let rect = editor.convert(editor.bounds, to: nil)
-            XCTAssertEqual(rect.height, 60, accuracy: 1)
-            // The toolbar and the composer's bottom padding sit below the text.
-            XCTAssertGreaterThan(rect.minY, 28)
-            XCTAssertLessThan(rect.minY, 80)
-            if let bottomOffset {
-                XCTAssertEqual(rect.minY, bottomOffset, accuracy: 1, "Layout \(index), \(size)")
-            } else { bottomOffset = rect.minY }
+            XCTAssertEqual(rect.height, 44, accuracy: 1)
+            // One 32pt toolbar, 8pt row gap and 10pt inner padding below the text.
+            XCTAssertEqual(rect.minY, MainWindowPageLayoutMetrics.outerPadding + 50, accuracy: 1,
+                           "Layout \(index), \(size)")
             if [1, 2].contains(index), let directory = ProcessInfo.processInfo.environment["CORPTIE_CREATION_CAPTURE_DIR"],
                let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
                 host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -455,7 +453,10 @@ final class UnifiedCreationOperationTests: XCTestCase {
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             XCTAssertTrue(transition.canvas === canvas)
             XCTAssertTrue(canvas.window === window)
-            XCTAssertTrue(canvas.subviews.contains { $0.layer?.animation(forKey: "position") != nil })
+            let shell = try XCTUnwrap(canvas.subviews.first { $0.layer?.animation(forKey: "position") != nil })
+            let target = shell.convert(shell.bounds, to: nil)
+            XCTAssertEqual(target.minY, MainWindowPageLayoutMetrics.outerPadding, accuracy: 1)
+            XCTAssertTrue(host.convert(host.bounds, to: nil).contains(target))
         }
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -543,16 +544,13 @@ private struct CreationClickHarness: View {
     var body: some View {
         ZStack {
             if draft.submissionStarted {
-                CreationConversationTimeline(draft: draft) {
-                    ComposerInputTextView(controller: draft.followupEditor, placeholder: "Next message",
-                        font: .systemFont(ofSize: 13), onSubmit: { _ in }).frame(height: 60)
-                }
+                UnifiedConversationCreateView(draft: draft) { _, _ in }
             } else {
                 NativeCreationTestButton(action: send)
                     .background(ComposerTransitionAnchor(sessionID: nil, requestID: draft.requestID))
             }
         }
-        .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.white)
         .creationTransitionCanvas(requestID: draft.requestID)
     }
 }
