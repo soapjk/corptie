@@ -345,7 +345,8 @@ public struct ExecutionPhaseList<StepContent: View>: View {
     }
 
     public var body: some View {
-        LazyVStack(alignment: .leading, spacing: 10) {
+        // Phase buttons include their touch area, and step cards have their own vertical insets.
+        LazyVStack(alignment: .leading, spacing: 0) {
             if steps.isEmpty, let failureDetail { Text(failureDetail).textSelection(.enabled) }
             let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
             ForEach(ExecutionPhaseSections(steps: steps, phases: phases, disclosure: state, language: languageCode)) { section in
