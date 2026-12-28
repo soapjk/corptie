@@ -77,19 +77,22 @@ public extension View {
 
 private struct ReasoningWheelModifier: ViewModifier {
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let active: Bool
     let step: (Int) -> Void
 
-    // Include the toolbar siblings in the same layout transaction as the label.
+    #if os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private func move(_ direction: Int) {
         withAnimation(ReasoningMotion.animation(reduceMotion: reduceMotion)) { step(direction) }
     }
+    #endif
 
     func body(content: Content) -> some View {
         #if os(macOS)
         content.background {
-            if enabled && active { WheelReader(step: move) }
+            // ComposerReasoningIndicator animates the level locally.
+            if enabled && active { WheelReader(step: step) }
         }
         #elseif os(iOS)
         if #available(iOS 18, *) {

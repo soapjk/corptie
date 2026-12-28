@@ -25,6 +25,10 @@ public struct SessionComposerLayout<Editor: View, Toolbar: View>: View {
     public var body: some View {
         ConversationComposerChrome(verticalPadding: 10, contentSpacing: recordingGrid ? RecordingGrid.rowGap : 8, headerAtBottom: true) {
             toolbar
+                #if os(macOS)
+                // Switching models clears usage while the new data loads.
+                .frame(minHeight: recordingGrid ? nil : ComposerShellMetrics.usageSlotHeight)
+                #endif
         } content: {
             editor
         }

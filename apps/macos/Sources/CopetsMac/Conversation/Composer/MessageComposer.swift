@@ -379,7 +379,7 @@ struct SessionMessageComposerSurface: View {
             if allowsModelSwitch && (canSwitchModel || session?.canSwitchProviderNow == true
                 || session?.canSwitchReasoningNow == true || session?.actions?.switchServiceTier?.available == true) {
                 ComposerModelSelectionSurface(modelCatalog: modelCatalog, backendClient: backendClient,
-                    renderInputs: renderInputs, maximumWidth: modelMenuMaxWidth, session: session,
+                    renderInputs: renderInputs, maximumWidth: ComposerModelWidthPolicy.toolbarWidth, session: session,
                     compact: toolbarCompact)
             }
         } usage: {
@@ -657,16 +657,13 @@ struct SessionMessageComposerSurface: View {
         ComposerSendPolicy.canSend(session: session, sessionId: sessionId,
             backendClient: backendClient, renderInputs: renderInputs)
     }
-
-    private var modelMenuMaxWidth: CGFloat {
-        176
-    }
 }
 
-/// Observe only the derived menu budget, not every pixel of the composer.
-/// Eight-point budgets preserve readable truncation without feeding continuous
-/// window geometry back into the whole SwiftUI input surface.
 enum ComposerModelWidthPolicy {
+    // Keep the full toolbar within its 520 pt boundary, including both usage values.
+    static let toolbarWidth: CGFloat = 152
+
+    /// Eight-point budgets avoid publishing every pixel of a live resize.
     static func maximumWidth(for composerWidth: CGFloat) -> CGFloat {
         guard composerWidth.isFinite, composerWidth > 0 else { return 176 }
         let available = min(ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth, presentation: .regular),

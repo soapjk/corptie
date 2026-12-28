@@ -26,6 +26,11 @@ public enum ComposerShellMetrics {
     public static let maximumMentions = 8
     public static let modelMenuHeight: CGFloat = 30
     public static let modelMenuCornerRadius: CGFloat = 12
+    #if os(macOS)
+    static let usageSlotHeight: CGFloat = 32
+    #else
+    static let usageSlotHeight: CGFloat = 44
+    #endif
 
     /// A single text line plus insets at rest; grow with content up to 96pt.
     public static func resolvedInputHeight(for contentHeight: CGFloat) -> CGFloat {
