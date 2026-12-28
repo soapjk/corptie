@@ -594,6 +594,84 @@ test("legacy online instances require manual maintenance and an explicit signed 
   assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "inspection_changed");
 });
 
+test("a local desktop may start one inspected installation without a release or a running gateway", async () => {
+  const binding = { deviceId: randomUUID(), connectionId: host.connectionId, hostIdentity: host.expectedHostIdentity, hostId: serverId };
+  const { service, calls, requests } = fixture({ remote: { pid: null, ownershipId: null }, updateSource: null,
+    binding: () => binding,
+    intercept: ({ input, ok }) => {
+      if (input.action !== "start") return;
+      assert.equal(input.expectedServerId, serverId);
+      assert.equal(input.current.current.buildId, installed.buildId);
+      assert.equal(input.current.pid, null);
+      assert.ok(!input.manifest && !input.workloadPolicy);
+      return ok({ state: "running", serverId });
+    } });
+  const relay = { authority: { state: { hostShares: [binding] } }, ssh: () => ({ upgrades: service }) };
+  const post = (action, args) => handleBackendUpgrade("/internal/client-devices/backend-" + action, { ...host, ...args },
+    {}, relay, binding.deviceId, (_, status, body) => ({ status, ...body }));
+  for (const request of [{}, { purpose: "start" }, { purpose: "status", argv: "echo" }]) {
+    assert.equal((await post("check", request)).status, 400);
+  }
+  const status = await post("check", { purpose: "status" });
+  assert.equal(status.state, "service_offline");
+  assert.equal(status.offline, true);
+  const { inspectionId } = status;
+  for (const request of [{}, { inspectionId: "bad" }, { inspectionId, command: "run" }, { inspectionId, workloadPolicy: force }]) {
+    assert.equal((await post("start", request)).status, 400);
+  }
+  assert.equal((await service.run(host, serverId, inspectionId, randomUUID(), normal, () => {})).state, "inspection_changed");
+  assert.equal((await service.start(host, randomUUID(), inspectionId)).state, "inspection_changed");
+  assert.equal((await service.start({ ...host, connectionId: "other" }, serverId, inspectionId)).state, "inspection_changed");
+  const [started, duplicate] = await Promise.all([post("start", { inspectionId }), post("start", { inspectionId })]);
+  assert.equal(started.state, "running");
+  assert.equal(started.current.buildId, installed.buildId);
+  assert.equal(started.serverId, serverId);
+  assert.equal(duplicate.state, "inspection_changed");
+  assert.deepEqual(calls, ["inspect", "start"]);
+  const noPackage = await post("check", { purpose: "upgrade" });
+  assert.equal(noPackage.state, "release_unavailable");
+  assert.equal((await post("start", { inspectionId: noPackage.inspectionId })).state, "running");
+  assert.deepEqual(requests, []);
+});
+
+test("only a stopped, matching backend can start, with no retry after a lost response", async () => {
+  for (const remote of [{}, { state: "service_unresponsive" }, { state: "busy" }, { state: "recovery_required" },
+    { pid: null, serverId: randomUUID() }, { pid: null, serverId: null }]) {
+    const { service, calls } = fixture({ remote });
+    const result = await service.inspect(host, serverId);
+    assert.equal((await service.start(host, serverId, result.inspectionId)).state, "inspection_changed");
+    assert.deepEqual(calls, ["inspect"]);
+  }
+  for (const [reply, state] of [[{ state: "running", serverId: randomUUID() }, "service_mismatch"],
+    [{ state: "startup_failed" }, "startup_failed"], [null, "startup_timeout"]]) {
+    const { service, calls } = fixture({ remote: { pid: null, ownershipId: null, current: build },
+      intercept: ({ input, ok }) => {
+        if (input.action === "start") return reply ? ok(reply) : { state: "interrupted", reason: "connection_lost" };
+      } });
+    const check = await service.inspect(host, serverId);
+    assert.equal(check.state, "current");
+    assert.equal(check.offline, true);
+    assert.equal((await service.start(host, serverId, check.inspectionId)).state, state);
+    assert.deepEqual(calls, ["inspect", "start"]);
+  }
+});
+
+test("a stopped modern release upgrades directly, without draining, starting the old version or forcing", async () => {
+  const { service, calls, requests } = fixture({ remote: { pid: null, ownershipId: null } });
+  const status = await service.inspect(host, serverId, true);
+  assert.equal(status.state, "service_offline");
+  assert.deepEqual(requests, []);
+  const offer = await service.inspect(host, serverId);
+  assert.equal(offer.state, "available");
+  assert.equal(offer.offline, true);
+  assert.equal(offer.adoption, false);
+  assert.equal((await service.start(host, serverId, status.inspectionId)).state, "inspection_changed");
+  const run = policy => service.run(host, serverId, offer.inspectionId, randomUUID(), policy, () => {});
+  assert.equal((await run(force)).state, "inspection_changed");
+  assert.equal((await run(normal)).state, "completed");
+  assert.deepEqual(calls, ["inspect", "inspect", "plan", "stage", "activate"]);
+});
+
 test("wrong host, newer schema and untrusted manifests cannot trigger a transfer", async () => {
   const { service, info, requests } = fixture({ signed: { ...envelope(), signature: "" } });
   assert.equal((await service.inspect(host, randomUUID())).state, "service_mismatch");
@@ -650,14 +728,15 @@ test("admin accepts only saved host coordinates, never an arbitrary URL, key, co
   const reply = (_, status, body) => ({ status, body });
   for (const extra of ["source", "publicKey", "path", "argv", "target", "user"]) {
     const result = await handleBackendUpgrade("/internal/client-devices/backend-check",
-      { ...host, [extra]: "extra" }, {}, {}, serverId, reply);
+      { ...host, purpose: "upgrade", [extra]: "extra" }, {}, {}, serverId, reply);
     assert.equal(result.status, 400);
   }
   const wrong = { authority: { state: { hostShares: [{ deviceId: serverId, connectionId: host.connectionId,
     hostIdentity: "changed" }] } }, ssh: () => assert.fail("accessed SSH before checking the pinned identity") };
   const op = { ...host, operationId: randomUUID() };
   const request = { ...op, inspectionId: randomUUID(), workloadPolicy: force };
-  for (const [action, body] of [["check", host], ["upgrade", request], ["upgrade-watch", op],
+  for (const [action, body] of [["check", { ...host, purpose: "upgrade" }], ["start", { ...host, inspectionId: randomUUID() }],
+    ["upgrade", request], ["upgrade-watch", op],
     ["upgrade-cancel", op], ["upgrade-force", request]]) {
     const result = await handleBackendUpgrade("/internal/client-devices/backend-" + action, body, {}, wrong, serverId, reply);
     assert.equal(result.status, 409);

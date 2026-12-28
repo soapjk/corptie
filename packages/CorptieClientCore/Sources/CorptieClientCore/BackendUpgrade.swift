@@ -1,7 +1,7 @@
 import Foundation
 
-/// A host check is a short-lived offer for one immutable release. Only the
-/// desktop management client can redeem the offer over its local admin route.
+/// A short-lived inspection can authorize starting the installed release or
+/// upgrading to one signed target, only through the local desktop admin route.
 public struct BackendUpgradePacket: Decodable, Sendable {
     public enum WorkloadPolicy: String, Sendable {
         case interruptPendingApprovals, interruptAll
@@ -28,6 +28,10 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         case notInstalled = "not_installed"
         case serviceMismatch = "service_mismatch"
         case serviceOffline = "service_offline"
+        case serviceUnresponsive = "service_unresponsive"
+        case offlineWorkPending = "offline_work_pending"
+        case running
+        case startupFailed = "startup_failed"
         case supervisorUnsupported = "supervisor_unsupported"
         case gatewayUnavailable = "gateway_unavailable"
         case invalidSignature = "invalid_signature"
@@ -58,7 +62,7 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         }
     }
 
-    public struct Version: Codable, Sendable {
+    public struct Version: Codable, Equatable, Sendable {
         public let version: String
         public let commit: String?
         public let buildId: String?
@@ -98,11 +102,17 @@ public struct BackendUpgradePacket: Decodable, Sendable {
     public let reusedBytes: Int64?
     public let bytesPerSecond: Int64?
     public let adoption: Bool?
+    public let offline: Bool?
     public let canInterruptApprovals: Bool?
     public let canForce: Bool?
 
     public var canUpgrade: Bool {
-        state == .available && inspectionId != nil && current != nil && target?.buildId != nil && canInterruptApprovals != nil
+        state == .available && inspectionId != nil && current != nil && target?.buildId != nil
+            && offline != nil && canInterruptApprovals != nil
+    }
+
+    public var canStart: Bool {
+        offline == true && inspectionId != nil && current?.buildId != nil
     }
 
     public var needsBackup: Bool {
@@ -186,9 +196,7 @@ public struct BackendUpgradePacket: Decodable, Sendable {
                 continue
             }
             if packet.state == .completed {
-                guard packet.serverId != nil, let installed = packet.current, target.buildId != nil,
-                      installed.buildId == target.buildId, installed.commit == target.commit,
-                      installed.version == target.version, installed.schemaVersion == target.schemaVersion else {
+                guard packet.serverId != nil, target.buildId != nil, packet.current == target else {
                     throw ClientConnectionError.invalidResponse
                 }
             }

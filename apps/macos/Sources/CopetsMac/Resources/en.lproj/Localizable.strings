@@ -2499,7 +2499,16 @@
 "当前启动脚本不支持自动升级" = "The launcher cannot be updated automatically.";
 "未找到受支持的后端安装" = "No supported backend installation found.";
 "远端身份或运行版本与检查结果不符" = "Remote identity or running version differs from the check.";
-"后端未运行，请先恢复服务" = "Backend offline. Start the service first.";
+"后端已停止" = "Backend stopped";
+"有未完成的任务。请先测试连接并启动当前版本，任务恢复后再升级。" = "Unfinished work was found. Test the connection and start the installed version to recover that work before upgrading.";
+"启动后端" = "Start backend";
+"启动 %@ 的后端" = "Start the backend on %@";
+"后端数据目录仍被占用，服务尚未响应" = "The backend data directory is in use. The service is not responding.";
+"正在检查后端状态" = "Checking backend status";
+"正在准备升级" = "Preparing upgrade";
+"后端已停止。升级后将自动启动新版本。" = "The backend is stopped. The new version will start automatically after the upgrade.";
+"后端启动失败，请检查远端服务日志" = "Backend startup failed. Check the remote service logs.";
+"未能确认后端启动结果，请测试连接" = "Couldn’t confirm backend startup. Test the connection to check its status.";
 "远端服务管理方式不支持自动升级" = "Unsupported remote service manager.";
 "远端设备服务尚未就绪" = "Remote device service is not ready.";
 "发行清单签名无效，已中止" = "Invalid release signature. Upgrade stopped.";

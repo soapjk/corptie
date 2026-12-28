@@ -57,9 +57,20 @@ struct SSHWorkspaceObservation: Decodable {
 
 private struct SSHConfigurationAPIError: Decodable { let error: String; let code: String? }
 
+struct SSHHostHealth: Decodable {
+    let serviceDetected: Bool
+    let ready: Bool
+    let version: String
+
+    @MainActor var message: String {
+        if !serviceDetected { return L10n("SSH 已连通，未检测到 Corptie 服务") }
+        return ready ? "Corptie " + version + " · " + L10n("主机已就绪") : L10n("SSH 已连通，主机正在初始化")
+    }
+}
+
 @MainActor
 protocol SSHWorkspaceAPI {
-    func checkHost(_ connectionId: String) async throws -> String
+    func checkHost(_ connectionId: String) async throws -> SSHHostHealth
     func removeConnection(_ id: String) async throws
     func listConnections() async throws -> SSHConnectionsEnvelope
     func inspectAlias(_ alias: String) async throws -> SSHHostInspection
@@ -117,15 +128,8 @@ struct SSHWorkspaceHTTPClient: SSHWorkspaceAPI {
         try await request("ssh/workspaces/\(workspaceId)/probe", input: [:])
     }
 
-    func checkHost(_ connectionId: String) async throws -> String {
-        struct Health: Decodable {
-            let serviceDetected: Bool?
-            let ready: Bool
-            let version: String
-        }
-        let health: Health = try await request("ssh/connections/backend-health", input: ["connectionId": connectionId])
-        if health.serviceDetected == false { return L10n("SSH 已连通，未检测到 Corptie 服务") }
-        return health.ready ? "Corptie " + health.version + " · " + L10n("主机已就绪") : L10n("SSH 已连通，主机正在初始化")
+    func checkHost(_ connectionId: String) async throws -> SSHHostHealth {
+        try await request("ssh/connections/backend-health", input: ["connectionId": connectionId])
     }
 
     func request<T: Decodable>(_ path: String, input: [String: String]? = nil) async throws -> T {
@@ -320,7 +324,7 @@ struct SSHWorkspaceSetupView: View {
 
     @MainActor private func checkBackend() async throws {
         backendStatus = nil
-        backendStatus = try await client.checkHost(selectedConnection)
+        backendStatus = try await client.checkHost(selectedConnection).message
     }
 
     private var connectionForm: some View {
