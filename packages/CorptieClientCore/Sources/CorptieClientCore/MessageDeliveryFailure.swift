@@ -22,6 +22,7 @@ public struct MessageDeliveryFailure: LocalizedError {
     }
 
     static func reason(_ error: any Error) -> String {
+        if let update = error as? ClientUpdateRequired { return update.message }
         if let service = error as? ClientServiceFailure {
             // The typed service message is user-facing. Keep URL credentials,
             // query strings and authorization values out of copyable diagnostics.

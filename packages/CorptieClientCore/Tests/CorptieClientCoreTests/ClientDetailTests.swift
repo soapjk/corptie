@@ -168,13 +168,10 @@ struct ClientDetailTests {
         }
     }
     @Test func multipleWindowsShareSubscriptionAndLastCancellationClosesIt() async throws {
-        let data = try fixture(), probe = StreamProbe(), pool = ClientDetailSubscriptionPool()
+        let data = try JSONEncoder().encode(ClientDetailV2Tests().fixture().snapshot), probe = StreamProbe(), pool = ClientDetailSubscriptionPool()
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:1234")!),
             data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { request in
-                if request.value(forHTTPHeaderField: "Accept") == "text/event-stream; corptie-detail=native-v2" {
-                    throw ClientServiceFailure(statusCode: 409, code: "DETAIL_CATALOG_UNSUPPORTED")
-                }
-                #expect(request.value(forHTTPHeaderField: "Accept") == "text/event-stream; corptie-detail=native-v1")
+                #expect(request.value(forHTTPHeaderField: "Accept") == "text/event-stream; corptie-detail=native-v2")
                 return await probe.open(request: request, fixture: data)
             })
         func consumer() -> Task<Void, Never> {

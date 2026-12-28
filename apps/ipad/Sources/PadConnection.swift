@@ -282,7 +282,7 @@ final class PadConnection {
     private func connectFirstWindowsHost() async {
         guard !additionalHost, !connected, !manuallyDisconnected, disconnectedHost == nil,
               availableCloudHosts.count == 1, let host = availableCloudHosts.first,
-              host.kind == .windows, !paused(host.id), canSelectCloudHost else { return }
+              host.requiresHostApproval, !paused(host.id), canSelectCloudHost else { return }
         if !(await connectTarget(to: host)) { scheduleStartupRetry() }
     }
 
@@ -304,7 +304,7 @@ final class PadConnection {
         guard connected, let cloudCredential, accountDirectory == .ready, cloudAccountState == .authenticated,
               !signingOutCloud else { clearCloudHosts(); return }
         let candidates = availableCloudHosts.filter {
-            $0.kind == .windows && $0.id != cloudTargetMacID && !paused($0.id)
+            $0.requiresHostApproval && $0.id != cloudTargetMacID && !paused($0.id)
         }
         clearCloudHosts(except: Set(candidates.map(\.id)))
         for host in candidates {
@@ -561,7 +561,11 @@ final class PadConnection {
     private(set) var accountDirectory: AccountDirectoryState = .pending
     private(set) var accountDeviceDirectory = AccountDeviceDirectory.empty
     private(set) var availableCloudHosts: [CloudDevice] = []
-    private(set) var failedCloudTarget: CloudDevice?
+    private(set) var cloudUpdate: ClientUpdateRequired?
+    private(set) var targetUpdate: ClientUpdateRequired?
+    private(set) var failedCloudTarget: CloudDevice? {
+        didSet { if failedCloudTarget?.id != oldValue?.id { targetUpdate = nil } }
+    }
 
     // A display association can only come from the authenticated target and its grant.
     // A saved address or the phone's device ID cannot identify a Mac registration.
@@ -635,7 +639,9 @@ final class PadConnection {
     }
 
     var targetNotice: String? {
-        failedCloudTarget.map { "暂时无法连接「\($0.displayName)」。" }
+        guard let host = failedCloudTarget else { return nil }
+        if let targetUpdate { return "「\(host.displayName)」" + targetUpdate.message }
+        return "暂时无法连接「\(host.displayName)」。"
     }
 
     var canSelectCloudHost: Bool {
@@ -645,6 +651,7 @@ final class PadConnection {
     var cloudSignedIn: Bool { cloudAccountState.hasSavedCredential }
     var cloudNeedsLogin: Bool { cloudAccountState == .reauthenticationRequired }
     var accountNotice: String? {
+        if let cloudUpdate { return cloudUpdate.message }
         if cloudSignInPreparing { return "正在检查登录服务…" }
         if cloudAccountNeedsRecovery || cloudNeedsLogin { return cloudAccountStatus }
         return cloudSignedIn || cloudNotice.isEmpty ? nil : cloudNotice
@@ -656,6 +663,7 @@ final class PadConnection {
         [.temporarilyUnavailable, .storageUnavailable, .restoring].contains(cloudAccountState)
     }
     var cloudAccountStatus: String {
+        if let cloudUpdate { return cloudUpdate.message }
         switch cloudAccountState {
         case .signedOut: return "尚未登录 Corptie Cloud"
         case .restoring: return "正在恢复登录…"
@@ -912,7 +920,7 @@ final class PadConnection {
                     if self.hasRecentRealtimePulse { return }
                 } catch {
                     guard current(), self.cloudClient === client else { return }
-                    if self.stopRecoveryIfUnauthorized(error) {
+                    if self.stopRecoveryForUpdate(error) || self.stopRecoveryIfUnauthorized(error) {
                         self.invalidateRealtimeTransport()
                         self.recoveryRevision += 1
                         return
@@ -938,7 +946,9 @@ final class PadConnection {
 
     private func handleRouteFailure(_ error: Error) {
         // A rejected candidate cannot revoke the original pairing.
-        if case CredentialVaultError.invalidIdentity = error {
+        if let update = error as? ClientUpdateRequired {
+            if update.feature == nil { alternateRouteIssue = update.message }
+        } else if case CredentialVaultError.invalidIdentity = error {
             alternateRouteIssue = PadL10n("主机身份不匹配，请在设备管理中核对连接。")
         } else if (error as? ClientServiceFailure)?.code == "DEVICE_IDENTITY_CONFLICT" {
             alternateRouteIssue = PadL10n("当前配对和 Cloud 登记不匹配，请在设备管理中核对。")
@@ -1076,6 +1086,12 @@ final class PadConnection {
         return denied
     }
 
+    func stopRecoveryForUpdate(_ error: Error) -> Bool {
+        guard let update = error as? ClientUpdateRequired, update.feature == nil else { return false }
+        recoveryBlockedMessage = update.message
+        return true
+    }
+
     func stopRecoveryIfUnauthorized(_ error: Error) -> Bool {
         let denied = Self.isAuthorizationFailure(error)
         if denied {
@@ -1088,6 +1104,10 @@ final class PadConnection {
     }
 
     func connectionStatusNotice(reconnectFailed: Bool) -> String? {
+        if !connected && !additionalHost {
+            if targetUpdate != nil { return targetNotice }
+            if let cloudUpdate { return cloudUpdate.message }
+        }
         // A focused project can have its own .current route on a secondary host.
         guard connected, !additionalHost else { return nil }
         if !networkAvailable { return "网络不可用" }
@@ -1164,6 +1184,7 @@ final class PadConnection {
     }
 
     static func explain(_ error: Error) -> String {
+        if let update = error as? ClientUpdateRequired { return update.message }
         ClientFailureDiagnostics.log(error, operation: "PadConnection.explain")
         if let error = error as? DevicePairingFailure {
             switch error.code {
@@ -1214,6 +1235,7 @@ final class PadConnection {
     }
 
     static func explainCloudSignIn(_ error: Error) -> String {
+        if let update = error as? ClientUpdateRequired { return update.message }
         ClientFailureDiagnostics.log(error, operation: "PadConnection.explainCloudSignIn")
         if CloudDeviceManagement.loginExpired(error) {
             return "登录已失效，请重新登录。"
@@ -1373,7 +1395,7 @@ final class PadConnection {
         defer { restoringConnection = false }
         await restoreCloudConnection()
         if connected { return }
-        if !connected, failedCloudTarget?.kind == .windows { scheduleStartupRetry(); return }
+        if !connected, failedCloudTarget?.requiresHostApproval == true { scheduleStartupRetry(); return }
         guard !connected, !address.isEmpty, !serverID.isEmpty else { return }
         if paused() { manuallyDisconnected = true; return }
         if defaults.string(forKey: "connectionMode") != "cloud" {
@@ -1387,7 +1409,7 @@ final class PadConnection {
     }
 
     private func scheduleStartupRetry() {
-        guard !connected, !manuallyDisconnected, startupRetry == nil, recoveryBlockedMessage == nil, alternateRouteIssue == nil,
+        guard !connected, !manuallyDisconnected, startupRetry == nil, targetUpdate == nil, recoveryBlockedMessage == nil, alternateRouteIssue == nil,
               lanRouteUnreachable || failedCloudTarget != nil else { return }
         let expected = serverID
         startupRetry = Task { [weak self] in
@@ -1397,9 +1419,9 @@ final class PadConnection {
                 failures += 1
                 do { try await Task.sleep(for: Self.recoveryDelay(failures: failures)) } catch { return }
                 guard let self, self.serverID == expected, !self.connected, !self.paused(),
-                      !self.signingOutCloud, self.recoveryBlockedMessage == nil, self.alternateRouteIssue == nil else { return }
+                      !self.signingOutCloud, self.targetUpdate == nil, self.recoveryBlockedMessage == nil, self.alternateRouteIssue == nil else { return }
                 guard !self.busy, self.networkAvailable else { continue }
-                if let mac = self.failedCloudTarget, self.canSelectCloudHost, (self.savedLinkID == mac.id || mac.kind == .windows) {
+                if let mac = self.failedCloudTarget, self.canSelectCloudHost, (self.savedLinkID == mac.id || mac.requiresHostApproval) {
                     _ = await self.connectTarget(to: mac)
                 } else if self.lanRouteUnreachable {
                     await self.reconnect(automatic: true)
@@ -1491,7 +1513,7 @@ final class PadConnection {
     /// Verify the explicitly chosen directory entry without switching the workspace
     /// or asking the Mac to rotate any LAN credentials.
     func associateCloudMac(_ mac: CloudDevice) async -> Bool {
-        guard mac.kind == .mac, canSelectCloudHost, connected, !usesCloudRoute, let saved = credentials,
+        guard mac.isAccountHost, canSelectCloudHost, connected, !usesCloudRoute, let saved = credentials,
               availableCloudHosts.contains(where: { $0.id == mac.id }) else { return false }
         return await performCloud {
             do {
@@ -1506,6 +1528,7 @@ final class PadConnection {
     }
 
     private func connectTarget(to mac: CloudDevice) async -> Bool {
+        if targetUpdate != nil { targetUpdate = nil; alternateRouteIssue = nil }
         let auth = cloudAuthGeneration
         let transport = connectionGeneration
         do {
@@ -1665,7 +1688,7 @@ final class PadConnection {
             let remoteServerID: String
             let pairing: (BackendEndpoint, DeviceCredentials)?
             let direct: ClientWorkspaceScope?
-            if mac.kind == .windows {
+            if mac.requiresHostApproval {
                 guard !linkOnly, saved == nil else { throw CredentialVaultError.invalidIdentity }
                 let scope = try await relay.workspaceIdentity(for: mac)
                 remoteServerID = scope.hostID.uuidString.lowercased()
@@ -1910,6 +1933,7 @@ final class PadConnection {
         alternateRouteIssue = nil
         if case .cloud = disconnectedHost { disconnectedHost = nil }
         cloudAuthGeneration = UUID()
+        cloudUpdate = nil
         nextCloudRenewalAttempt = .now
         hostLink = nil
         preferredRegistrationID = nil
@@ -1934,6 +1958,7 @@ final class PadConnection {
         case .authentication:
             recordCloudAuthFailure(error)
         case .directory:
+            cloudUpdate = error as? ClientUpdateRequired
             if !additionalHost, CloudDeviceManagement.loginExpired(error) {
                 recordCloudAuthFailure(error)
                 return
@@ -1944,11 +1969,13 @@ final class PadConnection {
         case .target(let mac):
             guard !removedCloudDeviceIDs.contains(mac.id) else { return }
             failedCloudTarget = mac
+            targetUpdate = error as? ClientUpdateRequired
             Self.recoveryLog.error("Cloud target: \(ConnectionDiagnostic.failure(error), privacy: .public)")
         }
     }
 
     private func recordCloudAuthFailure(_ error: Error) {
+        cloudUpdate = error as? ClientUpdateRequired
         if CloudDeviceManagement.loginExpired(error) {
             purgeCloudInventories()
             disconnectProfile()
@@ -1972,7 +1999,7 @@ final class PadConnection {
     func runCloudAccountRecovery() async {
         var failures = 0
         while !Task.isCancelled && !connected {
-            guard cloudAccountNeedsRecovery else { return }
+            guard cloudAccountNeedsRecovery, cloudUpdate == nil else { return }
             failures += 1
             do { try await Task.sleep(for: Self.recoveryDelay(failures: failures)) }
             catch { return }
@@ -2143,6 +2170,7 @@ final class PadConnection {
             return false
         case .registered(let list):
             cloudAccountState = .authenticated
+            cloudUpdate = nil
             accountDirectory = .ready
             if let current = cloudPrincipalMacID, !list.contains(where: { $0.id == current && $0.revokedAt == nil }) {
                 retireCloudMac(current)
@@ -2283,6 +2311,10 @@ final class PadConnection {
             lanConnectionNotice = "连接操作已取消，请重新连接。"
         } catch {
             guard generation == connectionGeneration, !Task.isCancelled else { return }
+            if let update = error as? ClientUpdateRequired {
+                lanConnectionNotice = update.message
+                return
+            }
             lanRouteUnreachable = Self.isRouteUnavailable(error)
             let needsOnlineValidation = (error as? CloudOfflineLANDenial) == .onlineValidationExpired
                 || (error as? CloudOfflineLANDenial) == .grantExpired

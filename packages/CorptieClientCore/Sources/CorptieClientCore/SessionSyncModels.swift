@@ -46,7 +46,7 @@ public enum SessionSyncStatus: Sendable, Equatable {
     /// A rejected handshake has no page revision. Surface it even on a cold open.
     public var pageLoadError: String? {
         switch self {
-        case .protocolUnsupported: return "客户端与服务端的消息同步版本不一致，请更新至配套版本。"
+        case .protocolUnsupported: return "消息同步版本不一致，请检查本机和目标主机的更新。"
         case .failed(let reason): return reason.isEmpty ? "消息同步失败" : reason
         default: return nil
         }
@@ -146,20 +146,25 @@ public protocol SessionSyncSocket: Sendable {
 
 struct NativeSessionSyncSocket: SessionSyncSocket {
     let task: URLSessionWebSocketTask
-    func send(_ text: String) async throws { try await task.send(.string(text)) }
+    // The initial hello write can observe the HTTP rejection before receive().
+    private func failure(_ error: any Error) -> any Error {
+        let http = (task.response as? HTTPURLResponse)?.statusCode
+        if let http, http >= 400 {
+            ClientFailureDiagnostics.log(ClientConnectionError.httpStatus(http), operation: "sessionSync.handshake.\(http)")
+        }
+        let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
+        if http == 401 || http == 403 || reason == "AUTH_REQUIRED" { return ClientConnectionError.invalidCredential }
+        if http == 426 || reason == "PROTOCOL_UNSUPPORTED" { return SyncMergeError.unsupported }
+        return error
+    }
+    func send(_ text: String) async throws {
+        do { try await task.send(.string(text)) }
+        catch { throw failure(error) }
+    }
     func receive() async throws -> Data {
         let message: URLSessionWebSocketTask.Message
         do { message = try await task.receive() }
-        catch {
-            let http = (task.response as? HTTPURLResponse)?.statusCode
-            if let http, http >= 400 {
-                ClientFailureDiagnostics.log(ClientConnectionError.httpStatus(http), operation: "sessionSync.handshake.\(http)")
-            }
-            let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
-            if http == 401 || http == 403 || reason == "AUTH_REQUIRED" { throw ClientConnectionError.invalidCredential }
-            if http == 426 || reason == "PROTOCOL_UNSUPPORTED" { throw SyncMergeError.unsupported }
-            throw error
-        }
+        catch { throw failure(error) }
         switch message {
         case .data(let data): return data
         case .string(let text): return Data(text.utf8)
@@ -169,4 +174,4 @@ struct NativeSessionSyncSocket: SessionSyncSocket {
     func close() { task.cancel(with: .goingAway, reason: nil) }
 }
 
-enum SyncMergeError: Error { case gap, unsupported, invalid }
+package enum SyncMergeError: Error { case gap, unsupported, invalid }

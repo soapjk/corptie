@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto'
 import WebSocket from 'ws'
 import { z } from 'zod'
-import { handshake, protocolVersion } from './relayProtocol'
+import { handshake, routingVersion } from './relayProtocol'
 import { RelayBackend, type LocalEndpoint } from './relayBackend'
 
 export const approvedDevice = z.object({
@@ -22,7 +22,7 @@ type PeerChannel = {
 
 export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId: string,
   key: KeyObject, devices: ApprovedDevice[], onReady: () => void, onRevoked: (id?: string) => void,
-  onUse?: () => void) {
+  onUse?: () => void, onUpdate?: (target: 'client' | 'cloud') => void) {
   const channels = new Map<string, PeerChannel>()
   const peers = new Map(devices.map(peer => [peer.id, peer]))
   let ready = false
@@ -46,8 +46,13 @@ export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId:
       if (!binary) {
         const message = control.parse(JSON.parse(data.toString()))
         if (!ready) {
-          if (message.type !== 'ready' || message.deviceId !== hostId || message.protocolVersion !== protocolVersion)
-            throw Error('INVALID_RELAY')
+          if (message.type !== 'ready' || message.deviceId !== hostId || !message.protocolVersion ||
+            !Number.isSafeInteger(message.protocolVersion) || message.protocolVersion < 1) throw Error('INVALID_RELAY')
+          if (message.protocolVersion !== routingVersion) {
+            onUpdate?.(message.protocolVersion > routingVersion ? 'client' : 'cloud')
+            socket.terminate()
+            return
+          }
           clearTimeout(deadline)
           ready = true
           onReady()
@@ -73,7 +78,7 @@ export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId:
         }
         return
       }
-      if (!ready || !Buffer.isBuffer(data) || data.length < 17) throw Error('INVALID_FRAME')
+      if (!ready || !Buffer.isBuffer(data) || data.length < 17 || data[0] !== routingVersion) throw Error('INVALID_FRAME')
       const id = data.subarray(1, 17).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.+)$/, '$1-$2-$3-$4-$5')
       const channel = channels.get(id)
       if (!channel) return

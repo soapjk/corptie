@@ -4,7 +4,8 @@ import { z } from 'zod'
 
 // Same binary envelope as CorptieClientSecurity.CloudRelayHandshake and CloudRelayCipherSession.
 // The application payload inside an authenticated frame is a CloudRelayApplicationMessage.
-export const protocolVersion = 2
+export const routingVersion = 2
+const handshakeVersion = 2
 export const deviceKey = () => generateKeyPairSync('x25519').privateKey
 export const serializeKey = (key: KeyObject) => key.export({ format: 'der', type: 'pkcs8' }).toString('base64')
 export function restoreKey(encoded: string) {
@@ -36,19 +37,19 @@ function nonce(sender: number, sequence: bigint) {
 const concat = Buffer.concat
 export function handshake(id: string, key: KeyObject, remote: Buffer, role: 1 | 2 = 2) {
   const connection = Buffer.from(z.uuid().parse(id).replaceAll('-', ''), 'hex')
-  const route = concat([Buffer.from([protocolVersion]), connection])
+  const route = concat([Buffer.from([routingVersion]), connection])
   const shared = agreement(key, remote)
   const auth = derive(shared, connection, 'corptie-relay-v2/hello-auth')
   const tag = (input: Buffer) => createHmac('sha256', auth).update('corptie-relay-v2/hello').update(connection).update(input).digest()
   const ephemeral = deviceKey()
-  const unsigned = concat([Buffer.from([protocolVersion, 1, role]), publicBytes(ephemeral)])
+  const unsigned = concat([Buffer.from([handshakeVersion, 1, role]), publicBytes(ephemeral)])
   const local = concat([unsigned, tag(unsigned)])
   return {
     hello: concat([route, local]),
     complete(frame: Buffer) {
       const peer = frame.subarray(17)
       if (!frame.subarray(0, 17).equals(route) || peer.length !== 67 ||
-          peer[0] !== protocolVersion || peer[1] !== 1 || peer[2] !== 3 - role ||
+          peer[0] !== handshakeVersion || peer[1] !== 1 || peer[2] !== 3 - role ||
           !timingSafeEqual(tag(peer.subarray(0, 35)), peer.subarray(35))) throw Error('INVALID_RELAY_HELLO')
       const secret = agreement(ephemeral, peer.subarray(3, 35))
       const salt = createHash('sha256').update(shared).update(connection).digest()

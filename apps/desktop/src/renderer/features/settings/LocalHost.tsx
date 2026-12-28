@@ -88,7 +88,8 @@ export function Access({ scope }: { scope: ShareScope | 'cloud' }) {
     <section>{writable ? <Monitor size={18}/> : <FolderOpen size={18}/>}
       <div><strong>{cloud ? '同账号云端访问' : writable ? '远程任务与项目 · SSH' : '停机只读浏览'}</strong>
         <span>{cloud ? state?.enabled ?
-          (state.connected ? '已上线' : '尚未上线，请检查账号、网络与目录') + ' · ' + state.roots.join('、') +
+          (state.connected ? '已上线' : state.update === 'client' ? '请更新本机 Corptie，然后在账号页刷新' :
+            state.update === 'cloud' ? '请联系管理员更新 Corptie Cloud，然后在账号页刷新' : '尚未上线，请检查账号、网络与目录') + ' · ' + state.roots.join('、') +
             ' · 已授权 ' + (state.trusted?.map(item => item.displayName).join('、') || '无设备') :
           '登录 Corptie Cloud，允许同账号的 Mac、iPhone 和 iPad 直接连接。' :
           state?.unavailable ? '原目录不可用，已暂停共享。请核对目录后重新启用。' :

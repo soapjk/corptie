@@ -291,7 +291,7 @@ public final class BackendTransport: Sendable {
         // Never forward caller-supplied credentials or cookies to a different context.
         request.setValue(nil, forHTTPHeaderField: "Cookie")
         if deviceBound, let bearerToken {
-            try CloudDPoP.authorize(&request, accessToken: bearerToken)
+            try CloudDPoP.authorize(&request, accessToken: bearerToken, provider: endpoint.proofProvider)
         } else {
             request.setValue(nil, forHTTPHeaderField: "DPoP")
             request.setValue(bearerToken.map { "Bearer \($0)" }, forHTTPHeaderField: "Authorization")
@@ -323,6 +323,7 @@ public final class BackendTransport: Sendable {
     }
 
     package static func serviceFailure(_ data: Data, status: Int) -> any Error {
+        if let update = ClientUpdateRequired.decode(data, status: status) { return update }
         guard let body = try? JSONDecoder().decode(ServiceFailureBody.self, from: data) else {
             return ClientConnectionError.httpStatus(status)
         }

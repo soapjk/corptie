@@ -364,6 +364,8 @@ public struct CloudLoginView: View {
                 }
             } catch is CancellationError {
                 return
+            } catch let update as ClientUpdateRequired {
+                form.error = update.message
             } catch let error as CloudEmailError {
                 form.handle(error)
             } catch is URLError {

@@ -96,7 +96,7 @@ test("HTTP control plane keeps device inventory isolated by authenticated accoun
     const address = await application.listen();
     const baseUrl = `http://127.0.0.1:${address.port}`;
     const health = await fetch(`${baseUrl}/healthz`);
-    assert.deepEqual(await health.json(), { status: "ok", version: "test-revision" });
+    assert.deepEqual(await health.json(), { status: "ok", version: "test-revision", relayProtocol: 2 });
 
     const input = createTestDeviceInput();
     const created = await fetch(`${baseUrl}/v1/devices`, {

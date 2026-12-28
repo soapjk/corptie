@@ -176,6 +176,7 @@ public struct CorptieAccountView: View {
     private let directory: AccountDeviceDirectory
     private let host: AccountHostPresentation?
     private let targetNotice: String?
+    private let targetNeedsUpdate: Bool
     private let retryTarget: (() -> Void)?
     private let signIn: @MainActor () -> Void
     private let signOut: @MainActor () -> Void
@@ -194,7 +195,7 @@ public struct CorptieAccountView: View {
     @State private var confirmingSignOut = false
 
     public init(signedIn: Bool, busy: Bool, directory: AccountDeviceDirectory,
-                host: AccountHostPresentation? = nil, targetNotice: String? = nil, retryTarget: (() -> Void)? = nil,
+                host: AccountHostPresentation? = nil, targetNotice: String? = nil, retryTarget: (() -> Void)? = nil, targetNeedsUpdate: Bool = false,
                 signIn: @escaping @MainActor () -> Void, signOut: @escaping @MainActor () -> Void,
                 manageDevices: @escaping @MainActor () -> Void,
                 resetPassword: (@MainActor (String) -> Void)? = nil,
@@ -213,6 +214,7 @@ public struct CorptieAccountView: View {
         self.directory = directory
         self.host = host
         self.targetNotice = targetNotice
+        self.targetNeedsUpdate = targetNeedsUpdate
         self.retryTarget = retryTarget
         self.signIn = signIn
         self.signOut = signOut
@@ -470,8 +472,9 @@ public struct CorptieAccountView: View {
                         noticeRow(message)
                     }
                 }
-                if let targetNotice, directoryState == .ready, retry == nil {
-                    noticeRow(targetNotice, actionTitle: "重连", action: retryTarget)
+                if let targetNotice, targetNeedsUpdate || (directoryState == .ready && retry == nil) {
+                    noticeRow(targetNotice, actionTitle: targetNeedsUpdate ? "重新检查" : "重连",
+                              action: directoryState == .ready ? retryTarget : refreshDevices)
                 }
                 ForEach(visible.preview) { entry in
                     let device = entry.device

@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { cloudOrigin } from './account'
+import { checkCloudUpdate, cloudOrigin } from './account'
 
 const client = 'corptie-windows'
 const redirect = 'corptie://oauth/callback'
@@ -60,8 +60,11 @@ export class NativeSession {
     })
     const body = await result.json()
     if (generation !== this.generation) throw Error('ACCOUNT_CHANGED')
+    checkCloudUpdate(result.status, body)
     if (previous && result.status === 400 && terminal.safeParse(body).success) throw Error('ACCOUNT_EXPIRED')
     if (!result.ok) throw Error('ACCOUNT_OFFLINE')
+    if (typeof body?.token_type === 'string' && body.token_type.toLowerCase() === 'bearer' && body.access_token)
+      throw Error('UPDATE_CLOUD')
     const value = response.parse(body)
     const refresh = previous?.refresh ?? value.refresh_token
     if (!refresh || (previous && value.refresh_token)) throw Error('ACCOUNT_VERIFY')
@@ -143,6 +146,7 @@ export class NativeSession {
       return res
     }
     const res = await call()
+    if ([400,409,426].includes(res.status)) checkCloudUpdate(res.status, await res.json().catch(() => null))
     if (res.status === 403) throw Error(method === 'GET' ? 'ACCOUNT_RESTRICTED' : 'ACCOUNT_WRITE_DENIED')
     if (!res.ok) throw Error(res.status >= 400 && res.status < 500 ? 'ACCOUNT_REJECTED' : 'ACCOUNT_OFFLINE')
     return res.json()

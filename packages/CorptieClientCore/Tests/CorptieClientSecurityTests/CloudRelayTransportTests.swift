@@ -32,7 +32,24 @@ struct CloudRelayTransportTests {
         do {
             let scope = try await client.workspaceIdentity(for: fixture.target)
             #expect(scope.hostID == fixture.serverId && scope.principalID == fixture.deviceId)
-            let socket = try await client.transport().openSessionSyncSocket()
+            let transport = client.transport()
+            let read = try endpoint.request(path: ["client","v1","fixture","new-action"])
+            var write = read
+            write.httpMethod = "POST"
+            await #expect(throws: ClientUpdateRequired(target: .client, feature: "fixture.edit", required: 2)) {
+                try await transport.data(for: write)
+            }
+            let denied = try endpoint.request(path: ["client","v1","fixture","private"])
+            await #expect(throws: ClientServiceFailure(statusCode: 403, code: "ACCESS_DENIED")) {
+                try await transport.data(for: denied)
+            }
+            let (body, _) = try await transport.data(for: read)
+            #expect(body == Data(#"{"available":true}"#.utf8))
+            let mismatch = try await transport.openSessionSyncSocket()
+            try await mismatch.send("reject-version")
+            await #expect(throws: SyncMergeError.unsupported) { try await mismatch.receive() }
+            mismatch.close()
+            let socket = try await transport.openSessionSyncSocket()
             let message = String(repeating: "同步", count: 6000)
             try await socket.send(message)
             let reply = try await socket.receive()

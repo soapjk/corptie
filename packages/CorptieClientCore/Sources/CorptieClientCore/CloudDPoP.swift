@@ -2,10 +2,23 @@ import CryptoKit
 import Foundation
 import Security
 
-/// The signing key belongs to this app installation. The keychain persists it
-/// before the first network request, even if the upgrade response gets lost.
+/// Device proof keys are independent of relay identities and access tokens.
 public enum CloudDPoP {
-    public static func authorize(_ request: inout URLRequest, accessToken: String? = nil, allowKeyCreation: Bool = false) throws {
+    // Created and consumed synchronously. The platform key never crosses an actor.
+    public struct Signer {
+        let point: Data
+        let sign: (Data) throws -> Data
+
+        public init(point: Data, sign: @escaping (Data) throws -> Data) {
+            self.point = point
+            self.sign = sign
+        }
+    }
+
+    public typealias Provider = @Sendable (_ allowCreation: Bool) throws -> Signer
+
+    public static func authorize(_ request: inout URLRequest, accessToken: String? = nil,
+                                 allowKeyCreation: Bool = false, provider: Provider? = nil) throws {
         guard let url = request.url, var target = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { throw CloudOAuthError.invalidConfiguration }
         if target.scheme == "wss" { target.scheme = "https" }
@@ -13,10 +26,9 @@ public enum CloudDPoP {
         target.query = nil
         target.fragment = nil
         guard let uri = target.string else { throw CloudOAuthError.invalidConfiguration }
-        let key = try signingKey(for: url, allowCreation: allowKeyCreation)
-        guard let publicKey = SecKeyCopyPublicKey(key),
-              let point = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?,
-              point.count == 65, point.first == 4 else { throw CloudOAuthError.signingUnavailable }
+        let key = try provider?(allowKeyCreation) ?? platformSigner(for: url, allowCreation: allowKeyCreation)
+        let point = key.point
+        guard point.count == 65, point.first == 4 else { throw CloudOAuthError.signingUnavailable }
         let jwk = ["kty": "EC", "crv": "P-256", "x": encode(point[1..<33]), "y": encode(point[33..<65])]
         let header: [String: Any] = ["alg": "ES256", "typ": "dpop+jwt", "jwk": jwk]
         var claims: [String: Any] = [
@@ -28,10 +40,7 @@ public enum CloudDPoP {
         }
         let input = try encode(JSONSerialization.data(withJSONObject: header)) + "."
             + encode(JSONSerialization.data(withJSONObject: claims))
-        guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256,
-                                                    Data(input.utf8) as CFData, nil) as Data?
-        else { throw CloudOAuthError.signingUnavailable }
-        let raw = try P256.Signing.ECDSASignature(derRepresentation: signature).rawRepresentation
+        let raw = try key.sign(Data(input.utf8))
         request.httpShouldHandleCookies = false
         request.setValue(accessToken.map { "DPoP " + $0 }, forHTTPHeaderField: "Authorization")
         request.setValue(input + "." + encode(raw), forHTTPHeaderField: "DPoP")
@@ -49,17 +58,32 @@ public enum CloudDPoP {
     private static let fixture = P256.Signing.PrivateKey().x963Representation
     #endif
 
-    private static func signingKey(for url: URL, allowCreation: Bool) throws -> SecKey {
+    private static func platformSigner(for url: URL, allowCreation: Bool) throws -> Signer {
         #if DEBUG
         if let host = url.host, host.hasSuffix(".test") || ["localhost", "127.0.0.1", "::1"].contains(host) {
-            let attributes: [String: Any] = [
-                kSecAttrKeyType as String: keyType, kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
-            ]
-            guard let key = SecKeyCreateWithData(fixture as CFData, attributes as CFDictionary, nil)
-            else { throw CloudOAuthError.signingUnavailable }
-            return key
+            let key = try P256.Signing.PrivateKey(x963Representation: fixture)
+            return Signer(point: key.publicKey.x963Representation) { try key.signature(for: $0).rawRepresentation }
         }
         #endif
+        #if os(macOS)
+        // The app supplies its own file-backed signer. Never fall through to SecItem.
+        throw CloudOAuthError.signingUnavailable
+        #else
+        let key = try signingKey(allowCreation: allowCreation)
+        guard let publicKey = SecKeyCopyPublicKey(key),
+              let point = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?
+        else { throw CloudOAuthError.signingUnavailable }
+        return Signer(point: point) { input in
+            guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256,
+                                                        input as CFData, nil) as Data?
+            else { throw CloudOAuthError.signingUnavailable }
+            return try P256.Signing.ECDSASignature(derRepresentation: signature).rawRepresentation
+        }
+        #endif
+    }
+
+    #if !os(macOS)
+    private static func signingKey(allowCreation: Bool) throws -> SecKey {
         return try lock.withLock {
             let tag = Data("com.corptie.cloud.sender.v1".utf8)
             let query: [String: Any] = [
@@ -90,4 +114,5 @@ public enum CloudDPoP {
             return key
         }
     }
+    #endif
 }

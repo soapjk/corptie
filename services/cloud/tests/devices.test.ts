@@ -39,7 +39,7 @@ test("a new session can only renew its own active registration with a fresh devi
     assert.throws(() => service.register("a", "new", input), DeviceConflictError);
     assert.throws(() => service.register("a", "old", { ...input, publicKey: other.publicKey }), DeviceConflictError);
     assert.throws(() => service.renew("b", "new", begin), DeviceConflictError);
-    assert.throws(() => service.renew("a", "new", { ...begin, kind: "mobile" }), DeviceConflictError);
+    assert.ok(service.renew("a", "new", { ...begin, kind: "future-device" }).challenge);
     assert.throws(() => service.renew("a", "new", { ...begin, publicKey: other.publicKey }), DeviceConflictError);
     const invalid = prove("new");
     invalid.renewal.proof = Buffer.alloc(32).toString("base64");

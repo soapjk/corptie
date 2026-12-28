@@ -10,6 +10,7 @@ import { ClientDeviceAuthority } from '../../backend/src/application/clientDevic
 import assert from 'node:assert/strict'
 import { WebSocket, WebSocketServer } from 'ws'
 import { RelayHub } from '../../../services/cloud/src/relay.ts'
+import { NativeOAuthClientRegistry } from '../../../services/cloud/src/oauthClients.ts'
 import { openCloudDatabase } from '../../../services/cloud/src/database.ts'
 import { CloudDeviceService, createTestDeviceInput } from '../../../services/cloud/src/devices.ts'
 import { deviceKey, publicBytes } from '../src/main/relayProtocol.ts'
@@ -17,6 +18,13 @@ import { serveWindows } from '../src/main/windowsRelay.ts'
 
 const [id, publicKey, kind] = process.argv.slice(2)
 const database = openCloudDatabase(':memory:')
+new NativeOAuthClientRegistry(database, 'https://example.test/v1').ensureFirstPartyClients()
+database.exec("INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES ('test','Test','test@example.test',1,0,0)")
+for (const [grant, client] of [['host','corptie-windows'], ['client',kind === 'mac' ? 'corptie-macos' : 'corptie-ios']]) {
+  database.prepare(`INSERT INTO native_grants(id,account_id,client_id,login_session,thumbprint,scopes,resource,
+    created_ms,refreshed_ms,expires_ms) VALUES (?,'test',?,?,'test','connections:write','test',0,0,?)`)
+    .run(grant, client, grant, Date.now()+60000)
+}
 const devices = new CloudDeviceService(database)
 const hostKey = deviceKey()
 const target = devices.register('test', 'host', createTestDeviceInput({kind:'windows',
@@ -26,7 +34,7 @@ const server = createServer()
 const hub = new RelayHub({server, devices, config:{relayMaxFrameBytes:262144,
   relayMaxQueuedBytes:1048576, relayHeartbeatMs:5000, publicBaseUrl:'http://127.0.0.1'},
   resolvePrincipal: async req => {
-    const client = req.headers.get('authorization') === 'Bearer apple-fixture'
+    const client = req.headers.get('authorization') === 'DPoP apple-fixture' && !!req.headers.get('dpop')
     assert(client || req.headers.get('cookie') === 'test=windows-fixture')
     return {accountId:'test', authorizationSessionId:client ? 'client' : 'host'}
   }})
@@ -44,6 +52,20 @@ function check(req) {
 }
 const backend = createServer((req,res) => {
   check(req)
+  // Test-only endpoint unknown to the unmodified hub. An unsupported write
+  // must have no effect and the existing sync channel must remain usable.
+  if (req.url === '/client/v1/fixture/new-action') {
+    res.setHeader('content-type','application/json')
+    if (req.method === 'POST') {
+      res.statusCode = 409
+      return res.end(JSON.stringify({code:'UPDATE_REQUIRED',target:'client',feature:'fixture.edit',required:2}))
+    }
+    return res.end(JSON.stringify({available:true}))
+  }
+  if (req.url === '/client/v1/fixture/private') {
+    res.statusCode = 403
+    return res.end(JSON.stringify({code:'ACCESS_DENIED'}))
+  }
   assert.equal(req.url,'/client/v1/me')
   assert.equal(req.headers['x-corptie-route-info'],'1')
   void gateway.handle(req,res)
@@ -52,7 +74,8 @@ const sync = new WebSocketServer({server:backend, path:'/api/session-sync'})
 sync.on('connection', (ws, req) => {
   check(req)
   assert.equal(ws.protocol, 'corptie.session.v1')
-  ws.on('message', data => ws.send(data.toString()))
+  ws.on('message', data => data.toString() === 'reject-version'
+    ? ws.close(1002,'PROTOCOL_UNSUPPORTED') : ws.send(data.toString()))
 })
 async function listen(server) {
   server.listen(0, '127.0.0.1')

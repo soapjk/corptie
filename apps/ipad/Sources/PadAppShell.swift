@@ -733,7 +733,7 @@ struct PadPhoneAccountPage: View {
             directory: connection.accountDeviceDirectory,
             host: connection.accountHostPresentation(realtimeConnected: workspace.realtimeConnected,
                                                      hasInterrupted: workspace.realtimePausedAt != nil),
-            targetNotice: connection.targetNotice, retryTarget: retryTarget,
+            targetNotice: connection.targetNotice, retryTarget: retryTarget, targetNeedsUpdate: connection.targetUpdate != nil,
             signIn: {
                 if connection.cloudAccountState == .storageUnavailable {
                     Task { await connection.retryCloudRestore() }
@@ -1284,7 +1284,7 @@ private struct PadCloudConnectionSheet: View {
                     .accessibilityIdentifier("devices.cloud.connect.\(mac.id.uuidString)")
                 }
                 if connection.busy { ProgressView("正在处理 Cloud 连接…") }
-                if let message = connection.targetNotice, connection.canSelectCloudHost {
+                if let message = connection.targetNotice, connection.canSelectCloudHost || connection.targetUpdate != nil {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                 }
                 if !connection.cloudNotice.isEmpty {
@@ -1435,9 +1435,9 @@ private struct PadDeviceDetails: View {
                     } else if connection.canSelectCloudHost && !connection.usesCloudRoute {
                         LabeledContent("Cloud", value: PadL10n("尚未关联"))
                         Text("请在 Mac 上开启 Cloud 共享。").font(.footnote).foregroundStyle(.secondary)
-                        if connection.availableCloudHosts.contains(where: { $0.kind == .mac }) {
+                        if connection.availableCloudHosts.contains(where: { $0.isAccountHost }) {
                             DisclosureGroup("关联已有主机") {
-                                ForEach(connection.availableCloudHosts.filter { $0.kind == .mac }, id: \.id) { mac in
+                                ForEach(connection.availableCloudHosts.filter { $0.isAccountHost }, id: \.id) { mac in
                                     Button {
                                         Task {
                                             let linked = await connection.associateCloudMac(mac)

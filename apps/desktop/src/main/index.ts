@@ -18,7 +18,7 @@ import { fitBounds, WindowBounds } from './bounds'
 import { Hub } from './hub'
 import { DeviceDirectory } from './directory'
 import { rawID, scoped, scopeOf } from '../bridge/devices'
-import { accountAction } from './account'
+import { accountAction, cloudUpdateIssue } from './account'
 import { cloudAccount } from './cloud'
 import { profileImage } from './profileImage'
 import type { Source } from './host'
@@ -247,10 +247,15 @@ register('boot', z.tuple([]), ({ key, label, hub }) => ({ host: key ? directory.
 register('account', z.tuple([accountAction]), async ({ win }, action) => {
   account ??= cloudAccount(win, testing, { home, partition: uiPartition, overlay: windowOverlay })
   const state = await account.perform(action)
-  if (local?.cloud && state.issue !== 'offline') {
+  if (local?.cloud && state.issue !== 'offline' && state.issue !== 'updateClient' && state.issue !== 'updateCloud') {
     await local.cloud.account(account.cloudSession, account.accountID,
       action.op === 'revoke' && !state.issue ? action.id : undefined)
-      .catch(() => { local?.cloud?.close(); broadcast({kind:'cloudSharingChanged'}) })
+      .catch(error => {
+        local?.cloud?.close()
+        broadcast({kind:'cloudSharingChanged'})
+        const issue = cloudUpdateIssue(error)
+        if (issue) state.issue = issue
+      })
   }
   return state
 })

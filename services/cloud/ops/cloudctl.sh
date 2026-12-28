@@ -234,7 +234,7 @@ case "${command}" in
     restart_service
     echo "restored ${source_file}"
     ;;
-  deploy)
+  stage|deploy)
     prepare_layout
     revision=${2:-}; require_revision "${revision}"
     resolved=$(git -C "${PROJECT_ROOT}" rev-parse --verify "${revision}^{commit}") || die "unknown revision"
@@ -246,15 +246,57 @@ case "${command}" in
     (cd "${staging}/services/cloud" && managed_npm ci && managed_npm run build && managed_npm test && managed_npm prune --omit=dev)
     # The selected revision's own tests may predate native account editing.
     "${MANAGED_NODE}" "${SCRIPT_DIR}/verify-native-profile.mjs" "${staging}/services/cloud"
-    printf '6\n' > "${staging}/services/cloud/schema-version"
+    (cd "${staging}/services/cloud" && "${MANAGED_NODE}" --input-type=module -e \
+      'import { CLOUD_SCHEMA_VERSION } from "./dist/src/database.js"; console.log(CLOUD_SCHEMA_VERSION)') > "${staging}/services/cloud/schema-version"
     printf '%s\n' "${resolved}" > "${staging}/services/cloud/revision"
     chmod -R go-w "${staging}/services/cloud"
     mv "${staging}/services/cloud" "${release}"
     trap - EXIT HUP INT TERM
     rm -rf "${staging}"
+    if test "${command}" = stage; then echo "staged ${resolved}"; exit 0; fi
     if test -f "${DB_PATH}"; then backup_database "pre-deploy-${resolved}" >/dev/null; fi
     switch_release "${release}"
     echo "deployed ${resolved}"
+    ;;
+  migrate)
+    prepare_layout
+    revision=${2:-}; require_revision "${revision}"
+    release="${CLOUD_ROOT}/releases/${revision}"
+    test -f "${release}/dist/src/main.js" && test -f "${release}/dist/src/migrateOffline.js" || die "stage the target release before migration"
+    test "$(cat "${release}/revision")" = "${revision}" || die "staged revision mismatch"
+    command -v lsof >/dev/null || die "lsof is required to verify offline migration"
+    test -f "${DB_PATH}" || die "missing database"
+    # Require an offline maintenance window. An unloaded job cannot be
+    # relaunched by KeepAlive while the snapshot is being validated.
+    require_offline() {
+      if { test "${SKIP_SERVICE}" != 1 || test "${CLOUD_ROOT}" = /Volumes/T9/data/corptie-cloud; } && launchctl print "${SERVICE_LABEL}" >/dev/null 2>&1; then
+        die "unload the Cloud service before migration"
+      fi
+      if lsof -t "${DB_PATH}" >/dev/null 2>&1; then die "database is in use"; fi
+    }
+    require_offline
+    # macOS sqlite3 -readonly cannot open a closed WAL database when
+    # -shm is absent. Allow SQLite to recover its journal before backup.
+    current_schema=$(sqlite3 "${DB_PATH}" 'SELECT MAX(version) FROM cloud_schema_migrations')
+    desired_schema=$(cat "${release}/schema-version")
+    test "${current_schema}" -lt "${desired_schema}" || die "migration must move forward"
+    backup=$(backup_database "pre-migrate-${revision}-$(date -u +%Y%m%dT%H%M%SZ)")
+    temporary=$(mktemp "${DB_PATH}.migrate.XXXXXX")
+    trap 'rm -f "${temporary}" "${temporary}-wal" "${temporary}-shm"' EXIT HUP INT TERM
+    cp "${backup}" "${temporary}"
+    (cd "${release}" && "${MANAGED_NODE}" --input-type=module -e \
+      'import { migrateOffline } from "./dist/src/migrateOffline.js"; migrateOffline(process.argv[1])' "${temporary}")
+    integrity "${temporary}"
+    test "$(sqlite3 -readonly "${temporary}" 'SELECT MAX(version) FROM cloud_schema_migrations')" = "${desired_schema}" || die "schema mismatch"
+    require_offline
+    sqlite3 "${DB_PATH}" 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null
+    test ! -s "${DB_PATH}-wal" || die "old journal still contains writes"
+    rm -f "${DB_PATH}-shm" "${DB_PATH}-wal"
+    mv "${temporary}" "${DB_PATH}"
+    trap - EXIT HUP INT TERM
+    SKIP_SERVICE=1
+    switch_release "${release}"
+    echo "migrated to schema ${desired_schema}, service remains offline"
     ;;
   rollback)
     prepare_layout
@@ -281,6 +323,6 @@ case "${command}" in
     printf 'release=%s\nservice=%s\nready=%s\n' "${current}" "${service}" "${ready}"
     ;;
   *)
-    die "usage: cloudctl.sh {validate-config|validate-templates|tunnel-status <private-npc-config>|install-runtime <node-24-binary>|backup [name]|backup-and-copy [name]|restore <backup> --confirm-data-loss|deploy <revision>|rollback <revision>|status}"
+    die "usage: cloudctl.sh {validate-config|validate-templates|tunnel-status <private-npc-config>|install-runtime <node-24-binary>|backup [name]|backup-and-copy [name]|restore <backup> --confirm-data-loss|stage <revision>|migrate <staged-revision>|deploy <revision>|rollback <revision>|status}"
     ;;
 esac

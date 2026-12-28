@@ -54,7 +54,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         didSet {
             activeMobileDevices = Self.mobileDirectory(devices)
             for (id, access) in workspaces where !devices.contains(where: {
-                $0.id == id && $0.revokedAt == nil && $0.kind == .windows && $0.publicKey == access.key
+                $0.id == id && $0.revokedAt == nil && $0.requiresHostApproval && $0.publicKey == access.key
             }) {
                 workspaces[id] = nil
                 Task { await access.client.close() }
@@ -73,7 +73,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
 
     var windowsHosts: [CloudDevice] {
         guard signedIn, accountDirectory != .registrationRequiresLogin else { return [] }
-        return devices.filter { $0.kind == .windows && $0.revokedAt == nil }
+        return devices.filter { $0.requiresHostApproval && $0.revokedAt == nil }
     }
 
     func workspace(_ target: CloudDevice) async throws -> BackendTransport {
@@ -112,7 +112,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
 
     static func mobileDirectory(_ devices: [CloudDevice]) -> [UUID: CloudDevice] {
         var active: [UUID: CloudDevice] = [:]
-        for device in devices where device.kind == .mobile && device.revokedAt == nil { active[device.id] = device }
+        for device in devices where device.canAccessAccountHosts && device.revokedAt == nil { active[device.id] = device }
         return active
     }
 
@@ -253,7 +253,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                   accountState != .interrupted else { return }
             accountState = .interrupted
             restored = false
-            status = error is LocalCredentialError ? "暂时无法读取或保存本机登录信息，请重试。" : "暂时无法恢复 Cloud 登录，请重试。"
+            status = (error as? ClientUpdateRequired)?.message ?? (error is LocalCredentialError ? "暂时无法读取或保存本机登录信息，请重试。" : "暂时无法恢复 Cloud 登录，请重试。")
             accountNotice = status
         }
     }
@@ -310,6 +310,11 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             status = "正在连接 Corptie Cloud…"
             startAgent()
         } catch {
+            if let update = error as? ClientUpdateRequired {
+                status = update.message
+                accountNotice = status
+                throw update
+            }
             if installedNewLogin && enabled {
                 if requireLoginIfExpired(error) { return }
                 status = "账号已登录，设备注册未完成，正在自动重试…"
@@ -352,7 +357,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         } catch is CancellationError {
         } catch {
             guard auth == cloudAuthGeneration, !requireLoginIfExpired(error), signedIn else { return }
-            accountNotice = error is LocalCredentialError ? "暂时无法读取或保存本机登录信息，请重试。" : "暂时无法恢复 Cloud 登录，请重试。"
+            accountNotice = (error as? ClientUpdateRequired)?.message ?? (error is LocalCredentialError ? "暂时无法读取或保存本机登录信息，请重试。" : "暂时无法恢复 Cloud 登录，请重试。")
         }
     }
 
@@ -365,7 +370,10 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             return
         }
         if enabled {
-            if force { await refreshDeviceDirectory() }
+            if force {
+                await refreshDeviceDirectory()
+                if !connected { startAgent() }
+            }
             return
         }
         guard force || devices.isEmpty else { return }
@@ -537,6 +545,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                     self.agent = next
                     self.connected = true
                     self.publishHost(current.identity.id)
+                    self.accountNotice = nil
                     self.status = "远程连接在线 · 通信内容端到端加密"
                     self.refreshDirectoryIfNeeded(current, configuration: configuration)
                     delay = 1
@@ -552,6 +561,12 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                     Self.connectionLog.error("Mac relay recovery: stage=\(stage, privacy: .public) reason=\(ConnectionDiagnostic.failure(error), privacy: .public) elapsed=\(String(describing: started.duration(to: .now)), privacy: .public) retrySeconds=\(delay)")
                     self.connected = false
                     self.agent = nil
+                    if let update = error as? ClientUpdateRequired {
+                        self.status = update.message
+                        self.accountNotice = update.message
+                        if self.restoring { self.accountState = .interrupted }
+                        break
+                    }
                     if error is LocalCredentialError {
                         self.accountState = .interrupted
                         self.status = "暂时无法读取或保存登录凭据，请检查本机存储后重试。"
@@ -653,7 +668,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                 guard generation == operationGeneration, !Task.isCancelled else { throw CancellationError() }
                 if !requireLoginIfExpired(error), accountState != .interrupted {
                     accountState = .interrupted
-                    accountNotice = nil
+                    accountNotice = (error as? ClientUpdateRequired)?.message
                 }
                 throw error
             }
@@ -743,6 +758,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         #else
         let override: String? = nil
         #endif
-        return try CorptieCloudService.nativeOAuth(clientID: "corptie-macos", developmentBaseURL: override)
+        return try CorptieCloudService.nativeOAuth(clientID: "corptie-macos", developmentBaseURL: override,
+                                                   proofStore: MacCredentialServices.store)
     }
 }

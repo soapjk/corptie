@@ -3,6 +3,7 @@ import Foundation
 enum ClientDetailBusinessFeedEvent: Sendable {
     case snapshot(ClientDetailBusinessDocument)
     case failure(status: Int, code: String)
+    case update(ClientUpdateRequired)
     case unsupported
 }
 
@@ -60,6 +61,9 @@ actor ClientDetailBusinessFeedPool {
             catch {
                 guard !Task.isCancelled else { return }
                 ClientFailureDiagnostics.log(error, operation: "detail.subscribe", sessionID: entry.scope.sessionID)
+                if let update = error as? ClientUpdateRequired {
+                    publish(.update(update), entry); finish(entry); return
+                }
                 if let error = error as? ClientServiceFailure {
                     if error.statusCode == 409 && error.code == "DETAIL_CATALOG_UNSUPPORTED" {
                         publish(.unsupported, entry); finish(entry); return

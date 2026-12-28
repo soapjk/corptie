@@ -1,15 +1,15 @@
 import { createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { nativeClient, type RelayAccess } from "./oauthClients.js";
 import { z } from "zod";
 
 const publicKey = z.string().min(40).max(256).regex(/^[A-Za-z0-9+/]+={0,2}$/);
 const macIcons = ["mac", "mac-mini", "mac-studio", "mac-pro", "imac", "macbook", "macbook-air", "macbook-pro", "macbook-neo"] as const;
-const mobileIcons = ["iphone", "ipad"] as const;
-const deviceIcon = z.enum([...macIcons, ...mobileIcons, "windows"]);
+const deviceIcon = z.string().regex(/^[a-z][a-z0-9._-]{0,47}$/);
 
 export const registerDeviceInputSchema = z.object({
   id: z.uuid(),
-  kind: z.enum(["mac", "mobile", "windows"]),
+  kind: z.string().regex(/^[a-z][a-z0-9._-]{0,47}$/),
   formFactor: z.enum(["phone", "tablet"]).optional(),
   deviceIcon: deviceIcon.optional().catch(undefined),
   displayName: z.string().trim().min(1).max(80),
@@ -20,6 +20,7 @@ export const registerDeviceInputSchema = z.object({
 export interface CloudDevice {
   id: string;
   accountId: string;
+  relay: RelayAccess;
   kind: RegisterDeviceInput["kind"];
   formFactor?: "phone" | "tablet";
   deviceIcon?: z.infer<typeof deviceIcon>;
@@ -53,12 +54,21 @@ interface PendingRenewal {
   expected: Buffer;
 }
 
+const selectDevice = `SELECT d.*, (
+  SELECT g.client_id FROM native_grants g
+  JOIN oauthClient c ON c.clientId = g.client_id AND c.disabled = 0
+  WHERE instr(' ' || g.scopes || ' ', ' connections:write ') > 0
+    AND g.id = d.authorization_session_id AND g.account_id = d.account_id
+    AND g.revoked_ms IS NULL AND g.expires_ms > unixepoch('subsec') * 1000
+) AS client_id FROM cloud_devices d`;
+
 interface DeviceRow {
+  client_id: string | null;
   id: string;
   account_id: string;
   kind: RegisterDeviceInput["kind"];
   form_factor: "phone" | "tablet" | null;
-  mac_icon: (typeof macIcons)[number] | null;
+  device_icon: string | null;
   display_name: string;
   public_key_algorithm: "X25519";
   public_key: string;
@@ -72,12 +82,13 @@ interface DeviceRow {
 }
 
 function mapDevice(row: DeviceRow): CloudDevice {
-  const icon = row.kind === "windows" ? "windows" : row.kind === "mac" ? row.mac_icon :
-    row.form_factor === "phone" ? "iphone" : row.form_factor === "tablet" ? "ipad" : null;
+  const icon = row.kind === "windows" ? "windows" : row.device_icon ??
+    (row.form_factor === "phone" ? "iphone" : row.form_factor === "tablet" ? "ipad" : null);
   return {
     id: row.id,
     accountId: row.account_id,
     kind: row.kind,
+    relay: row.revoked_at || row.auth_source !== "cloud_account" ? {} : nativeClient(row.client_id)?.relay ?? {},
     ...(row.kind === "mobile" && row.form_factor ? { formFactor: row.form_factor } : {}),
     ...(icon && !row.revoked_at && { deviceIcon: icon }),
     displayName: row.display_name,
@@ -127,7 +138,7 @@ export class CloudDeviceService {
     if (existing?.authorization_session_id && existing.authorization_session_id !== authorizationSessionId) {
       throw new DeviceConflictError("Device is bound to another authorization session");
     }
-    if (existing && (existing.kind !== input.kind || existing.public_key !== input.publicKey)) {
+    if (existing && existing.public_key !== input.publicKey) {
       throw new DeviceConflictError("Device registration does not match its original identity");
     }
     if (!existing && this.database.prepare(
@@ -142,17 +153,20 @@ export class CloudDeviceService {
 
     const formFactor = input.kind !== "mobile" ? null : input.deviceIcon === "iphone" ? "phone"
       : input.deviceIcon === "ipad" ? "tablet" : input.formFactor ?? null;
-    const macIcon = input.kind === "mac" ? macIcons.find(icon => icon === input.deviceIcon) : null;
+    const icon = input.kind === "mac" ? macIcons.find(icon => icon === input.deviceIcon)
+      : input.kind === "mobile" ? undefined : input.deviceIcon;
     this.ensureAccountState(accountId, timestamp);
     this.database.prepare(`
       INSERT INTO cloud_devices(
         id, account_id, kind, display_name, public_key_algorithm, public_key,
         auth_source, auth_epoch, created_at, updated_at, last_seen_at, revoked_at,
-        authorization_session_id, form_factor, mac_icon
+        authorization_session_id, form_factor, device_icon
       ) VALUES (?, ?, ?, ?, ?, ?, 'cloud_account', 1, ?, ?, ?, NULL, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        form_factor = COALESCE(excluded.form_factor, cloud_devices.form_factor),
-        mac_icon = COALESCE(NULLIF(excluded.mac_icon, 'mac'), cloud_devices.mac_icon, excluded.mac_icon),
+        kind = excluded.kind,
+        form_factor = CASE WHEN excluded.kind != cloud_devices.kind THEN excluded.form_factor ELSE COALESCE(excluded.form_factor, cloud_devices.form_factor) END,
+        device_icon = CASE WHEN excluded.kind != cloud_devices.kind THEN excluded.device_icon
+          ELSE COALESCE(NULLIF(excluded.device_icon, 'mac'), cloud_devices.device_icon, excluded.device_icon) END,
         display_name = excluded.display_name,
         authorization_session_id = excluded.authorization_session_id,
         updated_at = excluded.updated_at,
@@ -171,7 +185,7 @@ export class CloudDeviceService {
       timestamp,
       authorizationSessionId,
       formFactor,
-      macIcon ?? null
+      icon ?? null
     );
 
     const device = this.getForAccount(accountId, storedId);
@@ -196,10 +210,10 @@ export class CloudDeviceService {
     const input = deviceRequestSchema.parse(request);
     const step = input.renewal;
     const row = this.database.prepare(`
-      SELECT * FROM cloud_devices WHERE account_id = ? AND id = ? COLLATE NOCASE AND revoked_at IS NULL
+      ${selectDevice} WHERE account_id = ? AND id = ? COLLATE NOCASE AND revoked_at IS NULL
     `).get(accountId, input.id) as DeviceRow | undefined;
     if (!step || !sessionId || sessionId.length > 255 || !row
-        || row.kind !== input.kind || row.public_key !== input.publicKey || row.auth_source !== "cloud_account") {
+        || row.public_key !== input.publicKey || row.auth_source !== "cloud_account") {
       throw new DeviceConflictError("Device cannot be renewed");
     }
     if (step.step === "begin" && row.authorization_session_id === sessionId) {
@@ -270,7 +284,7 @@ export class CloudDeviceService {
 
   listForAccount(accountId: string): CloudDevice[] {
     return (this.database.prepare(`
-      SELECT * FROM cloud_devices
+      ${selectDevice}
       WHERE account_id = ?
       ORDER BY revoked_at IS NOT NULL, kind, updated_at DESC, id
     `).all(accountId) as unknown as DeviceRow[]).map(mapDevice);
@@ -278,14 +292,14 @@ export class CloudDeviceService {
 
   getForAccount(accountId: string, deviceId: string): CloudDevice | null {
     const row = this.database.prepare(
-      "SELECT * FROM cloud_devices WHERE account_id = ? AND id = ? COLLATE NOCASE"
+      `${selectDevice} WHERE account_id = ? AND id = ? COLLATE NOCASE`
     ).get(accountId, deviceId) as DeviceRow | undefined;
     return row ? mapDevice(row) : null;
   }
 
   getAuthorizedForAccount(accountId: string, deviceId: string, authorizationSessionId: string): CloudDevice | null {
     const row = this.database.prepare(`
-      SELECT * FROM cloud_devices
+      ${selectDevice}
       WHERE account_id = ? AND id = ? COLLATE NOCASE AND authorization_session_id = ?
     `).get(accountId, deviceId, authorizationSessionId) as DeviceRow | undefined;
     return row ? mapDevice(row) : null;

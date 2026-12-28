@@ -102,7 +102,7 @@ export type LoginState = { enabled: boolean; pending: boolean; accounts: {
   id: string; name: string; ready: boolean; current: boolean; canLogin: boolean
 }[] }
 export type ShareScope = 'workspace' | 'directory'
-export type Sharing = { connected?: boolean; trusted?: {id: string; displayName: string}[]; enabled: boolean; roots: string[]; unavailable?: boolean }
+export type Sharing = { update?: 'client' | 'cloud'; connected?: boolean; trusted?: {id: string; displayName: string}[]; enabled: boolean; roots: string[]; unavailable?: boolean }
 
 export interface Desktop extends Management {
   codex(action: 'account' | 'login' | 'select' | 'cancelLogin', accountId?: string): Promise<LoginState>

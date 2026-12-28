@@ -141,6 +141,11 @@ export class Connection {
             const status = res.statusCode ?? 500
             if (status < 200 || status >= 300) {
               const data = JSON.parse(bytes.toString('utf8'))
+              if (status === 409 && data?.code === 'UPDATE_REQUIRED' &&
+                ['client','host','gateway','backend','cloud'].includes(data.target)) {
+                reject(new Error('UPDATE_' + data.target.toUpperCase()))
+                return
+              }
               reject(new Error(status === 401 ? 'AUTH_REQUIRED' : typeof data?.code === 'string'
                 && /^[A-Z_]{3,60}$/.test(data.code) ? data.code : 'REQUEST_DENIED'))
             } else resolve(decode(bytes, res.headers['content-type'] ?? ''))

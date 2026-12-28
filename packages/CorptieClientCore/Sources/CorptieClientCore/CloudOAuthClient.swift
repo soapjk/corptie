@@ -47,6 +47,10 @@ public struct CloudOAuthConfiguration: Equatable, Sendable {
     }
 }
 
+public protocol CloudProofStore: Sendable {
+    func proofSigner(origin: URL, clientID: String, allowCreation: Bool) throws -> CloudDPoP.Signer
+}
+
 public enum CorptieCloudService {
     public static let productionBaseURL = URL(string: "https://corptie.llmay.cn")!
     public static let nativeScopes = [
@@ -54,7 +58,8 @@ public enum CorptieCloudService {
         "devices:manage", "connections:read", "connections:write"
     ]
 
-    public static func nativeOAuth(clientID: String, developmentBaseURL: String? = nil) throws -> CloudOAuthConfiguration {
+    public static func nativeOAuth(clientID: String, developmentBaseURL: String? = nil,
+                                   proofStore: (any CloudProofStore)? = nil) throws -> CloudOAuthConfiguration {
         let baseURL: URL
         if let developmentBaseURL, !developmentBaseURL.isEmpty {
             guard let candidate = URL(string: developmentBaseURL) else { throw CloudOAuthError.invalidConfiguration }
@@ -62,7 +67,13 @@ public enum CorptieCloudService {
         } else {
             baseURL = productionBaseURL
         }
-        let endpoint = try BackendEndpoint(baseURL)
+        let provider: CloudDPoP.Provider?
+        if let proofStore {
+            provider = { try proofStore.proofSigner(origin: baseURL, clientID: clientID, allowCreation: $0) }
+        } else {
+            provider = nil
+        }
+        let endpoint = try BackendEndpoint(baseURL, proofProvider: provider)
         return try CloudOAuthConfiguration(
             endpoint: endpoint,
             clientID: clientID,
@@ -243,18 +254,26 @@ public struct CloudOAuthTokenClient: Sendable {
         var form = URLComponents()
         form.queryItems = fields.sorted(by: { $0.key < $1.key }).map(URLQueryItem.init)
         request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
-        try CloudDPoP.authorize(&request, allowKeyCreation: fields["grant_type"] != "refresh_token")
+        try CloudDPoP.authorize(&request, allowKeyCreation: fields["grant_type"] != "refresh_token",
+                                provider: configuration.endpoint.proofProvider)
         try Task.checkCancellation()
         let started = now(), instant = ContinuousClock.now
         let (data, response) = try await session.data(for: request)
         guard data.count <= 65_536 else { throw CloudOAuthError.invalidTokenResponse }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            if let http = response as? HTTPURLResponse, let update = ClientUpdateRequired.decode(data, status: http.statusCode) {
+                throw update
+            }
             if priorRefreshToken != nil, (response as? HTTPURLResponse)?.statusCode == 400,
                data.count <= 16_384,
-               let failure = try? JSONDecoder().decode(OAuthFailure.self, from: data),
-               failure.error == "invalid_grant",
-               ["GRANT_REVOKED", "GRANT_EXPIRED", "GRANT_MISSING"].contains(failure.reason) {
-                throw CloudOAuthRefreshError.invalidGrant
+               let failure = try? JSONDecoder().decode(OAuthFailure.self, from: data) {
+                if upgrade != nil, failure.error == "unsupported_grant_type" {
+                    throw ClientUpdateRequired(target: .cloud)
+                }
+                if failure.error == "invalid_grant", let reason = failure.reason,
+                   ["GRANT_REVOKED", "GRANT_EXPIRED", "GRANT_MISSING"].contains(reason) {
+                    throw CloudOAuthRefreshError.invalidGrant
+                }
             }
             throw ClientConnectionError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
@@ -265,6 +284,11 @@ public struct CloudOAuthTokenClient: Sendable {
             return try await self.request(next, priorRefreshToken: priorRefreshToken)
         }
         let payload = try JSONDecoder().decode(TokenResponse.self, from: data)
+        // An older token endpoint can complete OAuth but cannot issue a
+        // sender-bound grant. Never install or use the returned bearer token.
+        if payload.tokenType.lowercased() == "bearer", !payload.accessToken.isEmpty, payload.expiresIn > 0 {
+            throw ClientUpdateRequired(target: .cloud)
+        }
         guard !payload.accessToken.isEmpty, payload.expiresIn > 0,
               payload.tokenType == "DPoP", payload.expiresIn <= 3600,
               let refresh = priorRefreshToken ?? payload.refreshToken, !refresh.isEmpty,
@@ -387,6 +411,7 @@ extension CloudOAuthTokenClient {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, data.count <= 65_536 else { throw CloudEmailError.unavailable }
+        if let update = ClientUpdateRequired.decode(data, status: http.statusCode) { throw update }
         if http.statusCode == 429 { throw CloudEmailError.rateLimited }
         guard let reply = try? JSONDecoder().decode(EmailReply.self, from: data) else { throw CloudEmailError.unavailable }
         guard http.statusCode == 200 else {
@@ -405,7 +430,7 @@ extension CloudOAuthTokenClient {
 
 private struct OAuthFailure: Decodable {
     let error: String
-    let reason: String
+    let reason: String?
 }
 
 private struct UpgradeReply: Decodable {
@@ -432,7 +457,7 @@ private struct TokenResponse: Decodable {
     }
 }
 
-private final class CloudOAuthNoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+final class CloudOAuthNoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

@@ -6,6 +6,13 @@ import type { LoginAction } from '../src/bridge/account'
 
 const login = { op: 'login', email: 'user@example.test', password: ' fixture ' } as const
 
+test('login names the incompatible endpoint without exposing the token or guessing from an outage', async () => {
+  assert.equal(await submitLogin(login, false, async () => { throw Error('UPDATE_CLOUD') }), 'updateCloud')
+  const reply = (status: number) => async () => Response.json({code:'UPDATE_REQUIRED', target:'client'}, {status})
+  assert.equal(await submitLogin(login, false, reply(409)), 'updateClient')
+  assert.equal(await submitLogin(login, false, reply(502)), 'unavailable')
+})
+
 test('local login sends credentials only to the fixed origin and exposes no cookie, user or token', async () => {
   const requests: { url: string; init: RequestInit }[] = []
   const result = await submitLogin(login, false, async (url, init) => {

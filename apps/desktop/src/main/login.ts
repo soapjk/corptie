@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { LoginAction, LoginResult } from '../bridge/account'
-import { cloudOrigin } from './account'
+import { checkCloudUpdate, cloudOrigin, cloudUpdateIssue } from './account'
 
 const email = z.string().trim().min(3).max(320).regex(/^[^\s@]+@[^\s@]+$/)
 const password = z.string().min(1).max(128)
@@ -30,6 +30,7 @@ export async function submitLogin(input: LoginAction, recoveryOnly: boolean,
     if (response.status === 429) return 'rateLimited'
     const reply = await response.json().catch(() => null)
     if (!response.ok) {
+      checkCloudUpdate(response.status, reply)
       switch (reply?.code) {
         case 'EMAIL_NOT_VERIFIED': return 'unverified'
         case 'INVALID_EMAIL_OR_PASSWORD': case 'INVALID_PASSWORD': return 'invalidCredentials'
@@ -45,5 +46,5 @@ export async function submitLogin(input: LoginAction, recoveryOnly: boolean,
     }
     if (reply?.status !== true) return 'unavailable'
     return op === 'recover' ? 'resetSent' : 'verificationSent'
-  } catch { return 'offline' }
+  } catch (error) { return cloudUpdateIssue(error) ?? 'offline' }
 }

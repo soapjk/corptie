@@ -141,10 +141,17 @@ export class RelayBackend {
       if (this.streams.get(id) === stream) this.chunk(id, Buffer.from(data.toString()), 'syncData')
     })
     socket.on('error', () => socket.terminate())
-    socket.once('close', () => {
+    let unsupported = false
+    socket.once('unexpected-response', (_, response) => {
+      unsupported = response.statusCode === 426
+      response.destroy()
+      socket.terminate()
+    })
+    socket.once('close', (_, reason) => {
       if (this.streams.get(id) !== stream) return
       this.streams.delete(id)
-      this.emit({kind:'syncClose',id})
+      if (unsupported || reason.toString() === 'PROTOCOL_UNSUPPORTED') this.emit({kind:'syncClose',id,status:426})
+      else this.emit({kind:'syncClose',id})
     })
   }
   private syncData(id: string, part: Buffer, final: boolean) {

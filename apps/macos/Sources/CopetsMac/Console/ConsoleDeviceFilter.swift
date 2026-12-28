@@ -38,7 +38,8 @@ struct ConsoleDeviceFilter: View {
                 status = directory.connection(to: host) == nil ? (L10n("待连接"), nil)
                     : directory.pages[host.id]?.loaded == true ? (L10n("已连接"), .online) : (L10n("正在同步"), .connecting)
             }
-            let error = directory.pages[host.id]?.error ?? directory.pages[DesktopProjectDirectory.archiveKey(host.id)]?.error
+            let error = directory.pages[host.id]?.error ?? directory.pages[host.id]?.eventsUpdate
+                ?? directory.pages[DesktopProjectDirectory.archiveKey(host.id)]?.error
             options.append(.init(id: host.id, name: host.label, icon: host.deviceIcon, detail: status.text,
                                  routes: [route], state: status.state, issue: error))
         }
@@ -57,7 +58,7 @@ struct ConsoleDeviceFilter: View {
         })
         .accessibilityIdentifier("project-outline-devices")
         .onReceive(CloudRemoteAccessController.shared.$devices.map { devices in
-            devices.filter { $0.kind == .windows && $0.revokedAt == nil }
+            devices.filter { $0.requiresHostApproval && $0.revokedAt == nil }
         }.removeDuplicates().dropFirst()) { _ in
             Task { await directory.discover(loadProjects: loadProjects) }
         }

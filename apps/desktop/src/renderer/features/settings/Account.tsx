@@ -6,6 +6,8 @@ import { Avatar, explain, IconButton, Modal } from '../../ui/common'
 import { Confirm } from '../management/Panel'
 
 const feedback = {
+  updateClient: '连接协议版本不兼容，请更新本机 Corptie 后刷新。',
+  updateCloud: '连接协议版本不兼容，请联系管理员更新 Corptie Cloud 后刷新。',
   offline: '暂时无法读取账号，检查网络后可重试恢复。',
   expired: '登录已失效，请重新登录。',
   restricted: '当前账号未获授权，请检查账号权限后重试。',
@@ -131,7 +133,7 @@ function Edit({ initial, revision, close }: { initial: ProfileEdit; revision: st
 }
 function AccountDeviceRow({item, name, children}: {item: AccountDevice; name: string; children?: ReactNode}) {
   const icon = item.deviceIcon ?? (item.kind === 'windows' ? 'windows' : item.kind === 'mac' ? 'mac' :
-    item.formFactor === 'tablet' ? 'ipad' : item.formFactor === 'phone' ? 'iphone' : 'mobile')
+    item.formFactor === 'tablet' ? 'ipad' : item.formFactor === 'phone' ? 'iphone' : item.kind === 'mobile' ? 'mobile' : 'computer')
   return <section><DeviceBadge id={item.id} icon={icon}/><div><strong>{name}</strong></div>
     <span>{item.createdAt ? new Date(item.createdAt).toLocaleDateString('zh-CN') + ' 登记' : '已登记'}</span>
     {children}</section>
@@ -143,7 +145,7 @@ export function CloudPeerPicker({trusted, close, submit}: {
   const {state, error, busy, refresh} = useAccount()
   const [selected, choose] = useState(trusted)
   useEffect(refresh, [refresh])
-  const devices = state?.devices.filter(item => item.kind !== 'windows') ?? []
+  const devices = state?.devices.filter(item => item.relay?.client?.includes('approval')) ?? []
   const ids = devices.filter(item => selected.includes(item.id)).map(item => item.id)
   return <Modal label="允许哪些设备访问这台 Windows" close={close}>
     {busy ? <p>正在读取账号设备…</p> : error ? <p role="alert">{error}</p> :

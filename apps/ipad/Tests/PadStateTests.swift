@@ -114,11 +114,11 @@ struct PadStateTests {
         let current = UUID(), local = UUID(), mac = UUID(), other = UUID(), phone = UUID()
         let devices = try JSONDecoder().decode([CloudDevice].self, from: Data("""
         [
-          {"id":"\(other)","kind":"mac","displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"a","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
-          {"id":"\(phone)","kind":"mobile","formFactor":"phone","displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"b","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
-          {"id":"\(mac)","kind":"mac","displayName":"Studio","deviceIcon":"mac-studio","publicKeyAlgorithm":"X25519","publicKey":"c","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
-          {"id":"\(local)","kind":"mobile","displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"d","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
-          {"id":"\(UUID())","kind":"mac","displayName":"Retired","publicKeyAlgorithm":"X25519","publicKey":"e","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0,"revokedAt":1}
+          {"id":"\(other)","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"a","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(phone)","kind":"mobile","relay":{"client":["account","approval"]},"formFactor":"phone","displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"b","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(mac)","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Studio","deviceIcon":"mac-studio","publicKeyAlgorithm":"X25519","publicKey":"c","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(local)","kind":"mobile","relay":{"client":["account","approval"]},"displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"d","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(UUID())","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Retired","publicKeyAlgorithm":"X25519","publicKey":"e","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0,"revokedAt":1}
         ]
         """.utf8))
         let hosts = PadWorkspaceDevice.directory(serverID: current.uuidString, name: "Studio", paired: [:], shared: [])

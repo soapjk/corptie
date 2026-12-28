@@ -123,6 +123,8 @@ public struct ClientDetailBusinessScope: Equatable, Sendable {
                             handle.store.fail("详情数据不合法，请重试；已保留上次内容", disposition: .temporary)
                             handle.notify(); return
                         }
+                    case .update(let update):
+                        handle.store.fail(update.message, disposition: .temporary)
                     case .failure(let status, let code):
                         if [401, 403, 404].contains(status) { handle.retire(); break }
                         let retired = ["DETAIL_BINDING_CHANGED", "DETAIL_SCOPE_RETIRED"].contains(code)
