@@ -4,6 +4,79 @@ import Vision
 
 /// Actual touch against local product-card fixtures. No account or sends.
 final class StandardTimelineFixtureTests: XCTestCase {
+    @MainActor private func openDeviceFilter(scenario: String = "connected") throws -> XCUIApplication {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
+        app.launchEnvironment["CORPTIE_DEVICE_FILTER_FIXTURE"] = scenario
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let selector = app.buttons["fixture-device-filter"]
+        XCTAssertTrue(selector.waitForExistence(timeout: 10))
+        selector.tap()
+        XCTAssertTrue(app.staticTexts["筛选设备"].waitForExistence(timeout: 3))
+        return app
+    }
+
+    @MainActor func testPhoneDeviceFilterSelectionSearchAndDismissal() throws {
+        let app = try openDeviceFilter()
+        let host = app.buttons["device-filter-row-host"]
+        let build = app.buttons["device-filter-row-build"]
+        let only = app.buttons["device-filter-only-build"]
+        let done = app.buttons["完成"]
+        let search = app.textFields["device-filter-search"]
+        XCTAssertTrue(build.waitForExistence(timeout: 3))
+        XCTAssertTrue(host.isSelected && build.isSelected && only.isHittable)
+        XCTAssertTrue(build.label.contains("Studio Mac mini"))
+        XCTAssertTrue(app.staticTexts["已选全部 2 台"].exists)
+        XCTAssertLessThanOrEqual(host.frame.maxY, build.frame.minY)
+        XCTAssertLessThan(app.windows.firstMatch.frame.maxY - build.frame.maxY, 110)
+        for item in [only, done, search, app.buttons["设备管理"]] {
+            XCTAssertGreaterThanOrEqual(item.frame.height, 44)
+        }
+
+        search.tap()
+        search.typeText("build")
+        XCTAssertTrue(host.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["匹配 1 台 · 已选 2 / 2 台"].exists)
+        build.tap()
+        XCTAssertFalse(build.isSelected)
+        app.buttons["清除搜索"].tap()
+        XCTAssertTrue(host.waitForExistence(timeout: 3))
+        XCTAssertTrue(host.isSelected)
+        only.tap()
+        XCTAssertFalse(host.isSelected || only.exists)
+        XCTAssertTrue(build.isSelected)
+        build.tap()
+        XCTAssertTrue(app.staticTexts["至少保留一台设备"].waitForExistence(timeout: 2))
+        XCTAssertFalse(host.isSelected)
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 3))
+        app.buttons["fixture-device-filter"].tap()
+        XCTAssertTrue(app.staticTexts["已选 1 / 2 台"].waitForExistence(timeout: 3))
+        app.buttons["全选"].tap()
+        XCTAssertTrue(host.isSelected && build.isSelected)
+        app.buttons["设备管理"].tap()
+        XCTAssertTrue(app.staticTexts["已打开设备管理"].waitForExistence(timeout: 3))
+        XCTAssertFalse(search.exists)
+    }
+
+    @MainActor func testPhoneDeviceFilterRetryAndEmptySearchKeepScope() throws {
+        let app = try openDeviceFilter(scenario: "retry")
+        let retry = app.buttons["device-retry-build"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 3))
+        retry.tap()
+        XCTAssertTrue(retry.waitForNonExistence(timeout: 3))
+        let search = app.textFields["device-filter-search"]
+        search.tap()
+        search.typeText("missing")
+        XCTAssertTrue(app.staticTexts["没有匹配的设备"].waitForExistence(timeout: 3))
+        app.buttons["清除搜索"].tap()
+        XCTAssertTrue(app.staticTexts["已选全部 2 台"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["device-filter-row-build"].isSelected)
+    }
+
     @MainActor private func open(longReply: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"

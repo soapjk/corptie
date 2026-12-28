@@ -37,6 +37,76 @@ struct GlobalDeviceSelectorTests {
         #expect(server.state == .online)
     }
 
+    @Test func phoneFilterCountsTheScopeEvenDuringSearchAndPartialDiscovery() {
+        let empty = PhoneDeviceSelection(devices: [], selection: nil)
+        #expect(empty.total == 0 && empty.selected == 0 && empty.onlyID == nil)
+        let single = PhoneDeviceSelection(devices: [devices[0]], selection: nil)
+        #expect(single.onlyID == "local")
+        let all = PhoneDeviceSelection(devices: devices, selection: nil)
+        #expect(all.selected == 4 && all.total == 4 && all.onlyID == nil)
+        let filtered = GlobalDeviceOption.matching("连接", in: devices)
+        #expect(filtered.map(\.id) == ["b"])
+        let selection: Set<String> = ["b", "pending"]
+        let partial = PhoneDeviceSelection(devices: devices, selection: selection)
+        #expect(partial.total == 5 && partial.selected == 2 && partial.onlyID == nil)
+        let changed = GlobalDeviceSelector.toggling("b", in: selection, devices: devices)
+        #expect(changed == ["pending"])
+        #expect(PhoneDeviceSelection(devices: devices, selection: changed).onlyID == "pending")
+        let only = PhoneDeviceSelection(devices: devices, selection: ["b"])
+        #expect(only.total == 4 && only.selected == 1 && only.onlyID == "b")
+    }
+
+    @Test func relayPathIsSearchableAndStillFitsTheInlinePresentation() {
+        let route = "经 Studio · North 转接"
+        let remote = GlobalDeviceOption(id: "remote", name: "Build", detail: "已连接",
+                                        routeDetail: route, routes: [.relay], state: .online)
+        #expect(remote.inlineDetail == "已连接 · " + route)
+        #expect(GlobalDeviceOption.matching("studio", in: devices + [remote]) == [remote])
+        #expect(GlobalDeviceOption.matching("已连接", in: devices + [remote]) == [remote])
+        #expect(devices[0].inlineDetail == nil)
+        #expect(devices[1].inlineDetail == "SSH")
+    }
+
+    @Test func searchingALargeDirectoryPreservesSelectionOutsideTheResult() {
+        let directory = (0..<1_000).map { index in
+            GlobalDeviceOption(id: "\(index)", name: "Build \(index)", detail: "已连接",
+                               routeDetail: "经 Mac \(index) 转接", routes: [.relay], state: .online)
+        }
+        let selection: Set<String> = ["32", "999"]
+        let matches = GlobalDeviceOption.matching("Mac 999", in: directory)
+        #expect(matches.map(\.id) == ["999"])
+        let scope = PhoneDeviceSelection(devices: directory, selection: selection)
+        #expect(scope.total == 1_000 && scope.onlyID == nil)
+        #expect(GlobalDeviceSelector.toggling("999", in: selection, devices: directory) == ["32"])
+    }
+
+    @Test func phoneDeviceRowsExpandForTheRelayWithoutChangingWidthOrSelectionGeometry() throws {
+        let direct = GlobalDeviceOption(id: "host", name: "Mac mini", icon: .macMini, detail: "已连接",
+                                        routes: [.cloud], state: .online)
+        let relay = GlobalDeviceOption(id: "build", name: "Build", icon: .ubuntu, detail: "正在重连",
+                                       routeDetail: "经 " + String(repeating: "Studio ", count: 6) + "转接",
+                                       routes: [.lan, .cloud, .relay], state: .connecting)
+        for scheme in [ColorScheme.light, .dark] {
+            for width: CGFloat in [208, 258] {
+                @MainActor func height(_ device: GlobalDeviceOption, selected: Bool, size: DynamicTypeSize = .large) throws -> Int {
+                    let label = PhoneDeviceLabel(device: device, selected: selected)
+                        .environment(\.colorScheme, scheme).environment(\.dynamicTypeSize, size)
+                    let renderer = ImageRenderer(content: label)
+                    renderer.scale = 1
+                    renderer.proposedSize = .init(width: width, height: nil)
+                    let image = try #require(renderer.cgImage)
+                    #expect(image.width == Int(width))
+                    return image.height
+                }
+                let base = try height(direct, selected: false)
+                let wrapped = try height(relay, selected: true)
+                #expect(base >= 76 && wrapped > base)
+                #expect(try height(relay, selected: false) == wrapped)
+                #expect(try height(relay, selected: true, size: .accessibility3) >= wrapped)
+            }
+        }
+    }
+
     #if os(macOS)
     @Test func circularTriggerExcludesOutsideClicksAndSquareCorners() {
         let bounds = CGRect(x: 10, y: 20, width: 46, height: 46)

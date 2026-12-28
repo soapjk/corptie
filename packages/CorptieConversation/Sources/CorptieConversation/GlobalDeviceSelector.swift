@@ -6,26 +6,33 @@ public struct GlobalDeviceOption: Identifiable, Hashable, Sendable {
     public let name: String
     public let icon: DeviceIcon
     public let detail: String?
+    public let routeDetail: String?
     public let routes: [DeviceConnectionRoute]
     public let state: DeviceConnectionState?
     public let issue: String?
 
-    public init(id: String, name: String, icon: DeviceIcon = .computer, detail: String? = nil,
+    public init(id: String, name: String, icon: DeviceIcon = .computer, detail: String? = nil, routeDetail: String? = nil,
                 routes: [DeviceConnectionRoute] = [], state: DeviceConnectionState? = nil, issue: String? = nil) {
         self.id = id
         self.name = name
         self.icon = icon
         self.detail = detail
+        self.routeDetail = routeDetail
         self.routes = routes
         self.state = state
         self.issue = issue
+    }
+
+    var inlineDetail: String? {
+        guard let detail, let routeDetail else { return detail ?? routeDetail }
+        return detail + " · " + routeDetail
     }
 
     static func matching(_ query: String, in devices: [Self]) -> [Self] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if term.isEmpty { return devices }
         return devices.filter {
-            $0.name.localizedStandardContains(term) || $0.detail?.localizedStandardContains(term) == true
+            $0.name.localizedStandardContains(term) || $0.inlineDetail?.localizedStandardContains(term) == true
                 || $0.issue?.localizedStandardContains(term) == true
                 || $0.routes.contains { $0.name.localizedStandardContains(term) }
         }
@@ -57,6 +64,21 @@ public struct GlobalDeviceSelector: View {
     }
 
     public var body: some View {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            trigger.sheet(isPresented: $presented, onDismiss: finishManagement) {
+                PhoneDeviceFilter(devices: devices, selection: $selection, refresh: refresh, retry: retry,
+                                  manageDevices: openManagement)
+            }
+        } else {
+            card
+        }
+        #else
+        card
+        #endif
+    }
+
+    private var card: some View {
         trigger.conversationCard(isPresented: $presented, above: true, toggle: .circle,
                                  onMobileDismiss: finishManagement) { menu }
     }
@@ -247,20 +269,8 @@ private struct DeviceMenu: View {
                             VStack(alignment: .leading, spacing: 0) {
                                 row(device)
                                 if let issue = device.issue {
-                                    HStack(spacing: 8) {
-                                        Label(issue, systemImage: "exclamationmark.circle")
-                                            .font(.footnote).foregroundStyle(.secondary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        Spacer(minLength: 0)
-                                        if let retry {
-                                            Button(strings("重试")) { retry(device.id) }
-                                                .buttonStyle(.corptieInline)
-                                                .frame(minWidth: 44, minHeight: 44)
-                                                .accessibilityValue(Text(verbatim: device.name))
-                                                .accessibilityIdentifier("device-retry-\(device.id)")
-                                        }
-                                    }
-                                    .padding(.horizontal, 8)
+                                    DeviceFilterIssue(device: device, issue: issue, retry: retry)
+                                        .padding(.horizontal, 8)
                                 }
                             }
                         }
@@ -293,7 +303,7 @@ private struct DeviceMenu: View {
                             Text(device.name).lineLimit(1).truncationMode(.middle)
                             ForEach(device.routes, id: \.rawValue) { $0.indicator }
                         }
-                        if let detail = device.detail, !detail.isEmpty {
+                        if let detail = device.inlineDetail, !detail.isEmpty {
                             HStack(spacing: 4) {
                                 device.state?.indicator
                                 Text(detail).foregroundStyle(.secondary).lineLimit(2)
@@ -306,12 +316,36 @@ private struct DeviceMenu: View {
             }
             .buttonStyle(.corptieRow(selected: selected && selection != nil))
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .help([device.name, device.detail].compactMap { $0 }.joined(separator: "\n"))
+            .help([device.name, device.inlineDetail].compactMap { $0 }.joined(separator: "\n"))
             Button { selection = [device.id] } label: {
                 Text("仅此", bundle: .module).font(.callout).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.corptieInline)
             .accessibilityLabel(Text("仅选择\(device.name)", bundle: .module))
+        }
+    }
+}
+
+struct DeviceFilterIssue: View {
+    let device: GlobalDeviceOption
+    let issue: String
+    let retry: ((String) -> Void)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label(issue, systemImage: "exclamationmark.circle")
+                .font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let retry {
+                Button { retry(device.id) } label: {
+                    Text("重试", bundle: .module)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieInline)
+                .accessibilityValue(Text(verbatim: device.name))
+                .accessibilityIdentifier("device-retry-\(device.id)")
+            }
         }
     }
 }

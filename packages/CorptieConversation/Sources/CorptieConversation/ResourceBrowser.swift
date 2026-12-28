@@ -429,19 +429,10 @@ public struct ResourceBrowser: View {
     private var phoneCatalog: some View {
         List {
             Section {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(strings("搜索标题、摘要、标签"), text: $query)
-                        .submitLabel(.search)
-                        .accessibilityIdentifier("resources.catalog.search")
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.corptieInline).accessibilityLabel(Text("清除搜索", bundle: .module))
-                    }
-                }
-                .padding(.horizontal, 12).frame(minHeight: 44)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
-                .listRowSeparator(.hidden)
+                PhoneSearchField(prompt: strings("搜索标题、摘要、标签"), query: $query,
+                                 identifier: "resources.catalog.search")
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
+                    .listRowSeparator(.hidden)
                 ViewThatFits(in: .horizontal) {
                     HStack { projectFilter; statusFilter }.fixedSize()
                     VStack(alignment: .leading) { projectFilter; statusFilter }

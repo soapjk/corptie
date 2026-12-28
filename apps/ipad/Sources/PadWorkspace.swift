@@ -130,7 +130,7 @@ struct PadManagedDevice: Identifiable {
         guard let host else { return nil }
         let status: PadDeviceStatus?
         if let relayStatus {
-            status = (relayStatus.text + " · " + subtitle, relayStatus.state)
+            status = relayStatus
         } else if loading {
             status = (PadL10n("正在连接主机…"), nil)
         } else if issue != nil {
@@ -151,6 +151,7 @@ struct PadManagedDevice: Identifiable {
             }
         }
         return GlobalDeviceOption(id: host.id, name: name, icon: icon, detail: status?.text,
+            routeDetail: relayStatus == nil ? nil : subtitle,
             routes: host.routeIcons(using: connection, hasCloud: registration != nil),
             state: status?.state, issue: issue)
     }
