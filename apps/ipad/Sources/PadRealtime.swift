@@ -170,8 +170,8 @@ extension PadWorkspace {
                 guard self.realtimeGeneration == generation, connection.connected, self.realtimeConnected,
                       connection.operationScope == notificationScope else { return [] }
                 return self.projects.compactMap { project in
-                    guard project.sessionAutomation?.enabled == true else { return nil }
-                    return (project.id, project.name)
+                    guard let automation = project.sessionAutomation else { return nil }
+                    return (project.id, project.name, automation.enabled)
                 }
             }, open: { _ in try await self.cleanupClient(connection) }, protect: { items in
                 guard self.realtimeGeneration == generation, connection.operationScope == notificationScope else { throw CancellationError() }

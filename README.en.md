@@ -55,8 +55,14 @@ Project execution and artifacts stay on your Mac by default. Model requests and 
 
 Open **Edit Project → Task session automation** on Mac, iPhone or iPad and save either switch independently. Both default to off. The project host skips sessions without a reliable, current summary.
 
-- **Automatically clean up sessions** checks every 10 minutes. The dedicated worktree must be clean and merged into the project maintenance branch, all applicable checklists must be complete, and no work may remain. After 30 minutes and draft clearance from the Mac and paired devices, Corptie **permanently deletes the session history, dedicated worktree and local branch**. New messages or detected changes cancel cleanup. Pinned sessions, sessions with attached artifacts and sessions without draft clearance are retained.
+- **Automatically clean up sessions** uses the same criteria as **Clean Up Completed Sessions** in the project menu. The switch controls automatic deletion only. With it off, review the reasons, deselect sessions and confirm manually. You have five seconds to undo a manual submission. Cleanup **permanently deletes the session history, dedicated worktree and local branch**.
 - **Automatically continue** checks every 2 minutes. If the model stops early and the next authorized step is clear, Corptie continues in the same task session at most once per step. It respects decisions awaiting user input, manual pauses and verification limits. A failed send is never automatically resent.
+
+Every 10 minutes the host checks top-level task sessions with a current completion summary, no pending work and a recorded merge. The configured background model reviews titles, excerpts of the first and latest requests and summaries in batches within each project. Each summary is reviewed once. Only delivered, self-contained fixes and small tasks with no further reference value qualify. Open discussions, pending acceptance, useful reference material and failed reviews are retained.
+
+Checklists are optional and must be complete when present. Pinned sessions, attached artifacts and remaining child tasks prevent cleanup. The dedicated worktree must be clean and its current commit must match a successful merge into the project's maintenance branch. Eligibility must hold for 30 minutes and the Mac and all paired devices must confirm there are no drafts. New messages or detected changes cancel cleanup. The host checks again before deletion.
+
+Manual cleanup of completed sessions requires support on both client and host. Update the indicated endpoint if prompted. Explicit bulk deletion keeps its existing selection and safety checks.
 
 ### Deleting a task session
 

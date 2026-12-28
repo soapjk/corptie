@@ -550,10 +550,10 @@ extension UnifiedConsoleView {
         Divider()
         Group {
             Button(L10n("批量删除任务会话…"), systemImage: "checklist") {
-                cleanupScope = .init(projectId: project.id, automatic: false)
+                cleanupScope = .init(projectId: project.id, completedOnly: false)
             }.disabled(!canStartSessionCleanup)
             Button(L10n("清理已完成会话…"), systemImage: "checkmark.circle") {
-                cleanupScope = .init(projectId: project.id, automatic: true)
+                cleanupScope = .init(projectId: project.id, completedOnly: true)
             }.disabled(!canStartSessionCleanup)
             Divider()
             Button(L10n("编辑"), systemImage: "square.and.pencil") { projectPendingEdit = project }

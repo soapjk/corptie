@@ -454,11 +454,11 @@ export class TaskDeletionService {
   async inspect(workerSessionId, actor = null, operationId = null, deleteWorktree = true, {item: candidate, preview} = {}) {
     const item = (await this.store.getWorkerSession(workerSessionId));
     if (!item) throw coded("TASK_NOT_FOUND", `Task not found: ${workerSessionId}`, 404);
-    // Project automation only inspects a batch candidate. Its permit is
+    // Project automation only inspects a recommended candidate. Its permit is
     // re-evaluated in the writer at claim time and cannot authorize request().
-    const automatic = actor?.type==="project_cleanup" && candidate?.intent==="batch" && !!preview
+    const automatic = actor?.type==="project_cleanup" && candidate?.intent==="completed" && !!preview
       && actor.projectId===item.project_id && actor.workerSessionId===item.id && candidate.workerSessionId===item.id
-      && actor.proof && actor.proof===candidate.proof;
+      && actor.proof && actor.proof===candidate.stamp;
     if (!automatic && await this.authorize({ actor, task: item, operation: "delete" }) !== true) {
       throw coded("TASK_DELETE_FORBIDDEN", "You do not have permission to delete this Task.", 403);
     }

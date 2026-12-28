@@ -1317,12 +1317,12 @@ final class PadWorkspace {
         return protected
     }
 
-    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], connection: PadConnection,
+    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], connection: PadConnection, completedOnly: Bool = false,
                       review: TaskSessionCleanup.Review? = nil) {
         let scope = connection.automationNotificationScope
         let operationScope = connection.operationScope
         guard !connection.deviceCommands().deletions.isPending(.project(projectId)) else { return }
-        cleanup.begin(projectId: projectId, selected: items, open: { [weak self] in
+        cleanup.begin(projectId: projectId, selected: items, completedOnly: completedOnly, open: { [weak self] in
             guard let self, scope == connection.automationNotificationScope else { throw CancellationError() }
             return try await self.cleanupClient(connection)
         }, protected: { [weak self] items in

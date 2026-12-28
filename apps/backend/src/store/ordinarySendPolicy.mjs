@@ -29,7 +29,7 @@ register("archiveSession", session, ([, archived = true]) => archived ? unavaila
 register("deleteSession", session, () => unavailable);
 register("bindSessionToWorkerSession bindSessionToProject projectTaskBindSession setSessionKind coordinationCoreDetachSession bindExistingManagedSessionAgent grantSessionCapability", session);
 register("claimSessionCleanupItem", ([,,item]) => [resource("logical",item.workerSessionId), ...identity(item)], deletion);
-register("enqueueSessionCleanup retainSessionCleanupItem", false);
+register("saveCleanupReviews enqueueSessionCleanup retainSessionCleanupItem", false);
 register("setWorkerSessionArchived", worker, ([, archived]) => archived ? unavailable : "SESSION_BUSY");
 register("projectTaskUpdateWorkerSession projectTaskReviseWorkerSession projectTaskDeleteWorkerSession coordinationTurnPolicyChanged", worker);
 register("beginAuthorizedWorkerSessionDeletion beginWorkerSessionDeletionOperation markWorkerSessionDeletion finalizeWorkerSessionDeletion", worker, deletion);

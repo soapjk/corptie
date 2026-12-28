@@ -284,7 +284,7 @@ struct UnifiedConsoleView: View {
         .sheet(item: $cleanupScope) { scope in
             TaskSessionCleanupSheet(scope: scope, cleanup: taskSessionCleanup, open: { try DesktopTaskSessionDeletion.client(for: scope.projectId) },
                                     protected: ComposerDraftRepository.shared.protectedWorkerSessionIDs) { selected in
-                beginCleanup(projectId: scope.projectId, items: selected)
+                beginCleanup(scope: scope, items: selected)
             }
         }
         .onChange(of: canStartSessionCleanup) { _, ready in

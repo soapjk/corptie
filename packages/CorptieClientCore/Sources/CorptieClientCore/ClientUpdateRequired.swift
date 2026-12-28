@@ -21,6 +21,7 @@ public struct ClientUpdateRequired: LocalizedError, Equatable, Sendable, Decodab
         case "sessions.detail": "会话详情"
         case "sessions.events": "实时事件"
         case "sessions.send": "消息发送"
+        case "sessions.cleanup": "清理已完成会话"
         case "sessions.sync": "消息同步"
         case nil: "连接"
         default: "此功能"

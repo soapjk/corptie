@@ -77,7 +77,7 @@ const reads=[
   "listProjectBranchChanges", "projectBranchImpact",
   "readWorkerSessionIntegrationGroupOrder",
   "assertWorkerSessionIntegrationGraphFresh",
-  "readAutomaticCleanupCandidate", "readProjectAutomationPage", "readSessionCleanupCandidates", "readSessionCleanupBatch", "listPendingSessionCleanups",
+  "readCleanupReviewInputs", "readProjectAutomationPage", "readSessionCleanupCandidates", "readSessionCleanupBatch", "listPendingSessionCleanups",
   "readWorkerSessionDeletionAuthorization"
 ];
 const writes=[
@@ -133,7 +133,7 @@ const writes=[
   "settleWorkerSessionDeletionPass",
   "holdWorkerSessionDeletionOutcome",
   "holdWorktreeIntegrationOutcome",
-  "enqueueSessionCleanup", "retainSessionCleanupItem", "claimSessionCleanupItem",
+  "saveCleanupReviews", "enqueueSessionCleanup", "retainSessionCleanupItem", "claimSessionCleanupItem",
   "beginAuthorizedWorkerSessionDeletion",
   "prepareWorkerSessionDeletionSessionStop",
   "commitWorkerSessionDeletionSessionStop"

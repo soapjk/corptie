@@ -22,6 +22,13 @@ test("quick cleanup refuses extra options, duplicated targets and indirect calle
   await assert.rejects(api.handle("preview",{intent:"single",projectId,targets:[{workerSessionId:"logical:1",logicalSessionId:"logical:1"}]},actor),
     {code:"CLEANUP_INVALID_SCOPE"});
   await assert.rejects(api.handle("submit",input,{type:"parent_session",id:"logical:parent"}),{code:"TASK_DELETE_FORBIDDEN"});
+  await assert.rejects(api.handle("preview",{projectId,intent:"batch",verify:true,targets:[{workerSessionId:"logical:1",logicalSessionId:"logical:1"}]},actor),
+    {code:"UPDATE_REQUIRED",target:"client",feature:"sessions.cleanup"});
+  for (const status of ["none","removed","retired"]) {
+    const plan={...safe,inspection:{status}};
+    assert.equal(safePlanReason(plan,{intent:"batch"}),null);
+    assert.equal(safePlanReason(plan,{intent:"completed"}),"WORKTREE_UNAVAILABLE");
+  }
   assert.equal(safePlanReason({...safe,artifacts:[{}]}),"ARTIFACT_ATTACHED");
   assert.equal(safePlanReason({...safe,childWorkerSessionIds:["child"]}),"RELATED_SESSIONS");
   assert.equal(safePlanReason({...safe,associatedSessionCount:2}),"RELATED_SESSIONS");

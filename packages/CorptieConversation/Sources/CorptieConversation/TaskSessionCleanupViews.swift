@@ -27,6 +27,13 @@ public struct TaskDeletionOptionVisibility {
 
 public func taskSessionCleanupReason(_ code: String?) -> String {
     switch code {
+    case "SESSION_PINNED": "已固定，保留此会话"
+    case "CLEANUP_NOT_COMPLETE": "当前摘要未确认需求已完成"
+    case "CLEANUP_PENDING_REVIEW": "等待后台评估保留价值"
+    case "CLEANUP_RETAIN": "模型建议保留"
+    case "CLEANUP_MERGE_REQUIRED": "缺少合入项目维护分支的成功记录"
+    case "CLEANUP_GRACE": "等待工作树核对及 30 分钟保护期结束"
+    case "CLEANUP_DEVICE_PROTECTION": "尚未收到所有设备的无草稿确认"
     case "LOCAL_DRAFT": "有草稿或待发送的内容"
     case "TASK_NOT_FINISHED", "CHECKLIST_PENDING": "任务或清单尚未完成"
     case "SESSION_BUSY", "WAITING_INPUT", "START_IN_PROGRESS": "会话正在执行或等待处理"
@@ -170,6 +177,7 @@ public struct TaskSessionCleanupSheet: View {
     @State private var query = ""
     @State private var loading = true
     @State private var failed = false
+    @State private var update: ClientUpdateRequired?
 
     public init(scope: TaskSessionCleanupScope, cleanup: TaskSessionCleanup, open: @escaping TaskSessionCleanup.OpenClient,
                 protected: @escaping TaskSessionCleanup.Protected, submit: @escaping @MainActor ([TaskSessionCleanupItem]) -> Void) {
@@ -182,11 +190,11 @@ public struct TaskSessionCleanupSheet: View {
 
     public var body: some View {
         let visible = items.filter { query.isEmpty || ($0.title ?? $0.id).localizedCaseInsensitiveContains(query) }
-        let available = visible.filter { $0.state == .eligible && (!scope.automatic || verified.contains($0.id)) }
+        let available = visible.filter { $0.state == .eligible && (!scope.completedOnly || verified.contains($0.id)) }
         let chosen = available.filter { selected.contains($0.id) }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(scope.automatic ? "清理已完成会话" : "批量删除任务会话").font(.headline)
+                Text(scope.completedOnly ? "清理已完成会话" : "批量删除任务会话").font(.headline)
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }
             }
@@ -202,11 +210,13 @@ public struct TaskSessionCleanupSheet: View {
             }
             List(selection: Binding(get: { selected }, set: { edited = true; selected = $0 })) {
                 ForEach(visible) { item in
-                    let waiting = scope.automatic && item.state == .eligible && !verified.contains(item.id)
+                    let waiting = scope.completedOnly && item.state == .eligible && !verified.contains(item.id)
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.title ?? item.id).lineLimit(2)
-                            if item.state == .retained {
+                            if let reason = item.reviewReason, item.state == .eligible && !waiting || item.reason == "CLEANUP_RETAIN" {
+                                Text(verbatim: reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                            } else if item.state == .retained {
                                 Text(taskSessionCleanupReason(item.reason)).font(.caption).foregroundStyle(.secondary)
                             } else if waiting {
                                 Text("正在核对工作区…").font(.caption).foregroundStyle(.secondary)
@@ -226,7 +236,8 @@ public struct TaskSessionCleanupSheet: View {
             .overlay {
                 if !loading && visible.isEmpty && !failed { Text("没有匹配的任务会话").foregroundStyle(.secondary) }
             }
-            if failed { Text("未能完成检查，请确认主机版本、连接和权限。可从会话菜单查看删除影响。").font(.callout) }
+            if let update { Text(update.message).font(.callout) }
+            else if failed { Text("未能完成检查，请确认主机版本、连接和权限。可从会话菜单查看删除影响。").font(.callout) }
             if available.count > 500 {
                 Text("每次最多选择 500 个，请缩小选择范围。").font(.callout)
             }
@@ -261,13 +272,13 @@ public struct TaskSessionCleanupSheet: View {
                 let offset = items.count
                 items += page.items
                 cursor = page.next
-                guard scope.automatic else { continue }
+                guard scope.completedOnly else { continue }
                 let eligible = page.items.indices.filter { page.items[$0].state == .eligible }
                 for start in stride(from: 0, to: eligible.count, by: 6) {
                     try Task.checkCancellation()
                     let indices = eligible[start..<min(start + 6, eligible.count)]
-                    let results = try await cleanup.preview(scope.projectId, items: indices.map { page.items[$0] },
-                                                            client: client, verify: true)
+                    let results = try await cleanup.previewCompleted(scope.projectId, items: indices.map { page.items[$0] },
+                                                                     client: client)
                     for (index, item) in zip(indices, results) {
                         items[offset + index] = item
                         verified.insert(item.id)
@@ -277,6 +288,11 @@ public struct TaskSessionCleanupSheet: View {
                     }
                 }
             } while cursor != nil
+        } catch let issue as ClientUpdateRequired {
+            update = issue
+            failed = true
+            selected.removeAll()
+            verified.removeAll()
         } catch { failed = !Task.isCancelled }
     }
 }

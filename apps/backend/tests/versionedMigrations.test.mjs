@@ -394,6 +394,25 @@ test("v52 duplicate pending effects survive v53, including failure rollback and 
   assert.deepEqual(rows(), before);
 });
 
+test("v61 preserves both pending selection intents and allows the new completed-only policy", async t => {
+  const store = await memory(t);
+  const entries = loadMigrationSteps();
+  upgrade(store,entries.filter(s=>s.version<=60));
+  const insert = intent=>store.db.run(`INSERT INTO session_cleanup_items
+    (actor_id,request_id,project_id,worker_session_id,logical_id,stamp,intent)
+    VALUES('local',?,'work','session:1','session:1','unchanged',?)`,[intent,intent]);
+  insert("single");
+  insert("batch");
+  assert.throws(()=>insert("completed"));
+  upgrade(store,entries);
+  insert("completed");
+  assert.throws(()=>insert("invalid"));
+  assert.equal(upgrade(store,entries),false);
+  assert.deepEqual(store.selectAll(`SELECT intent FROM session_cleanup_items
+    WHERE intent=request_id AND stamp='unchanged' AND completed_at IS NULL ORDER BY intent`).map(row=>row.intent),
+    ["batch","completed","single"]);
+});
+
 test("v54 keeps pending cleanups conservative and never publishes historical orphan documents", async t => {
   const store = await memory(t);
   const entries = loadMigrationSteps();

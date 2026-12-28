@@ -71,7 +71,7 @@ function automationTurn(f, disposition="advance") {
   const repository=new TaskSummaryRepository(store);
   const basis=repository.basis(id);
   assert.ok(basis);
-  repository.publish(id,"ready",{schemaVersion:1,basis,disposition,intervention:disposition==="advance"?"required":"attention",
+  repository.publish(id,"ready",{schemaVersion:1,basis,disposition,generation:1,focus:"Button",progress:"Merged",messageSummary:"Completed the fix",intervention:disposition==="advance"?"required":"attention",
     nextAction:disposition==="advance"?"untrusted model wording":"",targetMessageId:"reply",sourceRefs:["question","reply"]});
 }
 
@@ -137,10 +137,7 @@ test("project advance honors budget, user and mailbox pauses, then uses the exis
   await f.mailbox.validateOperation(op);
 });
 
-test("automatic deletion requires the completed merge into the project branch and every checklist, including hidden plans",async t=>{
-  const f=await fixture(t),plan=await f.create();
-  const {store,namedStore,project,sessionId:id}=f;
-  await namedStore.projectTaskUpdateProject(project.id,{},automationSettings);
+function cleanupWorkspace({store,project,sessionId:id},operationType) {
   store.createWorkspace({workspaceId:"workspace:test",kind:"linkedLocal",ownership:"userManaged",rootPath:store.dataRoot});
   store.db.run("INSERT INTO git_repositories VALUES('repo','workspace:test','/private/test/.git','now','now')");
   for(const name of ["release","feature"])store.db.run(`INSERT INTO git_worktrees
@@ -150,25 +147,38 @@ test("automatic deletion requires the completed merge into the project branch an
     VALUES(?,'repo','release','refs/heads/release','ready')`,[project.id]);
   store.db.run("UPDATE logical_sessions SET active_workspace_id='feature',repository_id='repo' WHERE logical_session_id=?",[id]);
   store.db.run("UPDATE provider_thread_bindings SET worktree_id='feature' WHERE logical_session_id=?",[id]);
-  await f.repository.saveRuntime(plan.planId,{enabled:true,state:"completed",generation:1,responsibleSessionId:id});
-  store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.closed',1)");
-  automationTurn(f,"complete");
-  const read=()=>namedStore.readAutomaticCleanupCandidate(project.id,id);
-  assert.equal(automationEvidence(store,id,"complete"),null);
-  store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.steps[0].status','completed')");
-  assert.ok(automationEvidence(store,id,"complete"));
-  assert.equal(await read(),null);
-  const details={plan:{operationType:"sync",targetWorktreeId:"release",targetBranchName:"release",
+  const details={plan:{operationType,targetWorktreeId:"release",targetBranchName:"release",
     items:[{worktreeId:"feature",branchName:"feature",sourceHeadBefore:"abc",mergeStatus:"completed"}]}};
   store.db.run(`INSERT INTO worktree_integration_jobs(id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
     VALUES('merge','repo','completed','completed','test',?,'now','now')`,[JSON.stringify(details)]);
-  assert.equal(await read(),null);
+}
+
+test("automatic deletion requires the completed merge into the project branch and every checklist, including hidden plans",async t=>{
+  const f=await fixture(t),plan=await f.create();
+  const {store,namedStore,project,sessionId:id}=f;
+  await namedStore.projectTaskUpdateProject(project.id,{},automationSettings);
+  cleanupWorkspace(f,"sync");
+  await f.repository.saveRuntime(plan.planId,{enabled:true,state:"completed",generation:1,responsibleSessionId:id});
+  store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.closed',1)");
+  automationTurn(f,"complete");
+  const read=async()=>(await namedStore.readSessionCleanupCandidates(project.id,[{workerSessionId:id}],"","completed"))[0];
+  assert.equal(automationEvidence(store,id,"complete"),null);
+  assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
+  store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.steps[0].status','completed')");
+  assert.ok(automationEvidence(store,id,"complete"));
+  assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
+  assert.equal((await read()).reason,"CLEANUP_MERGE_REQUIRED");
   store.db.run("UPDATE worktree_integration_jobs SET details_json=json_set(details_json,'$.plan.operationType','merge')");
+  const [input]=await namedStore.readCleanupReviewInputs(project.id,[id]);
+  assert.ok(input);
+  assert.equal((await read()).reason,"CLEANUP_PENDING_REVIEW");
+  await namedStore.saveCleanupReviews(project.id,[{...input,recommendCleanup:true,reason:"Merged"}]);
   const item=await read();
   assert.equal(item?.head,"abc");
+  assert.equal(item.automatic,true);
   store.db.run("UPDATE logical_sessions SET pinned=1 WHERE logical_session_id=?",[id]);
-  assert.equal(await read(),null);
-  const actor={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:item.proof};
+  assert.equal((await read()).reason,"SESSION_PINNED");
+  const actor={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:item.stamp};
   const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
     branchName:"feature",headOid:"abc",artifactIds:[]};
   await assert.rejects(namedStore.claimSessionCleanupItem(actor,"request-stale",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
@@ -177,6 +187,51 @@ test("automatic deletion requires the completed merge into the project branch an
   assert.equal(operation.input.mode,"safe");
   assert.equal(operation.input.deleteWorktree,true);
   assert.equal(operation.input.quickCleanup,true);
+  assert.equal(operation.input.cleanupIntent,"completed");
+});
+
+test("cleanup review without checklist or automatic opt-in follows the exact summary generation and never grants automatic deletion",async t=>{
+  const f=await fixture(t);
+  const {store,namedStore,project,sessionId:id}=f;
+  cleanupWorkspace(f,"merge");
+  automationTurn(f,"complete");
+  const page=async()=> (await namedStore.readProjectAutomationPage({advance:false,cleanup:true})).items;
+  const read=async(intent="completed")=>(await namedStore.readSessionCleanupCandidates(project.id,[{workerSessionId:id}],"",intent))[0];
+  assert.equal((await page())[0].needsReview,1);
+  const [input]=await namedStore.readCleanupReviewInputs(project.id,[id]);
+  assert.equal(input.context.firstRequest,"question");
+  assert.equal(input.context.messageSummary,"Completed the fix");
+  const approve={...input,recommendCleanup:true,reason:"Small fix delivered"};
+  await namedStore.saveCleanupReviews(project.id,[{...approve,generation:0}]);
+  await namedStore.saveCleanupReviews(project.id,[{...approve,basisHash:"stale"}]);
+  assert.equal((await read()).reason,"CLEANUP_PENDING_REVIEW");
+  await namedStore.saveCleanupReviews(project.id,[{...input,recommendCleanup:false,reason:"Keep discussion"}]);
+  assert.deepEqual(await page(),[]);
+  assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
+  await namedStore.saveCleanupReviews(project.id,[approve]);
+  assert.equal((await read()).reason,"CLEANUP_RETAIN");
+  assert.equal((await read("batch")).reason,null);
+  const repo=new TaskSummaryRepository(store);
+  const {content}=JSON.parse(store.getWorkerSession(id).user_summary_json);
+  repo.publish(id,"ready",{...content,generation:2});
+  await namedStore.saveCleanupReviews(project.id,[approve]);
+  assert.equal((await read()).reason,"CLEANUP_PENDING_REVIEW");
+  await namedStore.saveCleanupReviews(project.id,[{...approve,generation:2}]);
+  assert.equal((await page())[0].needsReview,0);
+  const item=await read();
+  assert.equal(item.automatic,false);
+  assert.equal(item.reviewReason,approve.reason);
+  assert.notEqual(item.stamp,(await read("batch")).stamp);
+  const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
+    branchName:"feature",headOid:"abc",artifactIds:[]};
+  const automatic={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:item.stamp};
+  await assert.rejects(namedStore.claimSessionCleanupItem(automatic,"disabled",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
+  const actor={type:"user",id:"user:local-macos"};
+  await namedStore.enqueueSessionCleanup(actor,"manual-1",project.id,[item],"completed");
+  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"manual-1",item,{...target,headOid:"different"}),{code:"CLEANUP_SCOPE_CHANGED"});
+  repo.publish(id,"stale");
+  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"manual-1",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
+  assert.equal(store.getWorkerSession(id).deletion_status,null);
 });
 
 test('startup only schedules the live owner when stale checklist rows survived deletion', async t => {
