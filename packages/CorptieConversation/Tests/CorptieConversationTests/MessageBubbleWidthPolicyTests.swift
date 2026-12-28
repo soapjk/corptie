@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieClientCore
 #if os(macOS)
 import AppKit
 #endif
@@ -53,7 +54,7 @@ struct MessageBubbleWidthPolicyTests {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CorptieConversation/ProcessCard.swift")
         let contents = try String(contentsOf: source, encoding: .utf8)
-        let start = try #require(contents.range(of: "ProcessCardSummaryLabel(summary:"))
+        let start = try #require(contents.range(of: "Text(verbatim: summary)"))
         let end = try #require(contents.range(of: "if let progressLabel", range: start.upperBound..<contents.endIndex))
         let summary = contents[start.lowerBound..<end.lowerBound]
         #expect(summary.contains(".lineLimit(nil)"))
@@ -61,6 +62,60 @@ struct MessageBubbleWidthPolicyTests {
     }
 
     #if os(macOS)
+    @Test @MainActor func inlineActivityFitsBesideHistoryAndRevealsFailuresInBothAppearances() throws {
+        _ = NSApplication.shared
+        let steps = (0..<15).map { index in
+            ConversationExecutionStep(id: "cmd-\(index)", kind: .action, state: .completed,
+                title: "command \(index)", detail: nil, sourceType: "commandExecution")
+        }
+        let phases = ExecutionPhase.project(steps)
+        func row(_ state: ConversationProcessState, reason: String? = nil) -> some View {
+            ProcessCardLayout(expanded: false, laneWidth: 300) {
+                ProcessCard(presentation: .init(state: state, count: steps.count,
+                    duration: state == .running ? "1m 11s" : "1m 18s",
+                    currentStepTitle: state == .running ? "正在核对远端记录" : nil),
+                    phases: phases, languageCode: "zh-Hans", failureDetail: reason,
+                    isActive: false, expanded: false, toggle: {}) {
+                        Color.clear.frame(height: 1_000)
+                    }
+            }
+        }
+        let done = NSHostingView(rootView: row(.completed)).fittingSize
+        let live = NSHostingView(rootView: row(.running)).fittingSize
+        let error = NSHostingView(rootView: row(.failed, reason: "远端查询超时，请稍后查看同步记录。")).fittingSize
+        #expect(live.height > done.height)
+        #expect(error.height > done.height)
+        #expect([done, live, error].allSatisfy { $0.width <= 296 && $0.height < 120 })
+
+        func column(_ scheme: ColorScheme) -> some View {
+            VStack(alignment: .leading, spacing: 15) {
+                row(.running)
+                Divider()
+                row(.completed)
+                Divider()
+                row(.failed, reason: "远端查询超时，请稍后查看同步记录。")
+            }
+            .frame(width: 300, alignment: .leading)
+            .padding(20)
+            .background(scheme == .light ? Color.white : Color(white: 0.12))
+            .environment(\.colorScheme, scheme)
+        }
+        let host = NSHostingView(rootView: HStack(spacing: 0) { column(.light); column(.dark) })
+        host.setFrameSize(host.fittingSize)
+        #expect(abs(host.bounds.width - 680) < 1)
+        guard let path = ProcessInfo.processInfo.environment["CORPTIE_INLINE_PROCESS_PREVIEW"] else { return }
+        let window = NSWindow(contentRect: host.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
+        let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: image)
+        let png = try #require(image.representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: path))
+    }
+
     @Test @MainActor func processCardNativeFittingWidth() {
         for (natural, expanded, lane, expected): (CGFloat, Bool, CGFloat, CGFloat) in [
             (120, false, 700, 120), (140, false, 700, 140), (900, false, 320, 316),
@@ -74,11 +129,11 @@ struct MessageBubbleWidthPolicyTests {
     }
 
     @Test @MainActor func collapsedSummaryMeasuresWrappedHeightInAnIntrinsicHost() {
-        for summary in ["处理中 1小时 2分钟 2秒 · 1 步", "Working for 1h 2m 2s · 1 step"] {
+        for language in ["zh", "en"] {
             func size(_ lane: CGFloat) -> CGSize {
                 let host = NSHostingView(rootView: ProcessCardLayout(expanded: false, laneWidth: lane) {
-                    ProcessCard(summary: summary, symbol: "clock", tint: .secondary,
-                                expanded: false, toggle: {}) { EmptyView() }
+                    ProcessCard(presentation: .init(state: .completed, count: 1, duration: "1h 2m 2s"),
+                                phases: [], languageCode: language, expanded: false, toggle: {}) { EmptyView() }
                 })
                 return host.fittingSize
             }
@@ -86,7 +141,7 @@ struct MessageBubbleWidthPolicyTests {
             let narrow = size(140)
             #expect(wide.width < 616)
             #expect(narrow.width <= 136)
-            #expect(narrow.height > wide.height + 6)
+            #expect(narrow.height > wide.height + 6, "\(language) narrow \(narrow), wide \(wide)")
         }
     }
     #endif

@@ -93,10 +93,11 @@ final class ProcessCardMigrationTests: XCTestCase {
         }
         try await Task.sleep(for: .milliseconds(1350))
         let mounted = try XCTUnwrap(cell(in: host))
-        let first = try XCTUnwrap(mounted.displayedProcessSummary)
+        XCTAssertTrue(mounted.processClockActive)
+        let first = try XCTUnwrap(mounted.displayedProcessElapsed)
         let updates = mounted.hostUpdateCount
         try await Task.sleep(for: .milliseconds(1200))
-        XCTAssertNotEqual(mounted.displayedProcessSummary, first)
+        XCTAssertNotEqual(mounted.displayedProcessElapsed, first)
         XCTAssertEqual(mounted.hostUpdateCount, updates)
     }
 
@@ -115,9 +116,9 @@ final class ProcessCardMigrationTests: XCTestCase {
         let widthUpdates = cell.widthLayoutUpdateCount
         let hostUpdates = cell.hostUpdateCount
         cell.refreshProcessElapsed(now: start.addingTimeInterval(5))
-        XCTAssertEqual(cell.displayedProcessSummary, "Working for 5s · 1 step")
+        XCTAssertEqual(cell.displayedProcessElapsed, "5s")
         cell.refreshProcessElapsed(now: start.addingTimeInterval(6))
-        XCTAssertEqual(cell.displayedProcessSummary, "Working for 6s · 1 step")
+        XCTAssertEqual(cell.displayedProcessElapsed, "6s")
         XCTAssertEqual(cell.contentConfigurationCount, configurations)
         XCTAssertEqual(cell.widthLayoutUpdateCount, widthUpdates)
         let tickStart = ProcessInfo.processInfo.systemUptime

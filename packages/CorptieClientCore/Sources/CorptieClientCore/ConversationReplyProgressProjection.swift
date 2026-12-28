@@ -120,10 +120,24 @@ public enum ConversationReplyProgressProjection {
                 }
                 return false
             }
-            // Keep standalone plans beside the aggregate, before the live text.
-            // Later tool segments and commentary must not move a plan across the reply.
+            // Keep the live explanation above the activity it describes. The
+            // history and standalone plans still precede the final response.
             for preceding in start..<first where !isQuestion(preceding) && !isPlan(preceding) { append(entries[preceding]) }
+            if let latest { result.append(entries[latest]) }
             if (!completed || !archived.isEmpty), let archiveID = processID ?? archived.first.map({ "commentary:" + $0.id }) {
+                let request = input?.timelineTurnID == turnID ? input : nil
+                var reason: String?
+                if ended && !completed {
+                    reason = intermediate.lazy.compactMap { entries[$0].processFailureDetail }.last
+                        ?? request?.timelineFailureDetail
+                    // An earlier warning is not an explanation for stopping the turn.
+                    if reason == nil, lastStatus == "failed" || lastStatus == "error",
+                       let diagnostic = archived.last(where: {
+                        $0.type == "error" || $0.id.hasPrefix("turn-failure:") || $0.id.hasPrefix("provider-response-timeout:")
+                    }) {
+                        reason = diagnostic.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
                 result.append(.init(kind: .process(turnId: archiveID, items: archived),
                     processReplyCompleted: completed, processReplyState: {
                         if completed { return .completed }
@@ -137,14 +151,13 @@ public enum ConversationReplyProgressProjection {
                         case nil: return intermediate.compactMap { entries[$0].processReplyState }.last
                             ?? ConversationProcessPresentation.state(for: archived)
                         }
-                    }(), processFailureDetail: intermediate.compactMap { entries[$0].processFailureDetail }.last,
+                    }(), processFailureDetail: reason,
                     processRowIdentity: processIdentity, replyStartedAt:
-                        (input?.timelineTurnID == turnID ? input?.processStartedAt : nil)
+                        request?.processStartedAt
                         ?? intermediate.lazy.compactMap { entries[$0].replyStartedAt }.first,
                     executionTurn: input?.executionTurn.flatMap { $0.turnId == turnID ? $0 : nil }))
             }
             for plan in plans { append(entries[plan]) }
-            if let latest { result.append(entries[latest]) }
             for remaining in segment where !isIntermediate(remaining) && !isPlan(remaining) && (remaining >= first || isQuestion(remaining)) {
                 append(entries[remaining])
             }

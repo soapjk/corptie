@@ -40,7 +40,7 @@ final class ProcessCollapseGeometryTests: XCTestCase {
             window.layoutIfNeeded()
             coordinator.onToggleExpansion = { [weak self] id in
                 guard let self else { return }
-                XCTAssertEqual(id, self.entry.processDisclosureID)
+                XCTAssertEqual(id, self.entry.processDisclosureID())
                 self.expanded.toggle(); self.toggles += 1
                 self.apply()
             }
@@ -55,7 +55,7 @@ final class ProcessCollapseGeometryTests: XCTestCase {
         func apply() {
             let history = (0..<10).map { text("history:\($0)", "Earlier \($0)\nSecond line") }
             let process = builder.nativeAppKitRow(entry,
-                expandedTurnIds: expanded ? [entry.processDisclosureID] : [])
+                expandedTurnIds: expanded ? [entry.processDisclosureID()] : [])
             var body = text("body", "我先查看实际消息和执行记录，确认连续输入卡在受理、执行还是回复展示。\n第二行正文边界探针。")
             body.contentRevision = bodyRevision
             let tail = trailingHistory ? (0..<20).map { text("tail:\($0)", "Later message \($0)") } : []
@@ -150,7 +150,7 @@ final class ProcessCollapseGeometryTests: XCTestCase {
         defer { h.close() }
         h.trailingHistory = true
         h.apply(); await settle()
-        h.coordinator.scrollToTurn(h.entry.processDisclosureID); await settle()
+        h.coordinator.scrollToTurn(h.entry.processDisclosureID()); await settle()
         XCTAssertFalse(h.coordinator.followsLatest)
         let offset = h.table.rect(ofRow: 10).minY - h.scroll.contentView.bounds.minY
         for _ in 0..<3 {

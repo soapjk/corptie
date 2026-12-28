@@ -55,6 +55,7 @@ struct AppKitChatTimelineRow: Identifiable {
     var bottomRowInset: CGFloat { isReplyProse && !isCommentary ? 6 : topRowInset }
     var processParentID: String? = nil
     var processPhases: [ExecutionPhase] = []
+    var processFailureDetail: String?
     var phaseButtonAction: (() -> Void)?
     var phaseButtonTitle: String? = nil
     var processStep: NativeExecutionTimelineStep? = nil
@@ -269,8 +270,9 @@ struct AppKitChatTimelineRow: Identifiable {
         return processPlan.progressLabel(locale: Locale(identifier: processLanguageCode ?? "en"))
     }
 
-    var processPlanProgress: Double? {
-        processPlan?.completionFraction
+    var processPresentation: ConversationProcessPresentation {
+        ConversationProcessPresentation(state: processState, count: processCount ?? 0,
+            duration: processDuration, currentStepTitle: processCurrentStepTitle, subagentCount: processSubagentCount)
     }
 }
 

@@ -178,6 +178,33 @@ import CorptieConversation
 #endif
 
 @MainActor final class RunningRingLayoutTests: XCTestCase {
+    func testInlineActivityUsesAvailableWidthAndOnlyMountsDetailsOnDemand() {
+        func measure(_ width: CGFloat, state: ConversationProcessState, expanded: Bool,
+                     typeSize: DynamicTypeSize = .large) -> CGSize {
+            let host = UIHostingController(rootView: ProcessCardLayout(expanded: expanded, laneWidth: width) {
+                ProcessCard(presentation: .init(state: state, count: 15, duration: "1m 11s",
+                    currentStepTitle: "正在核对同步任务的远端回执和本地记录"),
+                    phases: [], languageCode: "zh", isActive: false, expanded: expanded, toggle: {}) {
+                        Color.clear.frame(height: 180)
+                    }
+            }.environment(\.dynamicTypeSize, typeSize))
+            return host.sizeThatFits(in: CGSize(width: width, height: 1_000))
+        }
+        for width: CGFloat in [300, 740] {
+            let done = measure(width, state: .completed, expanded: false)
+            let live = measure(width, state: .running, expanded: false)
+            let open = measure(width, state: .running, expanded: true)
+            XCTAssertGreaterThanOrEqual(done.height, 44)
+            XCTAssertGreaterThan(live.height, done.height)
+            XCTAssertGreaterThanOrEqual(open.height, 180)
+            XCTAssertLessThan(live.height, 180)
+            XCTAssertLessThanOrEqual(live.width, width)
+        }
+        let large = measure(300, state: .running, expanded: false, typeSize: .accessibility2)
+        XCTAssertLessThanOrEqual(large.width, 300)
+        XCTAssertGreaterThan(large.height, measure(300, state: .running, expanded: false).height)
+    }
+
     func testLayoutAndUpdatesKeepOneRotationWithoutPositionAnimation() throws {
         let host = UIHostingController(rootView: TaskActivityIndicator(activity: .processing)
             .environment(\.scenePhase, .active))
@@ -653,7 +680,7 @@ enum LongReplySample {
                 if id == "history" { return AnyView(Text(id).frame(height: 900)) }
                 if id == "stopped" {
                     return AnyView(ProcessCardLayout(expanded: false, laneWidth: width) {
-                        ProcessCard(summary: "已停止处理", symbol: "stop.circle", tint: .gray,
+                        ProcessCard(presentation: .init(state: .cancelled, count: 0), phases: [], languageCode: "zh",
                                     expanded: false, toggle: nil) { EmptyView() }
                     })
                 }

@@ -52,25 +52,30 @@ struct TelegramTimeline: NSViewRepresentable {
         private var processTimer: Timer?
         private var processIndex: Int?
         private weak var processTable: TableView?
-        private var processClockEnabled = false
+        fileprivate private(set) var processClockEnabled = false
 
         func updateProcessClock(in table: TableView, rows: [AppKitChatTimelineRow], enabled: Bool, rowsChanged: Bool) {
             // A text-only revision cannot introduce a running process. Remember
             // a negative lookup too, so an idle clock never scans the history.
-            guard rowsChanged || enabled != processClockEnabled else { return }
+            let changed = enabled != processClockEnabled
+            guard changed || (enabled && rowsChanged) else { return }
             processClockEnabled = enabled
-            guard enabled else {
-                stopProcessClock()
-                return
-            }
             guard let index = rows.lastIndex(where: {
-                $0.nativeStyle == .process && $0.processState == .running && $0.processStartedAt != nil
+                $0.nativeStyle == .process && $0.processState == .running
             }) else {
                 stopProcessClock()
                 return
             }
             // The bottom spacer is row zero; prepending older history preserves this index.
-            processIndex = rows.count - index
+            let position = rows.count - index
+            if changed, position < table.count, let view = table.viewNecessary(at: position) as? TelegramTimelineRow {
+                view.setProcessClockActive(enabled)
+            }
+            guard enabled, rows[index].processStartedAt != nil else {
+                stopProcessClock()
+                return
+            }
+            processIndex = position
             guard processTimer == nil else { return }
             let interval = ConversationProcessPresentation.elapsedRefreshInterval
             processTable = table
@@ -1731,6 +1736,11 @@ private final class TelegramTimelineRow: TableRowView {
         (item as? TelegramTimelineItem)?.mountedCell?.content?.refreshProcessElapsed(now: Date())
     }
 
+    func setProcessClockActive(_ active: Bool) {
+        let renderer = (item as? TelegramTimelineItem)?.mountedCell?.content as? AppKitSharedMessageTextCell
+        renderer?.processClockActive = active
+    }
+
     override func canAnimateUpdate(_ item: TableRowItem) -> Bool {
         if let next = item as? TelegramTimelineItem, let previous = self.item as? TelegramTimelineItem,
            previous.row.id == next.row.id, previous.row.sessionID == next.row.sessionID,
@@ -1794,6 +1804,9 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         model.mountedCell = self
         let lane = model.readingLane(viewportWidth: width)
         let renderer = model.cell(width: max(1, lane.width), preview: timeline?.allowsProsePreview == true, worker: timeline?.messageRenderer, reusing: content)
+        if model.row.processState == .running, let coordinator = timeline?.renderCoordinator {
+            (renderer as? AppKitSharedMessageTextCell)?.processClockActive = coordinator.processClockEnabled
+        }
         (renderer as? AppKitSharedMessageTextCell)?.scheduleBodyCommit = { [weak self, weak model] in
             guard let self, let model, self.model === model else { return }
             self.timeline?.bodyReady(self)

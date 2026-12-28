@@ -16,7 +16,7 @@ struct ConversationSkinTests {
     @Test func flatDistinguishesReadingFromInteractiveAndStructuredContent() {
         let skin = ConversationSkin.codexFlat
         #expect(skin.surface(for: .assistant) == .plain)
-        #expect(skin.surface(for: .process) == .legacy)
+        #expect(skin.surface(for: .process) == .plain)
         #expect(skin.surface(for: .plan) == .legacy)
         #expect(skin.surface(for: .user) == .bubble)
         #expect(skin.surface(for: .structured) == .legacy)

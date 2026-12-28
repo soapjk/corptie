@@ -7,11 +7,12 @@ import AppKit
 import UIKit
 #endif
 
-/// Shared process-card chrome. Platforms supply the selectable detail text leaf.
+/// The AppKit clock updates just the elapsed label of a mounted row.
 @MainActor @Observable
-public final class ProcessCardSummary {
+public final class ProcessElapsedTime {
     public var text: String?
-    public init(text: String? = nil) { self.text = text }
+    public var isActive = true
+    public init() {}
 }
 
 /// Viewport geometry for the one visible, expanded process card that can be
@@ -116,150 +117,148 @@ struct ConversationDisclosureButton<Label: View>: View {
 
 public struct ProcessCard<Details: View>: View {
     @Environment(\.conversationStrings) private var strings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var summarySize: CGFloat = 12
-    @ScaledMetric(relativeTo: .caption) private var secondarySize: CGFloat = 12
-    @ScaledMetric(relativeTo: .caption) private var progressSize: CGFloat = 12
-    @ScaledMetric(relativeTo: .caption) private var headerHeight: CGFloat = 22
-    private let summary: String
-    private let summaryOverride: ProcessCardSummary?
-    private let liveSummary: ((Date) -> String)?
-    private let secondary: String?
-    private let symbol: String
-    private let tint: Color
+    @ScaledMetric(relativeTo: .body) private var activitySize: CGFloat = 13
+
+    private let presentation: ConversationProcessPresentation
+    private let phases: [ExecutionPhase]
+    private let languageCode: String
+    private let failureDetail: String?
+    private let elapsedOverride: ProcessElapsedTime?
+    private let liveElapsed: ((Date) -> String)?
+    private let isActive: Bool
     private let expanded: Bool
-    private let progress: Double?
     private let progressLabel: String?
     private let toggle: (() -> Void)?
     private let details: () -> Details
 
-    private var surfaceColor: Color {
-        #if os(macOS)
-        Color(nsColor: .controlBackgroundColor)
+    public init(presentation: ConversationProcessPresentation, phases: [ExecutionPhase], languageCode: String,
+                failureDetail: String? = nil, elapsedOverride: ProcessElapsedTime? = nil,
+                liveElapsed: ((Date) -> String)? = nil, isActive: Bool = true,
+                expanded: Bool, progressLabel: String? = nil, toggle: (() -> Void)?,
+                @ViewBuilder details: @escaping () -> Details) {
+        self.presentation = presentation
+        self.phases = phases
+        self.languageCode = languageCode
+        self.failureDetail = failureDetail
+        self.elapsedOverride = elapsedOverride
+        self.liveElapsed = liveElapsed
+        self.isActive = isActive
+        self.expanded = expanded && toggle != nil
+        self.progressLabel = progressLabel
+        self.toggle = toggle
+        self.details = details
+    }
+
+    private var symbol: String {
+        guard presentation.state == .running else { return presentation.state.symbolName }
+        return phases.last?.category == .command ? "terminal" : "list.bullet"
+    }
+
+    private var disclosureHeight: CGFloat {
+        #if os(iOS)
+        toggle == nil ? 24 : 44
         #else
-        Color(uiColor: .secondarySystemBackground)
+        22
         #endif
     }
 
-    public init(summary: String, summaryOverride: ProcessCardSummary? = nil,
-                liveSummary: ((Date) -> String)? = nil, secondary: String? = nil,
-                symbol: String, tint: Color, expanded: Bool,
-                progress: Double? = nil, progressLabel: String? = nil,
-                toggle: (() -> Void)?, @ViewBuilder details: @escaping () -> Details) {
-        self.summary = summary; self.secondary = secondary
-        self.summaryOverride = summaryOverride; self.liveSummary = liveSummary
-        self.symbol = symbol; self.tint = tint
-        self.expanded = expanded && toggle != nil; self.progress = progress; self.progressLabel = progressLabel
-        self.toggle = toggle; self.details = details
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                Image(systemName: symbol).foregroundStyle(tint)
-                ProcessCardSummaryLabel(summary: summary, override: summaryOverride, liveSummary: liveSummary)
-                    .font(.system(size: summarySize, weight: .medium)).monospacedDigit()
-                    .foregroundStyle(.primary)
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-                if let progressLabel {
-                    Text(progressLabel).font(.system(size: progressSize, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .lineLimit(1)
-                }
-                if toggle != nil {
-                    ProcessDisclosureChevron(expanded: expanded)
-                        .font(.system(size: progressSize, weight: .medium)).foregroundStyle(.secondary)
-                }
+    private func header(_ summary: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .foregroundStyle(presentation.state == .failed ? Color.red : .secondary)
+                .accessibilityHidden(true)
+            Text(verbatim: summary)
+                .lineLimit(nil)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+            if let progressLabel {
+                Text(verbatim: progressLabel).lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: headerHeight, alignment: .leading)
-            if let secondary, !secondary.isEmpty {
-                Text(secondary).font(.system(size: secondarySize))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    .padding(.leading, 20)
+            if toggle != nil {
+                ProcessDisclosureChevron(expanded: expanded)
+                    .font(.system(size: summarySize - 2, weight: .medium))
+                    .accessibilityHidden(true)
             }
         }
+        .font(.system(size: summarySize)).monospacedDigit()
+        .foregroundStyle(.secondary)
+        .frame(minHeight: disclosureHeight, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let toggle {
-                ConversationDisclosureButton(expanded: expanded, action: toggle) {
-                    header
-                }
-                .accessibilityLabel([summary, progressLabel, secondary].compactMap { $0 }.joined(separator: "，"))
-                .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
-                .accessibilityIdentifier("chat.timeline.process-disclosure")
-            } else {
-                header.accessibilityElement(children: .combine)
-            }
-            #if os(macOS)
-            Group {
-                if expanded {
-                    details().transition(.asymmetric(insertion: .offset(y: -9).combined(with: .opacity),
-                                                     removal: .identity))
-                }
-            }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: expanded)
-            #else
-            if expanded { details() }
-            #endif
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, expanded ? 3 : 4)
-        .padding(.bottom, expanded ? 13 : 4)
-        .modifier(ConversationContentSurface(cornerRadius: expanded ? 12 : 10,
-            tint: tint, fallback: surfaceColor, tintOpacity: expanded ? 0.08 : 0.06, role: .process))
-        .overlay(alignment: .bottomLeading) {
-            if let progress {
-                GeometryReader { geometry in
-                    Capsule().fill(tint.opacity(0.12))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(tint)
-                                .frame(width: geometry.size.width * min(1, max(0, progress)))
-                        }
-                }
-                .frame(height: 2)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 2)
+    private var activity: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            // The native ring draws a CGColor, so resolve the local appearance
+            // before crossing into AppKit/UIKit.
+            TaskActivityIndicator(activity: .processing, isActive: elapsedOverride?.isActive ?? isActive,
+                                  runningColor: colorScheme == .dark ? .white : .black)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
                 .accessibilityHidden(true)
+            Text(verbatim: presentation.activityLabel(phases: phases, languageCode: languageCode))
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+            if presentation.count > 0 {
+                ProcessElapsedLabel(duration: presentation.duration, languageCode: languageCode,
+                                    override: elapsedOverride, liveElapsed: liveElapsed)
+                    .font(.system(size: summarySize)).monospacedDigit().foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .font(.system(size: activitySize))
+        .frame(minHeight: 22, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let summary = presentation.historyLabel(phases: phases, languageCode: languageCode) {
+                if let toggle {
+                    ConversationDisclosureButton(expanded: expanded, action: toggle) {
+                        header(summary)
+                    }
+                    .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
+                    .accessibilityIdentifier("chat.timeline.process-disclosure")
+                } else {
+                    header(summary).accessibilityElement(children: .combine)
+                }
+            }
+            if presentation.state == .failed || presentation.state == .cancelled,
+               let reason = failureDetail, !reason.isEmpty, !expanded || presentation.count > 0 {
+                Text(verbatim: reason)
+                    .font(.system(size: activitySize))
+                    .lineLimit(expanded || toggle == nil ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            if presentation.state == .running { activity }
+            if expanded { details() }
+        }
+        .padding(.vertical, 3)
     }
 }
 
-/// Only this text leaf observes elapsed-time changes.
-private struct ProcessCardSummaryLabel: View {
-    let summary: String
-    let override: ProcessCardSummary?
-    let liveSummary: ((Date) -> String)?
-
-    var body: some View {
-        Group {
-            if let liveSummary {
-                ProcessCardLiveSummaryLabel(summary: liveSummary)
-            } else {
-                Text(override?.text ?? summary)
-            }
-        }
-    }
-}
-
-private struct ProcessCardLiveSummaryLabel: View {
-    let summary: (Date) -> String
+private struct ProcessElapsedLabel: View {
+    let duration: String?
+    let languageCode: String
+    let override: ProcessElapsedTime?
+    let liveElapsed: ((Date) -> String)?
     @State private var visible = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: ConversationProcessPresentation.elapsedRefreshInterval,
-                                paused: !visible)) { context in
-            Text(summary(context.date))
+        if let liveElapsed {
+            TimelineView(.animation(minimumInterval: ConversationProcessPresentation.elapsedRefreshInterval,
+                                    paused: !visible)) { context in
+                Text(verbatim: "· " + liveElapsed(context.date))
+            }
+            .onAppear { visible = true }
+            .onDisappear { visible = false }
+        } else if let value = override?.text ?? duration.map({ ConversationProcessPresentation.elapsedLabel($0, languageCode: languageCode) }) {
+            Text(verbatim: "· " + value)
         }
-        .onAppear { visible = true }
-        .onDisappear { visible = false }
     }
 }
 
@@ -298,7 +297,11 @@ public struct ExecutionPhaseButton: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text(verbatim: title).font(.callout).multilineTextAlignment(.leading)
             }
+            .foregroundStyle(.secondary)
             .padding(.vertical, 5)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #endif
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }

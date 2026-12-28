@@ -47,16 +47,16 @@ final class DetailIncrementalProjectionTests: XCTestCase {
             source.append(progress)
         }
         for index in 0..<40 { appendSegment(index) }
-        let prefix = ["message:earlier", "message:answer", "message:live", "process:input:live", "message:plan"]
+        let prefix = ["message:earlier", "message:answer", "message:live"]
         let cache = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 5)
         XCTAssertEqual(cache.totalDisplayEntryCount, 5)
-        XCTAssertEqual(cache.displayEntries.map(\.id), prefix + ["message:comment-39"])
+        XCTAssertEqual(cache.displayEntries.map(\.id), prefix + ["message:comment-39", "process:input:live", "message:plan"])
         source[3].text = "Updated plan"
         appendSegment(40)
         let next = try XCTUnwrap(DetailIncrementalProjection(cache: cache).project(
             for: detail(source), sessionId: "session", visibleMessageLimit: 5))
         let complete = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 5)
-        XCTAssertEqual(next.visibleEntries.map(\.id), prefix + ["message:comment-40"])
+        XCTAssertEqual(next.visibleEntries.map(\.id), prefix + ["message:comment-40", "process:input:live", "message:plan"])
         XCTAssertEqual(next.visibleEntries.map(\.id), complete.displayEntries.map(\.id))
         XCTAssertEqual(next.totalCount, complete.totalDisplayEntryCount)
         XCTAssertEqual(next.visibleEntries.first(where: { $0.id == "message:plan" })?.messageItems.first?.text,

@@ -254,7 +254,7 @@ struct ConversationNativeRowBuilder {
             collaborationRoute = collaboration?.route
         case .process(let turnId, let items):
             messageStatus = nil
-            processPlan = items.compactMap(\.executionPlan).last(where: { $0.schemaVersion == 1 })
+            processPlan = items.last(where: { $0.executionPlan?.schemaVersion == 1 })?.executionPlan
             images = items.filter { $0.type != "imageView" }.flatMap { item in
                 let managed = (item.images ?? []).map { image in
                     ChatTimelineImage(
@@ -272,7 +272,9 @@ struct ConversationNativeRowBuilder {
                 return managed + local
             }
             let hasProcessDetails = !items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty
-            let expanded = hasProcessDetails && expandedTurnIds.contains(entry.processDisclosureID)
+            let turn = ConversationExecutionTurn.resolve(entry, current: executionTurn)
+            let disclosureID = entry.processDisclosureID(resolvedTurn: turn)
+            let expanded = hasProcessDetails && expandedTurnIds.contains(disclosureID)
             processSteps = NativeExecutionTimelineProjection.steps(for: items)
             if expanded {
                 let needsNativeText = !images.isEmpty && !processSteps.isEmpty
@@ -295,12 +297,11 @@ struct ConversationNativeRowBuilder {
             style = .process
             title = ""
             metadata = ""
-            expandableTurnId = hasProcessDetails ? entry.processDisclosureID : nil
+            expandableTurnId = hasProcessDetails ? disclosureID : nil
             isExpanded = expanded
             processSubagentCount = ConversationExecutionProjection.subagentCount(for: items)
             processCount = ConversationExecutionProjection.displayedCount(for: items)
             processDuration = executionProcessDurationText(for: items)
-            let turn = ConversationExecutionTurn.resolve(entry, current: executionTurn)
             processState = turn?.processState ?? entry.processReplyState
                 ?? (entry.processReplyCompleted ? .completed : projectedProcessState(for: items))
             let replyStart = (turn?.startedAt ?? entry.replyStartedAt).flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:))
@@ -313,13 +314,8 @@ struct ConversationNativeRowBuilder {
                 processDuration = end.flatMap { ConversationProcessPresentation.durationText(
                     startedAt: start, endingAt: $0, showSeconds: processState == .running) }
             }
-            if processState == .running, let last = items.last {
-                if last.type == "executionPlan", let plan = processPlan {
-                    processCurrentStepTitle = plan.steps.first(where: { $0.status == "inProgress" })?.text
-                        ?? plan.steps.first(where: { $0.status == "pending" })?.text
-                } else {
-                    processCurrentStepTitle = L10n(NativeExecutionTimelineProjection.title(for: last))
-                }
+            if processState == .running, let action = processSteps.last?.currentActionTitle {
+                processCurrentStepTitle = L10n(action)
             }
             showsHeader = false
             contextTimestamp = ""
@@ -399,6 +395,7 @@ struct ConversationNativeRowBuilder {
         if row.nativeStyle == .process {
             row.processPhases = ExecutionPhase.project(processSteps)
             row.processLanguageCode = AppLanguageController.shared.languageCode
+            row.processFailureDetail = entry.processFailureDetail
         }
         if case .message(let item) = entry.kind, item.type == "userMessage" {
             if item.timelineIsWithdrawn {
@@ -590,8 +587,10 @@ struct ConversationNativeRowBuilder {
             hasher.combine(expandedTurnIds.contains(ScheduledTriggerPresentation.expansionID(for: item.id)))
             hasher.combine(expandedTurnIds.contains(CollaborationBodyPreview.expansionID(for: item.id)))
         case .process(let turnId, let items):
-            let expanded = (!items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty) && expandedTurnIds.contains(entry.processDisclosureID)
-            hasher.combine(ConversationExecutionTurn.resolve(entry, current: executionTurn))
+            let turn = ConversationExecutionTurn.resolve(entry, current: executionTurn)
+            let expanded = (!items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty)
+                && expandedTurnIds.contains(entry.processDisclosureID(resolvedTurn: turn))
+            hasher.combine(turn)
             hasher.combine(entry.processReplyCompleted)
             hasher.combine(entry.processReplyState)
             hasher.combine(entry.processFailureDetail)
@@ -607,6 +606,8 @@ struct ConversationNativeRowBuilder {
                 hasher.combine(last.status)
                 hasher.combine(last.id)
                 hasher.combine(last.title)
+                hasher.combine(last.type)
+                hasher.combine(last.toolExecution?.name)
                 // A collapsed plan keeps the same row and title while its
                 // progress changes. Invalidate that one row so the compact
                 // current-step summary does not remain on the old revision.
