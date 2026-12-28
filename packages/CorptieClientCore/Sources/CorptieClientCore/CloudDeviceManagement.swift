@@ -17,6 +17,7 @@ public enum CloudDeviceManagement {
     }
 
     public static func failureMessage(_ error: any Error) -> String {
+        if let update = error as? ClientUpdateRequired { return update.message }
         if let failure = error as? ClientServiceFailure {
             return statusMessage(failure.statusCode)
         }

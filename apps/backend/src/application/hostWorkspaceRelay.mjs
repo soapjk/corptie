@@ -135,6 +135,13 @@ export async function proxyWorkspace({ req, res, route, path, open, authorize, h
   upstream.once("response", response => {
     clearTimeout(deadline);
     if (upgrade) {
+      try { authorize(); } catch { response.destroy(); return revoke(); }
+      if (response.statusCode === 426) {
+        // Preserve the sync negotiation result without forwarding arbitrary headers or content.
+        res.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        response.destroy();
+        return;
+      }
       logError("session-sync.upstream", "HOST_UPGRADE_REJECTED", { status: response.statusCode, stage: "upgrade" });
       response.destroy();
       return revoke();

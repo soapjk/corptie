@@ -55,9 +55,23 @@ public struct CloudAccountProfile: Decodable, Equatable, Sendable, Identifiable 
 }
 
 public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
-    public enum Kind: String, Codable, Sendable { case mac, mobile, windows }
+    public enum Kind: String, Codable, Sendable {
+        case mac, mobile, windows, unknown
 
-    public var isDesktopHost: Bool { kind == .mac || kind == .windows }
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
+    }
+
+    public struct RelayAccess: Codable, Equatable, Sendable {
+        public let host: String?
+        public let client: [String]?
+    }
+    public private(set) var relay: RelayAccess? = nil
+    public var isAccountHost: Bool { relay?.host == "account" }
+    public var requiresHostApproval: Bool { relay?.host == "approval" }
+    public var isDesktopHost: Bool { isAccountHost || requiresHostApproval }
+    public var canAccessAccountHosts: Bool { relay?.client?.contains("account") == true }
 
     public let id: UUID
     public let kind: Kind
@@ -219,7 +233,10 @@ public struct CloudDeviceClient: Sendable {
     /// register. Never treat a read-only list as authorization to start a relay.
     public func registerAndList(_ input: CloudDeviceRegistration) async throws -> Directory {
         do {
-            _ = try await register(input)
+            let current = try await register(input)
+            // The role-aware directory always returns an object, including {}
+            // for a device without relay rights. A pre-role receipt omits it.
+            guard current.relay != nil else { throw ClientUpdateRequired(target: .cloud) }
         } catch let error as ClientServiceFailure where
             (error.statusCode == 403 && error.code == "DEVICE_SESSION_BOUND") ||
             (error.statusCode == 409 && error.code == "DEVICE_CONFLICT") {

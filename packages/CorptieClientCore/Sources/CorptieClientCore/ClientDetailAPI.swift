@@ -150,65 +150,33 @@ public struct ClientDetailAPI: Sendable {
         var request = try transport.endpoint.request(path: prefix + ["sessions", sessionID, "detail", "capabilities"])
         request.setValue("application/json; corptie-detail-capabilities=2", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 15
-        let data: Data
-        do { (data, _) = try await transport.data(for: request) }
-        catch {
-            if let failure = error as? ClientServiceFailure, failure.statusCode == 409,
-               failure.code == "DETAIL_CATALOG_UNSUPPORTED", negotiation.isLegacy {
-                // Older hosts explicitly reject only the capability response version.
-                // This is before any profile selection, never a failed stream downgrade.
-                request.setValue("application/json", forHTTPHeaderField: "Accept")
-                (data, _) = try await transport.data(for: request)
-            } else {
-            // Older hosts have no advertisement endpoint. This is selection
-            // before a rich request, not fallback from a rejected rich stream.
-            guard negotiation.isLegacy, Self.canFallbackToV1(error) else { throw error }
-            return self
-            }
-        }
+        let (data, _) = try await transport.data(for: request)
         guard data.count <= 4096 else { throw ClientDetailFailure.limit }
         let envelope = try ClientDetailV2JSON.decode(data)
-        if envelope["schemaVersion"] == .number(2) {
-            let value = try JSONDecoder().decode(ClientDetailDeliveryCapabilitiesV2.self, from: data)
-            try value.validate()
-            for catalog in [ClientDetailPresentationCatalog.profile2, ClientDetailPresentationCatalog.profile1] {
-                guard let entry = value.catalogs.first(where: { $0.id == catalog }),
-                      let registered = ClientDetailPresentationCatalog.capabilities(for: catalog) else { continue }
-                let actual = try ClientDetailV2Negotiation.components(clientCapabilities: clientCapabilities.filter(registered.contains), catalog: catalog)
-                guard Set(entry.requiredCapabilities).isSubset(of: Set(actual.clientCapabilities)) else {
-                    throw ClientServiceFailure(statusCode: 409, code: "DETAIL_CAPABILITY_UNAVAILABLE")
-                }
-                var selected = Self(transport: transport, route: route, negotiation: actual)
-                selected.writesAvailable = entry.writes; selected.paginationAvailable = entry.pagination
-                return selected
-            }
-            guard negotiation.isLegacy, value.catalogs.contains(where: { $0.id == "native-v2" }) else { throw ClientDetailV2Canonical.Failure.shape }
-            return self
+        guard case .number(let schema) = envelope["schemaVersion"], schema > 0, schema <= 999999, schema.rounded() == schema else {
+            throw ClientDetailV2Canonical.Failure.shape
         }
-        let actual = try ClientDetailV2Negotiation.components(clientCapabilities: clientCapabilities.filter(ClientDetailV2Negotiation.registeredCapabilities.contains))
-        let value = try JSONDecoder().decode(ClientDetailDeliveryCapabilities.self, from: data)
+        guard schema == 2 else {
+            throw ClientUpdateRequired(target: schema < 2 ? .backend : .client, feature: "sessions.detail", required: max(2, Int(schema)))
+        }
+        let value = try JSONDecoder().decode(ClientDetailDeliveryCapabilitiesV2.self, from: data)
         try value.validate()
-        guard value.catalogs.contains(actual.catalog) else {
-            guard negotiation.isLegacy else { throw ClientDetailV2Canonical.Failure.shape }
-            return self
+        for catalog in [ClientDetailPresentationCatalog.profile2, ClientDetailPresentationCatalog.profile1] {
+            guard let entry = value.catalogs.first(where: { $0.id == catalog }),
+                  let registered = ClientDetailPresentationCatalog.capabilities(for: catalog) else { continue }
+            let actual = try ClientDetailV2Negotiation.components(clientCapabilities: clientCapabilities.filter(registered.contains), catalog: catalog)
+            guard Set(entry.requiredCapabilities).isSubset(of: Set(actual.clientCapabilities)) else {
+                throw ClientServiceFailure(statusCode: 409, code: "DETAIL_CAPABILITY_UNAVAILABLE")
+            }
+            var selected = Self(transport: transport, route: route, negotiation: actual)
+            selected.writesAvailable = entry.writes; selected.paginationAvailable = entry.pagination
+            return selected
         }
-        guard Set(value.requiredCapabilities).isSubset(of: Set(actual.clientCapabilities)) else {
-            throw ClientServiceFailure(statusCode: 409, code: "DETAIL_CAPABILITY_UNAVAILABLE")
+        guard value.catalogs.contains(where: { $0.id == "native-v2" }) else {
+            throw ClientUpdateRequired(target: .client, feature: "sessions.detail")
         }
-        var selected = Self(transport: transport, route: route, negotiation: actual)
-        selected.writesAvailable = value.writes
-        selected.paginationAvailable = value.pagination ?? false
-        return selected
-    }
-    static func canFallbackToV1(_ error: Error) -> Bool {
-        if let failure = error as? ClientServiceFailure {
-            return (failure.statusCode == 409 && failure.code == "DETAIL_CATALOG_UNSUPPORTED") ||
-                (failure.statusCode == 405 && failure.code == "DETAIL_REQUEST_NOT_ALLOWED") ||
-                (failure.statusCode == 403 && failure.code == "REQUEST_NOT_ALLOWED") ||
-                (failure.statusCode == 404 && ["NOT_FOUND", "ROUTE_NOT_FOUND"].contains(failure.code))
-        }
-        if case ClientConnectionError.httpStatus(let status) = error { return [404, 405].contains(status) }
-        return false
+        guard negotiation.isLegacy else { throw ClientDetailV2Canonical.Failure.shape }
+        return self
     }
     static func isAccessFailure(_ error: Error) -> Bool {
         if let failure = error as? ClientServiceFailure { return [401, 403, 404].contains(failure.statusCode) }
@@ -216,8 +184,8 @@ public struct ClientDetailAPI: Sendable {
         return false
     }
     func renderingSnapshot(sessionID: String) async throws -> ClientDetailDocument {
-        do { return try await v2.snapshot(sessionID: sessionID).renderingDocument(catalogProfile: negotiation.catalog, clientCapabilities: negotiation.clientCapabilities) }
-        catch { guard negotiation.isLegacy && Self.canFallbackToV1(error) else { throw error }; return try await snapshot(sessionID: sessionID) }
+        try await v2.snapshot(sessionID: sessionID).renderingDocument(
+            catalogProfile: negotiation.catalog, clientCapabilities: negotiation.clientCapabilities)
     }
     private func request(sessionID: String, events: Bool) throws -> URLRequest {
         let prefix = route == .desktop ? [] : ["client", "v1"]
@@ -283,37 +251,22 @@ public struct ClientDetailDeliveryCapabilitiesV2: Decodable, Sendable {
     public let schemaVersion: Int
     public let catalogs: [Catalog]
     public func validate() throws {
-        guard schemaVersion == 2, !catalogs.isEmpty, catalogs.count <= 3,
+        guard schemaVersion == 2, !catalogs.isEmpty, catalogs.count <= 16,
               Set(catalogs.map(\.id)).count == catalogs.count else { throw ClientDetailV2Canonical.Failure.shape }
         for catalog in catalogs {
             if catalog.id == "native-v2" {
                 guard catalog.requiredCapabilities.isEmpty, !catalog.writes, !catalog.pagination else { throw ClientDetailV2Canonical.Failure.shape }
             } else {
-                guard let registered = ClientDetailPresentationCatalog.capabilities(for: catalog.id),
-                      catalog.requiredCapabilities == catalog.requiredCapabilities.sorted(),
+                // Only validate and select catalogs understood by this renderer.
+                guard !catalog.id.isEmpty, catalog.id.utf8.count <= 64 else { throw ClientDetailV2Canonical.Failure.shape }
+                guard let registered = ClientDetailPresentationCatalog.capabilities(for: catalog.id) else { continue }
+                guard catalog.requiredCapabilities == catalog.requiredCapabilities.sorted(),
                       Set(catalog.requiredCapabilities).count == catalog.requiredCapabilities.count,
                       Set(catalog.requiredCapabilities).isSubset(of: registered),
                       !catalog.pagination || catalog.requiredCapabilities.contains("detail.button"),
                       !catalog.writes || catalog.requiredCapabilities.contains("detail.button") && catalog.requiredCapabilities.contains("detail.form")
                 else { throw ClientDetailV2Canonical.Failure.shape }
             }
-        }
-    }
-}
-
-public struct ClientDetailDeliveryCapabilities: Codable, Equatable, Sendable {
-    public let schemaVersion: Int
-    public let catalogs: [String]
-    public let requiredCapabilities: [String]
-    public let writes: Bool
-    public let pagination: Bool?
-    public func validate() throws {
-        guard schemaVersion == 1, catalogs == ["native-v2"] || catalogs == ["native-v2", "native-v2-components-1"],
-              requiredCapabilities == requiredCapabilities.sorted(), Set(requiredCapabilities).count == requiredCapabilities.count,
-              Set(requiredCapabilities).isSubset(of: ClientDetailV2Negotiation.registeredCapabilities),
-              catalogs.contains("native-v2-components-1") || requiredCapabilities.isEmpty,
-              pagination != true || catalogs.contains("native-v2-components-1") && requiredCapabilities.contains("detail.button") else {
-            throw ClientDetailV2Canonical.Failure.shape
         }
     }
 }

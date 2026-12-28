@@ -169,6 +169,13 @@ export class Stream implements Channel {
     this.actions = denied
     this.emit({ ...this.meta(), reset: true, items: [], removed: [], before: null, error: '连接授权失效或会话不可用' })
   }
+  private unsupported() {
+    if (this.stopped) return
+    this.live = false
+    this.actions = denied
+    this.notify('消息同步版本不一致，请检查本机和目标主机的更新。')
+    this.close()
+  }
   private retry() {
     this.disconnectRecords()
     if (this.stopped) return
@@ -197,9 +204,14 @@ export class Stream implements Channel {
     const subscribe = (full: boolean) => send({ type: 'subscribe', scope: 'session', subscriptionId,
       sessionId: this.id, messageQueue: true, live: true, afterRevision: full ? undefined : this.state.revision })
     ws.on('open', () => { resetWatch(); send({ type: 'hello', version: 1, interactionVersion: 1 }) })
-    ws.on('close', () => { clearTimeout(this.watchdog); this.retry() })
+    ws.on('close', (_, reason) => {
+      clearTimeout(this.watchdog)
+      if (reason.toString() === 'PROTOCOL_UNSUPPORTED') return this.unsupported()
+      this.retry()
+    })
     ws.on('unexpected-response', (_, response) => {
       response.resume()
+      if (response.statusCode === 426) return this.unsupported()
       if ([401, 403].includes(response.statusCode ?? 0)) this.revoke()
       ws.terminate()
     })
@@ -211,11 +223,7 @@ export class Stream implements Channel {
         if ((!f.sessionId || f.sessionId === this.id) && (!f.subscriptionId || f.subscriptionId === subscriptionId) &&
             this.recordFrame(f)) return
         if (f.type === 'ready') {
-          if (f.version !== 1 || f.interactionVersion !== 1) {
-            this.live = false
-            this.notify('会话协议不匹配，请升级客户端和后端。')
-            return this.close()
-          }
+          if (f.version !== 1 || f.interactionVersion !== 1) return this.unsupported()
           this.subscriptionId = subscriptionId
           heartbeat = z.int().positive().parse(f.heartbeatMs)
           return subscribe(false)
@@ -235,6 +243,7 @@ export class Stream implements Channel {
         }
         if (f.type === 'error') {
           const error = z.object({ code: z.string() }).parse(f.error)
+          if (error.code === 'PROTOCOL_UNSUPPORTED' || error.code === 'UPDATE_REQUIRED') return this.unsupported()
           if (/AUTH|REVOKED|FORBIDDEN|NOT_FOUND|DELETED|INVALID_CREDENTIAL/.test(error.code)) return this.revoke()
           return ws.terminate()
         }

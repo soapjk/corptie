@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import CorptieClientCore
 
 public enum CloudRelayRole: UInt8, Sendable {
     case client = 1
@@ -38,7 +39,7 @@ public struct CloudRelayDeviceKey: Sendable {
 /// Authenticated ephemeral X25519 handshake. Static device keys authenticate
 /// each ephemeral key; ephemeral agreement supplies forward-secret traffic keys.
 public struct CloudRelayHandshake: Sendable {
-    public static let protocolVersion: UInt8 = 2
+    private static let handshakeVersion: UInt8 = 2
     private static let helloType: UInt8 = 1
     private static let helloLength = 67
 
@@ -61,7 +62,7 @@ public struct CloudRelayHandshake: Sendable {
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         let staticShared = try staticPrivateKey.sharedSecretFromKeyAgreement(with: peerKey)
         let authKey = Self.deriveHelloAuthenticationKey(staticShared: staticShared, connectionID: connectionID)
-        var unsigned = Data([Self.protocolVersion, Self.helloType, role.rawValue])
+        var unsigned = Data([Self.handshakeVersion, Self.helloType, role.rawValue])
         unsigned.append(ephemeral.publicKey.rawRepresentation)
         let tag = HMAC<SHA256>.authenticationCode(for: Self.helloTranscript(connectionID: connectionID, hello: unsigned), using: authKey)
         unsigned.append(contentsOf: tag)
@@ -78,7 +79,7 @@ public struct CloudRelayHandshake: Sendable {
 
     public func complete(peerHello: Data) throws -> CloudRelayCipherSession {
         guard peerHello.count == Self.helloLength,
-              peerHello[0] == Self.protocolVersion,
+              peerHello[0] == Self.handshakeVersion,
               peerHello[1] == Self.helloType,
               let peerRole = CloudRelayRole(rawValue: peerHello[2]) else {
             throw CloudRelayCryptoError.invalidHello
@@ -167,7 +168,7 @@ public actor CloudRelayCipherSession {
     }
 
     public func open(_ frame: Data) throws -> Data {
-        guard frame.count >= Self.encryptedHeaderLength + 16, frame[0] == CloudRelayHandshake.protocolVersion else {
+        guard frame.count >= Self.encryptedHeaderLength + 16, frame[0] == CloudRelayRouting.version else {
             throw CloudRelayCryptoError.invalidFrame
         }
         guard frame.subdata(in: 1..<17) == CloudRelayHandshake.connectionData(connectionID) else {
@@ -188,7 +189,7 @@ public actor CloudRelayCipherSession {
 
     private static func header(connectionID: UUID, sequence: UInt64) -> Data {
         var bigEndianSequence = sequence.bigEndian
-        return Data([CloudRelayHandshake.protocolVersion])
+        return Data([CloudRelayRouting.version])
             + CloudRelayHandshake.connectionData(connectionID)
             + withUnsafeBytes(of: &bigEndianSequence) { Data($0) }
     }

@@ -2,7 +2,8 @@ export type AccountDevice = {
   id: string
   deviceIcon?: string
   displayName: string
-  kind: 'mac' | 'mobile' | 'windows'
+  kind: string
+  relay?: {host?: string; client?: string[]}
   formFactor?: string
   createdAt?: string
   lastSeenAt: string
@@ -17,7 +18,7 @@ export type Account = {
   revision: string
   profile?: ProfileEdit & { email: string; verified?: boolean; createdAt?: string }
   devices: AccountDevice[]
-  issue?: 'offline' | 'expired' | 'restricted' | 'directory' | 'unconfirmed' | 'logout' | 'clear'
+  issue?: 'updateClient' | 'updateCloud' | 'offline' | 'expired' | 'restricted' | 'directory' | 'unconfirmed' | 'logout' | 'clear'
 }
 
 export type LoginAction =
@@ -25,7 +26,7 @@ export type LoginAction =
   | { op: 'register'; name: string; email: string; password: string }
   | { op: 'recover' | 'resend'; email: string }
 
-export type LoginResult = 'signedIn' | 'verificationSent' | 'resetSent' | 'invalidCredentials'
+export type LoginResult = 'updateClient' | 'updateCloud' | 'signedIn' | 'verificationSent' | 'resetSent' | 'invalidCredentials'
   | 'unverified' | 'registrationClosed' | 'invalidFields' | 'rateLimited' | 'offline' | 'unavailable' | 'busy'
 
 export interface LoginBridge {

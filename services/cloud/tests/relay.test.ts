@@ -8,6 +8,7 @@ import type { CloudPrincipal } from "../src/auth.js";
 import type { CloudConfig } from "../src/config.js";
 import { openCloudDatabase } from "../src/database.js";
 import { CloudDeviceService, createTestDeviceInput } from "../src/devices.js";
+import { NativeOAuthClientRegistry } from "../src/oauthClients.js";
 import { uuidToBytes } from "../src/relay.js";
 
 const config: CloudConfig = {
@@ -30,10 +31,21 @@ const config: CloudConfig = {
   mail: { mode: "capture" }
 };
 
+function grants(db: ReturnType<typeof openCloudDatabase>, account: string, clients: Record<string, string>) {
+  new NativeOAuthClientRegistry(db, config.publicBaseUrl + "/v1").ensureFirstPartyClients();
+  db.prepare("INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES (?, 'A', 'a@example.test',1,0,0)").run(account);
+  for (const [id, client] of Object.entries(clients)) {
+    db.prepare(`INSERT INTO native_grants(id,account_id,client_id,login_session,thumbprint,scopes,resource,
+      created_ms,refreshed_ms,expires_ms) VALUES (?,?,?,?,'test','connections:write','test',0,0,?)`)
+      .run(id, account, client, id, Date.now()+60000);
+  }
+}
+
 test("Relay isolates late frames after revocation while rejecting nonparticipants and unknown connections", { timeout: 10_000 }, async () => {
   const database = openCloudDatabase(":memory:");
   const devices = new CloudDeviceService(database);
   const accountId = "account:relay";
+  grants(database, accountId, {"session:mac":"corptie-macos", "session:mobile":"corptie-ios", "session:tablet":"corptie-ios"});
   const mac = devices.register(accountId, "session:mac", createTestDeviceInput({
     id: randomUUID().toUpperCase(), kind: "mac", displayName: "Mac", deviceIcon: "mac-mini"
   }));
@@ -157,10 +169,21 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
 test("Windows hosts accept same-account Mac and mobile clients without confusing a Mac client with a host", {timeout: 10000}, async () => {
   const database = openCloudDatabase(":memory:");
   const devices = new CloudDeviceService(database);
+  grants(database, "a", {1:"corptie-windows", 2:"corptie-macos", 3:"corptie-ios", 5:"corptie-ios"});
   const make = (kind: "mac" | "mobile" | "windows", key: number, account = "a") =>
     devices.register(account, String(key), createTestDeviceInput({kind, publicKey: Buffer.alloc(32, key).toString("base64")}));
   const pc = make("windows", 1), mac = make("mac", 2), phone = make("mobile", 3), other = make("windows", 4, "b");
   assert.equal(pc.deviceIcon, "windows");
+  const future = devices.register("a", "5", createTestDeviceInput({
+    kind: "future-device", publicKey: Buffer.alloc(32,5).toString("base64")
+  }));
+  assert.deepEqual(future.relay, phone.relay);
+  assert.deepEqual(future.relay.client, ["account","approval"]);
+  database.exec("UPDATE native_grants SET scopes='devices:read' WHERE id='5'");
+  assert.deepEqual(devices.getForAccount("a", future.id)?.relay, {});
+  database.exec("UPDATE native_grants SET scopes='connections:write' WHERE id='5'");
+  const untrusted = make("mac", 6);
+  assert.deepEqual(untrusted.relay, {});
   const application = createCloudApplication({
     config, database, auth: { handler: async () => new Response(null, { status: 404 }) },
     resolvePrincipal: async (request, scopes): Promise<CloudPrincipal> => ({
@@ -201,7 +224,14 @@ test("Windows hosts accept same-account Mac and mobile clients without confusing
     assert.equal((await connect(desktop, mac.id)).reason, "HOST_UNAVAILABLE");
     assert.equal((await connect(desktop, other.id)).reason, "HOST_UNAVAILABLE");
     const host = await join(pc.id, 1, "host");
-    for (const origin of [desktop, mobile]) {
+    const futureClient = await join(future.id, 5, "client");
+    for (const [id, session] of [[untrusted.id, "6"], [future.id, "5"], [phone.id, "3"]] as const) {
+      const denied = new WebSocket("ws://127.0.0.1:" + address.port + "/v1/relay?role=host&deviceId=" + id,
+        {headers: {"x-test-session": session}});
+      sockets.push(denied);
+      await assert.rejects(nextOpen(denied), /403/);
+    }
+    for (const origin of [desktop, mobile, futureClient]) {
       const incoming = nextJson(host);
       const reply = await connect(origin, pc.id);
       assert.equal(reply.type, "connected");

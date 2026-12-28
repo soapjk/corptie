@@ -187,7 +187,7 @@ function upgrade(db: DatabaseSync, devices: CloudDeviceService, hash: string, cl
     ON d.id=u.device_id AND d.account_id=u.account_id AND d.authorization_session_id=u.login_session
     WHERE u.digest=? AND u.client_id=? AND u.device_id=? COLLATE NOCASE AND d.revoked_at IS NULL`)
     .get(hash, client, id) as { account_id: string; login_session: string; expires_at: string;
-      resources: string; scopes: string; display_name: string; public_key: string; kind: "mobile" | "mac" } | undefined;
+      resources: string; scopes: string; display_name: string; public_key: string; kind: string } | undefined;
   // An upgrade may have committed just before the app was terminated. The
   // original secret now works only in combination with the bound signing key.
   if (!old) return refreshGrant(db, hash, client, resource, proof);

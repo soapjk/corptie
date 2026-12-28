@@ -209,7 +209,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         let id = UUID()
         func entry(_ name: String, _ epoch: Int) throws -> CloudDevice {
             try JSONDecoder().decode(CloudDevice.self, from: Data("""
-            {"id":"\(id)","kind":"windows","displayName":"\(name)","publicKeyAlgorithm":"X25519",
+            {"id":"\(id)","kind":"windows","relay":{"host":"approval"},"displayName":"\(name)","publicKeyAlgorithm":"X25519",
              "publicKey":"fixture","authEpoch":\(epoch),"createdAt":0,"updatedAt":0,"lastSeenAt":0}
             """.utf8))
         }
@@ -999,6 +999,29 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertThrowsError(try DesktopSessionSync.startup(for: child, via: parent, directory: directory))
         let principals = await log.principals
         XCTAssertEqual(principals, Array(repeating: device.principalId?.uuidString.lowercased(), count: 2))
+    }
+
+    @MainActor func testIncompatibleEventsPreserveTheHostAndStopItsStream() async throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
+        let endpoint = try BackendEndpoint(XCTUnwrap(URL(string: "http://127.0.0.1")))
+        let update = ClientUpdateRequired(target: .backend, feature: "sessions.events")
+        let base = BackendTransport(endpoint: endpoint, data: { _ in throw ClientConnectionError.invalidResponse },
+                                    bytes: { _ in throw update })
+        let route = try base.workspaceTransport(to: device)
+        let directory = DesktopProjectDirectory()
+        try directory.insert(.init(host: .shared(device), transport: route, id: "p", name: "Demo"))
+        let id = device.id.uuidString
+        let stream = directory.observeInventory(id, route: route, cache: ClientInventoryStore(directory: temp))
+        defer { stream.cancel() }
+        for _ in 0..<80 {
+            if directory.pages[id]?.eventsUpdate != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(directory.pages[id]?.eventsUpdate, update.message)
+        XCTAssertNil(directory.pages[id]?.error)
+        XCTAssertNotNil(directory.connection(to: .shared(device)))
     }
 
     @MainActor func testStreamResumesAndCreatesRowWithNoSidebarAction() async throws {

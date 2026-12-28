@@ -69,7 +69,7 @@ struct ClientDetailPresentationPolicyTests {
         return .init(transport: transport, route: route, negotiation: negotiation)
     }
     @Test func hostAdvertisementSelectsSameActualCapabilitiesOnDesktopAndPaired() async throws {
-        let body = #"{"schemaVersion":1,"catalogs":["native-v2","native-v2-components-1"],"requiredCapabilities":["detail.dateTime","detail.keyValue","detail.markdown","detail.resourceList","detail.status"],"writes":false}"#
+        let body = #"{"schemaVersion":2,"catalogs":[{"id":"future","requiredCapabilities":["future"],"writes":true,"pagination":false},{"id":"native-v2-components-1","requiredCapabilities":["detail.dateTime","detail.keyValue","detail.markdown","detail.resourceList","detail.status"],"writes":false,"pagination":false}]}"#
         for route in [ClientDetailAPI.Route.desktop, .pairedDevice] {
             let configured = try await api(body, route: route).forPresentation(sessionID: "s", clientCapabilities: actual)
             #expect(configured.negotiation.catalog == "native-v2-components-1")
@@ -77,7 +77,7 @@ struct ClientDetailPresentationPolicyTests {
         }
     }
     @Test func closedGateRemainsLegacyButExplicitRichCannotDowngrade() async throws {
-        let body = #"{"schemaVersion":1,"catalogs":["native-v2"],"requiredCapabilities":[],"writes":false}"#
+        let body = #"{"schemaVersion":2,"catalogs":[{"id":"native-v2","requiredCapabilities":[],"writes":false,"pagination":false}]}"#
         #expect(try await api(body).forPresentation(sessionID: "s", clientCapabilities: actual).negotiation.isLegacy)
         let rich = try ClientDetailV2Negotiation.components(clientCapabilities: actual)
         await #expect(throws: ClientDetailV2Canonical.Failure.shape) {
@@ -85,11 +85,16 @@ struct ClientDetailPresentationPolicyTests {
         }
     }
     @Test func malformedAdvertisementsAndReducedCapabilitiesFailClosed() async throws {
+        for (schema, target) in [(1, ClientUpdateRequired.Target.backend), (3, .client)] {
+            let body = #"{"schemaVersion":\#(schema),"catalogs":["native-v2"]}"#
+            await #expect(throws: ClientUpdateRequired(target: target, feature: "sessions.detail", required: max(2, schema))) {
+                try await api(body).forPresentation(sessionID: "s", clientCapabilities: actual)
+            }
+        }
         for body in [
-            #"{"schemaVersion":3,"catalogs":["native-v2"],"requiredCapabilities":[],"writes":false}"#,
-            #"{"schemaVersion":1,"catalogs":["native-v2-components-1"],"requiredCapabilities":[],"writes":false}"#,
-            #"{"schemaVersion":1,"catalogs":["native-v2"],"requiredCapabilities":["detail.image"],"writes":false}"#,
-            #"{"schemaVersion":1,"catalogs":["native-v2","native-v2-components-1"],"requiredCapabilities":["detail.status","detail.markdown"],"writes":false}"#
+            #"{"schemaVersion":2,"catalogs":[]}"#,
+            #"{"schemaVersion":2,"catalogs":[{"id":"native-v2","requiredCapabilities":["detail.image"],"writes":false,"pagination":false}]}"#,
+            #"{"schemaVersion":2,"catalogs":[{"id":"native-v2-components-1","requiredCapabilities":["detail.status","detail.markdown"],"writes":false,"pagination":false}]}"#
         ] {
             await #expect(throws: ClientDetailV2Canonical.Failure.shape) {
                 try await api(body).forPresentation(sessionID: "s", clientCapabilities: actual)
@@ -101,14 +106,19 @@ struct ClientDetailPresentationPolicyTests {
             try await api(#"{"schemaVersion":2,"catalogs":["native-v2"],"requiredCapabilities":[],"writes":false}"#)
                 .forPresentation(sessionID:"s",clientCapabilities:actual)
         }
-        let body = #"{"schemaVersion":1,"catalogs":["native-v2","native-v2-components-1"],"requiredCapabilities":["detail.image"],"writes":false}"#
+        let body = #"{"schemaVersion":2,"catalogs":[{"id":"native-v2-components-1","requiredCapabilities":["detail.image"],"writes":false,"pagination":false}]}"#
         await #expect(throws: ClientServiceFailure(statusCode: 409, code: "DETAIL_CAPABILITY_UNAVAILABLE")) {
             try await api(body).forPresentation(sessionID: "s", clientCapabilities: actual)
         }
     }
     @Test func olderHostEndpointAbsenceIsNotRichFailureFallback() async throws {
-        let old = try await api(#"{"code":"ROUTE_NOT_FOUND"}"#, status: 404).forPresentation(sessionID: "s", clientCapabilities: actual)
-        #expect(old.negotiation.isLegacy)
+        await #expect(throws: ClientServiceFailure(statusCode: 404, code: "ROUTE_NOT_FOUND")) {
+            try await api(#"{"code":"ROUTE_NOT_FOUND"}"#, status: 404).forPresentation(sessionID: "s", clientCapabilities: actual)
+        }
+        await #expect(throws: ClientUpdateRequired(target: .host, feature: "sessions.detail", required: 2)) {
+            try await api(#"{"code":"UPDATE_REQUIRED","target":"host","feature":"sessions.detail","required":2}"#, status: 409)
+                .forPresentation(sessionID: "s", clientCapabilities: actual)
+        }
         let rich = try ClientDetailV2Negotiation.components(clientCapabilities: actual)
         await #expect(throws: ClientServiceFailure(statusCode: 404, code: "ROUTE_NOT_FOUND")) {
             try await api(#"{"code":"ROUTE_NOT_FOUND"}"#, negotiation: rich, status: 404).forPresentation(sessionID: "s", clientCapabilities: actual)

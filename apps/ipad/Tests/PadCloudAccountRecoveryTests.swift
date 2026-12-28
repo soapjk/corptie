@@ -8,18 +8,20 @@ import CorptieClientSecurity
 @Suite(.serialized) @MainActor
 struct PadCloudAccountRecoveryTests {
     @Test func pickerKeepsDistinctActiveMacsAndDoesNotReportBusyOrInvalidConnectionsAsSuccessful() async throws {
-        func device(_ kind: String, revoked: Bool = false) throws -> CloudDevice {
+        func device(_ kind: String, access: String? = nil, revoked: Bool = false) throws -> CloudDevice {
+            let relay = access.map { #"{"host":"\#($0)"}"# } ?? "{}"
             let json = """
-            {"id":"\(UUID().uuidString)","kind":"\(kind)","displayName":"Studio","publicKeyAlgorithm":"X25519",
+            {"id":"\(UUID().uuidString)","kind":"\(kind)","relay":\(relay),"displayName":"Studio","publicKeyAlgorithm":"X25519",
              "publicKey":"test","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0,"revokedAt":\(revoked ? "1" : "null")}
             """
             return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
         }
         let connection = PadConnection()
-        let first = try device("mac"), second = try device("mac")
-        let removed = try device("mac", revoked: true), phone = try device("mobile")
-        let windows = try device("windows"), removedWindows = try device("windows", revoked: true)
-        connection.cloudDevices = [phone, removed, removedWindows]
+        let first = try device("mac", access: "account"), second = try device("mac", access: "account")
+        let removed = try device("mac", access: "account", revoked: true), phone = try device("mobile")
+        let windows = try device("windows", access: "approval")
+        let removedWindows = try device("windows", access: "approval", revoked: true)
+        connection.cloudDevices = [phone, removed, removedWindows, try device("mac"), try device("windows")]
         #expect(connection.availableCloudHosts.isEmpty)
         connection.cloudDevices += [first, second, windows]
         #expect(connection.availableCloudHosts == [first, second, windows])
@@ -97,7 +99,7 @@ struct PadCloudAccountRecoveryTests {
         }
         let registration = UUID(), server = UUID(), principal = UUID()
         let target = try JSONDecoder().decode(CloudDevice.self, from: Data("""
-        {"id":"\(registration)","kind":"windows","displayName":"PC","publicKeyAlgorithm":"X25519",
+        {"id":"\(registration)","kind":"windows","relay":{"host":"approval"},"displayName":"PC","publicKeyAlgorithm":"X25519",
          "publicKey":"test","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0}
         """.utf8))
         let identity = """
@@ -247,6 +249,23 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.linkedCloudMacID == nil && connection.hasIndependentLANPairing)
         let restored = await connection.tryAlternateRoute()
         #expect(!restored && probe.attempts.count == 1)
+    }
+
+    @Test func relayMismatchKeepsLANAndAccountAndNamesTheAffectedTarget() async throws {
+        let connection = try directoryConnection(factory: { _ in throw ClientUpdateRequired(target: .cloud, required: 2) })
+        defer { AccountProfileStore.shared.disconnect() }
+        await connection.restoreCloudConnection()
+        let target = try #require(connection.availableCloudHosts.last)
+        #expect(await connection.connectCloud(to: target) == false)
+        #expect(connection.cloudAccountState == .authenticated && connection.accountDirectory == .ready)
+        #expect(connection.targetNotice?.contains("更新 Corptie Cloud") == true)
+        #expect(connection.targetNotice?.contains(target.displayName) == true)
+        #expect(connection.hasIndependentLANPairing && connection.recoveryBlockedMessage == nil)
+        #expect(!connection.stopRecoveryForUpdate(ClientUpdateRequired(target: .client, feature: "tasks.edit")))
+        #expect(connection.stopRecoveryForUpdate(ClientUpdateRequired(target: .host)))
+        #expect(connection.recoveryBlockedMessage?.contains("目标主机") == true)
+        connection.retryRealtimeRecovery()
+        #expect(connection.recoveryBlockedMessage == nil)
     }
 
     @Test func targetFailurePreservesAuthenticatedAccountAndDirectory() async throws {
@@ -550,7 +569,7 @@ private final class AccountDirectoryProtocol: URLProtocol, @unchecked Sendable {
         let date = "2026-10-03T00:00:00Z"
         func device(_ index: Int, revoked: Bool = false) -> String {
             """
-            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","displayName":"Studio",
+            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Studio",
              "publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"\(date)",
              "updatedAt":"\(date)","lastSeenAt":"\(date)","revokedAt":\(revoked ? "\"\(date)\"" : "null")}
             """
@@ -596,7 +615,7 @@ private final class BoundDeviceProtocol: URLProtocol, @unchecked Sendable {
         } else if request.url?.path == "/v1/account" {
             body = #"{"sub":"test","name":"Test"}"#
         } else {
-            body = #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","displayName":"Existing Mac","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00Z","updatedAt":"2026-10-03T00:00:00Z","lastSeenAt":"2026-10-03T00:00:00Z","revokedAt":null}]}"#
+            body = #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Existing Mac","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00Z","updatedAt":"2026-10-03T00:00:00Z","lastSeenAt":"2026-10-03T00:00:00Z","revokedAt":null}]}"#
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: write ? 403 : 200,
             httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)

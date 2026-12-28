@@ -334,7 +334,9 @@ public enum ClientDetailEvent: Sendable {
     }
     public func presentationFailed(scope: String, failure: (any Error)? = nil) {
         guard scope == scopeKey else { return }
-        if let failure, ClientDetailAPI.isAccessFailure(failure) {
+        if let update = failure as? ClientUpdateRequired {
+            error = update.message
+        } else if let failure, ClientDetailAPI.isAccessFailure(failure) {
             document = nil; orderedCards = []; error = "Detail 访问已失效"
         } else { error = "Detail 能力协商失败，可重试" }
     }
@@ -361,7 +363,7 @@ public enum ClientDetailEvent: Sendable {
             try apply(.snapshot(snapshot), expectedSessionID: document?.sessionId)
         } catch {
             guard generation == token, !Task.isCancelled else { return }
-            self.error = "Detail 刷新失败，可重试"
+            self.error = (error as? ClientUpdateRequired)?.message ?? "Detail 刷新失败，可重试"
         }
     }
 
@@ -408,6 +410,11 @@ public enum ClientDetailEvent: Sendable {
                 }
             } catch {
                 guard token == generation, !Task.isCancelled else { return }
+                if let update = error as? ClientUpdateRequired { self.error = update.message; return }
+                if (error as? ClientServiceFailure)?.code == "DETAIL_CATALOG_UNSUPPORTED" {
+                    self.error = "会话详情版本不一致，请检查本机和目标主机的更新。"
+                    return
+                }
                 if ClientDetailAPI.isAccessFailure(error) {
                     // An expired token may have been replaced by the credential
                     // owner. One authenticated read can prove continuity; a

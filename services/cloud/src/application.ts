@@ -30,7 +30,7 @@ import {
   createInvitationInputSchema,
   redeemInvitationInputSchema
 } from "./invitations.js";
-import { RelayHub } from "./relay.js";
+import { RelayHub, RELAY_PROTOCOL_VERSION } from "./relay.js";
 import {
   CLOUD_NATIVE_SCOPES,
   NativeOAuthClientRegistry,
@@ -135,7 +135,7 @@ async function dispatch(
 ): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === "/healthz" && request.method === "GET") {
-    return json(200, { status: "ok", version: dependencies.config.version });
+    return json(200, { status: "ok", version: dependencies.config.version, relayProtocol: RELAY_PROTOCOL_VERSION });
   }
   if (url.pathname === "/readyz" && request.method === "GET") {
     checkCloudDatabase(dependencies.database);

@@ -27,7 +27,12 @@ public struct BackendEndpoint: Equatable, Sendable {
     public let baseURL: URL
     public let isLoopback: Bool
 
-    public init(_ url: URL) throws {
+    package let proofProvider: CloudDPoP.Provider?
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.baseURL == rhs.baseURL }
+
+    public init(_ url: URL, proofProvider: CloudDPoP.Provider? = nil) throws {
+        self.proofProvider = proofProvider
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let host = c.host?.lowercased(), !host.isEmpty,
               ["http", "https"].contains(c.scheme),

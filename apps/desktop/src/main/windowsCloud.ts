@@ -5,7 +5,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import WebSocket from 'ws'
 import { z } from 'zod'
-import { cloudOrigin, selectedCloudDevices } from './account'
+import { cloudOrigin, relayAccess, selectedCloudDevices } from './account'
 import { request } from './cloud'
 import type { NativeSession } from './nativeSession'
 import { deviceKey, publicBytes, renewalProof, restoreKey, serializeKey } from './relayProtocol'
@@ -17,7 +17,7 @@ const roots = z.array(z.object({path:z.string(), identity:z.string()})).length(1
 const active = z.object({roots, peers:z.array(approvedDevice)})
 const identity = z.object({owner:z.string(), id:z.uuid(), secret:z.string(), active:active.optional()})
 type Identity = z.infer<typeof identity>
-const device = approvedDevice.extend({accountId:z.string(), kind:z.enum(['mac','mobile','windows']), revokedAt:z.string().nullable()})
+const device = approvedDevice.extend({accountId:z.string(), kind:z.string(), relay:relayAccess, revokedAt:z.string().nullable()})
 const confirmation = z.object({device})
 const challenge = z.object({challenge:z.object({challengeId:z.uuid(), publicKey:z.string()})})
 const directory = z.object({devices:z.array(device)})
@@ -36,6 +36,7 @@ export class WindowsCloud {
   private delay = 1000
   private generation = 0
   private online = false
+  private update?: Sharing['update']
   private serial = Promise.resolve()
   constructor(private endpoint: LocalEndpoint, private ipc: (input: object) => Promise<unknown>, private changed: () => void) {}
 
@@ -61,6 +62,7 @@ export class WindowsCloud {
   private manage(input: object) { return this.ipc({scope:'cloud', ...input}) }
   close() {
     this.generation++
+    this.update = undefined
     this.online = false
     clearTimeout(this.retry)
     this.stopServing?.()
@@ -140,12 +142,13 @@ export class WindowsCloud {
     const {device:registered} = confirmation.parse(result)
     if (registered.id !== record.id || registered.accountId !== record.owner || registered.revokedAt ||
         registered.publicKey !== input.publicKey || registered.kind !== 'windows') throw Error('ACCOUNT_CHANGED')
+    if (!registered.relay) throw Error('UPDATE_CLOUD')
     this.registered = true
   }
   private status(): Sharing {
     const selected = this.current?.active
     return {enabled:!!selected, roots:selected?.roots.map(r => r.path) ?? [],
-      connected: this.online, trusted:selected?.peers.map(({id, displayName}) => ({id, displayName})) ?? []}
+      connected: this.online, update: this.update, trusted:selected?.peers.map(({id, displayName}) => ({id, displayName})) ?? []}
   }
   sharing(win: BrowserWindow, action: 'status' | 'enable' | 'disable', owner?: string, peerIDs?: string[]) {
     return this.enqueue(async () => {
@@ -211,9 +214,13 @@ export class WindowsCloud {
         socket.terminate()
       })
       this.stopServing = serveWindows(socket, this.endpoint, record.id, restoreKey(record.secret), peers,
-        () => { if (generation === this.generation) { this.online = true; this.delay = 1000; this.changed() } },
+        () => { if (generation === this.generation) { this.update = undefined; this.online = true; this.delay = 1000; this.changed() } },
         id => { void this.enqueue(() => id ? this.remove(id) : this.disable()).catch(() => this.close()) },
-        () => session.onUse())
+        () => session.onUse(), target => {
+          if (generation !== this.generation) return
+          denied = true
+          this.update = target
+        })
       socket.once('close', code => {
         if (generation !== this.generation) return
         this.socket = undefined

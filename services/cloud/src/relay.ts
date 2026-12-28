@@ -7,7 +7,7 @@ import type { PrincipalResolver } from "./auth.js";
 import type { CloudConfig } from "./config.js";
 import type { CloudDevice, CloudDeviceService } from "./devices.js";
 
-const RELAY_PROTOCOL_VERSION = 2;
+export const RELAY_PROTOCOL_VERSION = 2;
 const ROUTING_HEADER_BYTES = 17;
 const CLOSED_CONNECTION_TTL_MS = 60_000;
 const MAX_CLOSED_CONNECTIONS_PER_PEER = 256;
@@ -132,8 +132,8 @@ export class RelayHub {
         deviceId,
         principal.authorizationSessionId
       );
-      if (!device || device.revokedAt || (role === "host" && device.kind === "mobile") ||
-          (role === "client" && device.kind === "windows")) {
+      if (!device || device.revokedAt ||
+          (role === "host" ? !device.relay.host : !device.relay.client?.length)) {
         rejectUpgrade(socket, 403, "Device is not active for this account");
         return;
       }
@@ -181,11 +181,11 @@ export class RelayHub {
     const target = this.options.devices.getForAccount(peer.accountId, message.targetDeviceId);
     const requestId = typeof message.requestId === "string" ? message.requestId : null;
     if (!target || target.revokedAt || target.id === peer.device.id ||
-        !(target.kind === "windows" || (target.kind === "mac" && peer.device.kind === "mobile"))) {
+        !target.relay.host || !peer.device.relay.client?.includes(target.relay.host)) {
       this.sendControl(peer, { type: "rejected", requestId, reason: "HOST_UNAVAILABLE" });
       return;
     }
-    // A Mac can independently expose its backend and connect to Windows.
+    // An installation may maintain separate host and client sockets.
     const host = [...this.peers].find((candidate) =>
       candidate.role === "host" && candidate.accountId === peer.accountId &&
       candidate.device.id === target.id && candidate.socket.readyState === WebSocket.OPEN

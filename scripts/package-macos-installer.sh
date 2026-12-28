@@ -85,8 +85,7 @@ if [[ "${APP_SIGNING_IDENTITY}" != "-" ]]; then
     echo "Using automatically discovered macOS provisioning profile: ${PROFILE_PATH}"
     CLOUD_KEYCHAIN_ENABLED=true
   else
-    echo "Warning: no matching macOS provisioning profile was found; Cloud credentials will use the legacy keychain." >&2
-    echo "Set CORPTIE_MACOS_PROVISIONING_PROFILE to enable the data-protection keychain." >&2
+    echo "Cloud sign-in uses the local credential store. A profile is optional for manual Keychain import."
   fi
 fi
 

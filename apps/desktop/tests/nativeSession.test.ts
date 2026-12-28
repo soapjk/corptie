@@ -92,3 +92,15 @@ test('a lost response, transient gateway or delayed completion cannot clear or r
   await assert.rejects(request, /ACCOUNT_CHANGED/)
   assert.equal(read(), '')
 })
+
+test('confirmed protocol errors preserve the Windows grant and identify who must update', async () => {
+  for (const [response, expected] of [
+    [Response.json({...token, token_type:'Bearer'}), /UPDATE_CLOUD/],
+    [Response.json({error:'invalid_request',code:'UPDATE_REQUIRED',target:'client'},{status:400}), /UPDATE_CLIENT/]
+  ] as const) {
+    const {session,read} = fixture(async () => response, expired)
+    assert.ok(session.hasSession())
+    await assert.rejects(session.headers('GET','/v1/devices'), expected)
+    assert.equal(read(), expired)
+  }
+})

@@ -6,6 +6,36 @@ import CorptieClientCore
 @testable import CorptieClientSecurity
 
 struct MacAppCredentialStoreTests {
+    @Test func proofKeySurvivesReopenAndIsScopedAndVerified() async throws {
+        let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
+        @Sendable func proof(_ client: String, create: Bool) throws -> String {
+            let store = MacAppCredentialStore(directory: root, environmentId: "test")
+            let config = try CorptieCloudService.nativeOAuth(clientID: client, developmentBaseURL: "https://cloud.example.test", proofStore: store)
+            var request = try config.endpoint.request(path: ["v1", "devices"])
+            try CloudDPoP.authorize(&request, accessToken: "fixture", allowKeyCreation: create, provider: config.endpoint.proofProvider)
+            let parts = try #require(request.value(forHTTPHeaderField: "DPoP")).split(separator: ".")
+            func decode(_ part: String) throws -> Data {
+                let data = part.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                return try #require(Data(base64Encoded: data + String(repeating: "=", count: (4 - data.count % 4) % 4)))
+            }
+            let header = try #require(JSONSerialization.jsonObject(with: decode(String(parts[0]))) as? [String: Any])
+            let jwk = try #require(header["jwk"] as? [String: String])
+            let point = try Data([4]) + decode(#require(jwk["x"])) + decode(#require(jwk["y"]))
+            let key = try P256.Signing.PublicKey(x963Representation: point)
+            let signature = try P256.Signing.ECDSASignature(rawRepresentation: decode(String(parts[2])))
+            #expect(key.isValidSignature(signature, for: Data(parts.prefix(2).joined(separator: ".").utf8)))
+            return point.base64EncodedString()
+        }
+        #expect(throws: CloudOAuthRefreshError.invalidGrant) { try proof("mac", create: false) }
+        async let a = proof("mac", create: true)
+        async let b = proof("mac", create: true)
+        let (first, second) = try await (a,b)
+        #expect(first == second)
+        #expect(try proof("mac", create: false) == first)
+        #expect(throws: CloudOAuthRefreshError.invalidGrant) { try proof("other", create: false) }
+        #expect(try proof("other", create: true) != first)
+    }
+
     @Test func timelineKeyDoesNotHydrateOrCleanOutboxPayloads() async throws {
         let root = directory(); defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

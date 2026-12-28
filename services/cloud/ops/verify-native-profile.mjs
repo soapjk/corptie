@@ -33,6 +33,15 @@ const app = createCloudApplication({
 try {
   const { port } = await app.listen();
   const url = `http://127.0.0.1:${port}/v1/account`;
+  const health = await fetch(new URL("/healthz", url), { redirect: "error" });
+  assert.equal((await health.json()).relayProtocol, 2, "Cloud must support the stable routing header");
+  const unbound = await fetch(new URL("/api/auth/oauth2/token", url), {
+    method: "POST", redirect: "error",
+    body: new URLSearchParams({ grant_type: "refresh_token", client_id: "corptie-ios",
+      resource: config.publicBaseUrl + "/v1", refresh_token: "fixture" })
+  });
+  assert.equal(unbound.status, 400, "A native grant requires a device proof");
+  assert.equal((await unbound.json()).error, "invalid_dpop_proof");
   const headers = { authorization: "Bearer fixture", "content-type": "application/json" };
   const write = await fetch(url, {
     method: "POST", headers, redirect: "error", body: JSON.stringify({ subject: "owner", name: "After" })

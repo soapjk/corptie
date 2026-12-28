@@ -197,7 +197,7 @@ extension PadWorkspace {
         }
         var failures = 0
         var retry = PadRealtimeRetry()
-        var receivedV2Ready = false
+        var needsInitialInventory = !hasReceivedRealtimeState
         var consecutiveTransportFailures = 0
         while !Task.isCancelled && connection.connected && connection.networkAvailable
             && connection.recoveryBlockedMessage == nil && realtimeGeneration == generation
@@ -274,7 +274,7 @@ extension PadWorkspace {
                             PadNotificationManager.shared.setAutomationFeedAvailable(ready.automationNotifications == true)
                         }
                         #endif
-                        receivedV2Ready = true
+                        needsInitialInventory = false
                         if !realtimeConnected, bootstrap == nil {
                             liveStatus = "实时连接已建立，正在同步数据"
                             bootstrap = scheduleInitialStateRecovery(connection)
@@ -344,6 +344,16 @@ extension PadWorkspace {
                 suspectedStalledChannel = Self.realtimeFailureSuggestsStalledChannel(error)
                 realtimeConnected = false
                 realtimePausedAt = Date()
+                if let update = error as? ClientUpdateRequired {
+                    if update.feature == "sessions.events", needsInitialInventory {
+                        await inventory(connection)
+                        guard !Task.isCancelled, realtimeGeneration == generation,
+                              connection.recoveryRevision == connectionRevision else { return }
+                    }
+                    if !connection.stopRecoveryForUpdate(update) { status = update.message }
+                    realtimeReconnectFailed = update.feature == nil
+                    return
+                }
                 if connection.stopRecoveryIfUnauthorized(error) {
                     clearInventory()
                     realtimeReconnectFailed = true
@@ -353,14 +363,11 @@ extension PadWorkspace {
                     connection.streamInterrupted = true
                     if await connection.tryAlternateRoute() { return }
                 }
-                if !receivedV2Ready && Self.needsLegacyRealtime(error) {
-                    // The initial stream is preferred, but a transport-level
-                    // failure must never leave a newly opened client empty.
-                    // This is one finite bootstrap read, not polling.
+                // A failed event stream can still leave the list endpoint usable.
+                // Read once, then retry only the same stream with normal backoff.
+                if needsInitialInventory, !suspectedStalledChannel {
+                    needsInitialInventory = false
                     await inventory(connection)
-                    guard !Task.isCancelled, connection.recoveryRevision == connectionRevision else { return }
-                    await runLegacyRealtime(connection, generation: generation, initialFailures: 1)
-                    return
                 }
             }
             guard !Task.isCancelled, realtimeGeneration == generation,
@@ -384,76 +391,6 @@ extension PadWorkspace {
         }
     }
 
-    private func runLegacyRealtime(_ connection: PadConnection, generation: UUID, initialFailures: Int) async {
-        let connectionRevision = connection.recoveryRevision
-        var failures = initialFailures
-        var retry = PadRealtimeRetry()
-        var consecutiveTransportFailures = 0
-        while !Task.isCancelled && connection.connected && connection.networkAvailable
-            && connection.recoveryBlockedMessage == nil && realtimeGeneration == generation
-            && connection.recoveryRevision == connectionRevision {
-            var suspectedStalledChannel = false
-            do {
-                liveStatus = "正在连接兼容模式实时更新"
-                realtimeConnected = false
-                let api = ClientEvents(transport: try await connection.transport())
-                for try await update in api.subscribe() {
-                    try Task.checkCancellation()
-                    guard realtimeGeneration == generation, connection.recoveryRevision == connectionRevision else { return }
-                    failures = 0
-                    consecutiveTransportFailures = 0
-                    connection.streamInterrupted = false
-                    liveStatus = "兼容模式实时连接正常"
-                    realtimeConnected = true
-                    realtimeReconnectFailed = false
-                    connection.lastRealtimePulseAt = .now
-                    realtimePausedAt = nil
-                    if update.control == true { controlRevision += 1 }
-                    inventoryDirty = inventoryDirty || update.inventory
-                    scheduleRefresh(connection)
-                }
-            } catch {
-                guard !Task.isCancelled, realtimeGeneration == generation,
-                      connection.recoveryRevision == connectionRevision else { return }
-                if connection.stopRecoveryIfUnauthorized(error) {
-                    clearInventory()
-                    realtimeReconnectFailed = true
-                    return
-                }
-                ClientFailureDiagnostics.log(error, operation: "PadRealtime.legacyStream")
-                suspectedStalledChannel = Self.realtimeFailureSuggestsStalledChannel(error)
-                if suspectedStalledChannel {
-                    connection.streamInterrupted = true
-                    if await connection.tryAlternateRoute() { return }
-                }
-            }
-            guard !Task.isCancelled, realtimeGeneration == generation,
-                  connection.recoveryRevision == connectionRevision else { return }
-            connection.streamInterrupted = true
-            failures = min(failures + 1, 5)
-            consecutiveTransportFailures = suspectedStalledChannel ? min(consecutiveTransportFailures + 1, 2) : 0
-            _ = await connection.invalidateFailedRealtimeTransport(force: consecutiveTransportFailures >= 2)
-            guard !Task.isCancelled, realtimeGeneration == generation,
-                  connection.recoveryRevision == connectionRevision else { return }
-            if failures >= 2 { realtimeReconnectFailed = true }
-            liveStatus = "兼容模式连接中断，正在自动重连"
-            realtimeConnected = false
-            realtimePausedAt = Date()
-            let delay = retry.delay(failures: failures)
-            if delay > .zero {
-                do { try await Task.sleep(for: delay) } catch { return }
-            }
-        }
-    }
-
-    private static func needsLegacyRealtime(_ error: Error) -> Bool {
-        // Offline/relay failures are not evidence that the server lacks v2.
-        if let error = error as? ClientConnectionError {
-            return error == .invalidResponse || error == .httpStatus(404)
-        }
-        return false
-    }
-
     func scheduleRefresh(_ connection: PadConnection) {
         guard refreshWorker == nil, inventoryDirty else { return }
         let generation = realtimeGeneration
@@ -466,7 +403,11 @@ extension PadWorkspace {
                     inventoryDirty = false
                     try await refreshInventory(connection)
                 } catch {
-                    if Task.isCancelled { return }
+                    if Task.isCancelled || realtimeGeneration != generation { return }
+                    if let update = error as? ClientUpdateRequired {
+                        status = update.message
+                        return
+                    }
                     inventoryDirty = true
                     ClientFailureDiagnostics.log(error, operation: "PadRealtime.refresh")
                     liveStatus = "同步暂未完成，正在自动重试"

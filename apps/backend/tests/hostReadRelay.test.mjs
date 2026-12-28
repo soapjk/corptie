@@ -49,6 +49,23 @@ test("device families use local hardware or distribution ID, never display names
   assert.equal(deviceIcon("../../windows"), undefined);
 });
 
+test("an authorized upstream session sync rejection keeps HTTP 426 across SSH", { timeout: 10000 }, async t => {
+  const { relay } = workspaceFixture(`
+    process.stdin.once("data", () => process.stdout.write("HTTP/1.1 426 Upgrade Required\\r\\nContent-Length: 0\\r\\n\\r\\n"));
+  `);
+  const server = http.createServer();
+  server.on("upgrade", relay);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const ws = new WebSocket("ws://127.0.0.1:" + server.address().port + "/session-sync", "corptie.session.v1");
+  ws.on("error", () => {});
+  const [, response] = await once(ws, "unexpected-response");
+  assert.equal(response.statusCode, 426);
+  response.destroy();
+  ws.terminate();
+});
+
 test("SSH EOF before HTTP or WebSocket headers fails only that workspace request", { timeout: 10000 }, async t => {
   const errors = t.mock.method(console, "error", () => {});
   const { relay, exits } = workspaceFixture(`

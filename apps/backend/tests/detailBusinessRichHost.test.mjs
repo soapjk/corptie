@@ -10,9 +10,11 @@ const identity = { principalId: "principal", accountId: "account", serverId: "se
 const profile = { catalog: DETAIL_COMPONENTS_CATALOG, clientCapabilities: [...DETAIL_COMPONENT_CAPABILITIES] };
 const options = { authenticate: () => identity, ...profile };
 const setup = (serviceOptions) => {
-  const task = { id: "session", legacy_session_id: "session", title: "Task", description: "Definition", project_id: "project" };
+  const task = { id: "session", logical_session_id: "session", legacy_session_id: "session",
+    session_kind: "worker", role_id: "role", title: "Task", description: "Definition", project_id: "project" };
   const service = new DetailDocumentService({ getLogicalSession: () => null,
-    getSession: id => ({ id, projectId: "project", sessionKind: "worker", workerSessionId: "session" }), getWorkerSession: () => task, getProject: () => null }, serviceOptions);
+    getSession: id => ({ id, projectId: "project", sessionKind: "worker", workerSessionId: id, agentId: "role" }),
+    getWorkerSession: id => id === "session" ? task : { ...task, id, logical_session_id: id, legacy_session_id: id }, getProject: () => null }, serviceOptions);
   return { service, task };
 };
 const ports = read => Object.fromEntries(names.map(name => [name, { dependencies: ["workerSession"], read: (...args) => read(name, ...args) }]));
@@ -46,7 +48,7 @@ test("internal rich host binds strict profile baseline and preserves unchanged i
 test("both detail profiles work without a provider port", async () => {
   const { service } = setup({ richReadEnabled: true, richNativeEditorsEnabled: true });
   service.configureBusinessPorts({ ...ports(empty), memoryHits: { dependencies: ["workerSession"], read: empty } });
-  const advertised = service.deliveryCapabilities(2).catalogs.map(item => item.id);
+  const advertised = service.deliveryCapabilities().catalogs.map(item => item.id);
   for (const delivery of [profile, presentationProfile]) {
     assert.ok(advertised.includes(delivery.catalog));
     const state = await service.richBusinessSnapshot("session", { ...options, ...delivery });

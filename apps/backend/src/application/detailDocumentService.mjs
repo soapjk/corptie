@@ -36,10 +36,13 @@ const richHostModules = DETAIL_RICH_BUSINESS_MODULES.filter(name => name !== "pr
 const presentationHostModules = DETAIL_PRESENTATION_BUSINESS_MODULES.filter(name => name !== "provider");
 const modulesFor = profile => profile.catalog === DETAIL_COMPONENTS_PROFILE_2 ? presentationHostModules : richHostModules;
 export const DETAIL_CAPABILITIES_ACCEPT_V2 = "application/json; corptie-detail-capabilities=2";
-export function detailCapabilitiesVersion(accept) {
-  if (accept === "application/json") return 1;
-  if (accept === DETAIL_CAPABILITIES_ACCEPT_V2) return 2;
-  throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
+export function detailCapabilitiesUpdate(accept) {
+  if (accept === DETAIL_CAPABILITIES_ACCEPT_V2) return null;
+  const version = accept === "application/json" ? 1
+    : Number(/^application\/json; corptie-detail-capabilities=([1-9][0-9]{0,5})$/.exec(accept)?.[1]);
+  if (!version) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
+  return { code: "UPDATE_REQUIRED", target: version < 2 ? "client" : "backend", feature: "sessions.detail",
+    required: Math.max(2, version) };
 }
 function trustedIdentity(identity, requirePrincipal = false) {
   if (!identity || typeof identity !== "object" || Array.isArray(identity) || typeof identity.then === "function") throw failure("DETAIL_IDENTITY_INVALID", 403);
@@ -331,21 +334,18 @@ export class DetailDocumentService {
     return DETAIL_TRANSPORT_CATALOGS.includes(catalog)
       || this.#richReadEnabled && isDetailPresentationProfile(catalog);
   }
-  deliveryCapabilities(version = 1) {
+  deliveryCapabilities() {
     const richRead = this.#richReadEnabled && this.businessReader
       && richHostModules.every(name => this.businessReader.ports[name]);
     const pagination = Boolean(richRead && Object.values(this.businessReader.ports).some(port => typeof port.readPage === "function"));
     const writes = Boolean(richRead && this.#richWritesEnabled && this.#businessActionRegistry);
-    const legacy = { schemaVersion: 1, catalogs: richRead ? ["native-v2", "native-v2-components-1"] : ["native-v2"],
-      requiredCapabilities: richRead ? [...new Set([...(pagination || writes ? ["detail.button"] : []),
-        ...DETAIL_RICH_BUSINESS_CAPABILITIES, ...(this.#richNativeEditorsEnabled ? ["detail.button"] : []), ...(writes ? ["detail.form"] : [])])].sort() : [],
-      pagination, writes };
-    if (version === 1) return legacy;
-    if (version !== 2) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
+    const requiredCapabilities = richRead ? [...new Set([...(pagination || writes ? ["detail.button"] : []),
+      ...DETAIL_RICH_BUSINESS_CAPABILITIES, ...(this.#richNativeEditorsEnabled ? ["detail.button"] : []),
+      ...(writes ? ["detail.form"] : [])])].sort() : [];
     const catalogs = [{ id: "native-v2", requiredCapabilities: [], writes: false, pagination: false }];
-    if (richRead) catalogs.push({ id: "native-v2-components-1", requiredCapabilities: legacy.requiredCapabilities, writes, pagination });
+    if (richRead) catalogs.push({ id: "native-v2-components-1", requiredCapabilities, writes, pagination });
     if (this.#richReadEnabled && this.businessReader && presentationHostModules.every(name => this.businessReader.ports[name])) {
-      catalogs.push({ id: DETAIL_COMPONENTS_PROFILE_2, requiredCapabilities: legacy.requiredCapabilities, writes, pagination });
+      catalogs.push({ id: DETAIL_COMPONENTS_PROFILE_2, requiredCapabilities, writes, pagination });
     }
     return { schemaVersion: 2, catalogs };
   }
@@ -938,9 +938,10 @@ export function handleDesktopDetail({ request, response, url, store, sendJson, s
     const identity = authenticate();
     if (request.method !== "GET" || url.search) throw failure("DETAIL_REQUEST_NOT_ALLOWED", 405);
     if (match[2] === "capabilities") {
-      const version = detailCapabilitiesVersion(request.headers.accept);
       const service = detailServiceFor(store); service.scope(decodeURIComponent(match[1]));
-      sendJson(response, 200, service.deliveryCapabilities(version)); return true;
+      const update = detailCapabilitiesUpdate(request.headers.accept);
+      sendJson(response, update ? 409 : 200, update ?? service.deliveryCapabilities());
+      return true;
     }
     const negotiation = !match[2] ? detailV2GetNegotiation(request) : null;
     const v2 = negotiation !== null;

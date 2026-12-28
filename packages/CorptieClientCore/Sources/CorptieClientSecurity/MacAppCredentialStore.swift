@@ -5,7 +5,7 @@ import CorptieClientCore
 
 /// Permission-protected local secrets. These files do not isolate programs
 /// running as the same OS user. iOS continues to use its platform vault.
-public actor MacAppCredentialStore {
+public actor MacAppCredentialStore: CloudProofStore {
     private struct CloudEntry: Codable {
         var generation: Int
         var credential: CloudCredential?
@@ -16,6 +16,7 @@ public actor MacAppCredentialStore {
         let environmentId: String
         var cloud: [String: CloudEntry] = [:]
         var identities: [String: CloudDeviceIdentity]?
+        var proofKeys: [String: Data]?
         var cacheKeys: [String: Data] = [:]
         var migration: [String: String] = [:]
     }
@@ -30,19 +31,21 @@ public actor MacAppCredentialStore {
         self.environmentId = environmentId
     }
     private func account(_ configuration: CloudOAuthConfiguration) throws -> String {
-        guard let host = configuration.endpoint.baseURL.host?.lowercased(),
-              let scheme = configuration.endpoint.baseURL.scheme else { throw LocalCredentialError.corrupt }
-        let port = configuration.endpoint.baseURL.port ?? (scheme == "https" ? 443 : 80)
-        return SHA256.hash(data: Data("\(scheme)://\(host):\(port)|\(configuration.clientID)".utf8))
+        try account(origin: configuration.endpoint.baseURL, clientID: configuration.clientID)
+    }
+    private nonisolated func account(origin: URL, clientID: String) throws -> String {
+        guard let host = origin.host?.lowercased(), let scheme = origin.scheme else { throw LocalCredentialError.corrupt }
+        let port = origin.port ?? (scheme == "https" ? 443 : 80)
+        return SHA256.hash(data: Data("\(scheme)://\(host):\(port)|\(clientID)".utf8))
             .map { String(format: "%02x", $0) }.joined()
     }
-    private func validate(_ value: CloudCredential) throws {
+    private nonisolated func validate(_ value: CloudCredential) throws {
         guard value.identity.kind == .mac, value.identity.privateKey.count == 32, !value.identity.displayName.isEmpty,
               value.identity.displayName.count <= 80, !value.tokens.accessToken.isEmpty,
               value.tokens.accessToken.utf8.count < 256 * 1024,
               (value.tokens.refreshToken?.utf8.count ?? 0) < 256 * 1024 else { throw LocalCredentialError.corrupt }
     }
-    private func decode(_ data: Data?) throws -> Envelope {
+    private nonisolated func decode(_ data: Data?) throws -> Envelope {
         guard let data else { return Envelope(environmentId: environmentId) }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
@@ -70,10 +73,10 @@ public actor MacAppCredentialStore {
         }
         return snapshot
     }
-    private func read<T>(_ operation: @Sendable (Envelope) throws -> T) throws -> T {
+    private nonisolated func read<T>(_ operation: @Sendable (Envelope) throws -> T) throws -> T {
         try file.access { root in try operation(decode(file.read(at: root))) }
     }
-    private func update<T>(_ operation: @Sendable (inout Envelope) throws -> T) throws -> T {
+    private nonisolated func update<T>(_ operation: @Sendable (inout Envelope) throws -> T) throws -> T {
         try file.access { root in
             var snapshot = try decode(file.read(at: root))
             let value = try operation(&snapshot)
@@ -90,6 +93,26 @@ public actor MacAppCredentialStore {
             return value
         }
     }
+    /// Shared by token exchange, device API and both WebSocket roles. File locking
+    /// covers the read/modify/write even when two app processes sign in together.
+    public nonisolated func proofSigner(origin: URL, clientID: String, allowCreation: Bool) throws -> CloudDPoP.Signer {
+        let id = try account(origin: origin, clientID: clientID)
+        let saved = try read { $0.proofKeys?[id] }
+        if saved == nil {
+            guard allowCreation else { throw CloudOAuthRefreshError.invalidGrant }
+            try update { snapshot in
+                if snapshot.proofKeys?[id] == nil {
+                    if snapshot.proofKeys == nil { snapshot.proofKeys = [:] }
+                    snapshot.proofKeys?[id] = P256.Signing.PrivateKey().rawRepresentation
+                }
+            }
+        }
+        guard let bytes = try saved ?? read({ $0.proofKeys?[id] }),
+              let key = try? P256.Signing.PrivateKey(rawRepresentation: bytes)
+        else { throw LocalCredentialError.corrupt }
+        return CloudDPoP.Signer(point: key.publicKey.x963Representation) { try key.signature(for: $0).rawRepresentation }
+    }
+
     public func state(configuration: CloudOAuthConfiguration) throws -> CloudState {
         let key = try account(configuration)
         return try read { .init(credential: $0.cloud[key]?.credential, generation: $0.cloud[key]?.generation) }

@@ -37,6 +37,16 @@ const application = createCloudApplication({
     };
   }
 });
+// Simulated sessions exercise the same role lookup as the signed PKCE flow.
+database.exec("INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES ('owner','Fixture','fixture@example.test',1,0,0)");
+for (const [name, client] of [["mac","corptie-macos"], ["mobile","corptie-ios"]] as const) {
+  for (const suffix of ["", "-new"]) {
+    const id = "test-" + name + suffix;
+    database.prepare(`INSERT INTO native_grants(id,account_id,client_id,login_session,thumbprint,scopes,resource,
+      created_ms,refreshed_ms,expires_ms) VALUES (?,'owner',?,?,'test','connections:write','test',0,0,?)`)
+      .run(id, client, id, Date.now()+60000);
+  }
+}
 const address = await application.listen();
 process.stdout.write(JSON.stringify({ port: address.port }));
 setTimeout(() => process.exit(1), 60_000).unref();

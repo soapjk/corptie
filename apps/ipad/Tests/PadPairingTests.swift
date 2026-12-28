@@ -7,7 +7,7 @@ import CorptieClientCore
 struct PadPairingTests {
     private func mac(_ id: UUID) throws -> CloudDevice {
         try JSONDecoder().decode(CloudDevice.self, from: Data("""
-        {"id":"\(id.uuidString)","kind":"mac","displayName":"Mac mini","publicKeyAlgorithm":"X25519",
+        {"id":"\(id.uuidString)","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Mac mini","publicKeyAlgorithm":"X25519",
          "publicKey":"fixture","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0}
         """.utf8))
     }

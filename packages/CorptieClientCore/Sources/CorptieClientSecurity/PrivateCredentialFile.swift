@@ -42,8 +42,12 @@ struct PrivateCredentialFile: Sendable {
         }
     }
 
+    // The signer can run alongside the credential actor. Serialize local file
+    // access first so concurrent readers never collide on the nonblocking flock.
+    private static let localLock = NSLock()
+
     func access<T>(_ operation: (Int32) throws -> T) throws -> T {
-        do { return try accessChecked(operation) }
+        do { return try Self.localLock.withLock { try accessChecked(operation) } }
         catch let error as LocalCredentialError {
             ClientFailureDiagnostics.log(error, operation: "credential.access")
             throw error

@@ -30,8 +30,22 @@ export class OAuthClientConflictError extends Error {
   readonly code = "OAUTH_CLIENT_CONFLICT";
 }
 
+// Trusted registration policy. The device's display metadata and requested
+// WebSocket role never grant access. A new registration has no implicit roles.
+export type HostAccess = "account" | "approval";
+export interface RelayAccess { host?: HostAccess; client?: readonly HostAccess[] }
+
+export const nativeApplications: readonly (NativeOAuthClientInput & { relay: RelayAccess })[] = [
+  { clientId: "corptie-ios", name: "Corptie for iPhone and iPad",
+    redirectUris: ["corptie://oauth/callback"], relay: { client: ["account", "approval"] } },
+  { clientId: "corptie-windows", name: "Corptie for Windows",
+    redirectUris: ["corptie://oauth/callback"], relay: { host: "approval" } },
+  { clientId: "corptie-macos", name: "Corptie for macOS",
+    redirectUris: ["corptie://oauth/callback"], relay: { host: "account", client: ["approval"] } }
+];
+
 export const nativeClient = (id: string | null | undefined) =>
-  id === "corptie-ios" || id === "corptie-macos" || id === "corptie-windows";
+  nativeApplications.find(app => app.clientId === id);
 
 export const CLOUD_ACCESS_TOKEN_TTL_SECONDS = 3600;
 
@@ -70,22 +84,13 @@ export class NativeOAuthClientRegistry {
           OR (policyVersion IN (1, 2) AND allowedScopes = ?))
     `).run(CLOUD_ACCESS_TOKEN_TTL_SECONDS, scopes, this.now().toISOString(),
       this.resourceIdentifier, JSON.stringify(CLOUD_RESOURCE_SCOPES), scopes);
-    this.register({
-      clientId: "corptie-ios",
-      name: "Corptie for iPhone and iPad",
-      redirectUris: ["corptie://oauth/callback"]
-    });
-    this.register({
-      clientId: "corptie-windows",
-      name: "Corptie for Windows",
-      redirectUris: ["corptie://oauth/callback"]
-    });
-    this.register({
-      clientId: "corptie-macos",
-      name: "Corptie for macOS",
-      redirectUris: ["corptie://oauth/callback"]
-    });
-    this.database.prepare("UPDATE oauthClient SET dpopBoundAccessTokens = 1 WHERE clientId IN ('corptie-macos','corptie-ios','corptie-windows') AND dpopBoundAccessTokens IS NOT 1").run();
+    const bind = this.database.prepare(
+      "UPDATE oauthClient SET dpopBoundAccessTokens = 1 WHERE clientId = ? AND dpopBoundAccessTokens IS NOT 1"
+    );
+    for (const app of nativeApplications) {
+      this.register(app);
+      bind.run(app.clientId);
+    }
   }
 
   register(unchecked: NativeOAuthClientInput): NativeOAuthClient {

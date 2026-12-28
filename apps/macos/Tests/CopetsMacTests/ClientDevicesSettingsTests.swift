@@ -138,7 +138,7 @@ struct ClientDevicesSettingsTests {
         let phone = UUID(), tablet = UUID(), untyped = UUID(), revoked = UUID(), mac = UUID()
         func entry(_ id: UUID, _ extra: [String: Any]) -> [String: Any] {
             var value: [String: Any] = [
-                "id": id.uuidString, "kind": "mobile", "displayName": "Renamed", "publicKeyAlgorithm": "X25519",
+                "id": id.uuidString, "kind": "mobile", "relay": ["client": ["account"]], "displayName": "Renamed", "publicKeyAlgorithm": "X25519",
                 "publicKey": "p", "authEpoch": 1, "createdAt": 0, "updatedAt": 0, "lastSeenAt": 0
             ]
             value.merge(extra) { _, new in new }
@@ -148,7 +148,7 @@ struct ClientDevicesSettingsTests {
             entry(phone, ["formFactor": "phone", "deviceIcon": "../bad.svg"]),
             entry(tablet, ["formFactor": "tablet", "deviceIcon": "mac-mini"]),
             entry(untyped, [:]), entry(revoked, ["revokedAt": 1, "deviceIcon": "ipad"]),
-            entry(mac, ["kind": "mac", "deviceIcon": "mac-mini"])
+            entry(mac, ["kind": "mac", "relay": ["host": "account"], "deviceIcon": "mac-mini"])
         ])
         let devices = try JSONDecoder().decode([CloudDevice].self, from: data)
         let active = CloudRemoteAccessController.mobileDirectory(devices)

@@ -121,3 +121,28 @@ test('record saves and pushes bypass projection, interrupted submission is never
   await until(()=>live===2 && stream.snapshot().live)
   assert.equal(sends,1)
 })
+
+test('explicit sync incompatibility stops retries and preserves the feed', {timeout: 5000}, async t => {
+  const host = new WebSocketServer({host:'127.0.0.1',port:0})
+  await once(host,'listening')
+  const address = host.address()
+  assert(address && typeof address !== 'string')
+  let opens = 0
+  host.on('connection', socket => { opens++; socket.close(1002,'PROTOCOL_UNSUPPORTED') })
+  let finish!: () => void
+  const notified = new Promise<void>(resolve => { finish = resolve })
+  const events: Update[] = []
+  const stream = new Stream({
+    call: async path => path.endsWith('capabilities') ? {send:{available:true},stop:{available:false}} : {items:[]},
+    socket: async () => new WebSocket('ws://127.0.0.1:' + address.port)
+  }, 's', event => {
+    events.push(event)
+    if (event.error?.includes('消息同步版本不一致')) finish()
+  })
+  t.after(() => { stream.close(); host.close() })
+  await stream.start()
+  await notified
+  await new Promise(resolve => setTimeout(resolve, 1200))
+  assert.equal(opens,1)
+  assert.ok(!events.some(event => event.reset || event.error?.includes('正在重新连接')))
+})

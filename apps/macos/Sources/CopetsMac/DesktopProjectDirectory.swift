@@ -24,6 +24,7 @@ final class DesktopProjectDirectory: ObservableObject {
         var loaded = false
         var cursor: String?
         var error: String?
+        var eventsUpdate: String?
         var accessIssue: ProjectAccessIssue?
         var retryable = false
     }
@@ -222,6 +223,12 @@ final class DesktopProjectDirectory: ObservableObject {
                     throw URLError(.networkConnectionLost)
                 } catch {
                     guard !Task.isCancelled, let self, self.routes[host] === route else { return }
+                    if let update = error as? ClientUpdateRequired {
+                        // Keep the authenticated route and its last inventory available.
+                        self.pages[host, default: Page()].eventsUpdate = update.message
+                        self.revision &+= 1
+                        return
+                    }
                     let issue = ProjectAccessIssue(error)
                     if issue != nil { self.remove(host) }
                     self.pages[host] = Page(loaded: false, error: issue?.message ?? error.localizedDescription,
@@ -656,6 +663,13 @@ final class DesktopProjectDirectory: ObservableObject {
             }
             discoveryError = nil
             restoreConfiguredHosts()
+            if refresh {
+                for (id, route) in routes where pages[id]?.eventsUpdate != nil {
+                    pages[id]?.eventsUpdate = nil
+                    inventoryStreams[id]?.cancel()
+                    inventoryStreams[id] = observeInventory(id, route: route)
+                }
+            }
             if loadAfterDiscovery { loadVisibleProjects(refresh: refresh) }
             discoveryRetry?.cancel()
             discoveryRetry = nil

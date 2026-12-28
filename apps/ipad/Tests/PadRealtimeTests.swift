@@ -54,21 +54,6 @@ struct PadRealtimeTests {
         workspace.selection = "new"
         #expect(workspace.realtimeResumeRevisions["new"] == nil)
     }
-    private func fixture() throws -> (PadConnection, PadWorkspace) {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [RealtimeProtocol.self]
-        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://fixture.invalid")!), bearerToken: "fixture", configuration: config)
-        let connection = PadConnection(transportOverride: transport)
-        connection.connected = true
-        let workspace = PadWorkspace()
-        workspace.selection = "session:test"
-        RealtimeProtocol.phase = 0
-        RealtimeProtocol.rejectStreams = false
-        RealtimeProtocol.cachedWindowMode = false
-        RealtimeProtocol.requests = []
-        return (connection, workspace)
-    }
-
     private func pushFixture(host: String = "push-fixture.invalid") throws -> (PadConnection, PadWorkspace) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PushRealtimeProtocol.self]
@@ -184,20 +169,18 @@ struct PadRealtimeTests {
     }
 
     @Test func cachedPageRemainsReadableWhileSessionSyncConnects() async throws {
-        let (connection, workspace) = try fixture()
+        let (connection, workspace) = try pushFixture()
         workspace.messages = [ClientMessage(id: "cached-user", text: "cached")]
         await workspace.waitForRealtimeTimelineOrFallback(connection, graceAttempts: 1)
         #expect(workspace.messages.map(\.id) == ["cached-user"])
-        #expect(!RealtimeProtocol.requests.contains { $0.hasSuffix("/messages") })
+        #expect(!PushRealtimeProtocol.requests.contains { $0.hasSuffix("/messages") })
     }
 
-    @Test(arguments: [false, true])
-    func disconnectNoticeWaitsForFailedReconnectAndClearsAfterRecovery(v2: Bool) async throws {
-        let (connection, workspace) = try v2 ? pushFixture() : fixture()
+    @Test func disconnectNoticeWaitsForFailedReconnectAndClearsAfterRecovery() async throws {
+        let (connection, workspace) = try pushFixture()
         let live = Task { await workspace.runRealtime(connection) }
         defer {
             live.cancel()
-            RealtimeProtocol.rejectStreams = false; RealtimeProtocol.stream = nil
             PushRealtimeProtocol.rejectStreams = false; PushRealtimeProtocol.stream = nil
         }
         for _ in 0..<100 {
@@ -205,13 +188,8 @@ struct PadRealtimeTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(workspace.realtimeConnected)
-        if v2 {
-            PushRealtimeProtocol.rejectStreams = true
-            PushRealtimeProtocol.stream?.finishFromServer()
-        } else {
-            RealtimeProtocol.rejectStreams = true
-            RealtimeProtocol.stream?.finishFromServer()
-        }
+        PushRealtimeProtocol.rejectStreams = true
+        PushRealtimeProtocol.stream?.finishFromServer()
         let failRetry = try await takeRetry()
         #expect(workspace.realtimePausedAt != nil)
         #expect(!workspace.realtimeReconnectFailed)
@@ -224,7 +202,6 @@ struct PadRealtimeTests {
         #expect(workspace.realtimeReconnectFailed)
         #expect(!workspace.realtimeConnected)
         #expect(!connection.canWriteWorkspace)
-        RealtimeProtocol.rejectStreams = false
         PushRealtimeProtocol.rejectStreams = false
         for _ in 0..<120 {
             if workspace.realtimeConnected && connection.canWriteWorkspace { break }
@@ -236,20 +213,29 @@ struct PadRealtimeTests {
         live.cancel(); await live.value
     }
 
-    @Test func legacyInvalidationDoesNotReadOrReplaceSelectedMessages() async throws {
-        let (connection, workspace) = try fixture()
-        workspace.selection = "codex:test-session-uuid"
+    @Test func incompatibleEventsKeepTheListAndCurrentMessagesWithoutProbingAnotherProtocol() async throws {
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [ReadyOnlyRealtimeProtocol.self]
+        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://new-events.invalid")!),
+                                             bearerToken: "fixture", configuration: settings)
+        let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
+        let workspace = PadWorkspace()
         workspace.messages = [ClientMessage(id: "resident", text: "last committed")]
-        let live = Task { await workspace.runRealtime(connection) }
-        defer { live.cancel(); RealtimeProtocol.stream = nil }
-        for _ in 0..<50 {
-            if workspace.realtimeConnected { break }
-            try await Task.sleep(for: .milliseconds(50))
+        ReadyOnlyRealtimeProtocol.requests = []
+        defer { ReadyOnlyRealtimeProtocol.stream = nil }
+        let task = Task { await workspace.runRealtime(connection) }
+        defer { task.cancel() }
+        for _ in 0..<60 {
+            if workspace.status.contains("请更新本机") { break }
+            try await Task.sleep(for: .milliseconds(25))
         }
-        RealtimeProtocol.stream?.invalidateSession(sessionID: "test-session-uuid")
-        try await Task.sleep(for: .milliseconds(100))
+        #expect(workspace.status.contains("请更新本机"))
+        #expect(workspace.sessions.first?.id == "session:recovered")
         #expect(workspace.messages.map(\.id) == ["resident"])
-        #expect(!RealtimeProtocol.requests.contains { $0.hasSuffix("/messages") })
+        #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/events") } == ["/client/v2/events"])
+        #expect(!ReadyOnlyRealtimeProtocol.requests.contains { $0.hasSuffix("/messages") })
+        #expect(connection.connected && connection.recoveryBlockedMessage == nil)
     }
 
 }
@@ -279,6 +265,7 @@ private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"])!, cacheStoragePolicy: .notAllowed)
         Self.stream = self
         send("stream-ready", #"{"schemaVersion":2,"pushPayloads":true,"eventRecovery":"snapshot"}"#)
+        send("future-notification", #"{"newField":true}"#)
         if request.url?.host == "retry.invalid" {
             send("heartbeat", #"{"schemaVersion":2}"#)
             if Self.requests.count == 1 {
@@ -323,8 +310,9 @@ private final class ReadyOnlyRealtimeProtocol: URLProtocol, @unchecked Sendable 
                 headerFields: ["Content-Type": "text/event-stream"]
             )!, cacheStoragePolicy: .notAllowed)
             Self.stream = self
+            let version = request.url?.host == "new-events.invalid" ? 3 : 2
             client?.urlProtocol(self, didLoad: Data(
-                "event: stream-ready\ndata: {\"schemaVersion\":2,\"pushPayloads\":true,\"eventRecovery\":\"server-snapshot\"}\n\n".utf8
+                "event: stream-ready\ndata: {\"schemaVersion\":\(version),\"pushPayloads\":true,\"eventRecovery\":\"server-snapshot\"}\n\n".utf8
             ))
             return
         }
@@ -341,51 +329,5 @@ private final class ReadyOnlyRealtimeProtocol: URLProtocol, @unchecked Sendable 
         client?.urlProtocol(self, didLoad: Data(item.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
-}
-
-private final class RealtimeProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var requests: [String] = []
-    nonisolated(unsafe) static var phase = 0
-    nonisolated(unsafe) static var cachedWindowMode = false
-    nonisolated(unsafe) static var rejectStreams = false
-    nonisolated(unsafe) static var stream: RealtimeProtocol?
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let path = request.url!.path
-        Self.requests.append(path)
-        #expect(request.httpMethod == "GET") // this workflow must never replay send/stop
-        let streaming = path.hasSuffix("/events")
-        if streaming && Self.rejectStreams {
-            pendingRetry.withLock { $0 = { self.client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost)) } }
-            return
-        }
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": streaming ? "text/event-stream" : "application/json"])!, cacheStoragePolicy: .notAllowed)
-        if streaming {
-            Self.stream = self
-            invalidate(name: "reset")
-            return
-        }
-        let json: String
-        if path.hasSuffix("/capabilities") {
-            json = "{\"schemaVersion\":1,\"sessionId\":\"session:test\",\"readMessages\":true,\"send\":{\"available\":true},\"stop\":{\"available\":\(Self.phase == 0)}}"
-        } else if path.hasSuffix("/messages") {
-            json = Self.cachedWindowMode
-                ? #"{"schemaVersion":1,"sessionId":"session:test","revision":99,"hasEarlier":false,"authoritativeItemIds":["history","item:1"],"items":[{"id":"history","type":"userMessage","text":"earlier history"},{"id":"item:1","type":"agentMessage","text":"completed response"}]}"#
-                : "{\"schemaVersion\":1,\"sessionId\":\"session:test\",\"hasEarlier\":false,\"items\":[{\"id\":\"item:1\",\"type\":\"agentMessage\",\"text\":\"\(Self.phase == 0 ? "partial" : "completed response")\"}]}"
-        } else if path.hasSuffix("/sessions") {
-            json = "{\"schemaVersion\":1,\"hasMore\":false,\"items\":[{\"id\":\"session:test\",\"title\":\"Test\",\"executionStatus\":\"\(Self.phase == 0 ? "running" : "complete")\",\"updatedAt\":\"now\"}]}"
-        } else { json = #"{"schemaVersion":1,"hasMore":false,"items":[]}"# }
-        client?.urlProtocol(self, didLoad: Data(json.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    func invalidate(name: String = "invalidate") {
-        client?.urlProtocol(self, didLoad: Data("event: \(name)\ndata: {\"schemaVersion\":1,\"inventory\":true,\"control\":true,\"sessions\":[],\"allSessions\":true}\n\n".utf8))
-    }
-    func invalidateSession(sessionID: String) {
-        client?.urlProtocol(self, didLoad: Data("event: invalidate\ndata: {\"schemaVersion\":1,\"inventory\":false,\"control\":false,\"sessions\":[\"\(sessionID)\"],\"allSessions\":false}\n\n".utf8))
-    }
-    func finishFromServer() { client?.urlProtocolDidFinishLoading(self) }
     override func stopLoading() {}
 }

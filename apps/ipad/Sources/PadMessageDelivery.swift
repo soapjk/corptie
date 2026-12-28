@@ -359,7 +359,10 @@ extension PadWorkspace {
                     status = "后端已接收，但本地回执保存未完成。原记录已保留，稍后继续核对。"
                     return
                 }
-                if connection.stopRecoveryIfUnauthorized(error) {
+                if let update = error as? ClientUpdateRequired {
+                    message.state = .blocked
+                    message.errorCode = update.message
+                } else if connection.stopRecoveryIfUnauthorized(error) {
                     message.state = .blocked; message.errorCode = "等待恢复连接授权"
                 } else if (error as? ClientServiceFailure)?.code == "QUEUE_PAUSE_UNCONFIRMED" {
                     // Session Sync only releases this failure for a frame

@@ -4,6 +4,8 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
 import { deviceKey, handshake, publicBytes, restoreKey, serializeKey } from '../src/main/relayProtocol'
+import WebSocket, { WebSocketServer } from 'ws'
+import { serveWindows } from '../src/main/windowsRelay'
 import { RelayBackend } from '../src/main/relayBackend'
 
 test('Windows and client roles authenticate the pinned keys and exchange sequenced frames', () => {
@@ -63,3 +65,39 @@ test('Windows relay binds the local request to its peer, strips credentials and 
       server.closeAllConnections()
     }
   })
+
+test('only a valid ready message identifies the outdated relay endpoint', {timeout:5000}, async t => {
+  const server = new WebSocketServer({host:'127.0.0.1',port:0})
+  await once(server,'listening')
+  const address = server.address()
+  assert(address && typeof address !== 'string')
+  t.after(() => server.close())
+  const id = randomUUID()
+  for (const [version, target] of [[1,'cloud'],[3,'client'],[0,undefined]] as const) {
+    const outcomes:string[] = []
+    server.once('connection', peer => peer.send(JSON.stringify({type:'ready',deviceId:id,protocolVersion:version})))
+    const socket = new WebSocket('ws://127.0.0.1:' + address.port)
+    serveWindows(socket, {port:1,token:'fixture'}, id, deviceKey(), [], () => assert.fail('unexpected ready'),
+      () => assert.fail('unexpected revoke'), undefined, who => outcomes.push(who))
+    await once(socket,'close')
+    assert.deepEqual(outcomes, target ? [target] : [])
+  }
+})
+
+test('only a 426 rejection becomes an encrypted sync upgrade notice', {timeout:5000}, async t => {
+  const server = createServer().listen(0,'127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert(address && typeof address !== 'string')
+  t.after(() => server.close())
+  for (const status of [426,503]) {
+    server.once('upgrade', (_,socket) => socket.end('HTTP/1.1 ' + status + ' Rejected\r\nContent-Length: 0\r\n\r\n'))
+    const id = randomUUID()
+    let receive!: (data: Buffer) => void
+    const reply = new Promise<Buffer>(resolve => { receive = resolve })
+    const channel = new RelayBackend({port: address.port, token:'fixture'}, randomUUID(), receive)
+    channel.accept(Buffer.from(JSON.stringify({kind:'syncOpen',id})))
+    assert.deepEqual(JSON.parse((await reply).toString()), {kind:'syncClose',id,...(status === 426 && {status})})
+    channel.close()
+  }
+})

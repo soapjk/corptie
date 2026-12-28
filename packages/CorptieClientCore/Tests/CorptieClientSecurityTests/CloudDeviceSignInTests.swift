@@ -49,6 +49,20 @@ struct CloudDeviceSignInTests {
         try await cloud.signOut()
         await #expect(throws: CloudOAuthRefreshError.invalidGrant) { try await oauth.refresh(login) }
 
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mac = try CorptieCloudService.nativeOAuth(clientID: "corptie-macos",
+            developmentBaseURL: endpoint.baseURL.absoluteString,
+            proofStore: MacAppCredentialStore(directory: directory, environmentId: "test"))
+        let signed = try await CloudOAuthTokenClient(configuration: mac)
+            .signIn(email: "apple@example.test", password: "fixture-only-password")
+        let reopened = try CorptieCloudService.nativeOAuth(clientID: "corptie-macos",
+            developmentBaseURL: endpoint.baseURL.absoluteString,
+            proofStore: MacAppCredentialStore(directory: directory, environmentId: "test"))
+        let saved = try await CloudOAuthTokenClient(configuration: reopened).refresh(signed)
+        let macCloud = try CloudDeviceClient(endpoint: reopened.endpoint, accessToken: saved.accessToken)
+        #expect(try await macCloud.accountProfile().id == profile.id)
+        try await macCloud.signOut()
         let other = try CloudDeviceClient(endpoint: endpoint, accessToken: "test-other")
         for kind in [CloudDevice.Kind.mac, .mobile] {
             let name = kind == .mac ? "Mac mini" : "Phone"

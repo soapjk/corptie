@@ -82,13 +82,17 @@ public extension CloudOAuthConfiguration {
         request.timeoutInterval = 5
         let settings = URLSessionConfiguration.ephemeral
         settings.timeoutIntervalForResource = 5
-        let probe = session ?? URLSession(configuration: settings)
+        let probe = session ?? URLSession(configuration: settings, delegate: CloudOAuthNoRedirects(), delegateQueue: nil)
         defer { if session == nil { probe.invalidateAndCancel() } }
-        let (_, response) = try await probe.data(for: request)
+        let (data, response) = try await probe.data(for: request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if let update = ClientUpdateRequired.decode(data, status: status) { throw update }
             throw ClientConnectionError.httpStatus(status)
         }
+        struct Health: Decodable { let relayProtocol: Int? }
+        if data.count <= 16384, let health = try? JSONDecoder().decode(Health.self, from: data),
+           let version = health.relayProtocol { try CloudRelayRouting.check(version) }
     }
 }

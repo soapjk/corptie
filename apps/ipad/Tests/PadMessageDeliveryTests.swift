@@ -217,7 +217,8 @@ struct PadMessageDeliveryTests {
         #expect(workspace.visibleMessages.map(\.id) == ["client:second"])
     }
 
-    @Test func wrongRelayIdentityCannotSend() async throws {
+    @Test(arguments: [false, true])
+    func wrongRelayIdentityOrUnsupportedProtocolBlocksDelivery(update: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
@@ -226,7 +227,13 @@ struct PadMessageDeliveryTests {
         try await outbox.save(record)
         let harness = MigrationHarness(wrongIdentity: true)
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
-            data: { request in try await harness.handle(request) }, bytes: { _ in throw URLError(.cancelled) })
+            data: { request in
+                if update && request.httpMethod == "GET" {
+                    let data = Data(#"{"code":"UPDATE_REQUIRED","target":"backend","feature":"sessions.send","required":2}"#.utf8)
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+                }
+                return try await harness.handle(request)
+            }, bytes: { _ in throw URLError(.cancelled) })
         let connection = PadConnection(transportOverride: transport, credentials: .init(serverId: "server", deviceId: "device",
             accessToken: "test", refreshToken: "test", accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
         connection.serverID = "server"; connection.connected = true
@@ -240,6 +247,13 @@ struct PadMessageDeliveryTests {
         #expect(try await outbox.all().first?.state == .blocked)
         #expect(try await outbox.all().first?.text == "keep me")
         #expect(workspace.outgoingStates[record.messageID] == "发送失败")
+        if update {
+            await workspace.runMessageDelivery(connection)
+            let retained = try #require(try await outbox.all().first)
+            #expect(retained.id == record.id)
+            #expect(retained.deliveryFailureReason.contains("请更新目标后端"))
+            #expect(await harness.posts == 0)
+        }
     }
 
     @Test func unsupportedBackendDoesNotSilentlyFallBackToUnreliableSend() async throws {

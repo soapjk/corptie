@@ -8,6 +8,8 @@ declare global {
 }
 
 const messages = {
+  updateClient: '连接协议版本不兼容，请更新本机 Corptie 后重试。',
+  updateCloud: '连接协议版本不兼容，请联系管理员更新 Corptie Cloud 后重试。',
   unavailable: '账号服务暂时不可用，请稍后重试。',
   offline: '暂时无法连接，请检查网络后重试。',
   invalidCredentials: '邮箱或密码不正确，请重试。',

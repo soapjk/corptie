@@ -5,6 +5,21 @@ import Testing
 
 @Suite(.serialized)
 struct CloudOAuthClientTests {
+    @Test func relayAndBusinessIncompatibilityAreIndependent() throws {
+        try CloudRelayRouting.check(2)
+        #expect(throws: ClientUpdateRequired(target: .cloud, required: 2)) { try CloudRelayRouting.check(1) }
+        #expect(throws: ClientUpdateRequired(target: .client, required: 3)) { try CloudRelayRouting.check(3) }
+        #expect(throws: ClientConnectionError.invalidResponse) { try CloudRelayRouting.check(0) }
+        let body = Data(#"{"code":"UPDATE_REQUIRED","target":"backend","feature":"tasks.edit","required":3}"#.utf8)
+        let error = BackendTransport.serviceFailure(body, status: 409)
+        #expect(error as? ClientUpdateRequired == .init(target: .backend, feature: "tasks.edit", required: 3))
+        for status in [401,403,404,502] {
+            #expect(!(BackendTransport.serviceFailure(body, status: status) is ClientUpdateRequired))
+        }
+        let unknown = try JSONDecoder().decode(CloudDevice.self, from: Data(#"{"id":"11111111-1111-1111-1111-111111111111","kind":"future","deviceIcon":"new","relay":{"host":"approval"},"displayName":"Test","publicKeyAlgorithm":"X25519","publicKey":"fixture","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0}"#.utf8))
+        #expect(unknown.isDesktopHost && unknown.requiresHostApproval && unknown.displayIcon == .computer)
+    }
+
     private let endpoint = try! BackendEndpoint(URL(string: "https://cloud.example.test")!)
 
     @Test func sharedServiceConfigurationCentralizesProductionAndAllowsExplicitDevelopmentEndpoint() throws {
@@ -139,6 +154,25 @@ struct CloudOAuthClientTests {
         #expect(ExpiredAccessStub.attempts == ["DELETE DPoP old"])
     }
 
+    @Test func onlyAnExplicitlyUnsupportedDeviceUpgradeIdentifiesAnOldCloud() async throws {
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [OAuthStubProtocol.self]
+        let session = URLSession(configuration: settings)
+        defer { session.invalidateAndCancel(); OAuthStubProtocol.status = 200 }
+        let client = CloudOAuthTokenClient(configuration: try config(), session: session)
+        let old = CloudOAuthTokens(accessToken: "old", refreshToken: "previous", tokenType: "Bearer",
+                                   expiresAt: Date(), scope: "offline_access")
+        OAuthStubProtocol.status = 400
+        OAuthStubProtocol.response = #"{"error":"unsupported_grant_type"}"#
+        await #expect(throws: ClientUpdateRequired(target: .cloud)) {
+            try await client.refresh(old, deviceID: UUID()) { _, _ in Data() }
+        }
+        OAuthStubProtocol.response = #"{"error":"invalid_dpop_proof"}"#
+        await #expect(throws: ClientConnectionError.httpStatus(400)) {
+            try await client.refresh(old, deviceID: UUID()) { _, _ in Data() }
+        }
+    }
+
     @Test func tokenExchangeIsFormEncodedAndRefreshPreservesBoundToken() async throws {
         OAuthStubProtocol.status = 200
         let sessionConfiguration = URLSessionConfiguration.ephemeral
@@ -149,6 +183,10 @@ struct CloudOAuthClientTests {
             session: URLSession(configuration: sessionConfiguration),
             now: { now }
         )
+        OAuthStubProtocol.response = #"{"access_token":"obsolete","token_type":"Bearer","expires_in":600}"#
+        await #expect(throws: ClientUpdateRequired(target: .cloud)) {
+            try await client.exchange(code: "auth-code", verifier: String(repeating: "A", count: 43))
+        }
         OAuthStubProtocol.response = #"{"access_token":"access-one","refresh_token":"refresh-one","token_type":"DPoP","expires_in":600,"scope":"openid offline_access"}"#
         let exchanged = try await client.exchange(code: "auth-code", verifier: String(repeating: "A", count: 43))
         #expect(exchanged.accessToken == "access-one")
@@ -244,23 +282,28 @@ struct CloudOAuthClientTests {
         await #expect(throws: ClientConnectionError.httpStatus(400)) { try await client.exchange(code: "test", verifier: "test") }
     }
 
-    @Test func cloudDeviceDirectoryUsesBearerAndDecodesFractionalDates() async throws {
+    @Test func cloudDeviceDirectoryUsesDPoPAndDecodesFractionalDates() async throws {
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.protocolClasses = [DeviceStubProtocol.self]
         let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "cloud-access", configuration: sessionConfiguration)
         DeviceStubProtocol.method = "GET"
-        DeviceStubProtocol.response = #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}]}"#
+        DeviceStubProtocol.response = #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}]}"#
         let devices = try await client.list()
         #expect(devices.first?.displayName == "Studio")
         #expect(DeviceStubProtocol.authorization == "DPoP cloud-access")
 
         DeviceStubProtocol.method = "POST"
-        DeviceStubProtocol.response = #"{"device":{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}}"#
+        DeviceStubProtocol.response = #"{"device":{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}}"#
         let key = Data(repeating: 7, count: 32).base64EncodedString()
         let registered = try await client.register(.init(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!, kind: .mac, displayName: "Studio", publicKey: key
         ))
         #expect(registered.kind == .mac)
+        DeviceStubProtocol.response = DeviceStubProtocol.response.replacingOccurrences(
+            of: #""relay":{"host":"account","client":["approval"]},"#, with: "")
+        await #expect(throws: ClientUpdateRequired(target: .cloud)) {
+            try await client.registerAndList(.init(id: registered.id, kind: .mac, displayName: "Studio", publicKey: key))
+        }
         #expect(DeviceStubProtocol.body?.contains("X25519") == true)
 
         DeviceStubProtocol.method = "DELETE"
@@ -498,7 +541,7 @@ private final class RegistrationStub: URLProtocol, @unchecked Sendable {
         let read = request.httpMethod == "GET"
         let status = read ? (Self.readable ? 200 : 503) : Self.post.0
         let body = status == 200
-            ? #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","displayName":"Existing","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}]}"#
+            ? #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Existing","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}]}"#
             : #"{"code":"\#(Self.post.1)"}"#
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
             httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)

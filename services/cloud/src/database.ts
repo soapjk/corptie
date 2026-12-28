@@ -183,6 +183,37 @@ UPDATE oauthRefreshToken SET revoked=coalesce(revoked,strftime('%Y-%m-%dT%H:%M:%
  WHERE clientId IN ('corptie-ios','corptie-macos');
 `;
 
+// Platform labels are display metadata. Relay permissions are derived from
+// the bound native grant, including after transfer, without a second ACL.
+const applicationMigrationV7 = `
+ALTER TABLE cloud_devices RENAME TO cloud_devices_v6;
+CREATE TABLE cloud_devices (
+  id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (length(kind) BETWEEN 1 AND 48),
+  display_name TEXT NOT NULL,
+  public_key_algorithm TEXT NOT NULL CHECK (public_key_algorithm = 'X25519'),
+  public_key TEXT NOT NULL,
+  auth_source TEXT NOT NULL CHECK (auth_source IN ('cloud_account', 'legacy_lan')),
+  auth_epoch INTEGER NOT NULL DEFAULT 1 CHECK (auth_epoch > 0),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+  revoked_at TEXT, authorization_session_id TEXT,
+  form_factor TEXT CHECK (form_factor IN ('phone', 'tablet')),
+  device_icon TEXT CHECK (device_icon IS NULL OR length(device_icon) BETWEEN 1 AND 48),
+  UNIQUE(account_id, public_key)
+);
+INSERT INTO cloud_devices SELECT id, account_id, kind, display_name, public_key_algorithm,
+  public_key, auth_source, auth_epoch, created_at, updated_at, last_seen_at, revoked_at,
+  authorization_session_id, form_factor, mac_icon FROM cloud_devices_v6;
+DROP TABLE cloud_devices_v6;
+CREATE INDEX idx_cloud_devices_account_active
+  ON cloud_devices(account_id, revoked_at, kind, updated_at DESC);
+CREATE UNIQUE INDEX idx_cloud_devices_active_authorization_session
+  ON cloud_devices(authorization_session_id)
+  WHERE revoked_at IS NULL AND authorization_session_id IS NOT NULL;
+`;
+
+export const CLOUD_SCHEMA_VERSION = 7;
+
 export function openCloudDatabase(databasePath: string): DatabaseSync {
   if (databasePath !== ":memory:") {
     const absolutePath = resolve(databasePath);
@@ -204,6 +235,7 @@ export function openCloudDatabase(databasePath: string): DatabaseSync {
   applyMigration(database, 4, applicationMigrationV4);
   applyMigration(database, 5, applicationMigrationV5);
   applyMigration(database, 6, applicationMigrationV6);
+  applyMigration(database, CLOUD_SCHEMA_VERSION, applicationMigrationV7);
   return database;
 }
 

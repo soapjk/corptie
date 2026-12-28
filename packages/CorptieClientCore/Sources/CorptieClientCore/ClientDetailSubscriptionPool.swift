@@ -11,7 +11,6 @@ actor ClientDetailSubscriptionPool {
         var consumers: [UUID: AsyncThrowingStream<ClientDetailEvent, Error>.Continuation]
         var latest: ClientDetailDocument?
         var v2State: ClientDetailV2State?
-        var legacy = false
         var producer: Task<Void, Never>?
     }
     private var entries: [String: Entry] = [:]
@@ -55,19 +54,13 @@ actor ClientDetailSubscriptionPool {
                 guard client.negotiation == entry.negotiation else {
                     finish(scope: scope, generation: generation, error: ClientDetailFailure.wrongScope); return
                 }
-                if entry.legacy {
-                    for try await event in client.subscribe(sessionID: sessionID) {
-                        try Task.checkCancellation(); try publish(event, scope: scope, generation: generation); failures = 0
-                    }
-                } else {
-                    for try await state in client.v2.subscribe(sessionID: sessionID, resume: entry.v2State, resumeNegotiation: entry.negotiation) {
-                        try Task.checkCancellation(); try publishV2(state, scope: scope, generation: generation); failures = 0
-                    }
+                for try await state in client.v2.subscribe(sessionID: sessionID, resume: entry.v2State, resumeNegotiation: entry.negotiation) {
+                    try Task.checkCancellation(); try publishV2(state, scope: scope, generation: generation); failures = 0
                 }
             } catch {
                 guard !Task.isCancelled, entries[scope]?.generation == generation else { return }
-                if entries[scope]?.negotiation.isLegacy == true, entries[scope]?.legacy == false, ClientDetailAPI.canFallbackToV1(error) {
-                    entries[scope]?.legacy = true; entries[scope]?.v2State = nil; continue
+                if error is ClientUpdateRequired || (error as? ClientServiceFailure)?.code == "DETAIL_CATALOG_UNSUPPORTED" {
+                    finish(scope: scope, generation: generation, error: error); return
                 }
                 if ClientDetailAPI.isAccessFailure(error) {
                     finish(scope: scope, generation: generation, error: error); return
