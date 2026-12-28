@@ -13,6 +13,24 @@ export function readParentDeliveryWorktree(store, worktreeId) {
   return parent ? store.getGitWorktree(parent.worktree_id) : null;
 }
 
+// Sync writes only the following checkout. Include its shadow Sessions, but
+// never infer execution from a queue, an outstanding receipt or an approval.
+export function hasRunningWorktreeSession(store, worktreeId) {
+  return Boolean(store.selectOne(`SELECT 1 FROM logical_sessions l
+    JOIN sessions s ON s.id=l.legacy_session_id
+    WHERE l.active_workspace_id=? AND l.deleted_at IS NULL AND s.deleted_at IS NULL
+      AND (s.status='running' OR EXISTS (
+        SELECT 1 FROM session_turns t WHERE t.session_id=s.id AND t.execution_status='running'
+      )) LIMIT 1`, [worktreeId]));
+}
+
+export function readAutoFollowDraftId(store, repositoryId, worktreeId, revision) {
+  return store.selectOne(`SELECT id FROM worktree_integration_jobs
+    WHERE repository_id=? AND auto_follow_source_id=? AND status='awaiting_confirmation'
+      AND json_extract(details_json,'$.automaticFollow.revision')=?`,
+  [repositoryId, worktreeId, revision])?.id ?? null;
+}
+
 export function hasBusyWorktreeSession(store, worktreeId, baselineId) {
   const routes = store.selectAll("SELECT DISTINCT legacy_session_id FROM logical_sessions WHERE active_workspace_id IN (?,?) AND deleted_at IS NULL AND legacy_session_id IS NOT NULL",
     [worktreeId, baselineId ?? null]);

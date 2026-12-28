@@ -8,6 +8,7 @@ import { sessionArchiveBusyReason } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { canInspectInterruptedDeletion, cleanupPrimarySessionId, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
+import { completeWorktreeAutoFollow } from "./worktreeAutoFollowDomain.mjs";
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import { readDesktopCreationOperation } from "./desktopCreationOperation.mjs";
@@ -296,6 +297,11 @@ export const projectWorkspaceDataHandlers={
    if(!root||root.deletion_status||root.archived||binding?.repository_id!==current.repositoryId
       || binding.binding_revision!==plan.taskScope.expectedBindingRevision)fail('TASK_DELIVERY_BINDING_CHANGED');
   }
+  if (patch.status === "completed" && current.details.automaticFollow) return store.runInTransaction(() => {
+    const updated = store.updateWorktreeIntegrationJob(current.id, patch);
+    completeWorktreeAutoFollow(store, updated);
+    return updated;
+  });
   const verified = patch.auditEvent === "conflict_resolution_verified";
   if (!verified && !["conflict_waiting_for_user","conflict_resolution_blocked"].some(phase => phase === current.phase || phase === patch.phase))
     return store.updateWorktreeIntegrationJob(current.id,patch);

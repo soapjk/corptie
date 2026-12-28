@@ -48,6 +48,8 @@ const reads=[
   "readGitArtifactPromotionReceipts",
   "readParentDeliveryWorktree",
   "hasBusyWorktreeSession",
+  "hasRunningWorktreeSession",
+  "readAutoFollowDraftId",
   "readWorktreeDeliveryOwner",
   "readWorktreeDeliveryOwnerForRemoval",
   "readGitRepositoryForPath",

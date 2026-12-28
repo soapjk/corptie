@@ -1583,10 +1583,7 @@ export class GitWorkspaceManager {
     return {
       ...identity, path: item.path, availability: "available", branchName,
       isDetached: branch == null, isLocked: locked, operationState,
-      headOid: headOid.trim(), statusSummary, dirty: statusSummary.trim().length > 0,
-      sessions: (await asyncFilter((await this.store.listLogicalSessionsByWorkspaceId?.(identity.worktreeId)) ?? [],async session => Boolean((await this.store.getSession(session.legacySessionId)))))
-        .map(session => ({ logicalSessionId: session.logicalSessionId, sessionId: session.legacySessionId,
-          title: session.sessionName, active: true }))
+      headOid: headOid.trim(), statusSummary, dirty: statusSummary.trim().length > 0
     };
   }
 

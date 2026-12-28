@@ -32,4 +32,6 @@ export const migrations = Object.freeze([
     sha256: "6764118050a955c956726660624356ef5f3c89ecd9827e86f552e9e4cef2b163", load: () => require("./versions/0059-remove-project-role-bindings.mjs") }),
   Object.freeze({ version: 60, id: "project-session-role-history", file: "./versions/0060-project-session-role-history.mjs",
     sha256: "5761230cefb8b1fcc27a8a042c5889521406799639a7556814f99c61964805a1", load: () => require("./versions/0060-project-session-role-history.mjs") }),
+  Object.freeze({ version: 61, id: "worktree-auto-follow", file: "./versions/0061-worktree-auto-follow.mjs",
+    sha256: "7cb4280da337421d54ccbb4e556da6c868829d1c6aeee0188b1a7c6232f67633", load: () => require("./versions/0061-worktree-auto-follow.mjs") }),
 ]);
