@@ -15,6 +15,10 @@ test("host choices expose available Role IDs and names and never guess among mul
   assert.doesNotMatch(JSON.stringify(options), /private/);
   assert.deepEqual(await creationRoles({ listAgents: () => [] }), { agents: [], defaultRoleId: null });
   assert.equal((await creationRoles(store)).defaultRoleId, null);
+  assert.equal((await creationRoles(store, "writer")).defaultRoleId, "writer");
+  assert.equal((await creationRoles(store, "offline")).defaultRoleId, null);
+  assert.equal((await creationRoles(store, "gone")).defaultRoleId, null);
+  assert.equal((await creationRoles({ listAgents: () => rows.slice(0, 1) }, "gone")).defaultRoleId, "fitness");
   assert.equal((await creationRoles({listAgents: () => rows.slice(0, 1)})).defaultRoleId, "fitness");
   await assert.rejects(requireAvailableRole(store, "offline"), { code: "AGENT_NOT_ASSIGNABLE" });
   await assert.rejects(requireAvailableRole(store, "gone"), { code: "AGENT_NOT_FOUND" });

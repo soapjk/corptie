@@ -58,6 +58,9 @@ public struct CreationTarget: Equatable, Sendable {
             }
             mode = .task(project)
         } else {
+            // A pick made for a project must not follow a detour through chat
+            // into another project. A new explicit chat pick can still carry over.
+            if projectID != nil { pickedInComposer = false }
             mode = .chat
         }
     }

@@ -618,7 +618,7 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    // 创建 CorptieWorkerSession 及其伴生 Project Session：统一 POST /worker-sessions，一次返回两者。
+    // The board is a direct user action, independent of the selected conversation.
     @discardableResult
     func createWorkerSession(id: String? = nil, projectId: String, title: String, mainRoleId: String,
                         providerId: String,

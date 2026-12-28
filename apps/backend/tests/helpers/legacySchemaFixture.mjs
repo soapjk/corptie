@@ -64,6 +64,7 @@ export function prepareLegacySchemaFixture(db) {
     raw.exec(`ALTER TABLE projects DROP COLUMN auto_cleanup_sessions;
       ALTER TABLE projects DROP COLUMN auto_advance_sessions;
       ALTER TABLE projects DROP COLUMN automation_revision;
+      DROP TABLE IF EXISTS project_session_role_history;
       DROP TABLE IF EXISTS message_interaction_states;
       DROP TABLE IF EXISTS turn_token_usage;
       DELETE FROM data_migrations WHERE migration_id='turn-token-usage';

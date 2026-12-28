@@ -3,6 +3,32 @@ import Testing
 @testable import CorptieClientCore
 
 struct CreationTargetTests {
+    @Test func projectRoleChangesOnlyWithTheDestinationOrAnExplicitChoice() throws {
+        let json = #"""
+        {"schemaVersion":1,"sourceSessionId":"","project":{"id":"p","name":"Work"},
+         "agents":[{"id":"a","name":"Same"},{"id":"b","name":"Same"}],
+         "defaultRoleId":"b","providers":[],"models":[]}
+        """#
+        let options = try JSONDecoder().decode(ClientWorkerSessionCreationOptions.self, from: Data(json.utf8))
+        var target = CreationTarget(hostID: "host", mode: .task("p"))
+        func selected(_ suggested: String?) -> String? {
+            target.resolvedRole(in: options.roles, defaultRoleID: suggested)
+        }
+        #expect(selected(options.suggestedRoleID(forChild: false)) == "b")
+        #expect(options.suggestedRoleID(forChild: true) == nil)
+        target.selectRole("a", on: "host")
+        #expect(selected("b") == "a")
+        target.selectProject("p", on: "host")
+        #expect(selected("b") == "a")
+        target.selectProject(nil, on: "host")
+        target.selectProject("other", on: "host")
+        #expect(selected("b") == "b")
+        target.selectProject("empty", on: "host")
+        #expect(selected(nil) == nil)
+        target.selectProject("p", on: "host")
+        #expect(selected("b") == "b")
+    }
+
     @Test func hostSwitchCannotTurnTaskIntoChatOrCarryInferredRoles() {
         var target = CreationTarget(hostID: "A", mode: .task("one"))
         target.selectRole("fitness", on: "A")

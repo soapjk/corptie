@@ -61,14 +61,14 @@ final class ProviderCatalogStore: ObservableObject {
         self.publishError = publishError
     }
 
-    func loadWorkspace(_ target: RemoteProjectTarget) async throws {
+    func loadWorkspace(_ target: RemoteProjectTarget, forChild: Bool) async throws {
         workspace = target
         let options = try await ClientSessionAPI(transport: target.transport).projectWorkerSessionOptions(projectID: target.id)
         try Task.checkCancellation()
         guard options.project.id == target.id else { throw ClientConnectionError.invalidResponse }
         roles = options.roles.map { Role(roleId: $0.id, name: $0.name, description: "", status: "available",
             systemPrompt: "", capabilities: [], createdAt: "", updatedAt: "") }
-        defaultRoleId = options.defaultRoleId
+        defaultRoleId = options.suggestedRoleID(forChild: forChild)
         defaultSessionProviderId = options.defaultProviderId
         workspaceTaskDefaults = options.taskDefaults
         workspaceChildDefaults = options.childTaskDefaults

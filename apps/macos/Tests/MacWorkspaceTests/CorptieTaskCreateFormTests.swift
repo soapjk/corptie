@@ -3,6 +3,17 @@ import XCTest
 
 @MainActor
 final class CorptieTaskCreateFormTests: XCTestCase {
+    func testBoardUsesTheProjectSuggestionWithoutOverwritingManualChoices() {
+        let roles = [agent(id: "a", status: "available"), agent(id: "b", status: "available")]
+        typealias Choice = CorptieTaskCreateFormPolicy.RoleChoice
+        XCTAssertEqual(Choice.automatic.resolve(suggested: "b", roles: roles), "b")
+        XCTAssertNil(Choice.automatic.resolve(suggested: nil, roles: roles))
+        XCTAssertEqual(Choice.manual("a").resolve(suggested: "b", roles: roles), "a")
+        XCTAssertNil(Choice.manual(nil).resolve(suggested: "b", roles: roles))
+        XCTAssertNil(Choice.manual("gone").resolve(suggested: "b", roles: roles))
+        XCTAssertNil(Choice.automatic.resolve(suggested: "a", roles: [agent(id: "a", status: "inactive")]))
+    }
+
     func testAvailableAgentsIncludeEveryAvailableHostRole() {
         let available = agent(id: "agent:available", status: "available")
         let secondAvailable = agent(id: "agent:second", status: "available")

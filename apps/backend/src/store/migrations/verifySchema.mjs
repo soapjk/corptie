@@ -32,6 +32,7 @@ export function verifyStartupSchema(db, version) {
   // adds fields that the current INSERT cannot reference until the last step.
   if (version < EXPECTED_SCHEMA_VERSION) return;
   try {
+    if (version >= 60) db.get("EXPLAIN SELECT role_id FROM project_session_role_history WHERE project_id=?", [""]);
     if (version >= 56) db.get("EXPLAIN SELECT definition_key,definition_json,values_json,revision,submitted_message_id FROM message_interaction_states WHERE session_id=? AND message_id=?", ["",""]);
     if (version >= 50) db.get("EXPLAIN SELECT sort_at FROM sessions WHERE deleted_at IS NULL ORDER BY sort_at DESC,id");
     if (version >= SESSION_IDENTITY_VERSION) {

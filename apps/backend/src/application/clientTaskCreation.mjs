@@ -43,7 +43,7 @@ export async function clientWorkerSessionCreationCatalog(api, identity, sourceID
     const current = await api.session(sourceID);
     if (current.sessionId !== sessionId || current.session.projectId !== project.id) throw deviceError("SOURCE_SESSION_CHANGED", 409);
   }
-  const currentProject = await api.store.getProject(project.id);
+  const currentProject = await api.store.getProjectForSessionCreation(project.id);
   if (!currentProject) throw deviceError("PROJECT_REQUIRED", 409);
   const providers = (options.providers ?? []).filter(row => typeof row.id === "string").map(row => ({
     id: row.id, name: typeof row.name === "string" ? row.name : row.id,
@@ -65,7 +65,7 @@ export async function clientWorkerSessionCreationCatalog(api, identity, sourceID
     reasoningLevels: Array.isArray(row.reasoningLevels) ? row.reasoningLevels.filter(value => typeof value === "string") : [],
     defaultReasoningLevel: typeof row.defaultReasoningLevel === "string" ? row.defaultReasoningLevel : null
   }));
-  const roles = await creationRoles(api.store);
+  const roles = await creationRoles(api.store, source ? null : currentProject.lastRoleId);
   const result = { schemaVersion: 1, sourceSessionId: sessionId, taskHierarchyCapabilities,
     project: { id: currentProject.id, name: currentProject.name }, ...roles, providers, providerId,
     ...(projectID !== null && options.permissionDefaults && { permissionDefaults: {

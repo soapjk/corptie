@@ -61,7 +61,7 @@ private actor RemoteRequests {
             let selected = url.query == "providerId=engine"
             return try json("""
             {"schemaVersion":1,"sourceSessionId":"","project":{"id":"p","name":"Remote"},
-             "defaultRoleId":"remote-agent","agents":[{"id":"remote-agent","name":"Remote role"}],
+             "defaultRoleId":"remote-agent","agents":[{"id":"other-agent","name":"Other"},{"id":"remote-agent","name":"Remote role"}],
              "providers":[{"id":"disabled","name":"Disabled","available":false,"supportsModels":false},
                           {"id":"engine","name":"Engine","available":true,"supportsModels":true,
                            "supportsReasoning":false,"supportsServiceTier":true,"supportsAccountUsage":true,"supportsPermissions":\(editable)}],
@@ -500,6 +500,9 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertTrue(catalog.workspace?.transport === route)
         draft.reconcile(roles: catalog.roles, catalog: catalog)
         XCTAssertEqual(draft.roleID, "remote-agent")
+        draft.selectRole("other-agent", on: draft.hostID)
+        draft.reconcile(roles: catalog.roles, catalog: catalog)
+        XCTAssertEqual(draft.roleID, "other-agent")
         XCTAssertEqual(draft.providerID, "engine")
         XCTAssertEqual(draft.modelID, "remote-model")
         XCTAssertNil(draft.reasoningLevel)
