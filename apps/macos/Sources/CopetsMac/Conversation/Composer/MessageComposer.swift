@@ -163,6 +163,11 @@ struct SessionMessageComposerSurface: View {
         let _ = SessionSwitchTrace.shared.mark(.composerBody, sessionID: sessionId)
         return composerLayout
             .onChange(of: renderInputs?.activity.isActive) { _, _ in synchronizePresentation() }
+            .onChange(of: hasSendableText) { _, hasText in
+                if hasText, renderInputs?.window != .detached {
+                    ComposerCreationTransition.shared.cancel(sessionID: sessionId)
+                }
+            }
     }
 
     private var composerLayout: some View {
@@ -204,7 +209,9 @@ struct SessionMessageComposerSurface: View {
             }
             .environment(\.composerRecordingGrid, voiceDraft.hasRecording)
             .frame(maxWidth: .infinity)
-            .opacity(renderInputs?.window != .detached && ComposerCreationTransition.shared.concealedSessionID == sessionId ? 0 : 1)
+            .opacity(renderInputs?.window != .detached
+                     && ComposerCreationTransition.shared.concealedSessionID == sessionId
+                     && !ComposerCreationTransition.shared.revealing ? 0 : 1)
             .background {
                 if renderInputs?.window != .detached { ComposerTransitionAnchor(sessionID: sessionId) }
             }

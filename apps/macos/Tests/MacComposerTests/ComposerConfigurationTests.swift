@@ -100,27 +100,27 @@ final class ComposerConfigurationTests: XCTestCase {
     func testLongReasoningMovesLeadingControlsAndKeepsVoiceAnchored() throws {
         _ = NSApplication.shared
         let mode = NSView(), permission = NSView(), voice = NSView()
-        func toolbar(_ value: String) -> some View {
+        func toolbar(_ value: String, model: String, busy: Bool) -> some View {
             SessionComposerToolbar {
                 ToolbarAnchor(view: mode).frame(width: 24, height: 24)
                 ToolbarAnchor(view: permission).frame(width: 24, height: 24)
-                ConversationModelButton(logo: nil, model: "6.3 Astra", reasoning: value, serviceTier: nil,
-                    maxWidth: 220, reasoningLabels: ["高", "极高", "Extra High"]) { EmptyView() }
+                ConversationModelButton(logo: nil, model: model, reasoning: value, serviceTier: nil,
+                    busy: busy, maxWidth: 220, reasoningLabels: ["高", "极高", "Extra High"]) { EmptyView() }
             } usage: { EmptyView() } voice: {
                 ToolbarAnchor(view: voice).frame(width: 24, height: 24)
             } action: { Text("Send") }
             .frame(width: 600, height: 48)
             .transaction { $0.disablesAnimations = true }
         }
-        let host = NSHostingView(rootView: toolbar("高"))
+        let host = NSHostingView(rootView: toolbar("高", model: "6.3 Astra", busy: false))
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 600, height: 48),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
-        func positions(_ label: String) throws -> [CGFloat] {
-            host.rootView = toolbar(label)
+        func positions(_ label: String, model: String = "6.3 Astra", busy: Bool = false) throws -> [CGFloat] {
+            host.rootView = toolbar(label, model: model, busy: busy)
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             return try [mode, permission, voice].map { anchor in
@@ -134,7 +134,12 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertLessThan(wide[0], initial[0] - 15)
         XCTAssertEqual(initial[0] - wide[0], initial[1] - wide[1], accuracy: 1)
         XCTAssertEqual(wide[2], initial[2], accuracy: 1)
-        XCTAssertEqual(try positions("高"), initial)
+        // Exercise one mounted toolbar through submission, confirmation and rollback.
+        for (reason, expected) in [("Extra High", wide), ("高", initial)] {
+            XCTAssertEqual(try positions(reason, busy: true), expected)
+            XCTAssertEqual(try positions(reason, model: String(repeating: "Model ", count: 8)), expected)
+            XCTAssertEqual(try positions(reason), expected)
+        }
     }
 
     func testFastIsIndependentFromReasoningAndOnlyUsesAdvertisedTiers() {
@@ -545,26 +550,58 @@ final class ComposerConfigurationTests: XCTestCase {
         let pending = ConversationModelRow("B", selected: false, highlighted: true) {}
         XCTAssertTrue(old.selected && !old.highlighted)
         XCTAssertTrue(pending.highlighted && !pending.selected)
+        func rowSize(selected: Bool, highlighted: Bool) -> CGSize {
+            NSHostingView(rootView: ConversationModelRow("A long model name with a two-line label",
+                selected: selected, highlighted: highlighted) {}.frame(width: 156)).fittingSize
+        }
+        let idle = rowSize(selected: false, highlighted: false)
+        XCTAssertEqual(idle, rowSize(selected: false, highlighted: true))
+        XCTAssertEqual(idle, rowSize(selected: true, highlighted: true))
+        XCTAssertEqual(idle, rowSize(selected: true, highlighted: false))
     }
 
-    func testCardKeepsButtonEdgeFixedAndShowsContentBeforeSettling() throws {
-        for pivot in [CGPoint(x: -150, y: 120), CGPoint(x: 91, y: -120), .zero] {
-            let t = CardMotion.transform(scale: 0.42, pivot: pivot)
-            XCTAssertEqual(t.m11 * pivot.x + t.m41, pivot.x, accuracy: 0.001)
-            XCTAssertEqual(t.m22 * pivot.y + t.m42, pivot.y, accuracy: 0.001)
+    func testCardOpensAtFullSizeFromTheActualButtonSide() throws {
+        let screen = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let size = CGSize(width: 260, height: 120)
+        for y: CGFloat in [10, 550] {
+            let anchor = CGRect(x: 746, y: y, width: 40, height: 28)
+            // Ask for the side that doesn't fit, with horizontal clamping too.
+            let frame = CardPlacement.frame(size: size, anchor: anchor, area: screen, above: y > 300)
+            let offset = CardMotion.offset(frame: frame, anchor: anchor)
+            XCTAssertEqual(offset, y < 300 ? -3 : 3)
+            XCTAssertEqual(frame.size, size)
+            XCTAssertEqual(frame.maxX, screen.maxX - 6)
+            let start = frame.offsetBy(dx: 0, dy: offset)
+            XCTAssertEqual(y < 300 ? start.minY - anchor.maxY : anchor.minY - start.maxY, 2)
+            XCTAssertEqual(y < 300 ? frame.minY - anchor.maxY : anchor.minY - frame.maxY, 5)
+
+            let opening = CardMotion.animation(opening: true, suggestion: false, offset: offset)
+            let steps = try XCTUnwrap(opening.animations as? [CABasicAnimation])
+            XCTAssertEqual(steps.map { $0.keyPath }, ["position.y", "opacity"])
+            XCTAssertTrue(steps[0].isAdditive)
+            XCTAssertEqual((steps[0].fromValue as? NSNumber)?.doubleValue, Double(offset))
+            XCTAssertEqual((steps[0].toValue as? NSNumber)?.doubleValue, 0)
+            XCTAssertEqual(opening.duration, 0.15, accuracy: 0.001)
+            XCTAssertEqual(steps[1].duration, 0.11, accuracy: 0.001)
+            XCTAssertEqual(steps[1].beginTime, 0)
         }
-        let opening = CardMotion.animation(opening: true, suggestion: false, pivot: .zero)
-        XCTAssertEqual(opening.duration, 0.408, accuracy: 0.001)
-        let spring = try XCTUnwrap(opening.animations?.first as? CASpringAnimation)
-        XCTAssertEqual(spring.stiffness, 400)
-        XCTAssertEqual(spring.damping, 33.6, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(opening.animations?.last?.duration), 0.060, accuracy: 0.001)
-        let suggestion = CardMotion.animation(opening: true, suggestion: true, pivot: .zero)
-        XCTAssertEqual(suggestion.duration, 0.24, accuracy: 0.001)
-        let reverse = CardMotion.animation(opening: false, suggestion: false, pivot: .zero, from: (0.72, 0.8))
-        XCTAssertEqual(reverse.duration, 0.2, accuracy: 0.001)
-        let transform = try XCTUnwrap((reverse.animations?.first as? CABasicAnimation)?.fromValue as? NSValue)
-        XCTAssertEqual(transform.caTransform3DValue.m11, 0.72, accuracy: 0.001)
+    }
+
+    func testCardReversalUsesDisplayedPositionAndSuggestionsOnlyFade() throws {
+        let suggestion = CardMotion.animation(opening: true, suggestion: true, offset: 3)
+        XCTAssertEqual(suggestion.duration, 0.08, accuracy: 0.001)
+        XCTAssertEqual(suggestion.animations?.count, 1)
+        XCTAssertEqual((suggestion.animations?.first as? CABasicAnimation)?.keyPath, "opacity")
+        let reverse = CardMotion.animation(opening: false, suggestion: false, offset: -3, from: (-1.5, 0.8))
+        XCTAssertEqual(reverse.duration, 0.072, accuracy: 0.001)
+        let slide = try XCTUnwrap(reverse.animations?.first as? CABasicAnimation)
+        XCTAssertEqual(slide.duration, 0.045, accuracy: 0.001)
+        XCTAssertEqual((slide.fromValue as? NSNumber)?.doubleValue, -1.5)
+        XCTAssertEqual((slide.toValue as? NSNumber)?.doubleValue, -3)
+        let reopen = CardMotion.animation(opening: true, suggestion: false, offset: 3, from: (1.5, 0.5))
+        XCTAssertEqual(reopen.duration, 0.075, accuracy: 0.001)
+        XCTAssertEqual(CardMotion.animation(opening: false, suggestion: false, offset: -3).duration, 0.09)
+        XCTAssertEqual(CardMotion.offset(frame: .zero, anchor: .zero), 0)
     }
 
     func testCardReversesWithoutReplayingOnRefreshOrClosingNewPanel() async throws {
@@ -580,15 +617,25 @@ final class ComposerConfigurationTests: XCTestCase {
         let content = Text("Model").frame(width: 260, height: 120)
         panel.show(content, at: anchor) { dismissed += 1 }
         let original = try XCTUnwrap(panel.contentView)
+        let card = try XCTUnwrap(original.subviews.first)
+        XCTAssertFalse(original.isFlipped)
+        XCTAssertEqual(card.frame.size, CGSize(width: 260, height: 120))
         let frame = panel.frame
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            XCTAssertNotNil(original.layer?.animation(forKey: CardMotion.key))
+            XCTAssertEqual(frame.size, CGSize(width: 260, height: 123))
+            let group = try XCTUnwrap(card.layer?.animation(forKey: CardMotion.key) as? CAAnimationGroup)
+            let motion = try XCTUnwrap(group.animations?.first as? CABasicAnimation)
+            let offset = CGFloat(try XCTUnwrap(motion.fromValue as? NSNumber).doubleValue)
+            XCTAssertTrue(original.bounds.contains(card.frame.offsetBy(dx: 0, dy: offset)))
+            XCTAssertTrue(original.bounds.contains(card.frame))
+            XCTAssertEqual(card.layer?.transform.m11, 1)
+            XCTAssertEqual(card.layer?.transform.m22, 1)
         }
-        original.layer?.removeAnimation(forKey: CardMotion.key)
+        card.layer?.removeAnimation(forKey: CardMotion.key)
         panel.show(content, at: anchor) { dismissed += 1 }
         XCTAssertTrue(original === panel.contentView)
         XCTAssertEqual(panel.frame, frame)
-        XCTAssertNil(original.layer?.animation(forKey: CardMotion.key))
+        XCTAssertNil(card.layer?.animation(forKey: CardMotion.key))
         panel.close()
         XCTAssertNil(panel.parent)
         XCTAssertEqual(dismissed, 1)
@@ -601,7 +648,8 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertEqual(dismissed, 1)
         reopened.reduceMotion = true
         reopened.show(content, at: anchor) { dismissed += 1 }
-        XCTAssertNil(reopened.contentView?.layer?.animation(forKey: CardMotion.key))
+        XCTAssertEqual(reopened.frame.size, CGSize(width: 260, height: 120))
+        XCTAssertNil(reopened.contentView?.subviews.first?.layer?.animation(forKey: CardMotion.key))
         reopened.close()
         XCTAssertNil(reopened.contentView)
         XCTAssertEqual(dismissed, 2)
@@ -631,8 +679,25 @@ final class ComposerConfigurationTests: XCTestCase {
             transition.destinationReady(destination, sessionID: "s")
             try await Task.sleep(for: .milliseconds(60))
             XCTAssertEqual(shell.frame, destination.frame)
-            XCTAssertEqual(try XCTUnwrap(shell.layer?.animation(forKey: "position")?.duration), 0.36, accuracy: 0.001)
-            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(try XCTUnwrap(shell.layer?.animation(forKey: "position")?.duration), 0.48, accuracy: 0.001)
+            XCTAssertNotNil(shell.layer?.animation(forKey: "bounds.size"))
+            XCTAssertNil(shell.layer?.animation(forKey: "transform"))
+            try await Task.sleep(for: .milliseconds(510))
+            XCTAssertNil(transition.concealedSessionID)
+            XCTAssertEqual(root.subviews.count, 2)
+
+            transition.begin(sessionID: "quick")
+            let quick = try XCTUnwrap(root.subviews.last as? NSImageView)
+            transition.destinationReady(destination, sessionID: "quick")
+            try await Task.sleep(for: .milliseconds(40))
+            transition.complete(requestID: "stale", sessionID: "other")
+            XCTAssertEqual(transition.concealedSessionID, "quick")
+            transition.complete(requestID: "quick", sessionID: "real")
+            transition.cancel(sessionID: "quick")
+            XCTAssertTrue(transition.revealing)
+            XCTAssertEqual(transition.concealedSessionID, "real")
+            XCTAssertEqual(try XCTUnwrap(quick.layer?.animation(forKey: "position")?.duration), 0.09, accuracy: 0.001)
+            try await Task.sleep(for: .milliseconds(170))
         }
         XCTAssertNil(transition.concealedSessionID)
         XCTAssertEqual(root.subviews.count, 2)

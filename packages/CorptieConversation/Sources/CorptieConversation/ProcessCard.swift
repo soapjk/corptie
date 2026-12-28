@@ -200,11 +200,10 @@ public struct ProcessCard<Details: View>: View {
             #if os(macOS)
             Group {
                 if expanded {
-                    details().transition(.asymmetric(insertion: .offset(y: -9).combined(with: .opacity),
-                                                     removal: .identity))
+                    details().transition(.asymmetric(insertion: .opacity, removal: .identity))
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: expanded)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: expanded)
             #else
             if expanded { details() }
             #endif
@@ -273,7 +272,7 @@ private struct ProcessDisclosureChevron: View {
             // Preserve each symbol's native layout. Only the outer rotation
             // interpolates, starting from the previous symbol's direction.
             .rotationEffect(.degrees(expanded ? -90 : 0))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.22)) { symbol in
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14)) { symbol in
                 symbol.rotationEffect(.degrees(expanded ? 90 : 0))
             }
             #endif

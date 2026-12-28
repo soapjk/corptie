@@ -4,8 +4,14 @@ import CorptieClientCore
 #if os(macOS)
 private let modelControlHeight: CGFloat = 26
 
+struct ModelSelectionMotion {
+    let namespace: Namespace.ID
+    var listID = "providers"
+    var duration: TimeInterval = 0.225
+}
+
 extension EnvironmentValues {
-    @Entry var modelSelectionNamespace: Namespace.ID?
+    @Entry var modelSelectionMotion: ModelSelectionMotion?
 }
 #else
 private let modelControlHeight: CGFloat = 44
@@ -195,12 +201,14 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
     let refreshTitle: String
     let refresh: () -> Void
     let reasoningPending: Bool
+    let modelListID: String
+    let restoringSelection: Bool
     let providers: Providers
     let models: Models
     let options: Options
 
     public init(search: Binding<String>, searchTitle: String, refreshTitle: String, reasoningPending: Bool = false,
-                refresh: @escaping () -> Void,
+                modelListID: String = "", restoringSelection: Bool = false, refresh: @escaping () -> Void,
                 @ViewBuilder providers: () -> Providers, @ViewBuilder models: () -> Models,
                 @ViewBuilder options: () -> Options) {
         _search = search
@@ -208,6 +216,8 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
         self.refreshTitle = refreshTitle
         self.refresh = refresh
         self.reasoningPending = reasoningPending
+        self.modelListID = modelListID
+        self.restoringSelection = restoringSelection
         self.providers = providers()
         self.models = models()
         self.options = options()
@@ -218,7 +228,7 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) { providers }.padding(6)
                     #if os(macOS)
-                    .environment(\.modelSelectionNamespace, providerSelection)
+                    .environment(\.modelSelectionMotion, ModelSelectionMotion(namespace: providerSelection))
                     #endif
             }.frame(width: 122).disabled(reasoningPending)
             Divider()
@@ -233,7 +243,8 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) { models }
                         #if os(macOS)
-                        .environment(\.modelSelectionNamespace, modelSelection)
+                        .environment(\.modelSelectionMotion, ModelSelectionMotion(
+                            namespace: modelSelection, listID: modelListID, duration: restoringSelection ? 0.18 : 0.225))
                         #endif
                 }
                 .disabled(reasoningPending)
@@ -266,15 +277,16 @@ public struct ConversationModelRow: View {
                 #if os(iOS)
                 if selected { Image(systemName: "checkmark.circle.fill").font(.title3) }
                 #else
-                Group {
+                // Reserve the mark column so confirmation never reflows a two-line name.
+                ZStack {
                     if selected {
-                        Image(systemName: "checkmark")
-                            .transition(.scale(scale: 0.58).combined(with: .opacity))
+                        Image(systemName: "checkmark").transition(.opacity)
                     } else if highlighted {
-                        Image(systemName: "clock").foregroundStyle(.secondary)
+                        Image(systemName: "clock").foregroundStyle(.secondary).transition(.identity)
                     }
                 }
-                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.12), value: selected)
+                .frame(width: 14, height: 14)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: selected)
                 #endif
             }
             #if os(iOS)

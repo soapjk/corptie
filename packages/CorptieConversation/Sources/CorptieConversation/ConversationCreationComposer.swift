@@ -195,13 +195,21 @@ public struct ConversationModelButton<Picker: View>: View {
                 if !compact {
                     ComposerModelMenuLabel(modelLabel: model, reasoningShortLabel: reasoning, isBusy: busy,
                         maxWidth: maxWidth, showsSurface: false, presentation: compactCreation ? .compact : .regular,
-                        reasoningLabels: reasoningLabels)
+                        reasoningLabels: reasoningLabels, reservesNameSpace: !compactCreation)
                         .transition(.opacity)
                 }
             }
             .padding(.horizontal, compact || compactCreation ? 0 : 3)
+            #if os(macOS)
+            // Preserve compact creation's flexible width. A longer reasoning
+            // label may still use the remaining toolbar space.
+            .frame(minWidth: compactCreation ? 84 : (minimumWidth ?? min(158, maxWidth)),
+                   maxWidth: compact ? minimumWidth : maxWidth)
+            .fixedSize(horizontal: !compactCreation, vertical: false)
+            #else
             .frame(minWidth: compactCreation ? 84 : minimumWidth, maxWidth: maxWidth)
             .fixedSize(horizontal: !compactCreation, vertical: false)
+            #endif
             .frame(height: max(ComposerShellMetrics.modelMenuHeight, creationControlHeight))
             .contentShape(Rectangle())
         }
@@ -397,7 +405,7 @@ struct DraftModelPicker: View {
         ConversationModelPicker(search: $search,
             searchTitle: strings("搜索模型"),
             refreshTitle: strings("刷新模型"),
-            refresh: { revision += 1 }) {
+            modelListID: target, refresh: { revision += 1 }) {
             if let resetTitle {
                 Button(resetTitle) { select(.init(), nil); browsed = nil; search = "" }
                     .buttonStyle(.corptieLink).font(.caption).padding(6)

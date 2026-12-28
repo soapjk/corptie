@@ -6,12 +6,12 @@ import XCTest
 
 @MainActor
 final class ActivityStatusTextTests: XCTestCase {
-    func testSharedRendererReusesLayersAndStopsAnimationForTerminalOrReducedMotion() throws {
+    func testDesktopRendererReusesOneStaticTextLayerForEveryState() throws {
         let view = ActivityStatusLayerView(frame: CGRect(x: 0, y: 0, width: 140, height: 14))
         view.configure(text: "Running command", isActive: true, fontSize: 9, reduceMotion: false)
         let root = try XCTUnwrap(view.layer)
         let layers = try XCTUnwrap(root.sublayers)
-        XCTAssertEqual(layers.count, 2)
+        XCTAssertEqual(layers.count, 1)
         let mask = try XCTUnwrap(layers[0].mask as? CATextLayer)
         let text = try XCTUnwrap(mask.string as? NSAttributedString)
         for _ in 0..<1000 {
@@ -19,15 +19,14 @@ final class ActivityStatusTextTests: XCTestCase {
         }
         XCTAssertTrue((mask.string as? NSAttributedString) === text, "Unchanged updates must not remeasure text")
         XCTAssertTrue(root.sublayers?[0] === layers[0])
-        XCTAssertTrue(root.sublayers?[1] === layers[1])
-        XCTAssertEqual(layers[1].animationKeys()?.count, 1)
-        XCTAssertEqual(root.speed, 0, "Detached views must pause compositor project")
+        XCTAssertNil(layers[0].animationKeys())
         view.configure(text: "Running command", isActive: true, fontSize: 9, reduceMotion: true)
-        XCTAssertTrue(layers[1].isHidden)
-        XCTAssertNil(layers[1].animationKeys())
+        XCTAssertTrue(layers[0].mask === mask)
+        XCTAssertNil(layers[0].animationKeys())
         view.configure(text: "Finished", isActive: false, fontSize: 9, reduceMotion: false)
-        XCTAssertTrue(layers[1].isHidden)
-        XCTAssertNil(layers[1].animationKeys())
+        XCTAssertTrue(layers[0].mask === mask)
+        XCTAssertNil(layers[0].animationKeys())
+        XCTAssertEqual(root.sublayers?.count, 1)
         XCTAssertEqual((mask.string as? NSAttributedString)?.string, "Finished")
         XCTAssertEqual(view.accessibilityLabel(), "Finished")
     }

@@ -462,7 +462,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
         let elapsed = started.duration(to: .now)
         print("[creation-ui-evidence] native control activation to pending view capture: \(elapsed); injected create delay: 2 seconds; Session still absent")
         XCTAssertLessThan(elapsed, .seconds(1))
-        try await Task.sleep(for: .milliseconds(460))
+        try await Task.sleep(for: .milliseconds(540))
         XCTAssertNil(transition.concealedSessionID)
         XCTAssertTrue(canvas.subviews.isEmpty)
         XCTAssertNil(draft.createdSession, "The local handoff finishes independently of the backend")

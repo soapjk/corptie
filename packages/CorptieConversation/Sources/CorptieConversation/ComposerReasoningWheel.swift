@@ -7,7 +7,11 @@ import UIKit
 
 enum ReasoningMotion {
     static func animation(reduceMotion: Bool) -> Animation? {
+        #if os(macOS)
+        reduceMotion ? nil : .easeOut(duration: 0.10)
+        #else
         reduceMotion ? nil : .smooth(duration: 0.16)
+        #endif
     }
 }
 

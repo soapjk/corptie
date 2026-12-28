@@ -130,7 +130,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
             let envelope = region.floatingHost.frame.height
             if !reduceMotion { assertGateClosed() }
             assertGap()
-            // Allow the 280 ms disclosure and its native completion transaction to finish.
+            // Allow the 150 ms disclosure and its native completion transaction to finish.
             try await Task.sleep(for: .milliseconds(290))
             let fullHeight = scroll.frame.height
             XCTAssertGreaterThan(fullHeight, 36)

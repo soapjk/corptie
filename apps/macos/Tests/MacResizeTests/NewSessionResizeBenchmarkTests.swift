@@ -195,13 +195,11 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         if scenario.hasRows {
             XCTAssertGreaterThan(mounted, 5)
             XCTAssertLessThan(mounted, 120)
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && scenario != .staticRows {
-                XCTAssertGreaterThan(rotations, 0)
-            }
+            // The resize fixture keeps every row unselected, including processing rows.
+            XCTAssertEqual(rotations, 0)
         } else {
             XCTAssertEqual(mounted, 0)
         }
-        if scenario == .staticRows { XCTAssertEqual(rotations, 0) }
         #if DEBUG || CORPTIE_RESIZE_PROFILE
         let outline = descendants(sidebar).compactMap { $0 as? ConsoleNativeOutlineView }.first
         if let immediate {

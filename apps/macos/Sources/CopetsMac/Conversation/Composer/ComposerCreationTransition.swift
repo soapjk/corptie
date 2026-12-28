@@ -6,7 +6,9 @@ import Observation
 @MainActor @Observable
 final class ComposerCreationTransition {
     static let shared = ComposerCreationTransition()
-    static let duration = 0.36
+    static let duration = 0.48
+    static let revealDuration = 0.135
+    static let finishDuration = 0.09
     var concealedSessionID: String?
     @ObservationIgnored weak var source: NSView?
     @ObservationIgnored weak var canvas: NSView?
@@ -17,7 +19,7 @@ final class ComposerCreationTransition {
     @ObservationIgnored private var overlays: [NSImageView] = []
     @ObservationIgnored private weak var root: NSView?
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var animating = false
+    @ObservationIgnored private var startedAt: CFTimeInterval?
 
     func begin(sessionID: String) {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
@@ -33,7 +35,10 @@ final class ComposerCreationTransition {
         // The prompt and attachments belong to the first row. Never stretch or
         // capture them. Only the empty chrome changes size during the handoff.
         let shell = PassThroughImage(frame: frame)
-        shell.onResize = { [weak self] in self?.cancel(sessionID: sessionID) }
+        shell.onResize = { [weak self, weak shell] in
+            guard let self, let shell, self.overlays.first === shell else { return }
+            self.cancel()
+        }
         shell.wantsLayer = true
         shell.layer?.backgroundColor = NSColor.white.cgColor
         shell.layer?.cornerRadius = 20
@@ -64,16 +69,16 @@ final class ComposerCreationTransition {
         let token = generation
         // A failed/cancelled mount cannot leave an invisible input or snapshot behind.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.generation == token, !self.animating else { return }
+            guard let self, self.generation == token, self.startedAt == nil else { return }
             self.cancel()
         }
     }
 
     func destinationReady(_ view: NSView, sessionID: String) {
-        guard concealedSessionID == sessionID, !animating else { return }
+        guard concealedSessionID == sessionID, startedAt == nil else { return }
         let token = generation
         DispatchQueue.main.async { [weak self, weak view] in
-            guard let self, self.generation == token, !self.animating,
+            guard let self, self.generation == token, self.startedAt == nil,
                   self.concealedSessionID == sessionID, let view, let root = self.root,
                   let window = root.window, view.window === window,
                   let image = self.overlays.first else { return }
@@ -83,19 +88,18 @@ final class ComposerCreationTransition {
             }
             let target = view.convert(view.bounds, to: root)
             guard !target.isEmpty, let layer = image.layer else { self.cancel(); return }
-            self.animating = true
-            let initialSize = image.frame.size
+            self.startedAt = CACurrentMediaTime()
             let movement = CABasicAnimation(keyPath: "position")
             movement.fromValue = layer.position
-            let scale = CABasicAnimation(keyPath: "transform")
-            scale.fromValue = CATransform3DMakeScale(initialSize.width / target.width,
-                                                     initialSize.height / target.height, 1)
-            scale.toValue = CATransform3DIdentity
+            // Only the empty background adapts to the reading lane. The controls
+            // translate at native size and the first message owns its own text.
+            let resize = CABasicAnimation(keyPath: "bounds.size")
+            resize.fromValue = layer.bounds.size
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             CATransaction.setAnimationDuration(Self.duration)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.22, 0.68, 0.22, 1))
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.32, 0.08, 0.20, 1))
             CATransaction.setCompletionBlock { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.generation == token else { return }
@@ -105,7 +109,8 @@ final class ComposerCreationTransition {
             image.frame = target
             movement.toValue = layer.position
             layer.add(movement, forKey: "position")
-            layer.add(scale, forKey: "transform")
+            resize.toValue = layer.bounds.size
+            layer.add(resize, forKey: "bounds.size")
             if let bar = self.toolbar, let barLayer = bar.layer {
                 let slide = CABasicAnimation(keyPath: "position")
                 slide.fromValue = barLayer.position
@@ -114,12 +119,12 @@ final class ComposerCreationTransition {
                 slide.toValue = barLayer.position
                 barLayer.add(slide, forKey: "position")
             }
+            let reveal = Self.duration - Self.revealDuration
             for decoration in self.overlays {
                 let fade = CABasicAnimation(keyPath: "opacity")
-                let moving = decoration === image || decoration === self.toolbar
-                fade.duration = moving ? 0.136 : 0.115
-                if moving {
-                    fade.beginTime = CACurrentMediaTime() + 0.196
+                fade.duration = Self.revealDuration
+                if decoration === image || decoration === self.toolbar {
+                    fade.beginTime = CACurrentMediaTime() + reveal
                     fade.fillMode = .backwards
                 }
                 fade.fromValue = 1
@@ -128,11 +133,59 @@ final class ComposerCreationTransition {
                 decoration.layer?.add(fade, forKey: "opacity")
             }
             CATransaction.commit()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.196) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + reveal) { [weak self] in
                 guard let self, self.generation == token else { return }
                 self.revealing = true
             }
         }
+    }
+
+    /// The real conversation mounts immediately. Only the disposable chrome
+    /// finishes its remaining travel above the new page.
+    func complete(requestID: String, sessionID: String) {
+        guard concealedSessionID == requestID else { return }
+        guard let startedAt, root?.window?.isVisible == true,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { cancel(); return }
+        let remaining = Self.duration - (CACurrentMediaTime() - startedAt)
+        guard remaining > 0 else { cancel(); return }
+        concealedSessionID = sessionID
+        revealing = true
+        guard remaining > Self.finishDuration else { return }
+
+        generation &+= 1
+        let token = generation
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setAnimationDuration(Self.finishDuration)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == token else { return }
+                self.cancel()
+            }
+        }
+        for view in overlays {
+            guard let layer = view.layer else { continue }
+            let current = layer.presentation() ?? layer
+            layer.removeAllAnimations()
+            if view === overlays.first || view === toolbar {
+                let slide = CABasicAnimation(keyPath: "position")
+                slide.fromValue = current.position
+                slide.toValue = layer.position
+                layer.add(slide, forKey: "position")
+            }
+            if view === overlays.first {
+                let resize = CABasicAnimation(keyPath: "bounds.size")
+                resize.fromValue = current.bounds.size
+                resize.toValue = layer.bounds.size
+                layer.add(resize, forKey: "bounds.size")
+            }
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = current.opacity
+            fade.toValue = 0
+            layer.add(fade, forKey: "opacity")
+        }
+        CATransaction.commit()
     }
 
     private(set) var revealing = false
@@ -140,7 +193,7 @@ final class ComposerCreationTransition {
     func cancel(sessionID: String? = nil) {
         if let sessionID, concealedSessionID != sessionID { return }
         generation += 1
-        animating = false
+        startedAt = nil
         overlays.forEach { $0.layer?.removeAllAnimations(); $0.removeFromSuperview() }
         overlays.removeAll()
         revealing = false
@@ -189,8 +242,15 @@ struct ComposerTransitionAnchor: NSViewRepresentable {
         var sessionID: String?
         var requestID: String?
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidHide() {
+            super.viewDidHide()
+            if ComposerCreationTransition.shared.canvas === self { ComposerCreationTransition.shared.cancel() }
+        }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if window == nil, ComposerCreationTransition.shared.canvas === self {
+                ComposerCreationTransition.shared.cancel()
+            }
             if let sessionID, window != nil { ComposerCreationTransition.shared.destinationReady(self, sessionID: sessionID) }
             else if let sessionID { ComposerCreationTransition.shared.cancel(sessionID: sessionID) }
         }

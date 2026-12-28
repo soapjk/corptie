@@ -396,7 +396,7 @@ struct ConsoleSessionListItem: View {
         }
         if let trailingDisclosure {
             trailingDisclosure.environment(\.consoleChildProgress,
-                ConsoleChildProgress(hierarchy: task?.hierarchy, runningChildren: runningChildren, isActive: isActive))
+                ConsoleChildProgress(hierarchy: task?.hierarchy, runningChildren: runningChildren))
         }
     }
 
@@ -421,7 +421,7 @@ struct ConsoleSessionListItem: View {
                 HStack(spacing: 4) {
                     if !child || (outlineActivity == nil && task?.deletionStatus != "deleting" && session?.verificationPause == nil) {
                         TaskActivityIndicator.sessionList(activity: activity, lifecycleState: task?.lifecycleState ?? "",
-                            isActive: isActive)
+                            isActive: isActive && isSelected)
                             .frame(width: TaskActivityIndicator.size)
                             .accessibilityHidden(true)
                     }
@@ -567,10 +567,9 @@ private struct ConsoleSessionTime: View {
 struct ConsoleChildProgress: View {
     let description: String
     let runningCount: Int
-    let isActive: Bool
     let blocked: Bool
 
-    init?(hierarchy: TaskHierarchySummary?, runningChildren: Int, isActive: Bool) {
+    init?(hierarchy: TaskHierarchySummary?, runningChildren: Int) {
         guard let hierarchy else { return nil }
         let batch = hierarchy.reclamationBatch
         let reclaiming = batch.map { $0.completed < $0.total } ?? false
@@ -594,7 +593,6 @@ struct ConsoleChildProgress: View {
         blocked = failures > 0 && !needsDetail
         runningCount = needsDetail || blocked || creating > 0
             ? 0 : (hierarchy.runningChildCount ?? runningChildren)
-        self.isActive = isActive
     }
 
     var accessibilitySummary: String {
@@ -603,7 +601,7 @@ struct ConsoleChildProgress: View {
 
     var body: some View {
         if runningCount > 0 {
-            TaskActivityIndicator(activity: .processing, label: L10n("执行中"), isActive: isActive, runningColor: .green)
+            TaskActivityIndicator(activity: .processing, label: L10n("执行中"), isActive: false, runningColor: .green)
         }
         Text(description).font(.system(size: 12).monospacedDigit())
             .foregroundStyle(blocked ? Color.orange : Color.secondary)

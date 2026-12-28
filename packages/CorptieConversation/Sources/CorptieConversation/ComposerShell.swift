@@ -592,6 +592,7 @@ public struct ComposerAttachmentMenuItems: View {
 
 /// Label of the model menu: compact model name plus reasoning short code.
 public struct ComposerModelMenuLabel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.solidConversationChrome) private var solid
     private let modelLabel: String
     private let reasoningShortLabel: String
@@ -601,10 +602,12 @@ public struct ComposerModelMenuLabel: View {
     private let maxWidth: CGFloat
     private let showsSurface: Bool
     private let presentation: ComposerModelMenuPresentation
+    private let reservesNameSpace: Bool
 
     public init(modelLabel: String, reasoningShortLabel: String, isBusy: Bool, maxWidth: CGFloat,
                 showsSurface: Bool = true, presentation: ComposerModelMenuPresentation = .compact,
-                isFast: Bool = false, reasoningLabels: [String] = []) {
+                isFast: Bool = false, reasoningLabels: [String] = [], reservesNameSpace: Bool = false) {
+        self.reservesNameSpace = reservesNameSpace
         self.presentation = presentation
         self.isFast = isFast
         self.modelLabel = modelLabel
@@ -660,6 +663,15 @@ public struct ComposerModelMenuLabel: View {
                 .font(.system(size: presentation == .regular ? 13.5 : 10, weight: .semibold, design: .rounded))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                #if os(macOS)
+                // A regular model name gets a stable proposal, including the
+                // pending spinner (16 pt plus spacing). Narrow toolbars may compress it.
+                .frame(minWidth: reservesNameSpace ? 0 : nil,
+                       idealWidth: reservesNameSpace ? (isBusy ? 80 : 100) : nil,
+                       maxWidth: reservesNameSpace ? .infinity : nil, alignment: .leading)
+                .contentTransition(.opacity)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: modelLabel)
+                #endif
             if !reasoningShortLabel.isEmpty {
                 ComposerReasoningIndicator(value: reasoningShortLabel, labels: reasoningLabels,
                                            height: presentation == .regular ? 18 : 13,

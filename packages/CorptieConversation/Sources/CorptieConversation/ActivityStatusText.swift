@@ -111,24 +111,24 @@ extension ActivityStatusText: UIViewRepresentable {
 #endif
 
 public final class ActivityStatusLayerView: ActivityPlatformView {
+    private let baseGradientLayer = CAGradientLayer()
+    private let baseTextMask = CATextLayer()
+#if os(iOS)
     private enum AnimationKey {
         static let shimmer = "corptie.activity-status.shimmer"
     }
-
-    private let baseGradientLayer = CAGradientLayer()
     private let shimmerGradientLayer = CAGradientLayer()
-    private let baseTextMask = CATextLayer()
     private let shimmerTextMask = CATextLayer()
+    private var reduceMotion = false
+    private var textMasks: [CATextLayer] { [baseTextMask, shimmerTextMask] }
+#else
+    private var textMasks: [CATextLayer] { [baseTextMask] }
+#endif
 
     private var text = ""
     private var isActive = false
     private var fontSize: CGFloat = 9
-    private var reduceMotion = false
     private var measuredSize = CGSize.zero
-
-#if os(macOS)
-    private weak var observedWindow: NSWindow?
-#endif
 
     public override init(frame frameRect: CGRect) {
         super.init(frame: frameRect)
@@ -154,10 +154,9 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
         layoutLayers()
     }
 
-    public override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        observeCurrentWindow()
-        updatePlaybackState()
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        baseTextMask.contentsScale = window?.backingScaleFactor ?? 2
     }
 
     public override func viewDidChangeEffectiveAppearance() {
@@ -191,19 +190,21 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
 
     public func configure(text: String, isActive: Bool, fontSize: CGFloat, reduceMotion: Bool) {
         let contentChanged = self.text != text || self.fontSize != fontSize || self.isActive != isActive
+        #if os(iOS)
         let animationChanged = self.isActive != isActive || self.reduceMotion != reduceMotion
+        self.reduceMotion = reduceMotion
+        #endif
         self.text = text
         self.isActive = isActive
         self.fontSize = fontSize
-        self.reduceMotion = reduceMotion
 
         if contentChanged {
             updateLayerContent()
         }
-        if animationChanged {
-            refreshAnimation()
-        }
+        #if os(iOS)
+        if animationChanged { refreshAnimation() }
         updatePlaybackState()
+        #endif
     }
 
     private func configureLayers() {
@@ -231,7 +232,7 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
 #endif
         contentRootLayer.masksToBounds = false
 
-        for textLayer in [baseTextMask, shimmerTextMask] {
+        for textLayer in textMasks {
             textLayer.alignmentMode = .left
             textLayer.truncationMode = .end
             textLayer.contentsGravity = .center
@@ -243,6 +244,8 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
         baseGradientLayer.masksToBounds = true
         baseGradientLayer.mask = baseTextMask
 
+        contentRootLayer.addSublayer(baseGradientLayer)
+#if os(iOS)
         shimmerGradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
         shimmerGradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
         shimmerGradientLayer.masksToBounds = true
@@ -254,11 +257,16 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
         shimmerGradientLayer.locations = [-0.3, -0.15, 0]
         shimmerGradientLayer.mask = shimmerTextMask
 
-        contentRootLayer.addSublayer(baseGradientLayer)
         contentRootLayer.addSublayer(shimmerGradientLayer)
+#endif
     }
 
     private func updateLayerContent() {
+        #if os(macOS)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        #endif
         let font = ActivityFont.systemFont(ofSize: fontSize, weight: .semibold)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -276,7 +284,7 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
         let scale = window?.screen.scale ?? traitCollection.displayScale
         accessibilityLabel = text
 #endif
-        for textLayer in [baseTextMask, shimmerTextMask] {
+        for textLayer in textMasks {
             textLayer.string = attributedText
             textLayer.contentsScale = scale
         }
@@ -295,10 +303,10 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
 #endif
             baseGradientLayer.colors = [color.cgColor, color.cgColor]
         }
-        shimmerGradientLayer.isHidden = !isActive || reduceMotion
 #if os(macOS)
         needsLayout = true
 #else
+        shimmerGradientLayer.isHidden = !isActive || reduceMotion
         setNeedsLayout()
 #endif
     }
@@ -306,13 +314,16 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
     private func layoutLayers() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for contentLayer in [baseGradientLayer, shimmerGradientLayer] {
-            contentLayer.frame = bounds
-            contentLayer.mask?.frame = bounds
-        }
+        baseGradientLayer.frame = bounds
+        baseTextMask.frame = bounds
+#if os(iOS)
+        shimmerGradientLayer.frame = bounds
+        shimmerTextMask.frame = bounds
+#endif
         CATransaction.commit()
     }
 
+#if os(iOS)
     private func refreshAnimation() {
         shimmerGradientLayer.removeAnimation(forKey: AnimationKey.shimmer)
         shimmerGradientLayer.isHidden = !isActive || reduceMotion
@@ -330,33 +341,7 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
         shimmerGradientLayer.add(animation, forKey: AnimationKey.shimmer)
     }
 
-#if os(macOS)
-    private func observeCurrentWindow() {
-        if let observedWindow {
-            NotificationCenter.default.removeObserver(self, name: nil, object: observedWindow)
-        }
-        observedWindow = window
-        guard let window else {
-            return
-        }
-        for notification in [
-            NSWindow.didChangeOcclusionStateNotification,
-            NSWindow.didMiniaturizeNotification,
-            NSWindow.didDeminiaturizeNotification
-        ] {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(windowVisibilityChanged(_:)),
-                name: notification,
-                object: window
-            )
-        }
-    }
-
-#endif
-
     @objc private func windowVisibilityChanged(_ notification: Notification) {
-#if !os(macOS)
         if let scene = notification.object as? UIScene, scene !== window?.windowScene { return }
         // "will" notifications arrive before UIKit changes application/scene state.
         if notification.name == UIApplication.willResignActiveNotification
@@ -364,22 +349,13 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
             setPlaybackState(shouldRun: false)
             return
         }
-#endif
         updatePlaybackState()
     }
 
     private func updatePlaybackState() {
-#if os(macOS)
-        let shouldRun = isActive
-            && !reduceMotion
-            && window?.isVisible == true
-            && window?.isMiniaturized == false
-            && window?.occlusionState.contains(.visible) == true
-#else
         let shouldRun = isActive && !reduceMotion && window != nil
             && window?.windowScene?.activationState == .foregroundActive
             && UIApplication.shared.applicationState == .active
-#endif
         setPlaybackState(shouldRun: shouldRun)
     }
 
@@ -401,4 +377,5 @@ public final class ActivityStatusLayerView: ActivityPlatformView {
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
+#endif
 }

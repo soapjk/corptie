@@ -168,7 +168,7 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
         return .wide
     }
 
-    static var railSlideDuration: Double { 0.30 }
+    static var railSlideDuration: Double { SidebarMotion.slide }
 
     private var docked: Bool { canDock && isVisible }
     private var presented: Bool { canDock ? isVisible : temporaryVisible }

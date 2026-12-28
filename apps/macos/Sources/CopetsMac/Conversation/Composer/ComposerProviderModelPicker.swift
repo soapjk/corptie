@@ -274,7 +274,8 @@ struct ComposerProviderModelPicker: View {
 
     var body: some View {
         ConversationModelPicker(search: $search, searchTitle: L10n("Search models"), refreshTitle: L10n("Reload models"),
-            reasoningPending: reasoningPending, refresh: { note = nil; reload += 1 }) {
+            reasoningPending: reasoningPending, modelListID: target, restoringSelection: note != nil,
+            refresh: { note = nil; reload += 1 }) {
                     if let defaults {
                         Button(defaults.resetTitle, action: defaults.reset)
                             .buttonStyle(.corptieLink).font(.caption).padding(6)

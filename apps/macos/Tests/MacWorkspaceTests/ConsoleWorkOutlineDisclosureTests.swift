@@ -261,7 +261,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                  "pendingChildren":[\(pending)],"actions":{"createChild":{"available":true}},
                  "acceptance":{"state":"not_applicable"}}
                 """.utf8))
-            return ConsoleChildProgress(hierarchy: hierarchy, runningChildren: 0, isActive: false)
+            return ConsoleChildProgress(hierarchy: hierarchy, runningChildren: 0)
         }
         XCTAssertNil(try progress([]))
         XCTAssertNil(try progress(["waiting_dependency", "cancelled"]))

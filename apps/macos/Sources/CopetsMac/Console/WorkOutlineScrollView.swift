@@ -12,6 +12,11 @@ final class ProjectOutlineScrollView: NSScrollView {
         }
     }
 
+    private(set) var liveScrolling = false
+
+    @objc private func scrollStarted(_ notification: Notification) { liveScrolling = true }
+    @objc private func scrollEnded(_ notification: Notification) { liveScrolling = false }
+
     private let topDivider = DividerView()
     var showsTopDivider: Bool { !topDivider.isHidden }
     var topDividerFrame: NSRect { topDivider.frame }
@@ -20,6 +25,10 @@ final class ProjectOutlineScrollView: NSScrollView {
         super.init(frame: frameRect)
         topDivider.isHidden = true
         addSubview(topDivider, positioned: .above, relativeTo: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(scrollStarted(_:)),
+            name: NSScrollView.willStartLiveScrollNotification, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(scrollEnded(_:)),
+            name: NSScrollView.didEndLiveScrollNotification, object: self)
     }
     required init?(coder: NSCoder) { fatalError() }
 

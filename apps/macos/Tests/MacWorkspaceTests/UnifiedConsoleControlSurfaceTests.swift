@@ -52,7 +52,10 @@ struct UnifiedConsoleControlSurfaceTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         let panel = try #require(owner.childWindows?.compactMap { $0 as? ConversationCardPanel }.first)
-        #expect(panel.frame.size == CGSize(width: 363, height: 285))
+        let card = try #require(panel.contentView?.subviews.first)
+        #expect(card.frame.size == CGSize(width: 363, height: 285))
+        let gutter: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 3
+        #expect(panel.frame.size == CGSize(width: 363, height: 285 + gutter))
         #expect(panel.frame.minY >= owner.frame.minY)
         #expect(panel.screen?.visibleFrame.contains(panel.frame) == true)
         let content = try #require(panel.contentView)
@@ -399,14 +402,10 @@ struct UnifiedConsoleControlSurfaceTests {
         window.orderBack(nil)
         defer { window.orderOut(nil) }
 
-        func textMask(in layer: CALayer) -> CALayer? {
-            if layer.sublayers?.contains(where: { $0.animation(forKey: "corptie.project-title.flow") != nil }) == true {
-                return layer.mask
-            }
-            return layer.sublayers?.lazy.compactMap(textMask).first
+        func hasTitleAnimation(_ layer: CALayer) -> Bool {
+            if layer.animation(forKey: "corptie.project-title.flow") != nil { return true }
+            return layer.sublayers?.contains(where: hasTitleAnimation) == true
         }
-        var fullWidth: CGFloat = 0
-        var inlineMask: CALayer?
         // At 280–320 pt the branch and device are still beside the truncated name.
         // Below 280 pt they move to a second line, giving the name more room again.
         for (width, working, active) in [
@@ -420,19 +419,8 @@ struct UnifiedConsoleControlSurfaceTests {
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             #expect(host.bounds.width == width)
-            let mask = host.layer.flatMap(textMask)
-            if working && active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let mask = try #require(mask)
-                #expect(mask.bounds.width > 50)
-                if width == 460 { fullWidth = mask.bounds.width }
-                if width == 320 { inlineMask = mask }
-                if width == 280 {
-                    #expect(mask === inlineMask)
-                    #expect(mask.bounds.width < fullWidth)
-                }
-            } else {
-                #expect(mask == nil)
-            }
+            let root = try #require(host.layer)
+            #expect(!hasTitleAnimation(root))
 
             // Sample only the name, excluding the folder, branch and device.
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -451,9 +439,8 @@ struct UnifiedConsoleControlSurfaceTests {
             }
             let start = ProjectOutlineMetrics.headerIconSize + ProjectOutlineMetrics.headerTitleSpacing
             #expect(ink(in: (start + 2)..<(start + 46)) > 4, "Empty project name at \(width) pt")
-            if let mask, !narrow {
-                let end = start + mask.bounds.width
-                #expect(ink(in: (end - 32)..<end) > 3, "Missing suffix at \(width) pt")
+            if working && !narrow {
+                #expect(ink(in: (start + 46)..<(start + 82)) > 3, "Missing title beyond the first characters")
             }
             if remote, scheme == .light, width == 320, let path = ProcessInfo.processInfo.environment["CORPTIE_PROJECT_TITLE_PNG"] {
                 try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
@@ -587,21 +574,12 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func workingProjectTitleUsesTimeDrivenSeamlessGradientMotion() throws {
-        #expect(ConsoleProjectOutlineMetrics.workingGradientFrameInterval == 1.0 / 24.0)
-        #expect(ConsoleProjectFlowingGradientPolicy.progress(
-            at: Date(timeIntervalSinceReferenceDate: 0)
-        ) == 0)
-        #expect(ConsoleProjectFlowingGradientPolicy.progress(
-            at: Date(timeIntervalSinceReferenceDate: ConsoleProjectOutlineMetrics.workingGradientDuration / 2)
-        ) == 0.5)
-
-        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectActivity.swift")
-        #expect(source.contains("TimelineView(.animation("))
-        #expect(source.contains("gradient.add(flow, forKey: Key.flow)"))
-        #expect(source.contains("masked.mask = textMask"))
-        #expect(source.contains("accessibilityReduceMotion"))
-        #expect(!source.contains("hasAdvancedGradient"))
+    func onlyTheSelectedSessionUsesAnActiveRunningRing() throws {
+        let rows = try source(named: "Console/ConsoleSessionRows.swift")
+        #expect(rows.contains("isActive: isActive && isSelected"))
+        #expect(rows.contains("isActive: false, runningColor: .green"))
+        let groups = try source(named: "Console/ConsoleNavigationPolicies.swift")
+        #expect(groups.contains("TaskActivityIndicator(activity: .processing, isActive: false"))
     }
 
     @Test
@@ -969,7 +947,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(taskRow.contains("if session?.hasPendingScheduledWake == true || task?.hasPendingScheduledWake == true"))
         #expect(taskRow.contains("ConsoleScheduledWakeIcon(isActive: isActive)"))
         let icon = try source(named: "Console/ConsoleNavigationPolicies.swift")
-        // The Mac wrapper keeps localization + tooltip; the animated body is shared with iPad.
+        // The shared icon keeps the alarm and tooltip with a static desktop gradient.
         #expect(icon.contains("ScheduledWakeIcon(isActive: isActive, label: L10n(\"存在等待执行的计划任务\"))"))
         #expect(icon.contains(".help(L10n(\"存在等待执行的计划任务\"))"))
         let shared = try sharedSource(named: "ProjectOutlineParts.swift")
@@ -978,7 +956,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(sharedIcon.contains("Image(systemName: \"alarm\")"))
         #expect(sharedIcon.contains("AngularGradient("))
         #expect(sharedIcon.contains("paused: !isVisible || !isActive"))
-        #expect(sharedIcon.contains("if reduceMotion"))
+        #expect(sharedIcon.contains("coloredIcon(progress: 0)"))
         let cards = try self.source(named: "ConsoleCardWorkspace.swift")
         let cardLabel = try self.source(named: "ConsoleConversationCardLabel.swift")
         #expect(cards.contains("hasScheduledWake: task.hasPendingScheduledWake == true"))
@@ -1426,32 +1404,16 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func workingProjectTitleFlowsThroughCALayerWithoutASwiftUIAnimation() throws {
-        #expect(ConsoleProjectOutlineMetrics.workingGradientDuration == 2.6)
-
+    func workingProjectTitleKeepsStaticColourAndNativeText() throws {
         let host = try source(named: "UnifiedConsoleView.swift")
         let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectActivity.swift")
         #expect(source.contains("public struct ConsoleProjectTitle: View"))
-        #expect(source.contains("@Environment(\\.accessibilityReduceMotion)"))
-        #expect(source.contains("private struct ConsoleFlowingGradientProjectTitle: View"))
-        #expect(source.contains("animates: !accessibilityReduceMotion"))
-        // The flow must be compositor-side. A SwiftUI repeating animation never
-        // stops and re-layouts the whole window on every display cycle.
         #expect(!source.contains("repeatForever"))
-        #expect(!source.contains("flowingTitle(progress:"))
         #expect(!source.contains("Timer.publish"))
-        #expect(!source.contains("hasAdvancedGradient"))
-        #expect(!source.contains("ConsoleBreathingProjectTitle"))
-        #expect(!source.contains("workingPulseMinimumOpacity"))
+        #expect(!source.contains("ProjectTitleFlowLayer"))
         #expect(source.contains(".cyan, .blue, .purple, .pink, .orange"))
         #expect(source.contains(".accessibilityLabel(title)"))
-        // Reduce Motion / inactive pages keep the calm colour-only treatment.
         #expect(source.contains(".foregroundStyle(staticGradient)"))
-        #expect(source.contains("ProjectTitleFlowLayer(title: title, fontSize: fontSize, weight: weight)"))
-        #expect(source.contains("CABasicAnimation(keyPath: \"transform.translation.x\")"))
-        #expect(source.contains("flow.repeatCount = .infinity"))
-        #expect(source.contains("gradient.removeAnimation(forKey: Key.flow)"))
-        #expect(source.contains("masked.speed = 0"))
         #expect(host.contains("isWorking: processingProjectIDs.contains(project.id)"))
         #expect(host.contains("typealias ConsoleProjectTitle = CorptieConversation.ConsoleProjectTitle"))
     }

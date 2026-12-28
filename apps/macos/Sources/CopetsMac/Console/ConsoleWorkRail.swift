@@ -145,7 +145,7 @@ struct ConsoleProjectRail: View {
                         height: isSelected ? 24 : 8
                     )
                     .padding(.leading, 2)
-                    .transition(.scale(scale: 0.72).combined(with: .opacity))
+                    .transition(.opacity)
             }
         }
         .contentShape(Rectangle())
