@@ -39,7 +39,7 @@ final class ComposerDraftRepository {
 
     func protectedWorkerSessionIDs(_ items: [TaskSessionCleanupItem]) async throws -> Set<String> {
         var protected = Set<String>()
-        for item in items where item.state == .eligible {
+        for item in items where item.needsDraftCheck {
             try Task.checkCancellation()
             guard let id = item.sessionId else { protected.insert(item.id); continue }
             do {

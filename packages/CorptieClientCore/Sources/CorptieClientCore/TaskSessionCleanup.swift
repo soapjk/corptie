@@ -9,6 +9,11 @@ public struct TaskSessionCleanupScope: Identifiable, Sendable {
         self.projectId = projectId
         self.completedOnly = completedOnly
     }
+
+    public func canSelect(_ item: TaskSessionCleanupItem, verified: Set<String>,
+                          failure: TaskSessionCleanup.PreviewFailure?) -> Bool {
+        item.state == .eligible && failure?.blocksSubmission != true && (!completedOnly || verified.contains(item.id))
+    }
 }
 
 public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
@@ -26,6 +31,8 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
     let reviewing: Bool?
     public var waitingForReview: Bool { reason == "CLEANUP_PENDING_REVIEW" && reviewing == true }
     public var waitingForDevices: Bool { reason == "CLEANUP_DEVICE_PROTECTION" && protectionStamp != nil }
+    // A grant request is still a retained row until this device clears it.
+    public var needsDraftCheck: Bool { state == .eligible || waitingForDevices }
     public let pinned: Bool?
     public let automatic: Bool?
 
@@ -166,6 +173,36 @@ public final class TaskSessionCleanup {
     public typealias Completion = @MainActor (Notice) async -> Void
     public typealias Review = @MainActor (_ reason: String) -> Bool
 
+    public enum PreviewFailure: Equatable, Sendable {
+        case storeTimeout, disconnected, denied, update(ClientUpdateRequired), incomplete
+
+        public init(_ error: any Error) {
+            if let update = error as? ClientUpdateRequired { self = .update(update); return }
+            let service = error as? ClientServiceFailure
+            let code = service?.code ?? (error as? DevicePairingFailure)?.code
+            let status: Int?
+            if case ClientConnectionError.httpStatus(let value) = error { status = value }
+            else { status = service?.statusCode }
+            if status == 401 || status == 403 || error as? ClientConnectionError == .invalidCredential {
+                self = .denied
+                return
+            }
+            switch code {
+            case "STORE_READ_TIMEOUT": self = .storeTimeout
+            case "TASK_DELETE_FORBIDDEN", "DEVICE_AUTH_CHANGED", "INVALID_CREDENTIAL", "HOST_ACCESS_DENIED": self = .denied
+            case "HOST_CONNECTION_LOST", "SSH_CONNECTION_UNAVAILABLE": self = .disconnected
+            default: self = error is URLError ? .disconnected : .incomplete
+            }
+        }
+
+        public var blocksSubmission: Bool {
+            switch self {
+            case .denied, .update: true
+            case .storeTimeout, .disconnected, .incomplete: false
+            }
+        }
+    }
+
     public struct UndoWindow: Equatable, Sendable {
         public let requestID: String
         public let workerSessionID: String
@@ -297,12 +334,12 @@ public final class TaskSessionCleanup {
                                             verify: true, intent: .completed)
             for (i, item) in zip(checks, checked) { result[i] = item }
         }
-        let ready = result.filter { $0.state == .eligible || $0.waitingForDevices }
+        let ready = result.filter(\.needsDraftCheck)
         guard !ready.isEmpty else { return result }
         let drafts = try await protected(ready)
         try Task.checkCancellation()
         var targets: [CleanupRequest.Target] = []
-        for (i, item) in result.enumerated() where item.state == .eligible || item.waitingForDevices {
+        for (i, item) in result.enumerated() where item.needsDraftCheck {
             if drafts.contains(item.id) || isPending(item.id) {
                 result[i] = item.retained(drafts.contains(item.id) ? "LOCAL_DRAFT" : "RESOURCE_BUSY")
             } else if item.waitingForDevices, let stamp = item.protectionStamp {

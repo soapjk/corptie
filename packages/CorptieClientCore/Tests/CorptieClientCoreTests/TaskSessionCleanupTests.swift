@@ -57,6 +57,34 @@ private actor CleanupHost {
 
 @MainActor
 struct TaskSessionCleanupTests {
+    @Test func cleanupPreviewDistinguishesTimeoutFromConnectivityAuthorizationAndUpgrade() throws {
+        typealias Failure = TaskSessionCleanup.PreviewFailure
+        let body = Data(#"{"code":"STORE_READ_TIMEOUT","error":"Read interrupted"}"#.utf8)
+        let timeout = Failure(BackendTransport.serviceFailure(body, status: 503))
+        #expect(timeout == .storeTimeout)
+        #expect(Failure(DevicePairingFailure(code: "STORE_READ_TIMEOUT")) == .storeTimeout)
+        #expect(Failure(ClientServiceFailure(statusCode: 503, code: "BACKEND_MAINTENANCE")) == .incomplete)
+        #expect(Failure(URLError(.networkConnectionLost)) == .disconnected)
+        #expect(Failure(ClientConnectionError.invalidCredential) == .denied)
+        #expect(Failure(ClientConnectionError.httpStatus(403)) == .denied)
+        let denied = Failure(ClientServiceFailure(statusCode: 403, code: "DEVICE_AUTH_CHANGED"))
+        let update = ClientUpdateRequired(target: .backend, feature: "sessions.cleanup")
+        let upgrade = Failure(update)
+        #expect(upgrade == .update(update))
+
+        let completed = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
+        let ordinary = TaskSessionCleanupScope(projectId: "p", completedOnly: false)
+        let rows = [item("approved"), item("still-checking"), item("blocked").retained("LOCAL_DRAFT")]
+        let verified: Set<String> = ["approved"]
+        let allowed = rows.filter { completed.canSelect($0, verified: verified, failure: timeout) }
+        #expect(allowed.map(\.id) == ["approved"])
+        for failure in [denied, upgrade] {
+            #expect(!completed.canSelect(rows[0], verified: verified, failure: failure))
+            #expect(!ordinary.canSelect(rows[0], verified: verified, failure: failure))
+        }
+        #expect(ordinary.canSelect(rows[1], verified: [], failure: nil))
+    }
+
     @Test func workspaceCleanupPreservesStampAndRejectsForeignTargets() async throws {
         let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in

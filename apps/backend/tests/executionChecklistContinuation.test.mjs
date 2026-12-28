@@ -1,6 +1,6 @@
 import {drainCoordinationTestEffects,committedProductEvents} from "./helpers/coordinationEffectsTest.mjs";
 import { TaskSummaryRepository } from "../src/store/taskSummaryRepository.mjs";
-import { automationEvidence } from "../src/store/projectSessionAutomation.mjs";
+import { automationEvidence, currentAutomationScope } from "../src/store/projectSessionAutomation.mjs";
 import { completedCleanupStamp } from "../src/domain/taskDeletionUser.mjs";
 import { SessionCleanup } from "../src/application/sessionCleanup.mjs";
 import { ProjectSessionAutomation } from "../src/application/projectSessionAutomation.mjs";
@@ -30,6 +30,16 @@ import {readConflictDecisionWait} from '../src/store/projectWorkspaceDataQueries
 import {sessionToolTestContext} from './helpers/sessionToolTestAuthority.mjs';
 
 const tick=()=>new Promise(r=>setImmediate(r));
+function planSession(store,project,agent,provider,suffix="") {
+  const title="Plan"+suffix;
+  const task=store.createWorkerSession({projectId:project.id,title,mainAgentId:agent.agentId});
+  const sessionId=task.id,logicalId=task.id;
+  store.createSession({id:sessionId,agentId:agent.agentId,title,provider,projectId:project.id,workerSessionId:task.id,sessionKind:'worker'});
+  store.createLogicalSessionRoute({logicalSessionId:logicalId,legacySessionId:sessionId,providerId:provider,providerThreadId:'plan'+suffix,
+    providerSessionId:'provider:plan'+suffix,boundCwd:'/tmp',sessionName:title});
+  return {store,task,sessionId,logicalId,route:store.getLogicalSession(logicalId)};
+}
+
 async function fixture(t,provider='codex-app-server'){
   const directory=await mkdtemp(join(tmpdir(),'corptie-checklist-worker-'));
   const store=new CorptieStore({dbPath:join(directory,'db.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory,manageProcessEnvironment:false});
@@ -38,11 +48,8 @@ async function fixture(t,provider='codex-app-server'){
   t.after(async()=>{await tick();await store.close();await rm(directory,{recursive:true,force:true});});
   const namedStore=projectWorkspaceTestStore(store);
   const agent=store.createAgent({name:'Worker'}),project=await new ProjectApplicationService({store:namedStore}).createProject({name:'Plans'});
-  const task=store.createWorkerSession({projectId:project.id,title:'Plan',mainAgentId:agent.agentId});
-  const sessionId=task.id,logicalId=task.id;
-  store.createSession({id:sessionId,agentId:agent.agentId,title:'Plan',provider,projectId:project.id,workerSessionId:task.id,sessionKind:'worker'});
-  store.createLogicalSessionRoute({logicalSessionId:logicalId,legacySessionId:sessionId,providerId:provider,providerThreadId:'plan',providerSessionId:'provider:plan',boundCwd:'/tmp',sessionName:'Plan'});
-  const route=store.getLogicalSession(logicalId),events=[],mailbox=new SessionMailboxService({store:namedStore});
+  const {task,sessionId,logicalId,route}=planSession(store,project,agent,provider);
+  const events=[],mailbox=new SessionMailboxService({store:namedStore});
   const checklists=new ExecutionChecklistService({store:namedStore}),repository=checklists.repository;
   const continuation=new ExecutionChecklistContinuationService({store:namedStore,checklists,mailbox,emitEvent:(...e)=>events.push(e)});
   const context={model:true,logicalSessionId:logicalId,turnId:'initial',bindingId:route.activeBinding.bindingId,instructionId:'instruction:initial'};
@@ -59,15 +66,15 @@ async function fixture(t,provider='codex-app-server'){
 
 const automationSettings = { autoCleanupSessions:true,autoAdvanceSessions:true,revision:0 };
 
-function automationTurn(f, disposition="advance") {
+function automationTurn(f, disposition="advance",question="question") {
   const {store,sessionId:id,route}=f;
   const binding=route.activeBinding.bindingId;
   store.closeSession(id);
-  store.appendSessionEvent({eventId:"user-message:question",type:"SessionUserMessageCreated",sessionId:id,logicalSessionId:id,
-    producer:"user",source:{type:"desktop"},payload:{message:{id:"question",text:"Finish this"}}});
+  store.appendSessionEvent({eventId:"user-message:"+question,type:"SessionUserMessageCreated",sessionId:id,logicalSessionId:id,
+    producer:"user",source:{type:"desktop"},payload:{message:{id:question,text:"Finish this"}}});
   store.db.run(`INSERT INTO session_turns(session_id,binding_id,routing_version,turn_id,execution_status,final_item_id,ended_at,updated_at)
     VALUES(?,?,1,'turn','completed','reply','2026-03-12','2026-03-12')`,[id,binding]);
-  for(const [key,type,role,date] of [["question","userMessage",null,"2026-03-11"],["reply","agentMessage","final_answer","2026-03-12"],
+  for(const [key,type,role,date] of [[question,"userMessage",null,"2026-03-11"],["reply","agentMessage","final_answer","2026-03-12"],
     ["progress","agentMessage","commentary","2026-03-13"]]) {
     store.db.run(`INSERT INTO session_items(session_id,id,binding_id,turn_id,turn_status,type,title,text,presentation_role,created_at)
       VALUES(?,?,?,'turn','completed',?,'',?,?,?)`,[id,key,binding,type,key,role,date]);
@@ -76,7 +83,7 @@ function automationTurn(f, disposition="advance") {
   const basis=repository.basis(id);
   assert.ok(basis);
   repository.publish(id,"ready",{schemaVersion:1,basis,disposition,generation:1,focus:"Button",progress:"Merged",messageSummary:"Completed the fix",intervention:disposition==="advance"?"required":"attention",
-    nextAction:disposition==="advance"?"untrusted model wording":"",targetMessageId:"reply",sourceRefs:["question","reply"]});
+    nextAction:disposition==="advance"?"untrusted model wording":"",targetMessageId:"reply",sourceRefs:[question,"reply"]});
 }
 
 test("project automation is opt-in, atomic, versioned, and separate from ordinary project fields",async t=>{
@@ -156,6 +163,108 @@ function cleanupWorkspace({store,project,sessionId:id},operationType) {
   store.db.run(`INSERT INTO worktree_integration_jobs(id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
     VALUES('merge','repo','completed','completed','test',?,'now','now')`,[JSON.stringify(details)]);
 }
+
+test("cleanup and advance locate the bound session by ID before scanning any message history",async t=>{
+  const {store,sessionId}=await fixture(t);
+  for (const [purpose,operation] of [["complete"],["advance"],["advance","dispatch"]]) {
+    let plan;
+    currentAutomationScope({selectOne(sql,args) {
+      plan=store.selectAll("EXPLAIN QUERY PLAN "+sql,args).map(row=>row.detail);
+      return null;
+    }},sessionId,purpose,operation);
+    const logical=plan.findIndex(line=>/^SEARCH t .*\(logical_session_id=\?/.test(line));
+    // Both the primary key and the live (project_id, id) index bind the session by ID.
+    const session=plan.findIndex(line=>/^SEARCH s .*\((?:project_id=\? AND )?id=\?(?: AND |\))/.test(line));
+    const history=plan.findIndex(line=>/^SEARCH i .*\(session_id=\?/.test(line));
+    assert.ok(logical>=0 && session>logical && history>session,plan.join("\n"));
+    assert.ok(!plan.some(line=>/^SCAN i\b/.test(line)));
+    assert.ok(!plan.some(line=>line.includes("idx_sessions_archived_order")));
+  }
+});
+
+test("stale summaries skip history and pending interactions in earlier turns still block cleanup",async t=>{
+  const f=await fixture(t);
+  const {store,namedStore,project,sessionId:id}=f;
+  cleanupWorkspace(f,"merge");
+  automationTurn(f,"complete");
+  const summary=JSON.parse(store.getWorkerSession(id).user_summary_json);
+  summary.content.basis.hash="stale";
+  const reads=t.mock.method(store,"selectOne");
+  assert.equal(automationEvidence(store,id,"complete",summary),null);
+  assert.ok(!reads.mock.calls.some(call=>call.arguments[0].includes("FROM session_items")));
+  reads.mock.restore();
+  const scope=()=>currentAutomationScope(store,id,"complete");
+  assert.ok(scope());
+  for (const type of ["userInput","approval","choice"]) {
+    store.db.run("INSERT INTO session_items(session_id,id,turn_id,turn_status,type,title,text,status,created_at) "+
+      "VALUES(?,?,'old','completed',?,'','','pending','2026-03-01')",[id,type,type]);
+    assert.equal(scope(),null);
+    const [queued]=await namedStore.readSessionCleanupCandidates(project.id,null,"","completed");
+    assert.equal(queued.reason,"CLEANUP_PENDING_REVIEW");
+    assert.equal(queued.stamp,undefined);
+    assert.equal(queued.reviewContent,undefined);
+    assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
+    const [checked]=await namedStore.readSessionCleanupCandidates(project.id,[{workerSessionId:id}],"","completed");
+    assert.equal(checked.reason,"CLEANUP_SCOPE_CHANGED");
+    assert.equal(checked.stamp,undefined);
+    store.db.run("UPDATE session_items SET status='dispatching' WHERE session_id=? AND id=?",[id,type]);
+    assert.equal(scope(),null);
+    store.db.run("UPDATE session_items SET status='completed' WHERE session_id=? AND id=?",[id,type]);
+    assert.ok(scope());
+  }
+});
+
+test("completed preview and review input stay scoped with 100 tasks and 100000 unrelated messages",async t=>{
+  const f=await fixture(t);
+  const {store,namedStore,agent,project}=f;
+  cleanupWorkspace(f,"merge");
+  await namedStore.retireWorktreeIntegrationJob("merge");
+  automationTurn(f,"complete");
+  const other=await new ProjectApplicationService({store:namedStore}).createProject({name:"Other"});
+  const history=planSession(store,other,agent,store.testDefaultProviderId,"History");
+  store.closeSession(history.sessionId);
+  store.db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+    INSERT INTO session_items(session_id,id,turn_id,turn_status,type,title,text,created_at)
+    SELECT ?,'item-'||i,'past','completed','agentMessage','','past','2026-01-01' FROM n`,[history.sessionId]);
+  const ids=[f.sessionId];
+  for(const count of [16,100]) {
+    store.runInTransaction(()=>{
+      while (ids.length<count) {
+        const key="feature"+ids.length;
+        const extra=planSession(store,project,agent,store.testDefaultProviderId,key);
+        store.db.run(`INSERT INTO git_worktrees
+          (worktree_id,repository_id,path,canonical_path,is_main,availability,observed_at,inventory_version,dedicated,branch_name)
+          VALUES(?,'repo',?,?,0,'available','now','test',1,?)`,[key,"/"+key,"/"+key,key]);
+        store.db.run("UPDATE logical_sessions SET active_workspace_id=?,repository_id='repo' WHERE logical_session_id=?",[key,extra.sessionId]);
+        store.db.run("UPDATE provider_thread_bindings SET worktree_id=? WHERE logical_session_id=?",[key,extra.sessionId]);
+        automationTurn(extra,"complete","question-"+key);
+        ids.push(extra.sessionId);
+      }
+    });
+    const start=performance.now();
+    const rows=await namedStore.readSessionCleanupCandidates(project.id,null,"","completed");
+    const previewMs=performance.now()-start;
+    assert.equal(rows.length,count);
+    assert.ok(rows.every(row=>row.reason==="CLEANUP_PENDING_REVIEW" && !row.reviewContent && !row.stamp));
+    const reviewStart=performance.now();
+    const inputs=[];
+    for (let offset=0;offset<count;offset+=64)
+      inputs.push(...await namedStore.readCleanupReviewInputs(project.id,ids.slice(offset,offset+64)));
+    const reviewMs=performance.now()-reviewStart;
+    assert.deepEqual(new Set(inputs.map(row=>row.workerSessionId)),new Set(ids));
+    assert.ok(inputs.every(row=>row.context.messageSummary==="Completed the fix"));
+    await namedStore.saveCleanupReviews(project.id,inputs.map(input=>({...input,recommendCleanup:true,reason:"Delivered"})));
+    const taggedStart=performance.now();
+    const tagged=await namedStore.readSessionCleanupCandidates(project.id,null,"","completed");
+    const taggedMs=performance.now()-taggedStart;
+    assert.equal(tagged.length,count);
+    assert.ok(tagged.every(row=>!row.reason && row.stamp));
+    t.diagnostic(`completed cleanup ${count} tasks: preview ${previewMs.toFixed(1)} ms, review inputs ${reviewMs.toFixed(1)} ms, tagged ${taggedMs.toFixed(1)} ms`);
+    const limit=count===16?500:1000;
+    assert.ok(previewMs<limit && reviewMs<limit && taggedMs<limit,`expected each read under ${limit} ms`);
+    if (count===16) store.db.run("UPDATE logical_sessions SET user_summary_json=json_remove(user_summary_json,'$.cleanup') WHERE project_id=?",[project.id]);
+  }
+});
 
 test("retiring a successful integration job preserves eligibility but incomplete hidden plans still block cleanup",async t=>{
   const f=await fixture(t),plan=await f.create();

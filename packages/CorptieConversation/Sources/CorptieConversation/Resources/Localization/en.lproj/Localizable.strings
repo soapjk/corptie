@@ -1183,3 +1183,10 @@
 "确认开启" = "Enable cleanup";
 "自动推进" = "Automatically continue";
 "模型提前停下且下一步明确时，继续执行已授权的工作。需要你确认、已手动暂停或验证预算用尽时，不会自动推进。" = "Continue authorized work when the model stops early and the next step is clear. Wait for required decisions, manual pauses, or an exhausted verification budget.";
+"主机读取会话数据超时，未完成清理检查。" = "The host timed out while reading session data. The cleanup check is incomplete.";
+"正在检查会话…" = "Checking sessions…";
+"当前没有符合清理条件的会话" = "No sessions qualify for cleanup.";
+"未完成检查，已保留会话" = "Check incomplete. Session kept.";
+"无法连接到项目所在主机。" = "Couldn’t connect to the project host.";
+"当前设备没有清理权限。" = "This device lacks permission to clean up sessions.";
+"未能完成检查，可从会话菜单查看删除影响。" = "Couldn’t finish the check. Review deletion details from the session menu.";

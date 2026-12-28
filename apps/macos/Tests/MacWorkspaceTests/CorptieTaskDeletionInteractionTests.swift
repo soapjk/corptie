@@ -6,6 +6,25 @@ import Testing
 @testable import CorptieMac
 
 struct CorptieTaskDeletionInteractionTests {
+    @Test @MainActor func waitingForDeviceClearanceProtectsDraftsWithNoOpenEditor() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let disk = ComposerDraftImageStore(directory: directory)
+        try await disk.save(.init(text: "Unsent", images: []), sessionID: "saved")
+        try await disk.save(.init(text: "", images: [], files: [
+            .init(id: UUID(), fileName: "notes.txt", byteLength: 10)
+        ]), sessionID: "attachment")
+        let repository = ComposerDraftRepository(imageStore: disk)
+        let items = try ["saved", "attachment", "empty"].map { id in
+            try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+                {"workerSessionId":"task-\(id)","logicalSessionId":"task-\(id)","sessionId":"\(id)",
+                 "state":"retained","reason":"CLEANUP_DEVICE_PROTECTION","protectionStamp":"token-\(id)"}
+                """.utf8))
+        }
+        let protected = try await repository.protectedWorkerSessionIDs(items)
+        #expect(protected == ["task-saved", "task-attachment"])
+    }
+
     @Test func deletionUsesTheSelectedRowAndNeverFallsBackToAnotherOwner() throws {
         let decoder = JSONDecoder()
         var task = try decoder.decode(CorptieWorkerSession.self, from: Data(#"{"id":"task:a","projectId":"p","title":"A","lifecycleState":"active","resourceVersion":1,"revision":1,"createdAt":"","updatedAt":""}"#.utf8))
