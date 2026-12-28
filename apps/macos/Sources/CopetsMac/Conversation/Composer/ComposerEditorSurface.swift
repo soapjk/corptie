@@ -4,6 +4,26 @@ import CorptieClientCore
 import SwiftUI
 import Observation
 
+/// Keep text measurement local to the input, including while the first
+/// submission is pending. Both editors grow upward from the same toolbar.
+struct GrowingComposerInput: View {
+    var renderInputs: SessionPageRenderInputs?
+    let input: (@escaping (CGFloat) -> Void) -> ComposerInputTextView
+    @State private var height = ComposerInputLayout.minimumHeight
+
+    var body: some View {
+        let editor = input { next in
+            guard renderInputs?.acceptsPresentationUpdates != false else { return }
+            if abs(height - next) > 0.5 { height = next }
+        }
+        return editor
+            .frame(height: max(44, height))
+            .onChange(of: editor.controller.presentation.resetRevision) { _, _ in
+                if editor.controller.draft.text.isEmpty { height = ComposerInputLayout.minimumHeight }
+            }
+    }
+}
+
 /// The editor leaf owns geometry and suggestion state. Cursor/height/query
 /// changes cannot invalidate the sibling toolbar or the whole composer.
 struct ComposerEditorSurface: View {
@@ -18,7 +38,6 @@ struct ComposerEditorSurface: View {
     var onDropAttachments: ((ComposerAttachmentInput) -> Void)? = nil
     let onSubmit: (ComposerDraftBuffer.Submission) -> Void
 
-    @State private var inputHeight = ComposerInputLayout.minimumHeight
     @State private var mentions = ComposerMentionPresentation()
     @State private var abilities: [ComposerMentionCatalog.Ability] = []
     @State private var abilityRevision: UInt64 = 0
@@ -32,27 +51,24 @@ struct ComposerEditorSurface: View {
 
     var body: some View {
         @Bindable var presentation = mentions
-        return ComposerInputTextView(
-            controller: editorController,
-            placeholder: L10n("Send an instruction"),
-            font: WorkbenchTypography.nativeFont(for: .composerInput),
-            textInsetHeight: ComposerShellMetrics.textInsetHeight,
-            onFocusChange: { _ in },
-            onSendableTextChange: { nextValue in
-                if acceptsPresentationUpdates, hasSendableText != nextValue { hasSendableText = nextValue }
-            },
-            onContentHeightChange: { nextHeight in
-                guard acceptsPresentationUpdates else { return }
-                if abs(inputHeight - nextHeight) > 0.5 { inputHeight = nextHeight }
-            },
-            onPasteImages: onPasteImages,
-            onDropAttachments: onDropAttachments,
-            onMentionQueryChange: updateMentionQuery,
-            onMentionAnchorChange: { if acceptsPresentationUpdates { mentions.anchorPoint = $0 } },
-            onMentionCommand: handleMentionCommand,
-            onSubmit: onSubmit
-        )
-        .frame(height: max(44, inputHeight))
+        return GrowingComposerInput(renderInputs: renderInputs) { updateHeight in
+            ComposerInputTextView(
+                controller: editorController,
+                placeholder: L10n("Send an instruction"),
+                font: WorkbenchTypography.nativeFont(for: .composerInput),
+                textInsetHeight: ComposerShellMetrics.textInsetHeight,
+                onSendableTextChange: { nextValue in
+                    if acceptsPresentationUpdates, hasSendableText != nextValue { hasSendableText = nextValue }
+                },
+                onContentHeightChange: updateHeight,
+                onPasteImages: onPasteImages,
+                onDropAttachments: onDropAttachments,
+                onMentionQueryChange: updateMentionQuery,
+                onMentionAnchorChange: { if acceptsPresentationUpdates { mentions.anchorPoint = $0 } },
+                onMentionCommand: handleMentionCommand,
+                onSubmit: onSubmit
+            )
+        }
         .conversationCard(isPresented: $presentation.isPresented,
                  anchor: mentions.anchorPoint, above: true) {
             ComposerMentionMenu(search: mentionSearch, select: mentionSelection)
@@ -87,7 +103,6 @@ struct ComposerEditorSurface: View {
         }
         .onChange(of: editorController.presentation.resetRevision) { _, _ in
             dismissMentions()
-            if editorController.draft.text.isEmpty { inputHeight = ComposerInputLayout.minimumHeight }
         }
         .onDisappear { mentionSearch.invalidate() }
     }

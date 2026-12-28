@@ -303,42 +303,77 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
             .corptieIconMenuStyle()
             .menuIndicator(.hidden)
             .fixedSize()
+            .disabled(attachments.importing)
+            .accessibilityLabel(Text("添加图片", bundle: .module))
+            .help(Text("添加图片", bundle: .module))
             .accessibilityIdentifier("creation-composer.more-actions")
+    }
+
+    private func permissionButton(compact: Bool = false) -> some View {
+        let editable = provider?.supports("configuration.permissions.update") == true
+        return ComposerPermissionMenu(selection: editable ? permission : nil, disabled: provider == nil, compact: compact,
+            unavailableReason: editable ? nil : strings("当前设备或执行引擎不支持更改权限。"),
+            select: selectPermission)
+            .accessibilityIdentifier("creation-permission-menu")
+    }
+
+    private var sendButton: some View {
+        ComposerSendControl(disabled: !canSend, busy: busy, action: submit)
+            .keyboardShortcut(.return, modifiers: .command)
     }
 
     public var body: some View {
         SessionComposerLayout {
             content
         } toolbar: {
-            // Move the whole model and send group down when space runs out.
-            ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true, compact: compact) {
-                HStack(spacing: compact ? 2 : 8) {
-                    attachmentButton
-                        .disabled(attachments.importing)
-                        .accessibilityLabel(Text("添加图片", bundle: .module))
-                        .help(Text("添加图片", bundle: .module))
-                    usage.fixedSize(horizontal: compact, vertical: false)
-                        #if os(macOS)
-                        // A pending quota must not change the toolbar's wrapping threshold.
-                        .frame(minWidth: compact ? nil : 64, minHeight: compact ? nil : ComposerShellMetrics.usageSlotHeight,
-                               alignment: .leading)
-                        #endif
-                    Spacer(minLength: 0)
-                    let editable = provider?.supports("configuration.permissions.update") == true
-                    ComposerPermissionMenu(selection: editable ? permission : nil, disabled: provider == nil,
-                        unavailableReason: editable ? nil : strings("当前设备或执行引擎不支持更改权限。"),
-                        select: selectPermission)
-                        .accessibilityIdentifier("creation-permission-menu")
+            toolbar
+                .disabled(locked)
+                .id(destinationID)
+                .accessibilityIdentifier("creation-composer-toolbar")
+        }
+    }
+
+    @ViewBuilder private var toolbar: some View {
+        #if os(macOS)
+        if locked {
+            // The submitted draft is already in the transcript. Keep its toolbar
+            // on the same single row as the session that will replace it.
+            SessionComposerToolbar {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) { permissionButton(); modelButton() }
+                    HStack(spacing: 4) { permissionButton(compact: true); modelButton(iconOnly: true) }
                 }
-                HStack(spacing: compact ? 2 : 8) {
-                    modelButton
-                    ComposerSendControl(disabled: !canSend, busy: busy, action: submit)
-                        .keyboardShortcut(.return, modifiers: .command)
-                }
+            } usage: {
+                attachmentButton
+                usage
+            } voice: {
+                EmptyView()
+            } action: {
+                sendButton
             }
-            .disabled(locked)
-            .id(destinationID)
-            .accessibilityIdentifier("creation-composer-toolbar")
+        } else { draftToolbar }
+        #else
+        draftToolbar
+        #endif
+    }
+
+    private var draftToolbar: some View {
+        ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true, compact: compact) {
+            HStack(spacing: compact ? 2 : 8) {
+                attachmentButton
+                usage.fixedSize(horizontal: compact, vertical: false)
+                    #if os(macOS)
+                    // A pending quota must not change the toolbar's wrapping threshold.
+                    .frame(minWidth: compact ? nil : 64, minHeight: compact ? nil : ComposerShellMetrics.usageSlotHeight,
+                           alignment: .leading)
+                    #endif
+                Spacer(minLength: 0)
+                permissionButton()
+            }
+            HStack(spacing: compact ? 2 : 8) {
+                modelButton()
+                sendButton
+            }
         }
     }
 
@@ -359,13 +394,13 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
         return (level, levels.map(ComposerModelLabel.reasoningShort), step)
     }
 
-    private var modelButton: some View {
+    private func modelButton(iconOnly: Bool = false) -> some View {
         let model = selection.modelName(in: catalog) ?? strings("默认模型")
         let title = strings("选择执行引擎和模型")
         let (level, labels, step) = reasoningControl
         let reasoning = level.map(ComposerModelLabel.reasoningShort) ?? ""
         return ConversationModelButton(logo: logo(provider?.id ?? ""), model: model, reasoning: reasoning,
-                                serviceTier: selection.serviceTier, maxWidth: compact ? 136 : 194,
+                                serviceTier: selection.serviceTier, maxWidth: compact ? 136 : 194, compact: iconOnly,
                                 reasoningLabels: labels, step: step) {
             DraftModelPicker(providers: providers, selection: selection, active: catalog, logo: logo,
                              load: load, select: select)

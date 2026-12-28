@@ -387,16 +387,20 @@ struct UnifiedConversationCreateView: View {
                 AdaptiveConversationColumns(isVisible: .constant(false)) {
                     CreationConversationTimeline(draft: draftState) {
                         creationComposer {
-                            ComposerInputTextView(controller: draftState.followupEditor,
-                                placeholder: L10n("Send an instruction"),
-                                font: WorkbenchTypography.nativeFont(for: .composerInput),
-                                onSendableTextChange: { [id = requestID] hasText in
-                                    if hasText { ComposerCreationTransition.shared.cancel(sessionID: id) }
-                                },
-                                onSubmit: { _ in })
-                                .frame(height: 60).padding(.horizontal, 10)
+                            GrowingComposerInput { updateHeight in
+                                ComposerInputTextView(controller: draftState.followupEditor,
+                                    placeholder: L10n("Send an instruction"),
+                                    font: WorkbenchTypography.nativeFont(for: .composerInput),
+                                    onSendableTextChange: { [id = requestID] hasText in
+                                        if hasText { ComposerCreationTransition.shared.cancel(sessionID: id) }
+                                    },
+                                    onContentHeightChange: updateHeight,
+                                    onSubmit: { _ in })
+                            }
+                            .padding(.horizontal, 10)
                         }
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
                     .modifier(ConversationColumnSurface(.transcript))
                 } detail: { EmptyView() } header: {
                     SessionConversationHeaderSurface(session: createdSession, backendClient: backend,
@@ -405,23 +409,27 @@ struct UnifiedConversationCreateView: View {
                         .disabled(true)
                 }
                 .padding(.horizontal, MainWindowPageLayoutMetrics.outerPadding)
-                .padding(.bottom, MainWindowPageLayoutMetrics.outerPadding)
                 .padding(.top, 2)
-                .ignoresSafeArea(.container, edges: .top)
                 .modifier(ConversationSkinHost())
-            } else if editingProject {
-                ProjectCreateView(isFirstRun: true, dismissOnCreated: false, initialHost: directory.creationHost(draftState.hostID), onCancel: { editingProject = false }, onCreated: { created in
-                    draftState.selectProject(created.id)
-                    editingProject = false
-                    reconcile()
-                })
             } else {
-                draft
+                Group {
+                    if editingProject {
+                        ProjectCreateView(isFirstRun: true, dismissOnCreated: false,
+                            initialHost: directory.creationHost(draftState.hostID),
+                            onCancel: { editingProject = false }, onCreated: { created in
+                                draftState.selectProject(created.id)
+                                editingProject = false
+                                reconcile()
+                            })
+                    } else {
+                        draft
+                    }
+                }
+                .frame(maxWidth: 760)
+                .padding(28)
             }
         }
-        .frame(maxWidth: submissionStarted ? .infinity : 760, maxHeight: submissionStarted ? .infinity : nil)
-        .padding(submissionStarted ? 0 : 28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topTrailing) {
             if !submissionStarted { MainWindowTaskSurfaceView().padding(.trailing, 12) }
         }

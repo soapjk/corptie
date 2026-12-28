@@ -97,7 +97,7 @@ import XCTest
     func testRealQuickActionsFloatAboveEditorWithoutMovingTheViewportBoundary() {
         for width in [540.0, 920.0] {
             for height in [80.0, 160.0] {
-                let editor = ConversationComposerDock(quickMessages: { EmptyView() }) {
+                let editor = ConversationComposerDock(accessory: { EmptyView() }) {
                     ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
                         HStack { Text("Model"); Spacer(); Button("Send") {} }
                     } content: {

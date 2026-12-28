@@ -634,6 +634,92 @@ import class TGUIKit.TableView
         return view.subviews.lazy.compactMap { self.findEditor($0) }.first
     }
 
+    func testCreationAndResidentPageShareTheVisibleComposerFrame() async throws {
+        _ = NSApplication.shared
+        let id = UUID().uuidString
+        let cache = SessionPresentationCache(), drafts = ComposerDraftRepository()
+        let (inputs, _, client, timeline) = makeInputs(richToolbar: true, sessionID: id, projection: cache.state(for: id))
+        client.markBackendConnectedFromSessionStream()
+        timeline.apply(detail(1))
+        let draft = UnifiedCreationDraft()
+        draft.projectID = inputs.session.projectId
+        draft.submission = .init(requestID: draft.requestID, text: "First message", images: [],
+            projectID: draft.projectID, parentWorkerSessionID: nil, roleID: "role", providerID: "fixture",
+            modelID: "model", permission: nil, serviceTier: "default", supportsServiceTier: false)
+        draft.submissionStarted = true
+        draft.busy = true
+        let pending = MainTabHostingView(rootView: UnifiedConversationCreateView(draft: draft) { _, _ in
+            XCTFail("Typing in the pending composer must not submit")
+        }.ignoresSafeArea(.container, edges: .top))
+        pending.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 860, height: 640),
+            styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentView = pending
+        window.orderBack(nil)
+        defer {
+            inputs.retire()
+            window.contentView = nil
+            window.close()
+            SessionTimelineRepository.shared.remove(id)
+        }
+
+        // Measure the entire card used by the handoff, including the toolbar.
+        // A gap outside the native viewport still clips the card's shadow.
+        func frames(in host: NSView) throws -> [NSRect] {
+            let card = try XCTUnwrap(host.dockViews(ComposerTransitionAnchor.Anchor.self).first)
+            let viewport = try XCTUnwrap(host.dockViews(ConversationRegionContainer<AnyView, AnyView>.self).first)
+            let field = try XCTUnwrap(findEditor(host)?.enclosingScrollView)
+            let inset = MainWindowPageLayoutMetrics.outerPadding
+            XCTAssertEqual(card.dockFrame.minY - host.dockFrame.minY, inset, accuracy: 0.5)
+            XCTAssertEqual(card.dockFrame.minY - viewport.content.dockFrame.minY, inset, accuracy: 0.5)
+            XCTAssertTrue(card.visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(card.bounds))
+            XCTAssertTrue(card.dockFrame.contains(field.dockFrame))
+            return [card.dockFrame, field.dockFrame]
+        }
+
+        let sizes = [NSSize(width: 860, height: 640), NSSize(width: 360, height: 430)]
+        let followup = String(repeating: "Next line\n", count: 12)
+        var expected: [[NSRect]] = []
+        for size in sizes {
+            window.setContentSize(size)
+            await settle(); pending.layoutSubtreeIfNeeded()
+            expected.append(try frames(in: pending))
+        }
+        let editor = try XCTUnwrap(findEditor(pending))
+        let region = try XCTUnwrap(pending.dockViews(ConversationRegionContainer<AnyView, AnyView>.self).first)
+        let commits = region.rootCommitCount
+        editor.insertText(followup, replacementRange: NSRange(location: 0, length: 0))
+        await settle(); pending.layoutSubtreeIfNeeded()
+        XCTAssertTrue(findEditor(pending) === editor)
+        XCTAssertEqual(region.rootCommitCount, commits, "Editor growth must stay local to the input")
+        XCTAssertEqual(draft.followupEditor.draft.text, followup)
+        let expanded = try frames(in: pending)
+        XCTAssertGreaterThan(expanded[0].height, expected[1][0].height)
+
+        draft.preserveFollowup(for: inputs.session, in: drafts)
+        inputs.resume()
+        let ready = NSHostingView(rootView: ResidentSessionPageRoot(inputs: inputs, backend: client,
+            cache: cache, drafts: drafts, viewport: SessionViewportController(repository: nil),
+            detailPresentation: ConversationDetailPresentationRepository(), layout: PanelLayoutState()))
+        ready.sizingOptions = []
+        ready.safeAreaRegions = []
+        window.contentView = ready
+        await settle(); ready.layoutSubtreeIfNeeded(); await settle(); ready.layoutSubtreeIfNeeded()
+        XCTAssertEqual(try frames(in: ready), expanded)
+        let restored = try XCTUnwrap(findEditor(ready))
+        XCTAssertEqual(restored.string, followup)
+        restored.string = ""
+        restored.didChangeText()
+        for (size, frame) in zip(sizes, expected).reversed() {
+            window.setContentSize(size)
+            await settle(); ready.layoutSubtreeIfNeeded()
+            XCTAssertEqual(try frames(in: ready), frame)
+        }
+    }
+
     func testWelcomeResizeAndFirstMessageKeepBottomEditorAndMarkedDraft() async throws {
         _ = NSApplication.shared
         let (inputs, _, client, timeline) = makeInputs()
@@ -734,7 +820,7 @@ import class TGUIKit.TableView
                     // The local recovery notice needs no preparation API or restart action.
                     session.notReadyReason = unavailable
                         ? .init(code: "PROVIDER_SESSION_UNAVAILABLE", message: "Unavailable", retryable: false) : nil
-                    source.acceptCreatedSession(session)
+                    updateBinding(session, in: source)
                     client.sessionCommandController.setSendFailure(unavailable ? nil : notice, sessionID: inputs.scope.sessionID)
                     var shortHeight: CGFloat = 0
                     for longDraft in [false, true] {

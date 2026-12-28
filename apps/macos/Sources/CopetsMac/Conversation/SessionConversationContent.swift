@@ -621,8 +621,7 @@ struct SessionConversationSurface: View {
         } actions: {
             floatingDock
         } editor: {
-            inputDock.padding(.bottom, editorBottomInset)
-                .background(WorkbenchCanvasSurface.defaultColor)
+            inputDock
         }
     }
 
@@ -763,20 +762,13 @@ struct SessionConversationSurface: View {
     }
 
     private var inputDock: some View {
-        VStack(spacing: 0) {
-            // Welcome content belongs to the flexible viewport. Keep this
-            // editor at one structural position across the first submission.
-            ConversationComposerDock {
-                EmptyView()
-            } composer: {
-                VStack(spacing: 0) {
-                    sessionReadinessNotice
-                        .padding(.bottom, showsReadinessNotice ? 6 : 0)
-                    sessionComposer
-                }
-            }
+        ConversationComposerDock {
+            sessionReadinessNotice
+                .padding(.bottom, showsReadinessNotice ? 6 : 0)
+        } composer: {
+            sessionComposer
         }
-        .modifier(WorkbenchReadingLane())
+        .inReadingLane(bottomInset: editorBottomInset)
     }
 
     private var conversationTopChrome: some View {
