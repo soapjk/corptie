@@ -61,13 +61,16 @@ struct ResidentTimelineRepositoryTests {
 
     @Test func coalescedChangesKeepContiguousRevisionsAndFinalDeletion() throws {
         var repository = ClientTimelineRepository()
-        repository.store(state(revision: 1), for: "session:test")
+        var initial = state(revision: 1)
+        initial.syncPage = ("1", nil, "running")
+        repository.store(initial, for: "session:test")
         let delta = try JSONDecoder().decode(ClientTimelineDelta.self, from: Data(#"{"schemaVersion":2,"kind":"delta","sessionId":"session:test","snapshotRequired":false,"baseRevision":1,"revision":3,"currentRevision":3,"hasMore":false,"changes":[{"revision":2,"itemId":"one","operation":"noop"},{"revision":3,"itemId":"one","operation":"delete"}]}"#.utf8))
         guard case .applied(let updated) = repository.apply(delta) else {
             Issue.record("Coalescing must preserve revision coverage")
             return
         }
         #expect(updated.revision == 3)
+        #expect(updated.syncPage == nil)
         #expect(updated.messages.isEmpty)
     }
 

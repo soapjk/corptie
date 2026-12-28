@@ -154,6 +154,9 @@ public struct ClientResidentTimeline: Sendable {
     public var messages: [ClientMessage]
     public var before: String?
     public var revision: Int?
+    /// Display state of this exact Session Sync page. A resident window never
+    /// restores a subscription, a stop target or permission to operate a queue.
+    public var syncPage: (revision: String, turn: ConversationExecutionTurn?, executionStatus: String)?
     public var capabilities: ClientSessionCapabilities?
     public var usage: ClientSessionUsage?
     public var composer: ClientComposerConfiguration?
@@ -280,6 +283,7 @@ public struct ClientTimelineRepository {
         case .applied(let messages, let revision):
             state.messages = messages
             state.revision = revision
+            state.syncPage = nil
             if let usage = delta.usage { state.usage = usage }
             cache.store(state, for: key)
             return .applied(state)

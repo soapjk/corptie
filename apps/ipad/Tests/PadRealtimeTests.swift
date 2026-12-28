@@ -35,10 +35,13 @@ struct PadRealtimeTests {
         workspace.prepareTimelineScope(connection)
         workspace.messages = [ClientMessage(id: "message", text: "cached reply")]
         workspace.lastTimelineRevision = 8
+        workspace.syncPageRevision = "8"
+        workspace.syncExecutionStatus = "running"
         workspace.saveResidentState(for: "selected")
         connection.serverID = "other-server"
         workspace.prepareTimelineScope(connection)
         #expect(workspace.messages.isEmpty)
+        #expect(workspace.syncPageRevision == nil && workspace.syncExecutionStatus == nil)
         #expect(workspace.realtimeResumeRevisions.isEmpty)
     }
     @Test func reconnectCursorsIncludeSelectionAndResidentBackgroundTimelines() {
