@@ -1531,6 +1531,7 @@ export function handleEntityHttpRequest({
       sendJson(response, error.statusCode ?? statusForCode(code), {
         error: error.code ? safeApiErrorMessage(error) : "Entity operation failed.",
         code,
+        ...(code === "UPDATE_REQUIRED" && {target:error.target, feature:error.feature}),
         ...(desktopCreate && error.creationRecovery && {
           workerSessionId: error.creationRecovery.workerSessionId, creationState: error.creationRecovery.status
         }),

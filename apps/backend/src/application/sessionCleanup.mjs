@@ -20,6 +20,12 @@ export function safePlanReason(plan, item) {
   }
   if (plan.recoveryAvailable || plan.status !== "safe") return "RESOURCE_BUSY";
   const tree = plan.inspection?.worktree;
+  if (item?.intent === "completed") {
+    if (!tree) return "WORKTREE_UNAVAILABLE";
+    if (tree.dirty !== false || tree.headOid !== item.head || tree.branchName !== item.branch
+        || tree.worktreeId !== item.workspace || tree.mergedIntoMain !== true || plan.parentWorkerSessionId
+        || plan.inspection.repositoryId !== item.repositoryId) return "WORKSPACE_CHANGED";
+  }
   if (!tree) return ["none","retired","removed"].includes(plan.inspection?.status) ? null : "WORKTREE_UNAVAILABLE";
   if (plan.parentWorkerSessionId && tree.deliveryComparison?.delivered !== true) return "NOT_DELIVERED_TO_PARENT";
   if (plan.inspection.status !== "available" || tree.isMain || tree.isDetached || tree.isLocked || tree.isPrunable
@@ -50,13 +56,27 @@ export class SessionCleanup {
     this.authorizations = new Map();
   }
 
+  retentionReason(item) {
+    if (item.reason || item.intent !== "completed") return item.reason;
+    return this.automation ? this.automation.retentionReason(item) : "CAPABILITY_UNAVAILABLE";
+  }
+
+  planReason(plan,item) {
+    const reason = safePlanReason(plan,item);
+    if (reason && item.intent === "completed") this.automation?.invalidate(item);
+    return reason;
+  }
+
   async handle(action, input, actor, authenticate = () => {}) {
     if (!isTaskDeletionUser(actor)) fail("TASK_DELETE_FORBIDDEN",403);
     authenticate();
     if (action === "protection") {
       if (!this.automation) fail("CAPABILITY_UNAVAILABLE",503);
-      if (!fields(input,["projectId","targets","intent"]) || !validId(input.projectId)
+      if (!fields(input,["projectId","additionalProjectIds","targets","intent","cursor"]) || !validId(input.projectId)
+          || input.additionalProjectIds !== undefined && (!Array.isArray(input.additionalProjectIds)
+            || input.additionalProjectIds.length>99 || !input.additionalProjectIds.every(validId))
           || input.intent!=="batch" || !Array.isArray(input.targets) || input.targets.length>500
+          || input.cursor!==undefined && (!validId(input.cursor) || input.targets.length)
           || input.targets.some(t=>!fields(t,["workerSessionId","logicalSessionId","stamp"])
             || !validId(t.workerSessionId) || t.workerSessionId!==t.logicalSessionId || !validId(t.stamp))) fail("CLEANUP_INVALID_SCOPE");
       return this.automation.protect(actor,input,authenticate);
@@ -67,8 +87,15 @@ export class SessionCleanup {
     }
     const preview = action === "preview";
     if ((!preview && action !== "submit") || !fields(input,preview ? ["intent","projectId","targets","verify","cursor"] : ["intent","projectId","targets","requestId"])
-      || !validId(input.projectId) || !["single","batch"].includes(input.intent)) fail("CLEANUP_INVALID_SCOPE");
+      || !validId(input.projectId) || !["single","batch","completed"].includes(input.intent)) fail("CLEANUP_INVALID_SCOPE");
     const {projectId,targets,requestId,verify,cursor,intent} = input;
+    // Older clients used a verified batch preview to select completed rows.
+    // Ordinary explicit selection uses the unverified list and verifies on submit.
+    if (preview && intent==="batch" && verify===true) {
+      throw Object.assign(new Error("请更新客户端后再清理已完成会话。"), {
+        code:"UPDATE_REQUIRED",statusCode:409,target:"client",feature:"sessions.cleanup"
+      });
+    }
     if (intent === "single" && (targets?.length !== 1 || (preview && verify === undefined))) fail("CLEANUP_INVALID_SCOPE");
     if ((verify !== undefined && typeof verify !== "boolean") || (cursor !== undefined && (!validId(cursor) || targets)))
       fail("CLEANUP_INVALID_SCOPE");
@@ -98,19 +125,20 @@ export class SessionCleanup {
             items[index] = {workerSessionId,logicalSessionId,state:"retained",reason:"CLEANUP_SCOPE_CHANGED"};
             continue;
           }
-          let reason = row.reason;
+          let reason = this.retentionReason(row);
           // Manual selection does not have to wait for Git. The Work-wide
           // suggestion list does, since it preselects only verified candidates.
           if (verify && !reason) {
             authenticate();
             try {
               const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,{item:row});
-              reason = safePlanReason(plan,row);
+              reason = this.planReason(plan,row);
               if (!reason && !await this.deletion.canEraseSelection(row)) reason = "PROVIDER_UNAVAILABLE";
             }
             catch { reason = "INSPECTION_FAILED"; }
           }
           items[index] = {workerSessionId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
+            ...(row.reviewReason && {reviewReason:row.reviewReason}),
             reason,stamp:reason ? null : row.stamp,state:reason ? "retained" : "eligible"};
         }
       };
@@ -178,12 +206,19 @@ export class SessionCleanup {
       await this.store.waitForSessionCleanupWindow?.();
       authenticate();
       const [item] = await this.store.readSessionCleanupCandidates(row.projectId,[row],"",row.intent);
-      if (!item || item.logicalSessionId !== row.logicalSessionId || item.stamp !== row.stamp || item.reason)
+      if (!item || item.logicalSessionId !== row.logicalSessionId || item.stamp !== row.stamp || item.intent !== row.intent)
         fail(item?.reason ?? "CLEANUP_SCOPE_CHANGED",409);
+      const authorize = () => {
+        authenticate();
+        const reason = this.retentionReason(item);
+        if (reason) fail(reason,409);
+      };
+      const hold = this.retentionReason(item);
+      if (hold) fail(hold,409);
       const plan = await this.deletion.inspect(item.workerSessionId,selected(actor,item,row.projectId),null,true,{item});
-      const reason = safePlanReason(plan,item);
+      const reason = this.planReason(plan,item);
       if (reason) fail(reason,409);
-      await this.start(actor,requestId,item,plan,authenticate);
+      await this.start(actor,requestId,item,plan,authorize);
     } catch (error) {
       // Once claimed, only the persisted deletion operation can report its
       // outcome. This conditional write cannot turn a lost ACK into a retry.

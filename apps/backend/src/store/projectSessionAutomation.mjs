@@ -33,31 +33,35 @@ const scope = `FROM projects p JOIN logical_sessions t ON p.id=t.project_id
   JOIN provider_thread_bindings b ON b.provider_thread_id=t.active_thread_id AND b.logical_session_id=t.logical_session_id AND b.state='active'`;
 
 export function readProjectAutomationPage(store, { advance, cleanup, cursor = "" }) {
-  const projects = store.selectAll(`SELECT id FROM projects WHERE status='active'
-    AND ((? AND auto_advance_sessions=1) OR (? AND auto_cleanup_sessions=1))`, [+advance,+cleanup]);
-  if (!projects.length) return { items: [], next: null };
-  const rows = store.selectAll(`SELECT t.logical_session_id AS id, p.id AS projectId, p.name AS projectName,
+  // Reviewing a completed session is independent of permission to delete it.
+  // A retained summary is skipped until the summary publisher replaces it.
+  if (!cleanup && (!advance || !store.selectOne("SELECT 1 FROM projects WHERE status='active' AND auto_advance_sessions=1 LIMIT 1")))
+    return { items: [], next: null };
+  const rows = store.selectAll(`SELECT t.logical_session_id AS id, p.id AS projectId,
+      json_type(t.user_summary_json,'$.cleanup') IS NULL AS needsReview,
       json_extract(t.user_summary_json,'$.content.disposition') AS disposition
     FROM logical_sessions t JOIN projects p ON p.id=t.project_id
-    WHERE t.project_id IN (SELECT value FROM json_each(?)) AND t.logical_session_id>?
+    WHERE p.status='active' AND t.logical_session_id>?
       AND ${primaryWorker} AND t.parent_logical_session_id IS NULL AND t.archived=0 AND t.deleted_at IS NULL
       AND t.deletion_status IS NULL AND t.processing_source IS NULL AND t.execution_status NOT IN ('running','queued','blocked')
       AND json_valid(t.user_summary_json) AND json_extract(t.user_summary_json,'$.state')='ready'
       AND ((? AND p.auto_advance_sessions=1 AND disposition='advance' AND t.lifecycle_state<>'done')
-        OR (? AND p.auto_cleanup_sessions=1 AND disposition='complete' AND t.pinned=0 AND t.active_workspace_id IS NOT NULL))
-    ORDER BY t.logical_session_id LIMIT 64`, [JSON.stringify(projects.map(p=>p.id)),cursor,+advance,+cleanup]);
+        OR (? AND disposition='complete' AND t.pinned=0 AND t.active_workspace_id IS NOT NULL
+          AND (needsReview OR json_type(t.user_summary_json,'$.cleanup.recommendCleanup')='true')))
+    ORDER BY t.logical_session_id LIMIT 64`, [cursor,+advance,+cleanup]);
   return { items: rows, next: rows.length === 64 ? rows.at(-1).id : null };
 }
 
 export function currentAutomationScope(store, id, purpose, operationId = null) {
   const row = store.selectOne(`SELECT p.id AS projectId, p.automation_revision AS revision,
+      ${purpose === "complete" ? "p.auto_cleanup_sessions AS autoCleanupSessions," : ""}
       s.id AS sessionId,t.active_thread_id AS thread,t.routing_version AS route,t.active_workspace_id AS workspace,
       b.binding_id AS bindingId,t.coordination_enabled AS coordinated,t.revision AS taskRevision,
       (SELECT id FROM session_items i WHERE i.session_id=s.id AND i.type='userMessage'
         ORDER BY created_at DESC,id DESC LIMIT 1) AS userId
     ${scope} WHERE p.status='active' AND t.logical_session_id=? AND ${eligible}
       AND ${purpose === "advance" ? "p.auto_advance_sessions=1 AND t.lifecycle_state<>'done'" :
-        "p.auto_cleanup_sessions=1 AND t.pinned=0 AND s.pinned=0"}
+        "t.pinned=0 AND s.pinned=0"}
       AND NOT EXISTS (SELECT 1 FROM session_mailbox_messages m WHERE m.recipient_session_id=t.logical_session_id
         AND m.disposition='pending' AND (m.intent IN ('action_required','response_required') OR m.manual_requested=1)
         AND m.message_id<>?)
@@ -90,10 +94,10 @@ export function automationPlans(store, id) {
     })).filter(({runtime})=>!(runtime.state==="cancelled" && runtime.pauseReason==="superseded"));
 }
 
-export function automationEvidence(store, id, purpose) {
+export function automationEvidence(store, id, purpose, summary) {
   const current = currentAutomationScope(store,id,purpose);
   if (!current) return null;
-  const summary = JSON.parse(store.getWorkerSession(id).user_summary_json ?? "null");
+  summary ??= JSON.parse(store.getWorkerSession(id).user_summary_json ?? "null");
   const content = summary?.content;
   if (summary?.state !== "ready" || content?.disposition !== purpose || content.targetMessageId !== current.replyId
       || !content.sourceRefs?.includes(current.userId) || !content.sourceRefs.includes(current.replyId)
@@ -104,7 +108,7 @@ export function automationEvidence(store, id, purpose) {
       || plan.steps.some(step=>step.status==="blocked" || step.requiresUser && step.status!=="completed"))) return null;
   const remaining = plans.filter(({plan})=>plan.steps.some(step=>step.status!=="completed"));
   if (purpose === "complete") {
-    if (!plans.length || remaining.length || plans.some(({runtime})=>runtime.state==="needs_attention") || !current.workspace || !["not_required","attention"].includes(content.intervention)) return null;
+    if (remaining.length || plans.some(({runtime})=>runtime.state==="needs_attention") || !current.workspace || !["not_required","attention"].includes(content.intervention)) return null;
   } else if (content.intervention !== "required" || !content.nextAction || remaining.length>1
       || !remaining.length && plans.length || current.coordinated) return null;
   return { ...current, pending:remaining[0] ?? null,

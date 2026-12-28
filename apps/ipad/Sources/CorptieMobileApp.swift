@@ -632,7 +632,7 @@ private struct PadDeviceActions: View {
             TaskSessionCleanupSheet(scope: scope, cleanup: workspace.cleanup,
                 open: { try await workspace.cleanupClient(connection) },
                 protected: { try workspace.protectedCleanupTasks($0, connection: connection) }) { selected in
-                    workspace.beginCleanup(projectId: scope.projectId, items: selected, connection: connection)
+                    workspace.beginCleanup(projectId: scope.projectId, items: selected, connection: connection, completedOnly: scope.completedOnly)
                 }
         }
         .sheet(item: $source.entityRoute) { route in

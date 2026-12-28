@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { TASK_SUMMARY_OUTPUT_SCHEMA, validateTaskSummaryOutput } from "./taskSummaryContract.mjs";
+import { reviewCleanupSessions } from "./sessionCleanupReview.mjs";
 
 const BOUNDARY_EVENTS = new Set(["SessionUserMessageCreated", "AgentTurnCompleted", "CodexThreadCompleted",
   "turn.completed", "turn.failed", "turn.cancelled", "AgentWorkStarted",
@@ -113,6 +114,17 @@ export class TaskSummaryService {
 
   configuredProviderId() {
     return this.backgroundAgent.capabilityProviderId?.() ?? this.backgroundAgent.defaultProviderId;
+  }
+
+  async reviewCleanup(projects, signal) {
+    if (!this.isEnabled() || this.closed || this.availabilityError()) return;
+    const providerId=this.configuredProviderId();
+    const root=join(this.runtimeDirectory(),"task-summary");
+    await mkdir(root,{recursive:true,mode:0o700});
+    const cwd=await mkdtemp(join(root,"cleanup-"));
+    try {
+      await reviewCleanupSessions({store:this.store,backgroundAgent:this.backgroundAgent,providerId,cwd,projects,signal});
+    } finally { await rm(cwd,{recursive:true,force:true}); }
   }
 
   async onCommittedMessageDelivery(envelope) {

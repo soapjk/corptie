@@ -1227,6 +1227,7 @@ export class ClientDeviceGateway {
       }
       reply(response, status, {
         code: error.code ?? "DEVICE_SERVICE_ERROR",
+        ...(error.code === "UPDATE_REQUIRED" && {target:error.target, feature:error.feature}),
         ...(status < 500 ? { error: error.message } : {}),
         ...(status < 500 && error.busyContext ? {busyContext:worktreeErrorBody(error).busyContext} : {}),
         ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),

@@ -3,11 +3,11 @@ import Observation
 
 public struct TaskSessionCleanupScope: Identifiable, Sendable {
     public let projectId: String
-    public let automatic: Bool
+    public let completedOnly: Bool
     public var id: String { projectId }
-    public init(projectId: String, automatic: Bool) {
+    public init(projectId: String, completedOnly: Bool) {
         self.projectId = projectId
-        self.automatic = automatic
+        self.completedOnly = completedOnly
     }
 }
 
@@ -20,8 +20,10 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
     public var title: String?
     public var state: State
     public var reason: String?
+    public let reviewReason: String?
     public let stamp: String?
     public let pinned: Bool?
+    public let automatic: Bool?
 
     public init(workerSessionId: String, logicalSessionId: String, sessionId: String, title: String) {
         self.workerSessionId = workerSessionId
@@ -29,8 +31,10 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
         self.sessionId = sessionId
         self.title = title
         self.state = .eligible
+        self.reviewReason = nil
         self.stamp = nil
         self.pinned = nil
+        self.automatic = nil
     }
 
     // The Mac selection and draft stores use a device-scoped logical ID. The
@@ -42,8 +46,10 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
         title = item.title
         state = item.state
         reason = item.reason
+        reviewReason = item.reviewReason
         stamp = item.stamp
         pinned = item.pinned
+        automatic = item.automatic
     }
 
     func retained(_ code: String) -> Self {
@@ -55,7 +61,7 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
 }
 
 struct CleanupRequest: Encodable, Sendable {
-    enum Intent: String, Encodable, Sendable { case single, batch }
+    enum Intent: String, Encodable, Sendable { case single, batch, completed }
     struct Target: Encodable, Sendable {
         let workerSessionId: String
         let logicalSessionId: String
@@ -67,6 +73,7 @@ struct CleanupRequest: Encodable, Sendable {
     var requestId: String? = nil
     var verify: Bool? = nil
     var cursor: String? = nil
+    var additionalProjectIds: [String]? = nil
 }
 
 struct ProjectAutomationNotice: Decodable, Sendable {
@@ -101,7 +108,8 @@ public struct TaskSessionCleanupClient: Sendable {
                     targets: try value.targets?.map { target in
                         .init(workerSessionId: try scope.resourceID(target.workerSessionId),
                               logicalSessionId: try scope.resourceID(target.logicalSessionId), stamp: target.stamp)
-                    }, intent: value.intent, requestId: value.requestId, verify: value.verify, cursor: value.cursor)
+                    }, intent: value.intent, requestId: value.requestId, verify: value.verify, cursor: value.cursor,
+                    additionalProjectIds: try value.additionalProjectIds?.map { try scope.resourceID($0) })
             }
             let response = try await api.cleanup(input, id: id, paired: true)
             return CleanupResponse(notices: response.notices, requestId: response.requestId,
@@ -111,19 +119,30 @@ public struct TaskSessionCleanupClient: Sendable {
     }
 
     @MainActor
-    func checkAutomation(projectID: String, protect: TaskSessionCleanup.Protected) async throws -> [ProjectAutomationNotice] {
-        let first = try await request(CleanupRequest(projectId: projectID, targets: []), "protection")
-        guard !first.items.isEmpty else { return first.notices ?? [] }
-        let protected = try await protect(first.items)
-        try Task.checkCancellation()
-        let targets = first.items.compactMap { item -> CleanupRequest.Target? in
-            guard item.state == .eligible, !protected.contains(item.id), let stamp = item.stamp else { return nil }
-            return .init(workerSessionId: item.id, logicalSessionId: item.logicalSessionId, stamp: stamp)
-        }
-        if !targets.isEmpty {
-            _ = try await request(CleanupRequest(projectId: projectID, targets: targets), "protection")
-        }
-        return first.notices ?? []
+    func checkAutomation(projectID: String, additionalProjectIDs: [String] = [],
+                         protect: TaskSessionCleanup.Protected) async throws -> [ProjectAutomationNotice] {
+        let additional = additionalProjectIDs.isEmpty ? nil : additionalProjectIDs
+        var cursor: String?
+        var notices: [ProjectAutomationNotice] = []
+        repeat {
+            try Task.checkCancellation()
+            let page = try await request(CleanupRequest(projectId: projectID, targets: [], cursor: cursor,
+                                                        additionalProjectIds: additional), "protection")
+            if cursor == nil { notices = page.notices ?? [] }
+            guard !page.items.isEmpty else { break }
+            let protected = try await protect(page.items)
+            try Task.checkCancellation()
+            let targets = page.items.compactMap { item -> CleanupRequest.Target? in
+                guard item.state == .eligible, !protected.contains(item.id), let stamp = item.stamp else { return nil }
+                return .init(workerSessionId: item.id, logicalSessionId: item.logicalSessionId, stamp: stamp)
+            }
+            if !targets.isEmpty {
+                _ = try await request(CleanupRequest(projectId: projectID, targets: targets, additionalProjectIds: additional), "protection")
+            }
+            guard let next = page.next, next != cursor else { break }
+            cursor = next
+        } while true
+        return notices
     }
 
     init(request: @escaping @Sendable (CleanupRequest?, String?) async throws -> CleanupResponse) {
@@ -244,7 +263,14 @@ public final class TaskSessionCleanup {
     // verify a few at a time, and never hold a DB transaction across Git I/O.
     public func page(_ scope: TaskSessionCleanupScope, cursor: String?, client: TaskSessionCleanupClient,
                      protected: Protected) async throws -> (items: [Item], next: String?) {
-        let page = try await client.request(.init(projectId: scope.projectId, targets: nil, cursor: cursor), nil)
+        let page: CleanupResponse
+        do {
+            page = try await client.request(.init(projectId: scope.projectId, targets: nil,
+                                                  intent: scope.completedOnly ? .completed : .batch, cursor: cursor), nil)
+        } catch let failure as ClientServiceFailure where scope.completedOnly && cursor == nil && failure.code == "CLEANUP_INVALID_SCOPE" {
+            // Older hosts reject the new intent. Never repeat this as an ordinary selection.
+            throw ClientUpdateRequired(target: .backend, feature: "sessions.cleanup")
+        }
         let local = try await protected(page.items)
         return (page.items.map { item in
             if isPending(item.id) { return item.retained("RESOURCE_BUSY") }
@@ -252,8 +278,8 @@ public final class TaskSessionCleanup {
         }, page.next)
     }
 
-    public func preview(_ projectId: String, items: [Item], client: TaskSessionCleanupClient, verify: Bool) async throws -> [Item] {
-        try await preview(projectId, items: items, client: client, verify: verify, intent: .batch)
+    public func previewCompleted(_ projectId: String, items: [Item], client: TaskSessionCleanupClient) async throws -> [Item] {
+        try await preview(projectId, items: items, client: client, verify: true, intent: .completed)
     }
 
     private func preview(_ projectId: String, items: [Item], client: TaskSessionCleanupClient, verify: Bool,
@@ -275,14 +301,14 @@ public final class TaskSessionCleanup {
     }
 
     @discardableResult
-    public func begin(projectId: String, selected: [Item], open: @escaping OpenClient,
+    public func begin(projectId: String, selected: [Item], completedOnly: Bool = false, open: @escaping OpenClient,
                       protected: @escaping Protected, review: Review? = nil,
                       canSubmit: @escaping @MainActor () -> Bool = { true },
                       submitting: @escaping @MainActor ([Item]) -> Void = { _ in },
                       completed: @escaping Completion) -> Bool {
         var seen = Set(owners.keys)
         let items = selected.filter { $0.state == .eligible && $0.sessionId != nil && seen.insert($0.id).inserted }
-        guard !items.isEmpty, items.count <= 500 else { return false }
+        guard !items.isEmpty, items.count <= 500, !completedOnly || items.allSatisfy({ $0.stamp != nil }) else { return false }
         let id = UUID().uuidString
         let deadline = ContinuousClock.now.advanced(by: grace)
         var pending = windows
@@ -298,8 +324,8 @@ public final class TaskSessionCleanup {
         notices.insert(.init(id: id, items: items, phase: .reversible), at: 0)
         // Only an explicit single-row action can open a destructive confirmation.
         // A batch that shrinks to one item must still retain every risky target.
-        let review = selected.count == 1 ? review : nil
-        let intent: CleanupRequest.Intent = review == nil ? .batch : .single
+        let review = !completedOnly && selected.count == 1 ? review : nil
+        let intent: CleanupRequest.Intent = completedOnly ? .completed : (review == nil ? .batch : .single)
         let publish: Completion = { [weak self] notice in
             if let review, let item = notice.items.first, item.state == .retained, let reason = item.reason,
                TaskDeletionConfirmationPolicy.isCodeRisk(reason),
@@ -320,7 +346,7 @@ public final class TaskSessionCleanup {
                 let client = try await open()
                 try Task.checkCancellation()
                 // Bind the selection now. Submission checks Git before releasing any processes.
-                let checked = intent == .batch && items.allSatisfy { $0.stamp != nil } ? items
+                let checked = intent != .single && items.allSatisfy { $0.stamp != nil } ? items
                     : try await preview(projectId, items: items, client: client, verify: false, intent: intent)
                 try Task.checkCancellation()
                 if checked.contains(where: { $0.state == .eligible }) {
@@ -329,7 +355,7 @@ public final class TaskSessionCleanup {
                 let selection = checked.filter { owners[$0.id] == id }
                 // A deliberate single deletion discards local drafts. A batch
                 // still protects them even when undo leaves only one row.
-                let candidates = intent == .batch ? selection.filter { $0.state == .eligible } : []
+                let candidates = intent != .single ? selection.filter { $0.state == .eligible } : []
                 let drafts: Set<String> = candidates.isEmpty ? [] : try await protected(candidates)
                 try Task.checkCancellation()
                 guard let index = notices.firstIndex(where: { $0.id == id && $0.phase == .reversible }) else { return }
@@ -357,7 +383,7 @@ public final class TaskSessionCleanup {
                 notices[index].items = ready
                 windows = windows.filter { $0.value.requestID != id }
                 restore(ready.filter { $0.state == .retained }, ownedBy: id)
-                if intent == .batch {
+                if intent != .single {
                     hide(hiddenWorkerSessionIDs.union(sending.map(\.id)))
                     submitting(sending)
                 }

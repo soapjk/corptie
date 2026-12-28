@@ -2122,10 +2122,10 @@ private struct PadOutlineRow: View {
             if connection.supportsHostManagement {
                 Divider()
                 Button("批量删除任务会话…", systemImage: "checklist") {
-                    workspace.cleanupScope = .init(projectId: project.id, automatic: false)
+                    workspace.cleanupScope = .init(projectId: project.id, completedOnly: false)
                 }.disabled(!canManageHere || deletions.isPending(.project(project.id)))
                 Button("清理已完成会话…", systemImage: "checkmark.circle") {
-                    workspace.cleanupScope = .init(projectId: project.id, automatic: true)
+                    workspace.cleanupScope = .init(projectId: project.id, completedOnly: true)
                 }.disabled(!canManageHere || deletions.isPending(.project(project.id)))
             }
             Divider()

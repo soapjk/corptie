@@ -1,4 +1,6 @@
 import { automationEvidence, automationKey } from "./projectSessionAutomation.mjs";
+import { TaskSummaryRepository } from "./taskSummaryRepository.mjs";
+import { visibleItem } from "./memoryMessageSources.mjs";
 import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
 import { readSharedDeletionWorktree } from "./projectWorkspaceDataQueries.mjs";
 import { createHash } from "node:crypto";
@@ -123,6 +125,7 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
   const single = intent === "single";
   if (single && targets?.length !== 1) reject("CLEANUP_INVALID_SCOPE");
   const rows = store.selectAll(`SELECT ${projectionFields}, t.title, (s.pinned OR t.pinned) AS pinned,
+      ${intent === "completed" ? "CASE WHEN json_valid(t.user_summary_json) THEN t.user_summary_json END AS summary, t.parent_logical_session_id AS parent," : ""}
       t.lifecycle_state AS lifecycle, ${single ? "NULL" : "r.execution_status"} AS lastState,
       COALESCE(w.worktree_id,t.active_workspace_id) IS NOT NULL
         AND (g.dedicated IS NOT 1 OR g.is_main OR g.availability!='available' OR g.detached OR g.locked OR g.prunable
@@ -143,6 +146,8 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
       AND t.deletion_status IS NOT 'deleted' ${single ? "" : "AND t.archived=0 AND s.archived=0"}
       ${targets ? "AND t.logical_session_id IN (SELECT value FROM json_each(?))" : "AND t.logical_session_id>?"}
     ORDER BY t.logical_session_id ${targets ? "" : "LIMIT 101"}`, targets ? [projectId, JSON.stringify(targets.map(t => t.workerSessionId))] : [projectId,cursor]);
+  const merges = intent === "completed" && completedMerges(store,projectId,
+    rows.filter(row=>!row.reason && !row.treeUnavailable && !row.pinned && !row.parent && row.workspace).map(row=>row.workspace));
   return rows.map(row => {
     const { logicalSessionId, sessionId, title, workspace, deliveryTree, lastState } = row;
     const item = { workerSessionId:logicalSessionId, logicalSessionId, sessionId, title, providers:JSON.parse(row.providers),
@@ -150,8 +155,20 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
     if (workspace && deliveryTree && workspace !== deliveryTree) row.reason ??= "WORKSPACE_CHANGED";
     if (single) return {...item, ...singleScope(store,projectId,row)};
     const finished = lastState ? lastState === "completed" : row.lifecycle === "done";
-    return { ...item, reason:row.reason ?? (row.treeUnavailable ? "WORKTREE_UNAVAILABLE" : finished ? null : "TASK_NOT_FINISHED"),
+    const batchItem = { ...item, reason:row.reason ?? (row.treeUnavailable ? "WORKTREE_UNAVAILABLE" : finished ? null : "TASK_NOT_FINISHED"),
       stamp:createHash("sha256").update(JSON.stringify([sessionId,item.workspace,row.latestUserMessage])).digest("hex") };
+    if (intent !== "completed" || batchItem.reason) return batchItem;
+    if (item.pinned || row.parent || !item.workspace) return {...item,
+      reason:item.pinned ? "SESSION_PINNED" : row.parent ? "RELATED_SESSIONS" : "WORKTREE_UNAVAILABLE"};
+    const summary = JSON.parse(row.summary ?? "null");
+    if (summary?.state !== "ready" || summary.content?.disposition !== "complete")
+      return {...item, reason:"CLEANUP_NOT_COMPLETE"};
+    if (summary.cleanup && summary.cleanup.recommendCleanup !== true)
+      return {...item, reason:"CLEANUP_RETAIN", reviewReason:summary.cleanup.reason};
+    const merge=merges.get(item.workspace);
+    if (!merge?.head || !merge.branch) return {...item, reason:"CLEANUP_MERGE_REQUIRED"};
+    if (!summary.cleanup) return {...item, reason:"CLEANUP_PENDING_REVIEW"};
+    return completedCandidate(store,projectId,batchItem,summary,merge);
   });
 }
 
@@ -170,12 +187,13 @@ function batch(store, actorId, requestId) {
 
 // A clean checkout can simply be a newly allocated branch. Require a successful
 // merge of this source into this project's actual maintenance worktree as well.
-function automaticCandidate(store, projectId, workerSessionId) {
-  const evidence=automationEvidence(store,workerSessionId,"complete");
-  if (!evidence || evidence.projectId!==projectId) return null;
-  const [item]=candidates(store,projectId,[{workerSessionId}]);
-  if (!item || item.reason || item.pinned || item.workspace!==evidence.workspace) return null;
-  const merge=store.selectOne(`SELECT j.id, b.revision, b.repository_id AS repositoryId, b.maintenance_ref,
+// Read the integration history once per page, including when many completed
+// tasks do not have a merge yet. Only the latest receipt per tree is relevant.
+function completedMerges(store,projectId,workspaces) {
+  const latest=new Map();
+  if (!workspaces.length) return latest;
+  const rows=store.selectAll(`SELECT j.id, b.revision, b.repository_id AS repositoryId, b.maintenance_ref,
+      json_extract(i.value,'$.worktreeId') AS workspace,
       json_extract(i.value,'$.branchName') AS branch,
       COALESCE(json_extract(i.value,'$.resolutionHead'), json_extract(i.value,'$.commitHead'),
         json_extract(i.value,'$.sourceHeadBefore')) AS head
@@ -187,15 +205,62 @@ function automaticCandidate(store, projectId, workerSessionId) {
       AND COALESCE(json_extract(j.details_json,'$.plan.targetBranchName'),
         (SELECT json_extract(x.value,'$.branchName') FROM json_each(j.details_json,'$.plan.items') x
           WHERE json_extract(x.value,'$.worktreeId')=b.worktree_id))=substr(b.maintenance_ref,12)
-      AND json_extract(i.value,'$.worktreeId')=? AND json_extract(i.value,'$.mergeStatus') IN ('completed','recovered')
-    ORDER BY j.updated_at DESC LIMIT 1`,[projectId,item.workspace]);
-  if (!merge?.head || !merge.branch) return null;
+      AND json_extract(i.value,'$.worktreeId') IN (SELECT value FROM json_each(?))
+      AND json_extract(i.value,'$.mergeStatus') IN ('completed','recovered')
+    ORDER BY j.updated_at DESC,j.id DESC ${workspaces.length===1 ? "LIMIT 1" : ""}`,[projectId,JSON.stringify(workspaces)]);
+  for (const row of rows) if (!latest.has(row.workspace)) latest.set(row.workspace,row);
+  return latest;
+}
+
+function completedCandidate(store, projectId, item, summary, merge) {
+  const evidence=automationEvidence(store,item.workerSessionId,"complete",summary);
+  if (!evidence || evidence.projectId!==projectId || item.workspace!==evidence.workspace)
+    return {...item,reason:"CLEANUP_SCOPE_CHANGED"};
+  const proof=automationKey([evidence.stamp,merge,item.stamp,summary.content.generation]);
   return {...item,projectId,head:merge.head,branch:merge.branch,repositoryId:merge.repositoryId,
-    revision:evidence.revision,proof:automationKey([evidence.stamp,merge,item.stamp])};
+    revision:evidence.revision,automatic:evidence.autoCleanupSessions===1,stamp:proof,
+    reviewReason:summary.cleanup?.reason};
 }
 
 export const sessionCleanupHandlers = {
-  readAutomaticCleanupCandidate: automaticCandidate,
+  readCleanupReviewInputs(store, projectId, ids) {
+    const result=[];
+    const items=candidates(store,projectId,ids.map(workerSessionId=>({workerSessionId})))
+      .filter(item=>!item.reason && !item.pinned && item.workspace);
+    const merges=completedMerges(store,projectId,items.map(item=>item.workspace));
+    for (const item of items) {
+      const merge=merges.get(item.workspace);
+      if (!merge?.head || !merge.branch) continue;
+      const summary=JSON.parse(store.getWorkerSession(item.workerSessionId)?.user_summary_json ?? "null");
+      if (summary?.state!=="ready" || summary.cleanup || summary.content?.disposition!=="complete"
+          || completedCandidate(store,projectId,item,summary,merge).reason) continue;
+      const {basis,generation,focus,progress,messageSummary,reason}=summary.content;
+      const user=`SELECT substr(i.text,1,1000) AS text FROM session_items i
+        WHERE i.session_id=? AND i.type='userMessage' AND ${visibleItem}`;
+      const first=store.selectOne(user+" ORDER BY i.created_at,i.id LIMIT 1",[item.sessionId]);
+      const last=store.selectOne(user+" ORDER BY i.created_at DESC,i.id DESC LIMIT 1",[item.sessionId]);
+      if (!first?.text?.trim() || !last?.text?.trim() || !messageSummary?.trim()) continue;
+      result.push({workerSessionId:item.workerSessionId,basisHash:basis.hash,generation,
+        context:{title:item.title,firstRequest:first.text,latestRequest:first.text===last.text ? undefined : last.text,
+          focus,progress,messageSummary,reason}});
+    }
+    return result;
+  },
+  saveCleanupReviews(store, projectId, entries) {
+    const repository=new TaskSummaryRepository(store);
+    for (const {workerSessionId,basisHash,generation,recommendCleanup,reason} of entries) {
+      // Only annotate the current projection. Never rewrite summary history or
+      // mark a replacement generation with a previous model's decision.
+      if (repository.basis(workerSessionId)?.hash!==basisHash) continue;
+      store.db.run(`UPDATE logical_sessions SET user_summary_json=json_set(user_summary_json,'$.cleanup',json(?)),
+          ownership_revision=ownership_revision+1
+        WHERE project_id=? AND logical_session_id=? AND json_extract(user_summary_json,'$.state')='ready'
+          AND json_extract(user_summary_json,'$.content.basis.hash')=?
+          AND json_extract(user_summary_json,'$.content.generation') IS ?
+          AND json_type(user_summary_json,'$.cleanup') IS NULL`,
+        [JSON.stringify({recommendCleanup,reason}),projectId,workerSessionId,basisHash,generation ?? null]);
+    }
+  },
   readSessionCleanupCandidates: candidates,
   readSessionCleanupBatch: batch,
   listPendingSessionCleanups(store) {
@@ -203,7 +268,7 @@ export const sessionCleanupHandlers = {
       FROM session_cleanup_items WHERE operation_id IS NULL AND reason IS NULL`);
   },
   enqueueSessionCleanup(store, actor, requestId, projectId, targets, intent = "batch") {
-    if (!["single","batch"].includes(intent) || (intent === "single" && targets.length !== 1)) reject("CLEANUP_INVALID_SCOPE");
+    if (!["single","batch","completed"].includes(intent) || (intent === "single" && targets.length !== 1)) reject("CLEANUP_INVALID_SCOPE");
     if (!isTaskDeletionUser(actor)) reject("TASK_DELETE_FORBIDDEN");
     if (targets.some(item=>item.logicalSessionId!==item.workerSessionId)) reject("CLEANUP_INVALID_SCOPE");
     const prior = batch(store,actor.id,requestId);
@@ -224,21 +289,23 @@ export const sessionCleanupHandlers = {
       AND reason IS NULL AND operation_id IS NULL`,[reason,new Date().toISOString(),actorId,requestId,workerSessionId]);
   },
   claimSessionCleanupItem(store, actor, requestId, item, target, childDelivery) {
+    let current;
     if (actor?.type==="project_cleanup") {
-      const live=automaticCandidate(store,actor.projectId,actor.workerSessionId);
-      if (!live || actor.id!=="project-cleanup:"+live.projectId || live.workerSessionId!==item.workerSessionId
-          || actor.proof!==live.proof || live.head!==target.headOid || live.branch!==target.branchName
-          || target.projectId!==live.projectId || live.repositoryId!==target.repositoryId || target.parentWorkerSessionId) reject("CLEANUP_SCOPE_CHANGED");
+      [current]=candidates(store,actor.projectId,[item],"","completed");
+      if (!current?.automatic || current.reason || actor.id!=="project-cleanup:"+current.projectId
+          || actor.workerSessionId!==current.workerSessionId || actor.proof!==current.stamp) reject("CLEANUP_SCOPE_CHANGED");
       store.db.run(`INSERT INTO session_cleanup_items(actor_id,request_id,project_id,intent,worker_session_id,logical_id,stamp)
-        VALUES(?,?,?,'batch',?,?,?)`,[actor.id,requestId,live.projectId,live.workerSessionId,live.logicalSessionId,live.stamp]);
+        VALUES(?,?,?,'completed',?,?,?)`,[actor.id,requestId,current.projectId,current.workerSessionId,current.logicalSessionId,current.stamp]);
     } else if (!isTaskDeletionUser(actor)) reject("TASK_DELETE_FORBIDDEN");
     const row = store.selectOne(`SELECT stamp,intent,project_id AS projectId,logical_id AS logicalSessionId FROM session_cleanup_items
       WHERE actor_id=? AND request_id=? AND worker_session_id=? AND reason IS NULL AND operation_id IS NULL`,
       [actor.id,requestId,item.workerSessionId]);
     if (!row) reject("CLEANUP_ALREADY_CLAIMED");
-    const [current] = candidates(store,row.projectId,[item],"",row.intent);
+    current ??= candidates(store,row.projectId,[item],"",row.intent)[0];
     const sessionIds = current && [current.sessionId,...(current.shadows ?? []).map(s=>s.sessionId)].sort();
     if (!current || current.reason || current.stamp !== row.stamp || current.logicalSessionId !== row.logicalSessionId
+        || row.intent==="completed" && (current.head!==target.headOid || current.branch!==target.branchName
+          || current.projectId!==target.projectId || current.repositoryId!==target.repositoryId || target.parentWorkerSessionId)
         || current.sessionId !== item.sessionId || current.workerSessionId !== target.workerSessionId
         || (current.shared ? null : current.workspace) !== target.worktreeId
         || target.sessionIds.length !== sessionIds.length || sessionIds.some((id,i)=>id!==target.sessionIds[i])

@@ -202,7 +202,7 @@ function singleCleanup(api,actor,projectId,workerSessionId,intent="single") {
   const scope = {projectId,intent};
   return {
     async preview() {
-      const {items} = await api.handle("preview",{...scope,verify:true,targets:[target]},actor);
+      const {items} = await api.handle("preview",{...scope,verify:intent==="single",targets:[target]},actor);
       return items[0];
     },
     async submit({stamp},requestId = "delete-single") {

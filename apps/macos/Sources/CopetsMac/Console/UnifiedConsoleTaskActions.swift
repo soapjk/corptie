@@ -21,12 +21,14 @@ enum DesktopTaskSessionDeletion {
             guard available else { return [] }
             let state = AppStateStore.shared
             return (state.projects + Array(state.deviceProjects.projects.values)).compactMap { project in
-                guard project.sessionAutomation?.enabled == true else { return nil }
-                return (project.id, project.name)
+                guard let automation = project.sessionAutomation else { return nil }
+                return (project.id, project.name, automation.enabled)
             }
         }, open: { try client(for: $0) }, protect: { items in
             let drafts = try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
-            return drafts.union(items.lazy.filter { cleanup.isPending($0.id) }.map(\.id))
+            // A manual countdown cannot preempt itself. Hold the grant only
+            // when a background deletion could race with the undo window.
+            return drafts.union(items.lazy.filter { $0.automatic != false && cleanup.isPending($0.id) }.map(\.id))
         }, localize: { L10n($0) }, notify: { notify($0, projectID: $1) })
     }
 
@@ -80,11 +82,11 @@ enum DesktopTaskSessionDeletion {
         }, submitting: submitting, deleted: deleted)
     }
 
-    static func begin(projectId: String, items: [TaskSessionCleanupItem], review: TaskSessionCleanup.Review? = nil,
+    static func begin(projectId: String, items: [TaskSessionCleanupItem], completedOnly: Bool = false, review: TaskSessionCleanup.Review? = nil,
                       submitting: @escaping @MainActor ([TaskSessionCleanupItem]) -> Void,
                       deleted: @escaping @MainActor () -> Void = {}) {
         guard available else { return }
-        cleanup.begin(projectId: projectId, selected: items, open: { try client(for: projectId) }, protected: { items in
+        cleanup.begin(projectId: projectId, selected: items, completedOnly: completedOnly, open: { try client(for: projectId) }, protected: { items in
             try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
         }, review: review, canSubmit: { available }, submitting: submitting, completed: { notice in
             if !ClientWorkspaceScope.isScoped(projectId), notice.deleted + notice.attention > 0 {
@@ -104,9 +106,9 @@ extension UnifiedConsoleView {
     var taskSessionCleanup: TaskSessionCleanup { DesktopTaskSessionDeletion.cleanup }
     var canStartSessionCleanup: Bool { DesktopTaskSessionDeletion.available }
 
-    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem]) {
-        DesktopTaskSessionDeletion.begin(projectId: projectId, items: items, submitting: {
-            moveSelectionAfterCleanup(projectId: projectId, sending: $0)
+    func beginCleanup(scope: TaskSessionCleanupScope, items: [TaskSessionCleanupItem]) {
+        DesktopTaskSessionDeletion.begin(projectId: scope.projectId, items: items, completedOnly: scope.completedOnly, submitting: {
+            moveSelectionAfterCleanup(projectId: scope.projectId, sending: $0)
         })
     }
 

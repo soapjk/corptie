@@ -21,6 +21,16 @@ private actor CleanupHost {
         if let body, body.requestId == nil {
             if body.intent == .single { #expect(body.verify == false) }
             previews += 1
+            if body.intent == .completed && body.targets == nil {
+                let page = try JSONDecoder().decode([TaskSessionCleanupItem].self, from: Data("""
+                    [{"workerSessionId":"one","logicalSessionId":"one","sessionId":"session:one",
+                      "stamp":"preview","state":"eligible","reviewReason":"Small fix delivered"},
+                     {"workerSessionId":"two","logicalSessionId":"two","sessionId":"session:two",
+                      "state":"retained","reason":"CLEANUP_RETAIN","reviewReason":"Still discussing"}]
+                    """.utf8))
+                return .init(requestId: nil, items: page, next: nil, finished: nil)
+            }
+            if body.intent == .completed { #expect(body.verify == true) }
             let items = try (body.targets ?? []).map { target in
                 try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
                     {"workerSessionId":"\(target.workerSessionId)","logicalSessionId":"\(target.logicalSessionId)",
@@ -38,7 +48,9 @@ private actor CleanupHost {
             reads.append(requestID)
         }
         let deleted = try JSONDecoder().decode(TaskSessionCleanupItem.self,
-            from: Data(#"{"workerSessionId":"one","logicalSessionId":"logical:one","state":"deleted"}"#.utf8))
+            from: Data(body?.intent == .completed
+                ? #"{"workerSessionId":"one","logicalSessionId":"one","state":"deleted"}"#.utf8
+                : #"{"workerSessionId":"one","logicalSessionId":"logical:one","state":"deleted"}"#.utf8))
         return .init(requestId: body?.requestId ?? requestID, items: [deleted], next: nil, finished: true)
     }
 }
@@ -78,6 +90,37 @@ struct TaskSessionCleanupTests {
 
     private func item(_ id: String) -> TaskSessionCleanupItem {
         .init(workerSessionId: id, logicalSessionId: "logical:" + id, sessionId: "session:" + id, title: id)
+    }
+
+    @Test func completedSelectionKeepsItsIntentThroughPreviewDraftCheckAndSingleRemainingRow() async throws {
+        let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
+        for draft in [false, true] {
+            let cleanup = TaskSessionCleanup(grace: .milliseconds(2))
+            let host = CleanupHost()
+            let page = try await cleanup.page(scope, cursor: nil, client: host.client, protected: { _ in [] })
+            #expect(page.items.map(\.reviewReason) == ["Small fix delivered", "Still discussing"])
+            let ready = try await cleanup.previewCompleted("p", items: page.items.filter { $0.state == .eligible }, client: host.client)
+            #expect(ready.map(\.id) == ["one"])
+            let started = cleanup.begin(projectId: "p", selected: ready, completedOnly: scope.completedOnly, open: { host.client },
+                protected: { _ in draft ? ["one"] : [] }, review: { _ in Issue.record("never switch to single"); return false },
+                completed: { _ in })
+            #expect(started)
+            for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(await host.intents == (draft ? ["completed", "completed"] : ["completed", "completed", "completed"]))
+            #expect(await host.submits.count == (draft ? 0 : 1))
+            #expect(cleanup.notices.first?.items.first?.reason == (draft ? "LOCAL_DRAFT" : nil))
+        }
+    }
+
+    @Test func oldHostRefusalCannotFallBackToOrdinaryBatch() async throws {
+        let cleanup = TaskSessionCleanup()
+        let client = TaskSessionCleanupClient { body, _ in
+            #expect(body?.intent == .completed)
+            throw ClientServiceFailure(statusCode: 400, code: "CLEANUP_INVALID_SCOPE")
+        }
+        await #expect(throws: ClientUpdateRequired(target: .backend, feature: "sessions.cleanup")) {
+            _ = try await cleanup.page(.init(projectId: "p", completedOnly: true), cursor: nil, client: client, protected: { _ in [] })
+        }
     }
 
     @Test func stoppedSessionsCanStartCountdownAndConfirmationDefaultsToRetention() {

@@ -60,7 +60,7 @@ public struct ProjectSessionAutomationSettings: View {
             }
         })) {
             label("自动清理会话", icon: "trash",
-                  detail: "清单全部完成、没有待办，且工作树已合并、无本地改动。保持 30 分钟后，永久删除任务会话历史、专属工作树和本地分支。")
+                  detail: "与“清理已完成会话”共用筛选条件。模型建议清理、工作树已合并且干净，保持 30 分钟并确认无草稿后自动永久删除。关闭后仍会批量评估。")
         }
         .toggleStyle(.switch)
         .disabled(!editable)
@@ -73,7 +73,7 @@ public struct ProjectSessionAutomationSettings: View {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
                 Text(verbatim: name).font(.subheadline.weight(.medium)).lineLimit(2).truncationMode(.middle)
-                Text("保存后，符合条件的任务会话会保留 30 分钟。期间收到新消息或检测到工作树有改动，就会取消本次清理。", bundle: .module)
+                Text("没有清单的任务会话也会参与评估。有清单时须全部完成。保护期内收到新消息或检测到工作树有改动，就会取消本次清理。", bundle: .module)
                 Text("到期后将永久删除会话历史、专属工作树和本地分支，无法恢复。", bundle: .module)
                     .fontWeight(.medium)
                 HStack {
