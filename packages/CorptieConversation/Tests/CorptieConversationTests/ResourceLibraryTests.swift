@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import WebKit
 import CorptieClientCore
 @testable import CorptieConversation
 
@@ -253,6 +254,13 @@ import CorptieClientCore
     @Test(arguments: [false, true])
     func desktopReaderOpensTheDisplayedDraftOrSessionPinWithoutReloadingOnResize(pinned: Bool) async throws {
         _ = NSApplication.shared
+        let start = "<!doctype html><meta charset=utf-8><style>button{width:123px}</style><!--"
+        let first = start + String(repeating: " ", count: 65536 - start.utf8.count - 3) + "-->"
+        let interaction = """
+        <button onclick="this.textContent='已切换'">场景一</button>
+        <script>document.title = '已就绪'</script>
+        """
+        let last = interaction + String(repeating: " ", count: 81887 - 65536 - interaction.utf8.count)
         let catalog = try page()
         let payload = try #require(JSONSerialization.jsonObject(with: catalog) as? [String: Any])
         let rows = try #require(payload["items"] as? [[String: Any]])
@@ -280,7 +288,12 @@ import CorptieClientCore
                 if pinned {
                     data = Data(###"{"artifactId":"artifact:3","version":1,"referenceId":"r","contentHash":"fixed","mimeType":"text/markdown","content":"## 设备列表\n\n查看已登录的设备和当前连接状态。","encoding":"utf-8","range":{"offset":0,"nextOffset":null},"complete":true}"###.utf8)
                 } else {
-                    data = Data(#"{"artifactId":"artifact:3","version":2,"referenceId":"work-scope","mimeType":"text/html","content":"<!doctype html>","encoding":"utf-8","range":{"offset":0,"nextOffset":15},"complete":false}"#.utf8)
+                    let more = params.contains(URLQueryItem(name: "offset", value: "65536"))
+                    let range: [String: Int] = more ? ["offset": 65536] : ["offset": 0, "nextOffset": 65536]
+                    data = try JSONSerialization.data(withJSONObject: [
+                        "artifactId": "artifact:3", "version": 2, "referenceId": "work-scope", "mimeType": "text/html",
+                        "content": more ? last : first, "encoding": "utf-8", "range": range, "complete": more
+                    ])
                 }
             default:
                 #expect(params.contains(URLQueryItem(name: "referenceId", value: "r")) == pinned)
@@ -313,20 +326,72 @@ import CorptieClientCore
         defer { window.contentView = nil; window.close() }
         window.appearance = NSAppearance(named: pinned ? .darkAqua : .aqua)
         window.orderBack(nil)
+        func findWeb(_ view: NSView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            for child in view.subviews {
+                if let web = findWeb(child) { return web }
+            }
+            return nil
+        }
+        func readyWeb() async throws -> WKWebView {
+            for _ in 0..<160 {
+                if let web = findWeb(host), web.title == "已就绪", !web.isLoading { return web }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw URLError(.timedOut)
+        }
+        func press(_ label: String) throws {
+            let buttons = conversationTestControls(host).filter { $0.role == .button }
+            let button: AnyObject = try #require(buttons.first { $0.text == label }?.element,
+                                                  "Reader buttons: \(buttons.map(\.text))")
+            try #require(button.accessibilityPerformPress?() == true)
+        }
+        var display: WKWebView?
+        if !pinned {
+            let web = try await readyWeb()
+            display = web
+            #expect(!web.configuration.websiteDataStore.isPersistent)
+            let isolated = try await web.callAsyncJavaScript("""
+                if (self.origin !== 'null' || window.webkit?.messageHandlers?.corptieDetail ||
+                    window.webkit?.messageHandlers?.recordCard) return false
+                try { await fetch('data:text/plain,blocked'); return false } catch { return true }
+                """, arguments: [:], contentWorld: .page)
+            #expect(isolated as? Bool == true)
+            let clicked = try await web.evaluateJavaScript("""
+                const button = document.querySelector('button')
+                button.click()
+                getComputedStyle(button).width + ':' + button.textContent
+                """)
+            #expect(clicked as? String == "123px:已切换")
+        }
         for width: CGFloat in [1376, 1095, 720, 1376] {
             window.setContentSize(NSSize(width: width, height: 790))
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(140))
             #expect(abs(host.frame.width - width) < 1)
+            if let display {
+                #expect(display === findWeb(host))
+                #expect(abs(display.bounds.width - (width - 312)) < 2)
+                let label = try await display.evaluateJavaScript("document.querySelector('button').textContent")
+                #expect(label as? String == "已切换")
+            }
         }
-        let buttons = conversationTestControls(host).filter { $0.role == .button }
-        let button: AnyObject = try #require(buttons.first { $0.text == "打开" }?.element,
-                                              "Reader buttons: \(buttons.map(\.text))")
-        try #require(button.accessibilityPerformPress?() == true)
+        if !pinned {
+            try press("源码")
+            try await Task.sleep(for: .milliseconds(160))
+            #expect(findWeb(host) == nil)
+            try press("预览")
+            _ = try await readyWeb()
+        } else { #expect(findWeb(host) == nil) }
+        try press("打开")
         try await Task.sleep(for: .milliseconds(60))
         #expect(opened == [focus])
         let requests = await log.reads
-        #expect(requests.count == 1)
+        #expect(requests.count == (pinned ? 1 : 2))
+        if !pinned {
+            #expect(requests.last?.contains(URLQueryItem(name: "referenceId", value: "work-scope")) == true)
+            #expect(Set(requests.compactMap { $0.first { $0.name == "readId" }?.value }).count == 1)
+        }
         let query = try #require(requests.first)
         #expect(query.contains(URLQueryItem(name: "version", value: pinned ? "1" : "2")))
         #expect(query.first { $0.name == "referenceId" }?.value == focus.referenceId)

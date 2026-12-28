@@ -11,7 +11,7 @@ export class PreviewManagement implements Management {
   private library = new Map<string, ResourceDetail>()
   private texts = new Map<string, string>()
   private drafts = new Map<string, string>()
-  constructor(private projects: Project[], rows: Control[]) {
+  constructor(private projects: Project[], rows: Control[], stress = false) {
     this.schedules = rows.map((row, i) => ({ ...row, logicalSessionId: 'logical:' + row.sessionId, resourceVersion: 1,
       actions: i ? ['resume','cancel'] : ['run','cancel'], intervalSeconds: (i ? 7 : 1) * 86400,
       scheduleType: 'interval', nextRunAt: i ? undefined : stamp(180), runCount: 2,
@@ -25,6 +25,14 @@ export class PreviewManagement implements Management {
       status: 'draft', currentVersion: 2, revision: 2, updatedAt: stamp(-12), projectId: 'corptie', projectName: 'Corptie',
       sourceSessionId: 'corptie-0', sourceTitle: '桌面工作台布局', capabilities: ['read','metadata','keep','publish'] },
       versions: [v2, v1], versionsTruncated: false })
+    if (stress) {
+      const html = '<!doctype html><style>button{width:123px}</style><button>场景一</button>' +
+        '<script>document.querySelector("button").onclick = e => e.target.textContent = "已切换"</script>'
+      this.library.set('document', { resource: { id: 'document', title: '交互稿.html', status: 'draft', currentVersion: 2,
+        revision: 2, updatedAt: stamp(-20), projectId: 'corptie', capabilities: ['read'] },
+        versions: [{ ...this.version(2, html), mimeType: 'text/html' }, this.version(1, '<script>仅文本</script>')],
+        versionsTruncated: false })
+    }
   }
   async tokenUsage(): Promise<never> { throw new Error('CAPABILITY_UNSUPPORTED') }
   async engines() {

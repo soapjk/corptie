@@ -74,6 +74,9 @@ public struct ClientResourceDetail: Decodable, Sendable {
         public let approvalStatus: String
         public let createdAt: String
         public var isKept: Bool? = nil
+        public var isHTML: Bool {
+            mimeType.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased() == "text/html"
+        }
     }
     public struct Reference: Decodable, Sendable, Identifiable {
         public let id: String; public let sessionId: String?
@@ -273,9 +276,23 @@ public struct ClientResourceAPI: Sendable {
         else { throw ClientConnectionError.invalidResponse }
         return result
     }
-    /// One read identity across all 64 KiB pages. Never expose a partial image.
+    public static let previewByteLimit = 2 * 1024 * 1024
+
     public func readImage(_ id: String, version: ClientResourceDetail.Version, referenceId: String? = nil, readId: String) async throws -> Data {
-        guard (1...(2 * 1024 * 1024)).contains(version.byteLength) else { throw ClientConnectionError.invalidResponse }
+        try await readPreview(id, version: version, referenceId: referenceId, readId: readId, encoding: "base64").data
+    }
+
+    public func readHTML(_ id: String, version: ClientResourceDetail.Version, referenceId: String? = nil, readId: String) async throws
+        -> (text: String, hash: String?, referenceId: String?) {
+        guard version.isHTML else { throw ClientConnectionError.invalidResponse }
+        let result = try await readPreview(id, version: version, referenceId: referenceId, readId: readId, encoding: "utf-8")
+        return (String(decoding: result.data, as: UTF8.self), result.hash, result.referenceId)
+    }
+
+    /// One read identity across all 64 KiB pages. Never render a partial preview.
+    private func readPreview(_ id: String, version: ClientResourceDetail.Version, referenceId: String?, readId: String, encoding: String) async throws
+        -> (data: Data, hash: String?, referenceId: String?) {
+        guard (1...Self.previewByteLimit).contains(version.byteLength) else { throw ClientConnectionError.invalidResponse }
         var expectedHash = version.contentHash
         var expectedReference = referenceId
         var data = Data()
@@ -287,15 +304,16 @@ public struct ClientResourceAPI: Sendable {
             try Task.checkCancellation()
             expectedHash = expectedHash ?? page.contentHash
             expectedReference = expectedReference ?? page.referenceId
-            guard expectedReference?.isEmpty != true, page.mimeType == version.mimeType, page.encoding == "base64", let content = page.content,
-                  let bytes = Data(base64Encoded: content), !bytes.isEmpty, bytes.count <= version.byteLength - data.count
+            guard expectedReference?.isEmpty != true, page.mimeType == version.mimeType, page.encoding == encoding, let content = page.content,
+                  let bytes = encoding == "utf-8" ? Data(content.utf8) : Data(base64Encoded: content),
+                  !bytes.isEmpty, bytes.count <= version.byteLength - data.count
             else { throw ClientConnectionError.invalidResponse }
             data.append(bytes)
             guard page.range.nextOffset == (data.count == version.byteLength ? nil : data.count)
             else { throw ClientConnectionError.invalidResponse }
             if page.complete {
                 try ClientAttachmentIntegrity.verify(data, hash: expectedHash)
-                return data
+                return (data, expectedHash, expectedReference)
             }
         }
         throw ClientConnectionError.invalidResponse

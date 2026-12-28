@@ -72,7 +72,7 @@ function examples(s: Session): Message[] {
 }
 export class Preview implements Source {
   host = { name: '本地演示', scope: randomUUID(), demo: true, online: true, tasks: true, chat: true, resources: true, automationDetails: true, automationCreation: true, worktrees: true }
-  management = new PreviewManagement(projects, controls.automations)
+  management: PreviewManagement
   private all: Session[] = projects.flatMap((w, i) => titles[i].map((title, j) => ({
     id: w.id + '-' + j, title, projectId: w.id, workerSessionId: `session:${w.id}-${j}`, logicalSessionId: `session:${w.id}-${j}`,
     branch: 'task/' + (4493 - i * 20 - j),
@@ -86,6 +86,7 @@ export class Preview implements Source {
   private mediaStore = new Map<string, Media>()
   private receipts = new Map<string, string>()
   constructor(private stress = false) {
+    this.management = new PreviewManagement(projects, controls.automations, stress)
     this.all.push({ id: 'chat', title: '随手记', projectId: null, roleId: roles[0].id, sessionKind: 'assistantChat' },
       { id: 'discussion', title: '项目讨论', projectId: 'corptie', sessionKind: 'projectChat' })
     if (stress) this.all.push({ id: 'stress', title: '离线性能回放', projectId: 'corptie', parentLogicalSessionId: 'session:corptie-1' })

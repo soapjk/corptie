@@ -50,6 +50,48 @@ import Testing
         }
     }
 
+    @Test func htmlRequiresCompleteUTF8ForOneAuthorizedVersion() async throws {
+        let first = "<!doctype html><title>页面</title>"
+        let last = "<button>切换</button>"
+        let bytes = Data((first + last).utf8)
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let mime = "Text/HTML; charset=utf-8"
+        let version = ClientResourceDetail.Version(version: 3, contentHash: hash, byteLength: bytes.count,
+                                                   mimeType: mime, approvalStatus: "draft", createdAt: "now")
+        for scenario in ["valid", "truncated", "wrongOffset", "wrongHash", "wrongReference", "wrongMime", "wrongEncoding"] {
+            let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+                let url = try #require(request.url)
+                let params = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                let next = params.contains(URLQueryItem(name: "offset", value: String(first.utf8.count)))
+                #expect(params.contains(URLQueryItem(name: "referenceId", value: "pin")))
+                #expect(params.contains(URLQueryItem(name: "readId", value: "html-preview")))
+                #expect(params.contains(URLQueryItem(name: "hash", value: hash)))
+                let complete = next || scenario == "truncated"
+                var range = ["offset": next ? first.utf8.count : 0]
+                if !complete { range["nextOffset"] = scenario == "wrongOffset" ? first.count : first.utf8.count }
+                let page: [String: Any] = [
+                    "artifactId": "artifact:one", "version": 3, "contentHash": hash,
+                    "referenceId": next && scenario == "wrongReference" ? "changed" : "pin",
+                    "mimeType": next && scenario == "wrongMime" ? "text/plain" : mime,
+                    "encoding": scenario == "wrongEncoding" ? "base64" : "utf-8",
+                    "content": next ? (scenario == "wrongHash" ? "<button>替换</button>" : last) : first,
+                    "complete": complete, "range": range
+                ]
+                return (try JSONSerialization.data(withJSONObject: page), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }, bytes: { _ in throw URLError(.unsupportedURL) })
+            let api = ClientResourceAPI(transport: transport, route: .desktop)
+            if scenario == "valid" {
+                let result = try await api.readHTML("artifact:one", version: version, referenceId: "pin", readId: "html-preview")
+                #expect(result.text == first + last)
+                #expect(result.hash == hash && result.referenceId == "pin")
+            } else {
+                await #expect(throws: (any Error).self) {
+                    try await api.readHTML("artifact:one", version: version, referenceId: "pin", readId: "html-preview")
+                }
+            }
+        }
+    }
+
     private func detail() throws -> ClientResourceDetail {
         let json = """
         {"schemaVersion":1,"resource":\(Self.item),"versions":[

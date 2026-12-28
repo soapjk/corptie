@@ -9,7 +9,7 @@ import { Panel, date, label, useOperation, usePages } from './Panel'
 import { DeviceNotice, DevicePickerScope, useDevices } from '../console/Devices'
 import { Library } from './Library'
 
-type Props = { type: 'automations' | 'resources' | 'worktrees'; host: Host; open: (id: string) => void }
+type Props = { type: 'automations' | 'resources' | 'worktrees'; active: boolean; host: Host; open: (id: string) => void }
 const groups = { library: '交付物', agents: 'BOT', skills: '技能' } as const
 type Group = keyof typeof groups
 export function Manage(props: Props) {
@@ -28,7 +28,7 @@ function Inventory(props: Props) {
   }
   return <LocalManage {...props} host={direct}/>
 }
-function LocalManage({ type, host, open }: Props) {
+function LocalManage({ type, host, open, active }: Props) {
   const [group, tab] = useState<Group>(host.resources ? 'library' : 'agents')
   const operation = useOperation()
   const resources = type === 'resources'
@@ -37,12 +37,12 @@ function LocalManage({ type, host, open }: Props) {
   const title = { automations: '自动化', worktrees: 'Worktree', resources: '资源管理' }[type]
   const category = resources ? group : type === 'worktrees' ? 'repositories' : 'automations'
   return <>
-    {category === 'library' ? <Library host={host} open={open} operation={operation} tabs={tabs}/> :
+    {category === 'library' ? <Library host={host} active={active} open={open} operation={operation} tabs={tabs}/> :
       <Controls key={category} title={title} category={category} tabs={tabs} host={host} open={open} operation={operation}/>}
     {operation.notification}
   </>
 }
-function Controls({ category, title, host, open, tabs, operation }: Omit<Props, 'type'> & {
+function Controls({ category, title, host, open, tabs, operation }: Omit<Props, 'type' | 'active'> & {
   title: string; category: Category; tabs: React.ReactNode; operation: ReturnType<typeof useOperation>
 }) {
   const [q, search] = useState('')
