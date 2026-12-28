@@ -6,7 +6,48 @@ import CorptieConversation
 @testable import CorptieMac
 
 struct ClientDevicesSettingsTests {
-    @MainActor @Test func stoppedInspectionOffersStartAndNormalUpgradeWithoutForce() throws {
+    @MainActor @Test func normalAndForcedUpgradesShareTheInspectedTarget() throws {
+        let host = SSHConnectionResource(connectionId: "ssh-connection:" + UUID().uuidString,
+            label: "Test", hostIdentity: "pin", hostAlias: "example")
+        for (offline, adoption) in [(false, false), (true, false), (true, true)] {
+            let upgrade = BackendUpgradeController()
+            let inspection = UUID()
+            let data = Data("""
+            {"state":"available","inspectionId":"\(inspection)","offline":\(offline),"adoption":\(adoption),
+             "canInterruptApprovals":false,"current":{"version":"1.0.0","buildId":\(adoption ? "null" : "\"installed\"")},
+             "target":{"version":"1.0.1","buildId":"target"}}
+            """.utf8)
+            upgrade.applyInspection(try JSONDecoder().decode(BackendUpgradePacket.self, from: data))
+            #expect(upgrade.canUpgrade)
+            #expect(upgrade.canStart == (offline && !adoption))
+            upgrade.requestUpgrade(host)
+            let target = try #require(upgrade.forceTarget)
+            #expect(target.inspection == inspection && target.operation == nil)
+            #expect(upgrade.confirming && upgrade.forceConfirmation == nil)
+            upgrade.dismissConfirmation()
+            #expect(upgrade.forceTarget == nil)
+
+            upgrade.requestUpgrade(host, policy: .interruptAll)
+            #expect(upgrade.forceConfirmation == target)
+            #expect(!upgrade.installing && !upgrade.canStart)
+            let warning = offline
+                ? "后端已停止。强制升级将跳过数据库中的任务状态检查，直接启动新版本。未完成的任务可能无法恢复。版本切换开始后无法取消。"
+                : "安装包校验通过后将立即重启远端服务。这会中断该主机所有项目中正在执行的工作，未保存的进度可能丢失，待审批请求会失效。版本切换开始后无法取消。"
+            #expect(upgrade.forceWarning == L10n(warning))
+            if offline {
+                upgrade.invalidateStoppedInspection()
+                #expect(!upgrade.canStart && !upgrade.canUpgrade)
+            } else {
+                upgrade.dismissConfirmation()
+            }
+            #expect(upgrade.forceConfirmation == nil && !upgrade.confirming)
+            upgrade.force(host, target: target)
+            #expect(!upgrade.installing)
+        }
+    }
+
+    @MainActor @Test func stoppedInspectionPairsTheUpgradeButtonsBeforeAndAfterSelection() async throws {
+        _ = NSApplication.shared
         let upgrade = BackendUpgradeController()
         let host = SSHConnectionResource(connectionId: "ssh-connection:" + UUID().uuidString,
             label: String(repeating: "远端设备", count: 15), hostIdentity: "pin", hostAlias: "example")
@@ -28,14 +69,45 @@ struct ClientDevicesSettingsTests {
             }
             print("Stopped SSH row layouts:", started.duration(to: .now))
         }
-        upgrade.requestUpgrade(host)
+        let content = NSHostingView(rootView: row.environment(\.accessibilityEnabled, true))
+        content.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 660, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        func button(_ id: String, in node: NSObject) -> NSObject? {
+            if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
+               node.value(forKey: "accessibilityIdentifier") as? String == id { return node }
+            guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return nil }
+            for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
+                if let match = button(id, in: child) { return match }
+            }
+            return nil
+        }
+        func pairedButtons(_ primary: String) async throws -> NSObject {
+            content.layoutSubtreeIfNeeded()
+            for _ in 0..<50 where button(primary, in: content) == nil { try await Task.sleep(for: .milliseconds(10)) }
+            let normal = try #require(button(primary, in: content))
+            let force = try #require(button("backend-upgrade-force", in: content))
+            let left = try #require((normal as AnyObject).accessibilityFrame?())
+            let right = try #require((force as AnyObject).accessibilityFrame?())
+            #expect(left.width > 0 && right.width > 0 && left.maxX <= right.minX)
+            #expect(abs(left.midY - right.midY) < 1)
+            return normal
+        }
+        let request = try await pairedButtons("backend-upgrade-request")
+        let pressed = (request as AnyObject).accessibilityPerformPress?()
+        try #require(pressed == true)
+        _ = try await pairedButtons("backend-upgrade-confirm")
         #expect(upgrade.confirming && !upgrade.canStart)
-        #expect(upgrade.forceTarget == nil)
+        #expect(upgrade.forceTarget != nil && upgrade.forceConfirmation == nil)
         #expect(upgrade.warning.hasPrefix(L10n("后端已停止。升级后将自动启动新版本。")))
-        upgrade.confirming = false
+        upgrade.dismissConfirmation()
         #expect(upgrade.canStart)
-        upgrade.invalidateStoppedInspection()
-        #expect(!upgrade.canStart && !upgrade.canUpgrade)
+        _ = try await pairedButtons("backend-upgrade-request")
     }
 
     @MainActor @Test func backendReadinessRespectsManualDisconnect() async throws {

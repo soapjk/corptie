@@ -2470,6 +2470,7 @@
 "强制升级…" = "Force upgrade…";
 "强制升级 %@ 的后端？" = "Force the backend upgrade on %@?";
 "强制升级" = "Force upgrade";
+"后端已停止。强制升级将跳过数据库中的任务状态检查，直接启动新版本。未完成的任务可能无法恢复。版本切换开始后无法取消。" = "The backend is stopped. A force upgrade skips the task status check in the database and starts the new version directly. Unfinished work may not resume. You cannot cancel once the switch begins.";
 "安装包校验通过后将立即重启远端服务。这会中断该主机所有项目中正在执行的工作，未保存的进度可能丢失，待审批请求会失效。版本切换开始后无法取消。" = "Once the package is verified, the remote service will restart immediately. This interrupts ongoing work in all projects on this host. Unsaved progress may be lost and pending approvals will expire. You cannot cancel after the switch begins.";
 "工作树合并" = "Worktree merges";
 "文件写入" = "File writes";
@@ -2500,7 +2501,7 @@
 "未找到受支持的后端安装" = "No supported backend installation found.";
 "远端身份或运行版本与检查结果不符" = "Remote identity or running version differs from the check.";
 "后端已停止" = "Backend stopped";
-"有未完成的任务。请先测试连接并启动当前版本，任务恢复后再升级。" = "Unfinished work was found. Test the connection and start the installed version to recover that work before upgrading.";
+"后端已停止，数据库中仍有未完成的任务记录。可启动当前版本恢复任务，或选择强制升级跳过检查。" = "The backend is stopped. The database still lists unfinished work. Start the installed version to recover it, or choose Force upgrade to skip the task status check.";
 "启动后端" = "Start backend";
 "启动 %@ 的后端" = "Start the backend on %@";
 "后端数据目录仍被占用，服务尚未响应" = "The backend data directory is in use. The service is not responding.";

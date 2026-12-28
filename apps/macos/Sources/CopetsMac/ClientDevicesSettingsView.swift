@@ -614,12 +614,19 @@ struct SavedSSHDeviceRow: View {
                     .help(L10n("启动后端"))
                 }
                 if !upgrade.installing && !upgrade.confirming {
-                    Button(L10n("升级后端")) {
-                        details = true
-                        upgrade.requestUpgrade(host)
-                    }
+                    HStack(spacing: 6) {
+                        Button(L10n("升级后端")) {
+                            details = true
+                            upgrade.requestUpgrade(host)
+                        }
                         .buttonStyle(.corptieAction)
-                        .disabled(testing != nil || upgrade.checking)
+                        .accessibilityIdentifier("backend-upgrade-request")
+                        ForceBackendUpgradeButton {
+                            details = true
+                            upgrade.requestUpgrade(host, policy: .interruptAll)
+                        }
+                    }
+                    .disabled(testing != nil || upgrade.checking)
                 }
                 if connected || connecting {
                     Button(connected ? L10n("断开连接") : L10n("取消连接")) { directory.disconnect(host) }
@@ -652,6 +659,14 @@ struct SavedSSHDeviceRow: View {
                 BackendUpgradeControls(host: host, upgrade: upgrade)
             }
         }
+        .alert(L10nFormat("强制升级 %@ 的后端？", host.label), isPresented: Binding(
+            get: { upgrade.forceConfirmation != nil }, set: { if !$0 { upgrade.forceConfirmation = nil } }
+        ), presenting: upgrade.forceConfirmation) { target in
+            Button(L10n("取消"), role: .cancel) {}
+            Button(L10n("强制升级"), role: .destructive) { upgrade.force(host, target: target) }
+        } message: { _ in
+            Text(upgrade.version + "\n" + upgrade.forceWarning)
+        }
         .onAppear {
             if let active = BackendUpgradeController.active(for: host) { upgrade = active }
             else { upgrade.resume(host) }
@@ -662,7 +677,7 @@ struct SavedSSHDeviceRow: View {
         .onChange(of: upgrade.installing) { _, inProgress in
             if inProgress { lastTest = nil }
         }
-        .onDisappear { testing?.cancel(); testing = nil; upgrade.confirming = false }
+        .onDisappear { testing?.cancel(); testing = nil; upgrade.dismissConfirmation() }
     }
 
     private func test() {
