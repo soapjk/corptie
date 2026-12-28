@@ -22,6 +22,17 @@ BUILD_CFG="release"
 ARCHIVE_DIR="${CORPTIE_PACKAGE_OUTPUT_DIR:-${ROOT}/.corptie/artifacts/macos-package}"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 BACKEND_BUILD_ID="${TIMESTAMP}"
+
+# LaunchAgents do not source the shell's rustup setup. Both the native build
+# and Linux vendoring use Cargo, so resolve it before starting SwiftPM.
+if ! command -v cargo >/dev/null; then
+  export PATH="${PATH}:${CARGO_HOME:-${HOME}/.cargo}/bin"
+fi
+if ! (cd "${ROOT}/apps/backend/native" && cargo --version); then
+  echo "Cannot run Cargo. Check PATH and the Rust toolchain in ${CARGO_HOME:-${HOME}/.cargo}/bin." >&2
+  exit 1
+fi
+
 VERSION_LOCK="${ROOT}/.corptie/release-version.lock"
 mkdir -p "${ROOT}/.corptie"
 if ! mkdir "${VERSION_LOCK}" 2>/dev/null; then
