@@ -384,10 +384,10 @@ struct UnifiedConsoleControlSurfaceTests {
             id: "project:resize", workspaceId: "workspace:test", name: "factory-process-recognition",
             description: "", status: "active", profile: "general", tags: [],
             createdAt: "", updatedAt: "")
-        func header(working: Bool, narrow: Bool = false, active: Bool = true) -> some View {
+        func header(working: Bool, expanded: Bool = true, narrow: Bool = false, active: Bool = true) -> some View {
             ConsoleProjectOutlineHeader(project: project,
                 device: remote ? .init(id: "device", icon: .mac, name: "Remote Mac") : nil,
-                isExpanded: true, isSelected: false, isWorking: working, hasUnread: false,
+                isExpanded: expanded, isSelected: false, isWorking: working, hasUnread: false,
                 sessionCount: 12, branchBelowName: narrow, toggleExpanded: {}, createTask: {}, isActive: active)
                 .background(scheme == .light ? Color.white : Color.black)
                 .environment(\.colorScheme, scheme)
@@ -406,15 +406,10 @@ struct UnifiedConsoleControlSurfaceTests {
             if layer.animation(forKey: "corptie.project-title.flow") != nil { return true }
             return layer.sublayers?.contains(where: hasTitleAnimation) == true
         }
-        // At 280–320 pt the branch and device are still beside the truncated name.
-        // Below 280 pt they move to a second line, giving the name more room again.
-        for (width, working, active) in [
-            (CGFloat(460), true, true), (320, true, true), (300, true, true), (280, true, true),
-            (276, true, true), (220, true, true), (300, true, false), (300, true, true),
-            (460, true, true), (220, false, true)
-        ] {
+        func check(_ width: CGFloat, expanded: Bool = true, working: Bool = true, active: Bool = true) throws {
+            // Below 280 pt the branch and device move to a second line.
             let narrow = width < 280
-            host.rootView = header(working: working, narrow: narrow, active: active)
+            host.rootView = header(working: working, expanded: expanded, narrow: narrow, active: active)
             window.setContentSize(.init(width: width, height: narrow ? 49 : 35))
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
@@ -434,11 +429,12 @@ struct UnifiedConsoleControlSurfaceTests {
                     let high = max(color.redComponent, color.greenComponent, color.blueComponent)
                     guard color.alphaComponent > 0.5 else { return false }
                     if working { return high - low > 0.15 }
-                    return scheme == .light ? low < 0.8 : high > 0.2
+                    return high - low <= 0.15 && (scheme == .light ? low < 0.8 : high > 0.2)
                 }.count
             }
             let start = ProjectOutlineMetrics.headerIconSize + ProjectOutlineMetrics.headerTitleSpacing
-            #expect(ink(in: (start + 2)..<(start + 46)) > 4, "Empty project name at \(width) pt")
+            #expect(ink(in: (start + 2)..<(start + 46)) > 4,
+                    "Missing title ink at \(width) pt, expanded=\(expanded), working=\(working)")
             if working && !narrow {
                 #expect(ink(in: (start + 46)..<(start + 82)) > 3, "Missing title beyond the first characters")
             }
@@ -446,6 +442,15 @@ struct UnifiedConsoleControlSurfaceTests {
                 try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
             }
         }
+        for width: CGFloat in [460, 320, 300, 280, 276, 220] { try check(width) }
+        try check(220, expanded: false)
+        try check(220)
+        try check(300, active: false)
+        try check(300)
+        try check(460)
+        try check(460, expanded: false)
+        try check(460, expanded: false, working: false)
+        try check(220, working: false)
     }
 
     @Test

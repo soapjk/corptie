@@ -379,7 +379,7 @@ struct ConsoleProjectOutlineHeader: View {
             ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
                                isExpanded: isExpanded)
         } title: {
-            ProjectTitleLabel(project.projectTitle, isWorking: isWorking && isExpanded, isActive: isActive,
+            ProjectTitleLabel(project.projectTitle, isWorking: isWorking, isActive: isActive,
                 fontSize: 13.5, weight: .semibold, branchBelowName: branchBelowName, device: device)
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(.primary)
