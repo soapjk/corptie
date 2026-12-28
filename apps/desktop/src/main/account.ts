@@ -51,7 +51,7 @@ export function selectedCloudDevices<T extends {id: string; kind: string; accoun
   return approved
 }
 
-// Only the trusted main process supplies this transport. The web session is
+// Only the trusted main process supplies this transport. The device login is
 // separate from LAN credentials and is never part of an Account projection.
 export interface AccountTransport {
   hasSession(): Promise<boolean>

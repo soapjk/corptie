@@ -10,7 +10,8 @@ public enum ConnectionDiagnostic {
         guard let data, data.count <= 120, let reason = String(data: data, encoding: .utf8) else { return "absent" }
         let known = ["unknown relay connection", "relay peer is offline", "relay backpressure limit reached",
             "invalid encrypted frame header", "sender is not part of relay connection",
-            "account relay connection limit reached", "peer disconnected", "device revoked", "account revoked"]
+            "account relay connection limit reached", "peer disconnected", "device revoked", "account revoked",
+            "account authorization revoked", "login expired"]
         return known.contains(reason) ? reason : "unclassified"
     }
     public static func failure(_ error: any Error) -> String {
@@ -25,7 +26,8 @@ public enum ConnectionDiagnostic {
             return "keychain:invalid-identity"
         }
         if let error = error as? ClientServiceFailure {
-            let known = ["LOCAL_BACKEND_UNAVAILABLE", "DEVICE_REVOKED", "INVALID_CREDENTIAL", "ROUTE_NOT_AVAILABLE", "RATE_LIMITED", "DEVICE_AUTH_REQUIRED",
+            let known = ["GRANT_REVOKED", "GRANT_EXPIRED", "INVALID_DEVICE_PROOF", "ACCESS_EXPIRED",
+                "LOCAL_BACKEND_UNAVAILABLE", "DEVICE_REVOKED", "INVALID_CREDENTIAL", "ROUTE_NOT_AVAILABLE", "RATE_LIMITED", "DEVICE_AUTH_REQUIRED",
                 "IMAGE_SIZE_LIMIT", "IMAGE_UPLOAD_REQUIRES_HOST_UPDATE", "IMAGE_CAPABILITY_UNSUPPORTED",
                 "INVALID_IMAGE_UPLOAD", "INVALID_IMAGE_CHUNK", "IMAGE_UPLOAD_OFFSET_CONFLICT",
                 "IMAGE_UPLOAD_HASH_MISMATCH", "IMAGE_UPLOAD_INCOMPLETE", "IMAGE_UPLOAD_STORAGE_FULL",
@@ -543,7 +545,7 @@ public actor CloudRelayClientChannel: CloudRelaySecureChannel {
         guard let url = components.url else { throw CloudRelayTransportError.invalidControlMessage }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        try CloudDPoP.authorize(&request, accessToken: accessToken)
         let session = URLSession(configuration: .ephemeral, delegate: CloudRelayWebSocketDelegate(), delegateQueue: nil)
         let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 512 * 1_024
@@ -747,7 +749,7 @@ public actor CloudRelayMacAgent {
         components.queryItems = [URLQueryItem(name: "deviceId", value: deviceID.uuidString.lowercased()), URLQueryItem(name: "role", value: "host")]
         guard let url = components.url else { throw CloudRelayTransportError.invalidControlMessage }
         var request = URLRequest(url: url)
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        try CloudDPoP.authorize(&request, accessToken: accessToken)
         let session = URLSession(configuration: .ephemeral, delegate: CloudRelayWebSocketDelegate(), delegateQueue: nil)
         let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 512 * 1_024
@@ -772,8 +774,23 @@ public actor CloudRelayMacAgent {
 
     /// Runs until the authenticated socket closes. Callers own retry/backoff
     /// and token refresh so account policy remains outside the relay protocol.
-    public func run() async throws {
-        defer { terminate() }
+    private var renewAfter = Date.distantFuture
+    private var renewOnUse: (@Sendable () async -> Date?)?
+    private var renewal: Task<Void, Never>?
+
+    private func checkActiveLogin() {
+        guard renewAfter <= Date(), renewal == nil, let renewOnUse else { return }
+        renewal = Task {
+            defer { renewal = nil }
+            renewAfter = await renewOnUse() ?? Date().addingTimeInterval(30)
+        }
+    }
+
+    public func run(renewAfter: Date = .distantFuture,
+                    renewOnUse: (@Sendable () async -> Date?)? = nil) async throws {
+        self.renewAfter = renewAfter
+        self.renewOnUse = renewOnUse
+        defer { renewal?.cancel(); self.renewOnUse = nil; terminate() }
         Self.log.info("Mac cloud socket ready")
         do {
             while !Task.isCancelled {
@@ -852,6 +869,7 @@ public actor CloudRelayMacAgent {
         let message = try JSONDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         switch message.kind {
         case .syncOpen, .hostSyncOpen:
+            checkActiveLogin()
             guard connection.syncSockets[message.id] == nil,
                   connection.requests[message.id] == nil else { throw CloudRelayTransportError.invalidApplicationMessage }
             do {
@@ -878,6 +896,7 @@ public actor CloudRelayMacAgent {
         case .syncClose:
             endSync(message.id, on: connectionID)
         case .request:
+            checkActiveLogin()
             guard connection.requests[message.id] == nil, connection.uploads[message.id] == nil,
                   let final = message.final else { throw CloudRelayTransportError.invalidApplicationMessage }
             if final {

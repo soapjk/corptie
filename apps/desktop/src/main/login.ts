@@ -23,7 +23,7 @@ export async function submitLogin(input: LoginAction, recoveryOnly: boolean,
     : op === 'login' ? {} : { callbackURL: cloudOrigin + '/auth/verified' }
   try {
     const response = await send(cloudOrigin + '/api/auth/' + path, {
-      method: 'POST', credentials: op === 'login' ? 'include' : 'omit', redirect: 'error', cache: 'no-store',
+      method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
       headers: { Origin: cloudOrigin, Accept: 'application/json', 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(15000), body: JSON.stringify({ ...fields, ...destination })
     })
@@ -38,9 +38,10 @@ export async function submitLogin(input: LoginAction, recoveryOnly: boolean,
         default: return 'unavailable'
       }
     }
-    if (op === 'login' || op === 'register') {
+    if (op === 'login') return reply?.signedIn === true ? 'signedIn' : 'unavailable'
+    if (op === 'register') {
       if (typeof reply?.user?.id !== 'string' || !reply.user.id) return 'unavailable'
-      return op === 'login' ? 'signedIn' : 'verificationSent'
+      return 'verificationSent'
     }
     if (reply?.status !== true) return 'unavailable'
     return op === 'recover' ? 'resetSent' : 'verificationSent'

@@ -10,7 +10,7 @@ test('local login sends credentials only to the fixed origin and exposes no cook
   const requests: { url: string; init: RequestInit }[] = []
   const result = await submitLogin(login, false, async (url, init) => {
     requests.push({ url, init })
-    return Response.json({ user: { id: 'person' }, token: 'fixture-private', url: 'https://other.example.test' })
+    return Response.json({ signedIn: true, token: 'fixture-private', url: 'https://other.example.test' })
   })
   assert.equal(result, 'signedIn')
   assert.equal(requests.length, 1)
@@ -18,7 +18,7 @@ test('local login sends credentials only to the fixed origin and exposes no cook
   assert.equal(url, cloudOrigin + '/api/auth/sign-in/email')
   assert.equal(init.method, 'POST')
   assert.equal(init.redirect, 'error')
-  assert.equal(init.credentials, 'include')
+  assert.equal(init.credentials, 'omit')
   assert.equal(init.cache, 'no-store')
   assert.deepEqual(JSON.parse(String(init.body)), { email: login.email, password: login.password })
 })

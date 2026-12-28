@@ -7,9 +7,11 @@ import CorptieClientSecurity
 
 struct CloudDirectoryRefreshPolicyTests {
     @Test func authorizationFailuresStopButGatewayFailuresKeepRecoveryAvailable() {
-        #expect(CloudDirectoryRefreshPolicy.requiresReauthentication(ClientConnectionError.httpStatus(401), credentialStage: false))
-        #expect(CloudDirectoryRefreshPolicy.requiresReauthentication(ClientConnectionError.httpStatus(403), credentialStage: false))
+        #expect(!CloudDirectoryRefreshPolicy.requiresReauthentication(ClientConnectionError.httpStatus(401), credentialStage: false))
+        #expect(!CloudDirectoryRefreshPolicy.requiresReauthentication(ClientConnectionError.httpStatus(403), credentialStage: false))
         #expect(!CloudDirectoryRefreshPolicy.requiresReauthentication(ClientConnectionError.httpStatus(400), credentialStage: true))
+        #expect(CloudDirectoryRefreshPolicy.requiresReauthentication(
+            ClientServiceFailure(statusCode: 401, code: "GRANT_REVOKED"), credentialStage: false))
         #expect(CloudDirectoryRefreshPolicy.requiresReauthentication(CloudOAuthRefreshError.invalidGrant, credentialStage: true))
         #expect(!CloudDirectoryRefreshPolicy.requiresReauthentication(ClientConnectionError.httpStatus(400), credentialStage: false))
         #expect(!CloudDirectoryRefreshPolicy.requiresReauthentication(ClientConnectionError.httpStatus(502), credentialStage: true))
@@ -36,7 +38,7 @@ struct CloudAccountRecoveryTests {
     private func tokens(expired: Bool) throws -> CloudOAuthTokens {
         let expiry = expired ? 0 : 10_000_000_000
         let json = """
-        {"accessToken":"test","refreshToken":"test-refresh","tokenType":"Bearer","expiresAt":\(expiry),"scope":"openid"}
+        {"accessToken":"test","refreshToken":"test-refresh","tokenType":"DPoP","expiresAt":\(expiry),"scope":"openid"}
         """
         return try JSONDecoder().decode(CloudOAuthTokens.self, from: Data(json.utf8))
     }

@@ -1,4 +1,4 @@
-import { app, dialog, safeStorage, type BrowserWindow, type Session } from 'electron'
+import { app, dialog, safeStorage, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
@@ -7,6 +7,7 @@ import WebSocket from 'ws'
 import { z } from 'zod'
 import { cloudOrigin, selectedCloudDevices } from './account'
 import { request } from './cloud'
+import type { NativeSession } from './nativeSession'
 import { deviceKey, publicBytes, renewalProof, restoreKey, serializeKey } from './relayProtocol'
 import { approvedDevice, serveWindows } from './windowsRelay'
 import type { LocalEndpoint } from './relayBackend'
@@ -26,8 +27,9 @@ const registration = (record: Identity) => ({
 })
 
 export class WindowsCloud {
+  private registered = false
   private current?: Identity
-  private session?: Session
+  private session?: NativeSession
   private socket?: WebSocket
   private stopServing?: () => void
   private retry?: NodeJS.Timeout
@@ -78,21 +80,44 @@ export class WindowsCloud {
     await this.manage({action:'stop'})
     this.changed()
   }
-  account(session: Session, owner?: string, removed?: string) {
+  account(session: NativeSession, owner?: string, removed?: string) {
     if (!owner || owner !== this.current?.owner || removed === this.current?.id) this.close()
     return this.enqueue(async () => {
       this.session = session
       if (!owner) {
+        this.registered = false
         if (this.current?.active) await this.disable()
         this.current = undefined
         return
       }
       if (this.current?.owner !== owner) {
+        this.registered = false
         if (this.current?.active) await this.disable()
         this.current = await this.load(owner)
       }
+      // Make even a non-sharing installation individually revocable. Host
+      // connections still require the existing explicit roots/peers approval.
+      if (!this.current) {
+        const fresh = {owner, id:randomUUID(), secret:serializeKey(deviceKey())}
+        await this.save(fresh)
+        await this.register(session, fresh, false)
+        return
+      }
       const record = this.current
-      if (!record?.active) return
+      if (!record.active) {
+        if (!this.registered && removed !== record.id) {
+          const {devices} = directory.parse(await request(session, '/v1/devices'))
+          const prior = devices.find(d => d.id === record.id)
+          if (prior?.revokedAt) {
+            const fresh = {owner, id:randomUUID(), secret:serializeKey(deviceKey())}
+            await this.save(fresh)
+            await this.register(session, fresh, false)
+          } else if (!prior || prior.publicKey === registration(record).publicKey) {
+            await this.register(session, record, !!prior)
+          } else throw Error('ACCOUNT_CHANGED')
+        }
+        return
+      }
       if (removed === record.id) return this.disable()
       if (removed) await this.remove(removed)
       if (!this.socket && this.current?.active) await this.start(this.current, false)
@@ -104,7 +129,7 @@ export class WindowsCloud {
     await this.manage({action:'remove', deviceId:id})
     await this.save({...record, active:{...enabled, peers:enabled.peers.filter(p => p.id !== id)}})
   }
-  private async register(session: Session, record: Identity, exists: boolean) {
+  private async register(session: NativeSession, record: Identity, exists: boolean) {
     const input = registration(record)
     let result = await request(session, '/v1/devices', 'POST', exists ? {...input, renewal:{step:'begin'}} : input)
     if (exists && !confirmation.safeParse(result).success) {
@@ -115,6 +140,7 @@ export class WindowsCloud {
     const {device:registered} = confirmation.parse(result)
     if (registered.id !== record.id || registered.accountId !== record.owner || registered.revokedAt ||
         registered.publicKey !== input.publicKey || registered.kind !== 'windows') throw Error('ACCOUNT_CHANGED')
+    this.registered = true
   }
   private status(): Sharing {
     const selected = this.current?.active
@@ -167,17 +193,16 @@ export class WindowsCloud {
     }
     this.changed()
     const connect = async () => {
-      // Only the isolated first-party session authenticates its own fixed WSS origin.
       if (generation !== this.generation) return
-      const cookies = await session.cookies.get({url:cloudOrigin + '/v1/relay'})
-      if (generation !== this.generation || !cookies.length) return
+      const headers = await session.headers('GET', '/v1/relay')
+      if (generation !== this.generation) return
       const url = new URL('/v1/relay', cloudOrigin)
       url.protocol = 'wss:'
       url.searchParams.set('deviceId', record.id)
       url.searchParams.set('role','host')
       const socket = new WebSocket(url, {origin:cloudOrigin, followRedirects:false, handshakeTimeout:15000,
         maxPayload:512 * 1024, perMessageDeflate:false,
-        headers:{Cookie:cookies.map(cookie => cookie.name + '=' + cookie.value).join('; ')}})
+        headers})
       this.socket = socket
       let denied = false
       socket.once('unexpected-response', (_, response) => {
@@ -187,7 +212,8 @@ export class WindowsCloud {
       })
       this.stopServing = serveWindows(socket, this.endpoint, record.id, restoreKey(record.secret), peers,
         () => { if (generation === this.generation) { this.online = true; this.delay = 1000; this.changed() } },
-        id => { void this.enqueue(() => id ? this.remove(id) : this.disable()).catch(() => this.close()) })
+        id => { void this.enqueue(() => id ? this.remove(id) : this.disable()).catch(() => this.close()) },
+        () => session.onUse())
       socket.once('close', code => {
         if (generation !== this.generation) return
         this.socket = undefined

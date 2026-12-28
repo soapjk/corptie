@@ -413,7 +413,7 @@ export class ClientDeviceAuthority {
     }
     device.accessHash = hash(accessToken);
     device.refreshHash = hash(refreshToken);
-    device.accessExpiresAt = this.now() + 15 * 60_000;
+    device.accessExpiresAt = Math.min(device.refreshExpiresAt, this.now() + 15 * 60_000);
     return { serverId, deviceId: device.id, accessToken, refreshToken,
       accessExpiresAt: device.accessExpiresAt, refreshExpiresAt: device.refreshExpiresAt,
       ...(device.authSource === "cloud_account" ? { cloudValidatedAt: device.lastOnlineValidatedAt } : {}) };
@@ -441,7 +441,7 @@ export class ClientDeviceAuthority {
     const device = this.state.devices.find(d => d.accessHash === hash(accessToken));
     if (!device) throw invalid("TOKEN_NOT_RECOGNIZED");
     if (device.revoked) throw invalid("DEVICE_REVOKED");
-    if (device.accessExpiresAt <= this.now()) throw invalid("ACCESS_TOKEN_EXPIRED");
+    if (Math.min(device.accessExpiresAt, device.refreshExpiresAt) <= this.now()) throw invalid("ACCESS_TOKEN_EXPIRED");
     return { deviceId: device.id, name: device.name, serverId: this.state.serverId };
   }
 

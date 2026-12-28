@@ -9,9 +9,10 @@ public enum CloudDeviceManagement {
     }
 
     public static func loginExpired(_ error: any Error) -> Bool {
-        if let service = error as? ClientServiceFailure { return service.statusCode == 401 }
-        return error as? ClientConnectionError == .httpStatus(401)
-            || error as? ClientConnectionError == .invalidCredential
+        if let service = error as? ClientServiceFailure {
+            return service.statusCode == 401 && ["GRANT_REVOKED", "GRANT_EXPIRED"].contains(service.code)
+        }
+        return error as? ClientConnectionError == .invalidCredential
             || error as? CloudOAuthRefreshError == .invalidGrant
     }
 
@@ -30,7 +31,7 @@ public enum CloudDeviceManagement {
 
     private static func statusMessage(_ status: Int) -> String {
         switch status {
-        case 401: return "Cloud 登录授权已失效，请重新登录后再确认要移除的设备。"
+        case 401: return "暂时无法验证 Cloud 授权，请稍后核对设备列表。"
         case 403: return "当前账号没有移除此设备的权限，设备未移除。"
         case 404: return "此设备已不可见，请刷新设备列表核对。"
         case 500...599: return "Cloud 暂时无法确认移除结果，请稍后刷新设备列表核对。"

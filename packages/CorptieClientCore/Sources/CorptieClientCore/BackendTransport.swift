@@ -160,6 +160,7 @@ public final class BackendTransport: Sendable {
     }
     private let session: URLSession?
     private let bearerToken: String?
+    private let deviceBound: Bool
     private let pairingOnly: Bool
     private let dataHandler: DataHandler?
     private let byteHandler: ByteHandler?
@@ -217,7 +218,7 @@ public final class BackendTransport: Sendable {
         return NativeSessionSyncSocket(task: task)
     }
 
-    public init(endpoint: BackendEndpoint, bearerToken: String? = nil, pairingOnly: Bool = false,
+    public init(endpoint: BackendEndpoint, bearerToken: String? = nil, deviceBound: Bool = false, pairingOnly: Bool = false,
                 configuration: URLSessionConfiguration = .ephemeral, certificate: String? = nil,
                 sessionSyncCache: SessionSyncCache? = nil) throws {
         if let bearerToken {
@@ -232,6 +233,7 @@ public final class BackendTransport: Sendable {
         self.workspaceScope = nil
         self.workspaceGateway = nil
         self.bearerToken = bearerToken
+        self.deviceBound = deviceBound
         self.pairingOnly = pairingOnly
         let config = configuration.copy() as! URLSessionConfiguration
         config.httpCookieStorage = nil
@@ -263,6 +265,7 @@ public final class BackendTransport: Sendable {
         self.workspaceGateway = workspaceGateway
         self.session = nil
         self.bearerToken = nil
+        self.deviceBound = false
         self.pairingOnly = false
         self.dataHandler = data
         self.byteHandler = bytes
@@ -287,7 +290,12 @@ public final class BackendTransport: Sendable {
         var request = request
         // Never forward caller-supplied credentials or cookies to a different context.
         request.setValue(nil, forHTTPHeaderField: "Cookie")
-        request.setValue(bearerToken.map { "Bearer \($0)" }, forHTTPHeaderField: "Authorization")
+        if deviceBound, let bearerToken {
+            try CloudDPoP.authorize(&request, accessToken: bearerToken)
+        } else {
+            request.setValue(nil, forHTTPHeaderField: "DPoP")
+            request.setValue(bearerToken.map { "Bearer \($0)" }, forHTTPHeaderField: "Authorization")
+        }
         return request
     }
 

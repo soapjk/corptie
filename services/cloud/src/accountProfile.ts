@@ -12,15 +12,18 @@ const edit = z.strictObject({
 });
 
 export function readProfile(db: DatabaseSync, principal: CloudPrincipal, withEmail: boolean) {
+  // Re-check inside the write transaction as image processing may have yielded.
+  const native = principal.nativeExpiry !== undefined;
   const row = db.prepare(
-    'SELECT u.name, u.email, u.emailVerified, u.createdAt, u.image, a.jpeg, s.expiresAt FROM "user" u ' +
-    'JOIN "session" s ON s.userId = u.id AND s.id = ? ' +
+    'SELECT u.name, u.email, u.emailVerified, u.createdAt, u.image, a.jpeg, ' +
+    (native ? 's.expires_ms AS expiresAt FROM "user" u JOIN native_grants s ON s.account_id=u.id AND s.id=? AND s.revoked_ms IS NULL '
+      : 's.expiresAt FROM "user" u JOIN "session" s ON s.userId = u.id AND s.id = ? ') +
     'LEFT JOIN cloud_account_avatars a ON a.account_id = u.id WHERE u.id = ?'
   ).get(principal.authorizationSessionId, principal.accountId) as {
-    expiresAt: string; name: string; email: string; emailVerified: number; createdAt: string;
+    expiresAt: string | number; name: string; email: string; emailVerified: number; createdAt: string;
     image: string | null; jpeg: Uint8Array | null;
   } | undefined;
-  if (!row || !(Date.parse(row.expiresAt) > Date.now())) throw new AuthenticationError("Login expired");
+  if (!row || !((typeof row.expiresAt === "number" ? row.expiresAt : Date.parse(row.expiresAt)) > Date.now())) throw new AuthenticationError("Login expired");
   return {
     sub: principal.accountId, name: row.name, created_at: row.createdAt,
     ...(withEmail ? { email: row.email, email_verified: Boolean(row.emailVerified) } : {}),

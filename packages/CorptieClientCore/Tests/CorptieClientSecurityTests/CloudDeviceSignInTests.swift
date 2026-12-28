@@ -33,6 +33,22 @@ struct CloudDeviceSignInTests {
         struct Fixture: Decodable { let port: Int }
         let fixture = try JSONDecoder().decode(Fixture.self, from: pipe.fileHandleForReading.availableData)
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:\(fixture.port)")!)
+        // A real PKCE exchange and signed Swift request must interoperate with
+        // Cloud, including a lost renewal reply and sign-out without sharing.
+        let config = try CorptieCloudService.nativeOAuth(clientID: "corptie-ios",
+            developmentBaseURL: endpoint.baseURL.absoluteString)
+        let oauth = CloudOAuthTokenClient(configuration: config)
+        let login = try await oauth.signIn(email: "apple@example.test", password: "fixture-only-password")
+        #expect(login.tokenType == "DPoP")
+        _ = try await oauth.refresh(login)
+        let renewed = try await oauth.refresh(login)
+        #expect(renewed.accessToken != login.accessToken && renewed.refreshToken == login.refreshToken)
+        let cloud = try CloudDeviceClient(endpoint: endpoint, accessToken: renewed.accessToken)
+        let profile = try await cloud.accountProfile()
+        #expect(profile.email == "apple@example.test")
+        try await cloud.signOut()
+        await #expect(throws: CloudOAuthRefreshError.invalidGrant) { try await oauth.refresh(login) }
+
         let other = try CloudDeviceClient(endpoint: endpoint, accessToken: "test-other")
         for kind in [CloudDevice.Kind.mac, .mobile] {
             let name = kind == .mac ? "Mac mini" : "Phone"
@@ -53,8 +69,8 @@ struct CloudDeviceSignInTests {
                 try await CloudDeviceIdentity.forSignIn(kind: kind, displayName: name, previous: wrong, client: new)
             }
 
-            var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(fixture.port)/v1/relay?deviceId=\(first.id)")!)
-            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(fixture.port)/v1/relay?role=client&deviceId=\(first.id)")!)
+            try CloudDPoP.authorize(&request, accessToken: token)
             let socket = URLSession.shared.webSocketTask(with: request)
             socket.resume()
             defer { socket.cancel() }

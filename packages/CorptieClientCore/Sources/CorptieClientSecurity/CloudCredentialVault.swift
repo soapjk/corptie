@@ -36,22 +36,32 @@ public struct CloudDeviceIdentity: Codable, Equatable, Sendable {
         try Task.checkCancellation()
         try await client.renew(.init(id: identity.id, kind: kind, displayName: displayName,
                                      publicKey: key.publicKeyBase64)) { challengeID, publicKey in
-            let peer = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: publicKey)
-            let shared = try key.privateKey.sharedSecretFromKeyAgreement(with: peer)
-            let proof = shared.hkdfDerivedSymmetricKey(
-                using: SHA256.self, salt: Data(challengeID.uuidString.lowercased().utf8),
-                sharedInfo: Data("corptie-cloud-renewal-v1\n\(identity.id.uuidString.lowercased())".utf8),
-                outputByteCount: 32
-            )
-            return proof.withUnsafeBytes { Data($0) }
+            try identity.renewalProof(challengeID, publicKey)
         }
         return identity
+    }
+
+    fileprivate func renewalProof(_ challengeID: UUID, _ publicKey: Data) throws -> Data {
+        let key = try CloudRelayDeviceKey(rawRepresentation: privateKey)
+        let peer = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: publicKey)
+        let shared = try key.privateKey.sharedSecretFromKeyAgreement(with: peer)
+        let proof = shared.hkdfDerivedSymmetricKey(
+            using: SHA256.self, salt: Data(challengeID.uuidString.lowercased().utf8),
+            sharedInfo: Data("corptie-cloud-renewal-v1\n\(id.uuidString.lowercased())".utf8),
+            outputByteCount: 32
+        )
+        return proof.withUnsafeBytes { Data($0) }
     }
 }
 
 public struct CloudCredential: Codable, Equatable, Sendable {
     public let tokens: CloudOAuthTokens
     public let identity: CloudDeviceIdentity
+
+    public func refreshedTokens(configuration: CloudOAuthConfiguration) async throws -> CloudOAuthTokens {
+        try await CloudOAuthTokenClient(configuration: configuration).refresh(tokens, deviceID: identity.id,
+                                                                             proof: identity.renewalProof)
+    }
 
     public init(tokens: CloudOAuthTokens, identity: CloudDeviceIdentity) {
         self.tokens = tokens

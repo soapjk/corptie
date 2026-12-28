@@ -1,38 +1,20 @@
 import { join } from 'node:path'
-import { BrowserWindow, ipcMain, nativeTheme, session, type Session } from 'electron'
+import { BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import type { LoginAction, LoginResult } from '../bridge/account'
 import { submitLogin } from './login'
 import { z } from 'zod'
-import { AccountStore, cloudOrigin, thumbnail } from './account'
+import { AccountStore, thumbnail } from './account'
+import { windowsSession } from './windowsCredentials'
+import type { NativeSession } from './nativeSession'
 
 const profileResponse = z.object({
   sub: z.string().min(1), name: z.string().nullish(), email: z.string(),
   email_verified: z.boolean().optional(), created_at: z.string().optional(), picture: z.string().nullish()
 })
 
-function trusted(value: string) {
-  try {
-    const url = new URL(value)
-    return url.origin === cloudOrigin && url.protocol === 'https:' && !url.username && !url.password
-  } catch { return false }
-}
-function partition(name: string) {
-  const isolated = session.fromPartition(name, { cache: false })
-  isolated.setPermissionCheckHandler(() => false)
-  isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  isolated.on('will-download', e => e.preventDefault())
-  isolated.webRequest.onBeforeRequest((request, done) => {
-    if (!trusted(request.url)) return done({ cancel: true })
-    const path = new URL(request.url).pathname
-    done({ cancel: request.resourceType === 'subFrame' ||
-      (request.resourceType === 'mainFrame' && !(path.startsWith('/auth/') || path === '/account')) })
-  })
-  return isolated
-}
-
 type LoginUI = { home: string; partition: string; overlay: () => { height: number; color: string; symbolColor: string } }
 
-function login(parent: BrowserWindow, isolated: Session, ui: LoginUI, recoveryOnly = false) {
+function login(parent: BrowserWindow, isolated: NativeSession, ui: LoginUI, recoveryOnly = false) {
   return new Promise<void>((resolve, reject) => {
     const url = ui.home + (recoveryOnly ? 'recover' : 'login')
     const win = new BrowserWindow({
@@ -75,7 +57,7 @@ function login(parent: BrowserWindow, isolated: Session, ui: LoginUI, recoveryOn
       if (submitting || completed) return 'busy'
       submitting = true
       try {
-        const result = await submitLogin(input, recoveryOnly, (address, init) => isolated.fetch(address, init))
+        const result = await submitLogin(input, recoveryOnly, (address, init) => isolated.email(address, init))
         if (result === 'signedIn' || (recoveryOnly && result === 'resetSent')) completed = true
         if (result === 'signedIn' && !win.isDestroyed()) win.destroy()
         return result
@@ -85,54 +67,30 @@ function login(parent: BrowserWindow, isolated: Session, ui: LoginUI, recoveryOn
   })
 }
 
-export async function request(ses: Session, path: string, method = 'GET', data?: object): Promise<unknown> {
-  const res = await ses.fetch(cloudOrigin + path, {
-    method, credentials: 'include', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15000),
-    headers: { Accept: 'application/json', Origin: cloudOrigin, ...(data && { 'Content-Type': 'application/json' }) },
-    body: data && JSON.stringify(data)
-  })
-  if (res.status === 404 && path === '/v1/account' && method === 'GET') throw new Error('ACCOUNT_LEGACY')
-  if (res.status === 401) throw new Error('ACCOUNT_EXPIRED')
-  if (res.status === 403) throw new Error(method === 'GET' ? 'ACCOUNT_RESTRICTED' : 'ACCOUNT_WRITE_DENIED')
-  if (!res.ok) throw new Error(res.status >= 400 && res.status < 500 ? 'ACCOUNT_REJECTED' : 'ACCOUNT_OFFLINE')
-  return res.json()
+export function request(ses: NativeSession, path: string, method = 'GET', data?: object): Promise<unknown> {
+  return ses.request(path, method, data)
 }
 
-// The website session is a first-party Cloud principal (services/cloud/src/auth.ts).
-// Only Windows keeps this isolated Chromium cookie jar between launches. Never
-// open a persistent partition or call safeStorage on the macOS test host.
 export function cloudAccount(parent: BrowserWindow, testing: boolean, ui: LoginUI) {
-  const active = partition(process.platform === 'win32' && !testing ? 'persist:corptie-account-v1' : 'cloud-volatile')
-  const clear = async (target: Session) => {
-    await target.clearStorageData()
-    await target.cookies.flushStore()
-  }
-  const read = async (target: Session) => {
-    try {
-      const value = profileResponse.parse(await request(target, '/v1/account'))
-      return { user: { id: value.sub, name: value.name, email: value.email, image: value.picture,
-        emailVerified: value.email_verified, createdAt: value.created_at } }
-    } catch (e) {
-      if (e instanceof Error && e.message === 'ACCOUNT_LEGACY') return request(target, '/api/auth/get-session')
-      throw e
-    }
-  }
-  const signOut = async (target: Session) => {
-    const reply = await request(target, '/api/auth/sign-out', 'POST', {})
-    if (!z.object({ success: z.literal(true) }).safeParse(reply).success) throw new Error('ACCOUNT_UNCONFIRMED')
-  }
+  const active = windowsSession(testing)
   const store = new AccountStore({
-    hasSession: async () => (await active.cookies.get({ url: cloudOrigin + '/api/auth/get-session' })).length > 0,
+    hasSession: async () => active.hasSession(),
     signIn: async () => {
       if (testing) throw new Error('ACCOUNT_VERIFY')
-      try { await login(parent, active, ui); await active.cookies.flushStore() }
-      catch (error) { await clear(active); throw error }
+      await login(parent, active, ui)
     },
-    read: () => read(active),
+    read: async () => {
+      const value = profileResponse.parse(await request(active, '/v1/account'))
+      return { user: { id: value.sub, name: value.name, email: value.email, image: value.picture,
+        emailVerified: value.email_verified, createdAt: value.created_at } }
+    },
     devices: () => request(active, '/v1/devices'),
     revoke: id => request(active, '/v1/devices/' + id, 'DELETE'),
-    signOut: () => signOut(active),
-    clear: () => clear(active),
+    signOut: async () => {
+      const reply = await request(active, '/v1/account/authorization', 'DELETE')
+      if (!z.object({success:z.literal(true)}).safeParse(reply).success) throw Error('ACCOUNT_UNCONFIRMED')
+    },
+    clear: async () => active.clear(),
     recover: async () => {
       if (testing) throw new Error('ACCOUNT_VERIFY')
       await login(parent, active, ui, true)

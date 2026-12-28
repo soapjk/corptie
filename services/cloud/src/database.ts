@@ -132,6 +132,57 @@ CREATE UNIQUE INDEX idx_cloud_devices_active_authorization_session
   WHERE revoked_at IS NULL AND authorization_session_id IS NOT NULL;
 `;
 
+// Browser sessions never own native grants. A device binds to its current grant
+// through cloud_devices.authorization_session_id, including after a key renewal.
+const applicationMigrationV6 = `
+CREATE TABLE native_grants (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES oauthClient(clientId) ON DELETE CASCADE,
+  login_session TEXT NOT NULL,
+  thumbprint TEXT NOT NULL,
+  refresh_hash TEXT UNIQUE,
+  scopes TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  created_ms INTEGER NOT NULL,
+  refreshed_ms INTEGER NOT NULL,
+  expires_ms INTEGER NOT NULL,
+  revoked_ms INTEGER,
+  reason TEXT
+);
+CREATE INDEX native_login_session ON native_grants(login_session);
+CREATE INDEX native_account ON native_grants(account_id);
+CREATE TABLE native_access (
+  digest TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL REFERENCES native_grants(id) ON DELETE CASCADE,
+  expires_ms INTEGER NOT NULL
+);
+CREATE INDEX native_access_expiry ON native_access(expires_ms);
+CREATE INDEX native_access_grant ON native_access(grant_id);
+CREATE TABLE native_proofs (
+  digest TEXT PRIMARY KEY,
+  expires_ms INTEGER NOT NULL
+);
+CREATE INDEX native_proof_expiry ON native_proofs(expires_ms);
+-- Only live, bound authorizations are candidates for one-time proof of possession.
+CREATE TABLE native_upgrades (
+  digest TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL, device_id TEXT NOT NULL,
+  login_session TEXT NOT NULL, expires_at TEXT NOT NULL, scopes TEXT NOT NULL, resources TEXT
+);
+INSERT INTO native_upgrades
+SELECT t.token,t.userId,t.clientId,d.id,t.sessionId,t.expiresAt,t.scopes,t.resources
+FROM oauthRefreshToken t JOIN cloud_devices d
+ ON d.authorization_session_id=t.sessionId AND d.account_id=t.userId
+JOIN session s ON s.id=t.sessionId AND s.userId=t.userId
+WHERE t.clientId IN ('corptie-ios','corptie-macos') AND t.revoked IS NULL
+ AND t.expiresAt > strftime('%Y-%m-%dT%H:%M:%fZ','now') AND d.revoked_at IS NULL;
+UPDATE oauthRefreshToken SET revoked=coalesce(revoked,strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+ rotationReplayResponse=NULL, rotationReplayExpiresAt=NULL
+ WHERE clientId IN ('corptie-ios','corptie-macos');
+`;
+
 export function openCloudDatabase(databasePath: string): DatabaseSync {
   if (databasePath !== ":memory:") {
     const absolutePath = resolve(databasePath);
@@ -152,6 +203,7 @@ export function openCloudDatabase(databasePath: string): DatabaseSync {
   applyMigration(database, 3, applicationMigrationV3);
   applyMigration(database, 4, applicationMigrationV4);
   applyMigration(database, 5, applicationMigrationV5);
+  applyMigration(database, 6, applicationMigrationV6);
   return database;
 }
 
@@ -179,7 +231,7 @@ export function checkCloudDatabase(database: DatabaseSync): void {
   if (result?.quick_check !== "ok") {
     throw new Error("SQLite quick_check failed");
   }
-  const requiredTables = ["user", "session", "account", "jwks", "oauthClient", "oauthResource", "cloud_devices", "cloud_account_avatars"];
+  const requiredTables = ["user", "session", "account", "jwks", "oauthClient", "oauthResource", "cloud_devices", "cloud_account_avatars", "native_grants", "native_access", "native_proofs", "native_upgrades"];
   const rows = database.prepare(`
     SELECT name FROM sqlite_master
     WHERE type = 'table' AND name IN (${requiredTables.map(() => "?").join(", ")})

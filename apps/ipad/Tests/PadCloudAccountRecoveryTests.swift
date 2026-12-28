@@ -61,7 +61,7 @@ struct PadCloudAccountRecoveryTests {
         let endpoint = try BackendEndpoint(URL(string: "https://cloud.example.test")!)
         let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "fixture", configuration: configuration)
         let credential = try CloudCredential(tokens: JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
-            #"{"accessToken":"fixture","refreshToken":"test","tokenType":"Bearer","expiresAt":10000000000,"scope":"openid"}"#.utf8)),
+            #"{"accessToken":"fixture","refreshToken":"test","tokenType":"DPoP","expiresAt":10000000000,"scope":"openid"}"#.utf8)),
             identity: saved().identity)
         let local = DeviceCredentials(certificate: "A", serverId: "work", deviceId: "phone",
             accessToken: "", refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
@@ -298,7 +298,7 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.cloudAccountState == .authenticated)
         AccountDirectoryProtocol.listStatus = 401
         await connection.refreshCloudDevices()
-        #expect(connection.cloudNeedsLogin && connection.accountDeviceDirectory.deviceCount == 0)
+        #expect(!connection.cloudNeedsLogin && connection.accountDirectory == .unavailable)
         #expect(connection.hasIndependentLANPairing)
     }
 
@@ -314,7 +314,7 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.cloudNotice.contains("权限") && AccountDirectoryProtocol.revokeCount == 1)
         AccountDirectoryProtocol.revokeStatus = 401
         await connection.revokeCloudDevice(selected)
-        #expect(connection.cloudNeedsLogin && connection.hasIndependentLANPairing)
+        #expect(!connection.cloudNeedsLogin && connection.hasIndependentLANPairing)
         #expect(AccountDirectoryProtocol.revokeCount == 2)
     }
 
@@ -368,7 +368,7 @@ struct PadCloudAccountRecoveryTests {
 
     private func saved() throws -> CloudCredential {
         CloudCredential(tokens: try JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
-            #"{"accessToken":"test-access","refreshToken":"test-refresh","tokenType":"Bearer","expiresAt":-10000000000,"scope":"openid"}"#.utf8)),
+            #"{"accessToken":"test-access","refreshToken":"test-refresh","tokenType":"DPoP","expiresAt":-10000000000,"scope":"openid"}"#.utf8)),
             identity: try CloudDeviceIdentity(kind: .mobile, displayName: "Test", privateKey: Data(repeating: 7, count: 32)))
     }
 
@@ -394,7 +394,7 @@ struct PadCloudAccountRecoveryTests {
         let endpoint = try BackendEndpoint(URL(string: "https://cloud.example.test")!)
         let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "test-only", configuration: configuration)
         let credential = try CloudCredential(tokens: JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
-            #"{"accessToken":"test-only","refreshToken":"test","tokenType":"Bearer","expiresAt":10000000000,"scope":"openid"}"#.utf8)),
+            #"{"accessToken":"test-only","refreshToken":"test","tokenType":"DPoP","expiresAt":10000000000,"scope":"openid"}"#.utf8)),
             identity: saved().identity)
         let connection = PadConnection(cloudAuthDependencies: .init(load: { _ in credential },
             save: { _, _ in Issue.record("Login must be retained") }, refresh: { _, _ in throw URLError(.cancelled) },
@@ -465,8 +465,7 @@ struct PadCloudAccountRecoveryTests {
             let connection = PadConnection(cloudAuthDependencies: .init(load: { _ in credential }, save: { _, _ in },
                 refresh: { _, _ in throw failure }))
             await connection.restoreCloudConnection()
-            let denied = failure == .httpStatus(401) || failure == .httpStatus(403)
-            #expect(connection.cloudAccountState == (denied ? .reauthenticationRequired : .temporarilyUnavailable))
+            #expect(connection.cloudAccountState == .temporarilyUnavailable)
             #expect(connection.cloudCurrentDeviceID == credential.identity.id)
         }
         let rejected = PadConnection(cloudAuthDependencies: .init(load: { _ in credential }, save: { _, _ in },
@@ -486,7 +485,7 @@ struct PadCloudAccountRecoveryTests {
                 refreshes += 1
                 try await Task.sleep(for: .milliseconds(30))
                 return try JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
-                    #"{"accessToken":"new-access","refreshToken":"new-refresh","tokenType":"Bearer","expiresAt":10000000000,"scope":"openid"}"#.utf8))
+                    #"{"accessToken":"new-access","refreshToken":"test-refresh","tokenType":"DPoP","expiresAt":10000000000,"scope":"openid"}"#.utf8))
             }))
         let config = try CorptieCloudService.nativeOAuth(clientID: "corptie-ios")
         async let a = connection.validCloudCredential(config)
@@ -520,11 +519,11 @@ struct PadCloudAccountRecoveryTests {
         #expect(!connection.cloudSignInPreparing)
     }
 
-    @Test func rotatedTokenSurvivesTransientKeychainSaveFailureWithoutAnotherRefresh() async throws {
+    @Test func refreshedTokenSurvivesTransientKeychainSaveFailureWithoutAnotherRefresh() async throws {
         let credential = try saved()
         var refreshes = 0, saves = 0
         let updated = try JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
-            #"{"accessToken":"new-access","refreshToken":"rotated-refresh","tokenType":"Bearer","expiresAt":10000000000,"scope":"openid"}"#.utf8))
+            #"{"accessToken":"new-access","refreshToken":"test-refresh","tokenType":"DPoP","expiresAt":10000000000,"scope":"openid"}"#.utf8))
         let connection = PadConnection(cloudAuthDependencies: .init(load: { _ in credential },
             save: { _, _ in
                 saves += 1

@@ -1,4 +1,6 @@
 import { readProfile, updateProfile } from "./accountProfile.js";
+import { tokenEndpoint, NativeAuthorizationError } from "./nativeGrants.js";
+import { nativeClient } from "./oauthClients.js";
 import { createWebsiteHandler } from "./websitePages.js";
 import { logCloudError } from "./errorDiagnostics.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -140,12 +142,16 @@ async function dispatch(
     return json(200, { status: "ready", version: dependencies.config.version });
   }
   if (url.pathname.startsWith("/api/auth/")) {
+    if (url.pathname === "/api/auth/oauth2/token") {
+      return tokenEndpoint(dependencies.database, dependencies.config.publicBaseUrl, devices, request,
+        () => dependencies.auth.handler(request), (account, id) => relay.disconnectDevice(account, id));
+    }
     // Native sign-in creates a new device key. An existing browser session may
     // already own a different key, including when upgrading profile scopes.
     const query = url.searchParams;
     if (request.method === "GET" && url.pathname === "/api/auth/oauth2/authorize"
       && request.headers.has("cookie") && !request.headers.has("authorization")
-      && isFirstPartyClient(query.get("client_id"))
+      && nativeClient(query.get("client_id"))
       && query.get("scope")?.split(" ").includes("devices:write") && !query.has("prompt")) {
       const principal = await dependencies.resolvePrincipal(request, []).catch((error: unknown) => {
         if (error instanceof AuthenticationError) return null;
@@ -232,7 +238,7 @@ async function dispatch(
     const principal = await dependencies.resolvePrincipal(request, []);
     // Only the full first-party app grant can edit. A delegated profile
     // read or a third-party OAuth client must never acquire write access.
-    if (bearer && (!isFirstPartyClient(principal.oauthClientId) ||
+    if (bearer && (!nativeClient(principal.oauthClientId) ||
         !CLOUD_NATIVE_SCOPES.every(scope => principal.scopes.has(scope)))) {
       throw new AuthorizationError("Profile editing not allowed", "PROFILE_WRITE_FORBIDDEN");
     }
@@ -253,6 +259,20 @@ async function dispatch(
       return json(200, { device: result.device });
     }
     return json(201, { device: devices.register(principal.accountId, principal.authorizationSessionId, input) });
+  }
+  // An account-only desktop login may never have enabled host sharing.
+  if (url.pathname === "/v1/account/authorization" && request.method === "DELETE") {
+    const principal = await dependencies.resolvePrincipal(request, ["devices:write"]);
+    if (!principal.nativeExpiry) throw new AuthorizationError("Native login required");
+    try {
+      const device = devices.revokeAuthorizationDevice(principal.accountId, principal.authorizationSessionId);
+      relay.revokeDevice(principal.accountId, device.id);
+    } catch (error) {
+      if (!(error instanceof DeviceNotFoundError)) throw error;
+      dependencies.database.prepare("UPDATE native_grants SET revoked_ms=?, reason='sign_out' WHERE id=? AND account_id=? AND revoked_ms IS NULL")
+        .run(Date.now(), principal.authorizationSessionId, principal.accountId);
+    }
+    return json(200, { success: true });
   }
   if (url.pathname === "/v1/devices/current" && request.method === "DELETE") {
     const principal = await dependencies.resolvePrincipal(request, ["devices:write"]);
@@ -275,10 +295,6 @@ async function dispatch(
   }
 
   return json(404, { code: "NOT_FOUND" });
-}
-
-function isFirstPartyClient(id: string | null | undefined): boolean {
-  return id === "corptie-ios" || id === "corptie-macos";
 }
 
 function enforceOrigin(request: Request, trustedOrigins: readonly string[]): void {
@@ -330,6 +346,7 @@ function json(status: number, body: unknown): Response {
 }
 
 function errorResponse(error: unknown): Response {
+  if (error instanceof NativeAuthorizationError) return json(error.status, { code: error.code, message: error.message });
   if (error instanceof AuthenticationError || error instanceof AuthorizationError) {
     return json(error.status, { code: error.code, message: error.message });
   }

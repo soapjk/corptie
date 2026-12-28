@@ -29,9 +29,9 @@ function safe(value: unknown): string | number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value !== "string") return undefined;
   const text = value
-    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/=_\-.]+/gi, "[REDACTED]")
-    .replace(/(["']?\b[\w-]*(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|cookie)[\w-]*\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi, "$1[REDACTED]")
-    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/=_\-.]+/gi, "[REDACTED authorization]")
+    .replace(/\b(?:Bearer|Basic|DPoP)\s+[A-Za-z0-9+/=_\-.]+/gi, "[REDACTED]")
+    .replace(/(["']?\b[\w-]*(?:authorization|dpop|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|cookie)[\w-]*\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi, "$1[REDACTED]")
+    .replace(/\b(?:Bearer|Basic|DPoP)\s+[A-Za-z0-9+/=_\-.]+/gi, "[REDACTED authorization]")
     .replace(/\b(?:sk-ant-|sk-|ghp_|github_pat_)[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/gi, input => {
       try { const url = new URL(input); url.username = ""; url.password = ""; url.search = ""; url.hash = ""; return url.toString(); }

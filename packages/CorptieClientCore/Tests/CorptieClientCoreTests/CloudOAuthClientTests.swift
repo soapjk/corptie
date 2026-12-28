@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import CorptieClientCore
@@ -101,7 +102,44 @@ struct CloudOAuthClientTests {
         return CloudOAuthTokenClient(configuration: try config(), session: URLSession(configuration: settings))
     }
 
-    @Test func tokenExchangeIsFormEncodedAndRefreshPreservesRotatingToken() async throws {
+    @Test func relayProofUsesHTTPSWithoutQueryAndBindsTheAccessToken() throws {
+        var request = URLRequest(url: URL(string: "wss://cloud.example.test/v1/relay?role=client&deviceId=fixture")!)
+        try CloudDPoP.authorize(&request, accessToken: "test-access")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "DPoP test-access")
+        let proof = try #require(request.value(forHTTPHeaderField: "DPoP"))
+        let fields = proof.components(separatedBy: ".")
+        try #require(fields.count == 3)
+        func decode(_ value: String) throws -> Data {
+            let standard = value.replacingOccurrences(of: "_", with: "/").replacingOccurrences(of: "-", with: "+")
+            return try #require(Data(base64Encoded: standard + String(repeating: "=", count: (4 - value.count % 4) % 4)))
+        }
+        struct Header: Decodable { let alg: String; let typ: String; let jwk: [String:String] }
+        struct Claims: Decodable { let htu: String; let htm: String; let ath: String }
+        let header = try JSONDecoder().decode(Header.self, from: decode(fields[0]))
+        let claims = try JSONDecoder().decode(Claims.self, from: decode(fields[1]))
+        #expect(header.alg == "ES256" && header.typ == "dpop+jwt")
+        #expect(header.jwk["d"] == nil)
+        #expect(claims.htm == "GET" && claims.htu == "https://cloud.example.test/v1/relay")
+        #expect(try decode(claims.ath) == Data(SHA256.hash(data: Data("test-access".utf8))))
+        let point = try Data([4]) + decode(#require(header.jwk["x"])) + decode(#require(header.jwk["y"]))
+        let key = try P256.Signing.PublicKey(x963Representation: point)
+        let signature = try P256.Signing.ECDSASignature(rawRepresentation: decode(fields[2]))
+        #expect(key.isValidSignature(signature, for: Data(fields.prefix(2).joined(separator: ".").utf8)))
+    }
+
+    @Test func onlyExpiredAccessReadsAreRepeatedOnce() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ExpiredAccessStub.self]
+        let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "old", configuration: config) { "fresh" }
+        ExpiredAccessStub.attempts = []
+        _ = try await client.list()
+        #expect(ExpiredAccessStub.attempts == ["GET DPoP old", "GET DPoP fresh"])
+        ExpiredAccessStub.attempts = []
+        await #expect(throws: ClientServiceFailure.self) { try await client.revokeCurrent() }
+        #expect(ExpiredAccessStub.attempts == ["DELETE DPoP old"])
+    }
+
+    @Test func tokenExchangeIsFormEncodedAndRefreshPreservesBoundToken() async throws {
         OAuthStubProtocol.status = 200
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.protocolClasses = [OAuthStubProtocol.self]
@@ -111,7 +149,7 @@ struct CloudOAuthClientTests {
             session: URLSession(configuration: sessionConfiguration),
             now: { now }
         )
-        OAuthStubProtocol.response = #"{"access_token":"access-one","refresh_token":"refresh-one","token_type":"Bearer","expires_in":600,"scope":"openid offline_access"}"#
+        OAuthStubProtocol.response = #"{"access_token":"access-one","refresh_token":"refresh-one","token_type":"DPoP","expires_in":600,"scope":"openid offline_access"}"#
         let exchanged = try await client.exchange(code: "auth-code", verifier: String(repeating: "A", count: 43))
         #expect(exchanged.accessToken == "access-one")
         #expect(exchanged.refreshToken == "refresh-one")
@@ -120,7 +158,7 @@ struct CloudOAuthClientTests {
         #expect(OAuthStubProtocol.fields["code_verifier"] == String(repeating: "A", count: 43))
         #expect(OAuthStubProtocol.authorization == nil)
 
-        OAuthStubProtocol.response = #"{"access_token":"access-two","token_type":"bearer","expires_in":300}"#
+        OAuthStubProtocol.response = #"{"access_token":"access-two","token_type":"DPoP","expires_in":300}"#
         let refreshed = try await client.refresh(exchanged)
         #expect(refreshed.accessToken == "access-two")
         #expect(refreshed.refreshToken == "refresh-one")
@@ -128,7 +166,7 @@ struct CloudOAuthClientTests {
         #expect(OAuthStubProtocol.fields["refresh_token"] == "refresh-one")
     }
 
-    @Test func refreshAdoptsServerLifetimeAndKeepsTheOneMinuteMargin() async throws {
+    @Test func refreshAdoptsServerLifetimeAndKeepsTheFiveMinuteMargin() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OAuthStubProtocol.self]
         let session = URLSession(configuration: configuration)
@@ -136,22 +174,22 @@ struct CloudOAuthClientTests {
         let issued = Date()
         let client = CloudOAuthTokenClient(configuration: try config(), session: session, now: { issued })
         OAuthStubProtocol.status = 200
-        OAuthStubProtocol.response = #"{"access_token":"next","refresh_token":"rotated","token_type":"Bearer","expires_in":3600}"#
-        let old = CloudOAuthTokens(accessToken: "old", refreshToken: "previous", tokenType: "Bearer",
-                                   expiresAt: issued.addingTimeInterval(50), scope: "offline_access")
+        OAuthStubProtocol.response = #"{"access_token":"next","token_type":"DPoP","expires_in":3600}"#
+        let old = CloudOAuthTokens(accessToken: "old", refreshToken: "previous", tokenType: "DPoP",
+                                   expiresAt: issued.addingTimeInterval(295), scope: "offline_access")
         #expect(old.isNearExpiry)
         let renewed = try await client.refresh(old)
         #expect(renewed.expiresAt == issued.addingTimeInterval(3600))
-        #expect(renewed.refreshToken == "rotated")
+        #expect(renewed.refreshToken == "previous")
         #expect(!renewed.isNearExpiry)
     }
 
-    @Test func lostRefreshResponseRetriesOnceWithIdenticalFields() async throws {
+    @Test func lostRefreshResponseReusesSecretOnlyOnNextDemand() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OAuthStubProtocol.self]
         let session = URLSession(configuration: configuration)
         let client = CloudOAuthTokenClient(configuration: try config(), session: session)
-        let old = CloudOAuthTokens(accessToken: "old", refreshToken: "previous", tokenType: "Bearer",
+        let old = CloudOAuthTokens(accessToken: "old", refreshToken: "previous", tokenType: "DPoP",
                                    expiresAt: .distantPast, scope: "offline_access")
         defer {
             session.invalidateAndCancel()
@@ -159,19 +197,23 @@ struct CloudOAuthClientTests {
             OAuthStubProtocol.attempts = []
         }
         OAuthStubProtocol.status = 200
-        OAuthStubProtocol.response = #"{"access_token":"next","refresh_token":"rotated","token_type":"Bearer","expires_in":3600}"#
+        OAuthStubProtocol.response = #"{"access_token":"next","token_type":"DPoP","expires_in":3600}"#
         OAuthStubProtocol.attempts = []
         OAuthStubProtocol.failures = [.networkConnectionLost]
+        await #expect(throws: URLError.self) { try await client.refresh(old) }
+        #expect(OAuthStubProtocol.attempts.count == 1)
+        let proof = OAuthStubProtocol.lastProof
         let renewed = try await client.refresh(old)
-        #expect(renewed.refreshToken == "rotated")
+        #expect(renewed.refreshToken == "previous")
         #expect(OAuthStubProtocol.attempts.count == 2)
         #expect(OAuthStubProtocol.attempts.first == OAuthStubProtocol.attempts.last)
+        #expect(proof != nil && proof != OAuthStubProtocol.lastProof)
         #expect(OAuthStubProtocol.fields["refresh_token"] == "previous")
 
         OAuthStubProtocol.attempts = []
-        OAuthStubProtocol.failures = [.timedOut, .networkConnectionLost]
+        OAuthStubProtocol.failures = [.timedOut]
         await #expect(throws: URLError.self) { try await client.refresh(old) }
-        #expect(OAuthStubProtocol.attempts.count == 2)
+        #expect(OAuthStubProtocol.attempts.count == 1)
 
         OAuthStubProtocol.attempts = []
         OAuthStubProtocol.failures = [.networkConnectionLost]
@@ -188,15 +230,15 @@ struct CloudOAuthClientTests {
         let settings = URLSessionConfiguration.ephemeral
         settings.protocolClasses = [OAuthStubProtocol.self]
         let client = CloudOAuthTokenClient(configuration: try config(), session: URLSession(configuration: settings))
-        let tokens = CloudOAuthTokens(accessToken: "test-access", refreshToken: "test-refresh", tokenType: "Bearer", expiresAt: .distantPast, scope: "openid")
+        let tokens = CloudOAuthTokens(accessToken: "test-access", refreshToken: "test-refresh", tokenType: "DPoP", expiresAt: .distantPast, scope: "openid")
         defer { OAuthStubProtocol.status = 200 }
-        for (status, body) in [(400, #"{"error":"invalid_request"}"#), (502, #"{"error":"invalid_grant"}"#), (400, "bad gateway")] {
+        for (status, body) in [(400, #"{"error":"invalid_request"}"#), (400, #"{"error":"invalid_grant"}"#), (400, #"{"error":"invalid_dpop_proof"}"#), (502, #"{"error":"invalid_grant"}"#), (400, "bad gateway")] {
             OAuthStubProtocol.status = status
             OAuthStubProtocol.response = body
             await #expect(throws: ClientConnectionError.httpStatus(status)) { try await client.refresh(tokens) }
         }
         OAuthStubProtocol.status = 400
-        OAuthStubProtocol.response = #"{"error":"invalid_grant","error_description":"must not be logged"}"#
+        OAuthStubProtocol.response = #"{"error":"invalid_grant","reason":"GRANT_EXPIRED","error_description":"must not be logged"}"#
         await #expect(throws: CloudOAuthRefreshError.invalidGrant) { try await client.refresh(tokens) }
         // Authorization-code exchange is a different lifecycle: never invalidate a saved account.
         await #expect(throws: ClientConnectionError.httpStatus(400)) { try await client.exchange(code: "test", verifier: "test") }
@@ -210,7 +252,7 @@ struct CloudOAuthClientTests {
         DeviceStubProtocol.response = #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}]}"#
         let devices = try await client.list()
         #expect(devices.first?.displayName == "Studio")
-        #expect(DeviceStubProtocol.authorization == "Bearer cloud-access")
+        #expect(DeviceStubProtocol.authorization == "DPoP cloud-access")
 
         DeviceStubProtocol.method = "POST"
         DeviceStubProtocol.response = #"{"device":{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}}"#
@@ -273,7 +315,7 @@ struct CloudOAuthClientTests {
         DeviceStubProtocol.response = #"{"sub":"user-a","name":"陈","created_at":"2026-01-01T02:03:04.000Z","email":"a@example.test","email_verified":true,"picture":"https://images.example.test/a.jpg"}"#
         let profile = try await client.accountProfile()
         #expect(DeviceStubProtocol.path == "/v1/account")
-        #expect(DeviceStubProtocol.authorization == "Bearer authorized")
+        #expect(DeviceStubProtocol.authorization == "DPoP authorized")
         #expect(DeviceStubProtocol.body == nil)
         #expect(profile.id == "user-a")
         #expect(profile.name == "陈")
@@ -285,7 +327,7 @@ struct CloudOAuthClientTests {
         DeviceStubProtocol.response = #"{"sub":"user-b"}"#
         let limited = try await refreshed.accountProfile()
         #expect(limited.name == nil && limited.email == nil)
-        #expect(DeviceStubProtocol.authorization == "Bearer renewed")
+        #expect(DeviceStubProtocol.authorization == "DPoP renewed")
         DeviceStubProtocol.response = #"{"sub":"  "}"#
         await #expect(throws: ClientConnectionError.invalidResponse) { try await client.accountProfile() }
         DeviceStubProtocol.response = #"{"name":"No subject"}"#
@@ -300,7 +342,7 @@ struct CloudOAuthClientTests {
         DeviceStubProtocol.response = #"{"sub":"a","name":"Grace","picture":"https://example.test/old.jpg"}"#
         _ = try await client.updateAccountProfile(subject: "a", name: "Grace",
             picture: "https://example.test/old.jpg", changesPicture: false)
-        #expect(DeviceStubProtocol.path == "/v1/account" && DeviceStubProtocol.authorization == "Bearer current")
+        #expect(DeviceStubProtocol.path == "/v1/account" && DeviceStubProtocol.authorization == "DPoP current")
         func posted() throws -> [String: String?] {
             let body = try #require(DeviceStubProtocol.body)
             return try JSONDecoder().decode([String: String?].self, from: Data(body.utf8))
@@ -325,18 +367,14 @@ struct CloudOAuthClientTests {
         #expect(DeviceStubProtocol.path == "/v1/account")
     }
 
-    @Test func onlyAnAbsentProfileRouteMayUseLegacyUserInfo() async throws {
+    @Test func profileNeverFallsBackToWebSessionOrUserInfo() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [DeviceStubProtocol.self]
         let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "active", configuration: configuration)
         DeviceStubProtocol.method = "GET"
         DeviceStubProtocol.response = #"{"sub":"current"}"#
         defer { DeviceStubProtocol.profileStatus = 200 }
-        DeviceStubProtocol.profileStatus = 404
-        let legacy = try await client.accountProfile()
-        #expect(legacy.id == "current")
-        #expect(DeviceStubProtocol.path == "/api/auth/oauth2/userinfo")
-        for status in [401, 403, 503] {
+        for status in [401, 403, 404, 503] {
             DeviceStubProtocol.profileStatus = status
             await #expect(throws: ClientConnectionError.httpStatus(status)) { try await client.accountProfile() }
             #expect(DeviceStubProtocol.path == "/v1/account")
@@ -395,7 +433,7 @@ private final class EmailStub: URLProtocol, @unchecked Sendable {
             let form = URLComponents(string: "?" + String(decoding: requestBody(request) ?? Data(), as: UTF8.self))
             Self.verifier = form?.queryItems?.first { $0.name == "code_verifier" }?.value ?? ""
             #expect(form?.queryItems?.first { $0.name == "code" }?.value == "fixture-code")
-            body = #"{"access_token":"fixture","refresh_token":"fixture-refresh","token_type":"Bearer","expires_in":600}"#
+            body = #"{"access_token":"fixture","refresh_token":"fixture-refresh","token_type":"DPoP","expires_in":600}"#
         } else {
             #expect(request.httpMethod == "POST")
             #expect(!request.httpShouldHandleCookies)
@@ -419,6 +457,7 @@ private final class EmailStub: URLProtocol, @unchecked Sendable {
 
 private final class OAuthStubProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var failures: [URLError.Code] = []
+    nonisolated(unsafe) static var lastProof: String?
     nonisolated(unsafe) static var attempts: [[String: String]] = []
     nonisolated(unsafe) static var status = 200
     nonisolated(unsafe) static var response = ""
@@ -431,6 +470,8 @@ private final class OAuthStubProtocol: URLProtocol, @unchecked Sendable {
         Self.fields = requestBody(request).flatMap { data in
             URLComponents(string: "?" + String(decoding: data, as: UTF8.self))?.queryItems
         }.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.name, $0.value ?? "") }) } ?? [:]
+        Self.lastProof = request.value(forHTTPHeaderField: "DPoP")
+        #expect(Self.lastProof?.split(separator: ".").count == 3)
         Self.attempts.append(Self.fields)
         if !Self.failures.isEmpty {
             client?.urlProtocol(self, didFailWithError: URLError(Self.failures.removeFirst()))
@@ -452,7 +493,7 @@ private final class RegistrationStub: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         #expect(request.url?.path == "/v1/devices")
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "DPoP test-only")
         Self.requests.append(request.httpMethod ?? "")
         let read = request.httpMethod == "GET"
         let status = read ? (Self.readable ? 200 : 503) : Self.post.0
@@ -503,4 +544,21 @@ private func requestBody(_ request: URLRequest) -> Data? {
         body.append(buffer, count: count)
     }
     return body
+}
+
+private final class ExpiredAccessStub: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var attempts: [String] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+        Self.attempts.append((request.httpMethod ?? "") + " " + auth)
+        let ok = auth == "DPoP fresh"
+        let body = ok ? #"{"devices":[]}"# : #"{"code":"ACCESS_EXPIRED"}"#
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: ok ? 200 : 401,
+            httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

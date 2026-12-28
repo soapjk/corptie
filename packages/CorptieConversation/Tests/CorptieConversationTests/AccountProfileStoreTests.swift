@@ -70,7 +70,7 @@ struct AccountProfileStoreTests {
     @Test func accountInterruptionReplacesOnlySimultaneousFailuresAndYieldsToExpiredLogin() async throws {
         let user = try account("a")
         let source = ProfileResponses([.failure(ClientConnectionError.httpStatus(502)), .success(user),
-                                       .failure(ClientConnectionError.httpStatus(401))])
+                                       .failure(ClientServiceFailure(statusCode: 401, code: "GRANT_REVOKED"))])
         let store = AccountProfileStore { _ in try await source.next() }
         func page(_ directory: AccountDirectoryState, recovery: CorptieAccountView.Recovery? = nil) -> CorptieAccountView {
             CorptieAccountView(signedIn: true, busy: false, directory: .empty,
@@ -156,10 +156,21 @@ struct AccountProfileStoreTests {
     }
     #endif
 
+    @Test func transientUnauthorizedDoesNotInvalidateProfile() async throws {
+        let original = try account("a")
+        let source = ProfileResponses([.success(original), .failure(ClientConnectionError.httpStatus(401))])
+        let store = AccountProfileStore { _ in try await source.next() }
+        store.connect(client: try client("test"), deviceID: UUID())
+        await store.refresh()?.value
+        await store.refresh()?.value
+        #expect(store.profile == original && store.phase == .unavailable)
+        #expect(!store.requiresProfileLogin)
+    }
+
     @Test func overlappingRefreshesCoalesceAndOfflineRetainsOnlyTheCurrentProfile() async throws {
         let profile = try account("a")
         let responses = ProfileResponses([.success(profile), .failure(URLError(.notConnectedToInternet)),
-                                          .success(profile), .failure(ClientConnectionError.httpStatus(401))])
+                                          .success(profile), .failure(ClientServiceFailure(statusCode: 401, code: "GRANT_REVOKED"))])
         let store = AccountProfileStore { _ in try await responses.next() }
         let auth = try client("first")
         let device = UUID()
@@ -405,7 +416,7 @@ struct AccountProfileStoreTests {
             #expect(store.profile == original && store.phase == .ready)
         }
         do {
-            try await store.save(change, generation: store.generation) { _, _ in throw ClientConnectionError.httpStatus(401) }
+            try await store.save(change, generation: store.generation) { _, _ in throw ClientServiceFailure(statusCode: 401, code: "GRANT_REVOKED") }
             Issue.record("Expired login reported success")
         } catch is CancellationError {}
         #expect(store.requiresProfileLogin && store.profile == nil)
