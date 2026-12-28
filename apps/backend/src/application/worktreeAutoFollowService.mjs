@@ -6,7 +6,7 @@ const sameScope = (left, right) => (left?.rootWorkerSessionId ?? null) === (righ
 function presentState(entry) {
   return { enabled: entry?.enabled === true, status: entry?.status ?? "off", reason: entry?.reason ?? null, jobId: entry?.jobId ?? null };
 }
-const ACTIVE = new Set(["awaiting_confirmation", "queued", "running", "paused", "replanning", "cancellation_requested"]);
+const ACTIVE = new Set(["queued", "running", "replanning", "cancellation_requested"]);
 
 // A durable, explicitly opted-in project capability. Never depends on a
 // Provider, an open card, or a device being online. Reuses integration jobs.
@@ -131,9 +131,10 @@ export class WorktreeAutoFollowService {
     if (entry.jobId) {
       const job = await this.readJob(entry.jobId);
       jobRetired = !job;
-      if (job?.status === "awaiting_confirmation") {
-        // A restart interrupted our own draft. Discard that unexecuted plan
-        // and regenerate from fresh Git state; never auto-confirm a stale one.
+      if (job?.status === "awaiting_confirmation" || (job?.status === "paused"
+          && job.phase === "awaiting_session_idle" && !job.plan.items.some(item => item.rebaseStarted))) {
+        // Rebuild an interrupted draft or a sync that yielded before its first
+        // write when a Session started between inspection and execution.
         if (job.automaticFollow?.worktreeId !== id || job.automaticFollow?.revision !== entry.revision) {
           await this.save(id, { status: "paused", reason: "AUTO_FOLLOW_NEEDS_ATTENTION" }, entry.revision); return;
         }
@@ -209,24 +210,12 @@ export class WorktreeAutoFollowService {
         || detail.worktree.branchName !== entry.sourceBranch) {
       await this.save(id, { status: "paused", reason: "WORKTREE_BINDING_CHANGED" }, entry.revision); return;
     }
-    const involvedJobs = async () => {
-      const groups = await Promise.all([id, entry.mainWorktreeId].map(treeId =>
-        this.store.listWorktreeIntegrationJobsForWorktree(entry.repositoryId, treeId)));
-      return [...new Map(groups.flat().map(job => [job.id, job])).values()];
-    };
-    let other = (await involvedJobs()).find(job => ACTIVE.has(job.status));
-    if (other?.status === "awaiting_confirmation"
-        && other.details?.automaticFollow?.worktreeId === id
-        && other.details.automaticFollow.revision === entry.revision) {
-      await this.jobs.cancel(other.id);
-      other = (await involvedJobs()).find(job => ACTIVE.has(job.status));
-    }
-    if (detail.blockedReason || other) {
-      await this.save(id, { status: "waiting", reason: detail.blockedReason ?? "INTEGRATION_JOB_ACTIVE" }, entry.revision); return;
-    }
     if (detail.worktree.behindMain === 0) {
       this.signatures.set(id, signature);
       await this.save(id, { status: "aligned", reason: null, jobId: null }, entry.revision); return;
+    }
+    if (detail.blockedReason) {
+      await this.save(id, { status: "waiting", reason: detail.blockedReason }, entry.revision); return;
     }
     if (!(detail.worktree.behindMain > 0)) {
       await this.save(id, { status: "waiting", reason: "WORKTREE_UNAVAILABLE" }, entry.revision); return;
@@ -235,6 +224,15 @@ export class WorktreeAutoFollowService {
       await this.save(id, { status: "paused", reason: "AUTO_FOLLOW_NEEDS_ATTENTION", jobId: null }, entry.revision);
       return;
     }
+    // Only an actual Git writer holds the checkout. An old review or
+    // paused merge in this repository does not own the automatic sync.
+    if (this.jobs.executionOwner(id) || this.jobs.executionOwner(entry.mainWorktreeId)) {
+      await this.save(id, { status: "waiting", reason: "INTEGRATION_JOB_ACTIVE" }, entry.revision);
+      return;
+    }
+    // A restart can happen after creating a draft and before saving its id.
+    const draftId = await this.store.readAutoFollowDraftId(entry.repositoryId, id, entry.revision);
+    if (draftId) await this.jobs.cancel(draftId);
     let draft;
     try {
       draft = await this.jobs.preflight(entry.repositoryId, {
@@ -257,8 +255,7 @@ export class WorktreeAutoFollowService {
           || fresh.mainWorktreeId !== entry.mainWorktreeId || fresh.mainBranch !== entry.targetBranch
           || fresh.worktree.branchName !== entry.sourceBranch || !sameScope(fresh.taskScope, entry.taskScope)) {
         await this.jobs.cancel(draft.id);
-        if ((await this.entries())[id]?.jobId === draft.id) await this.save(id, { jobId: null }, entry.revision);
-        if (await this.current(id, entry)) await this.save(id, { jobId: null }, entry.revision);
+        await this.save(id, { status: "waiting", reason: fresh.blockedReason ?? "WORKTREE_STATE_CHANGED", jobId: null }, entry.revision);
         return;
       }
       await assertGitBindingCurrent(this.store, binding);
@@ -268,7 +265,7 @@ export class WorktreeAutoFollowService {
         await this.jobs.cancel(draft.id);
         await this.save(id, { status: "waiting", reason: "WORKTREE_STATE_CHANGED", jobId: null }, entry.revision); return;
       }
-      await this.save(id, { status: "running", reason: null, jobId: job.id }, entry.revision);
+      await this.save(id, { status: "running", reason: null }, entry.revision);
     } catch (error) {
       if (draft && (await this.readJob(draft.id))?.status === "awaiting_confirmation") {
         await this.jobs.cancel(draft.id);

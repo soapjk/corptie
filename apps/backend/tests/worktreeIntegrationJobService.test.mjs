@@ -179,6 +179,11 @@ function memoryFixture({
       : id?.startsWith("session:conflict")
       ? { id, status: conflictSessionStatus }
       : (id === "session:active" ? { id, status: "running" } : null),
+    hasRunningWorktreeSession(id) {
+      return worktrees.find(tree => tree.worktreeId === id)?.sessions?.some(({ sessionId }) =>
+        this.getSession(sessionId)?.status === "running"
+        || this.listUnsettledSessionTurns?.(sessionId).some(turn => turn.execution_status === "running"));
+    },
     listAgentTasksForSession: (id, { statuses } = {}) => (
       id?.startsWith("session:conflict")
         && conflictSessionHasQueuedWork
@@ -1449,6 +1454,7 @@ test("sync consults executing turns and ignores the delivery queue", async () =>
       worktrees[1].sessions = [{sessionId: "session:idle"}];
       let checks = 0;
       store.getSessionRuntimeBlocker = () => assert.fail("sync must not consult delivery state");
+      if (automatic) store.readIntegrationBlockerId = () => assert.fail("auto-follow must not consult paused reviews");
       store.listUnsettledSessionTurns = id => {
         assert.equal(id, "session:idle");
         checks++;
@@ -1464,7 +1470,7 @@ test("sync consults executing turns and ignores the delivery queue", async () =>
 });
 
 test("automatic sync preserves dirty inputs while active Session writes still wait", async () => {
-  for (const kind of ["dirty-source", "busy-source", "dirty-target"]) {
+  for (const kind of ["dirty-source", "busy-source", "dirty-target", "busy-target"]) {
     const { service, calls, worktrees } = memoryFixture({ featureDirty: false });
     service.authorizeAutomaticFollow = () => true;
     const plan = await service.preflight("repository:1", {
@@ -1475,6 +1481,7 @@ test("automatic sync preserves dirty inputs while active Session writes still wa
     if(kind==="dirty-source") {worktrees[1].dirty=true;worktrees[1].statusSummary=" M new.txt";}
     if(kind==="dirty-target") worktrees[0].dirty=true;
     if(kind==="busy-source") worktrees[1].sessions=[{sessionId:"session:active",logicalSessionId:"logical:active"}];
+    if(kind==="busy-target") worktrees[0].sessions=[{sessionId:"session:active",logicalSessionId:"logical:active"}];
     const result=await waitForJob(service,plan.id,kind==="busy-source" ? "paused" : "completed");
     if(kind==="busy-source") {assert.match(result.error,/会话正在执行/);assert.deepEqual(calls,[]);}
     else {assert.ok(calls.some(call=>call.startsWith("rebase:/repo-feature:")));assert.ok(!calls.includes("commit:/repo-main"));}

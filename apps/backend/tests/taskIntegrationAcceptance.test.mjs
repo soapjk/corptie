@@ -18,6 +18,8 @@ import { AsyncArtifactService } from "../src/application/asyncArtifactService.mj
 import { ClientWorktreeManagementAPI } from "../src/application/clientWorktreeManagementAPI.mjs";
 import { createWorktreeIntegrationServices } from "../src/application/worktreeIntegrationComposition.mjs";
 import { WorktreeIntegrationJobService } from "../src/application/worktreeIntegrationJobService.mjs";
+import { WorktreeAutoFollowService } from "../src/application/worktreeAutoFollowService.mjs";
+import { createRepositoryWorktreeStatusReader } from "../src/application/repositoryWorktreeStatusReader.mjs";
 import { WorktreeIntegrationGraph } from "../src/application/worktreeIntegrationGraph.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
@@ -746,6 +748,84 @@ async function projectIntegrationJobs(f) {
   jobs.inspectMainIntegrationCompletion = input => manager.inspectMainIntegrationCompletion(input);
   return { jobs, manager, binding };
 }
+
+test("automatic follow waits only for execution, then syncs alongside a paused Markdown review", async t => {
+  const f = await fixture(t);
+  const tree = await addStandalone(f, "follow");
+  const agent = f.store.createAgent({ name: "Follow" });
+  const projectId = f.parent.project_id;
+  const owner = "logical:follow", shadow = "logical:shadow";
+  const routes = new Map();
+  for (const id of [owner, shadow]) {
+    f.store.createOwnedSession({ logicalSessionId: id, projectId, sessionKind: "worker",
+      title: id, agentId: agent.agentId, providerId: "test" });
+    f.store.upsertSession({ ...f.store.getSession(id), status: "complete" });
+    routes.set(id, f.store.createLogicalSessionRoute({ logicalSessionId: id, legacySessionId: id,
+      sessionKind: "worker", projectId, bindingId: "b:" + id, providerThreadId: id, providerId: "test",
+      providerSessionId: id, worktreeId: tree.worktreeId, repositoryId: f.repositoryId, boundCwd: tree.path }));
+  }
+  const now = new Date().toISOString();
+  f.store.db.run(`INSERT INTO coordination_shadow_sessions
+    (main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
+    VALUES (?,?,?,'ready','{}',?,?)`, [owner, owner, shadow, now, now]);
+  const { jobs, manager, binding } = await projectIntegrationJobs(f);
+  const store = jobs.store;
+  jobs.inspectSyncWorktree = input => manager.inspectSyncWorktree(input);
+  jobs.rebaseSource = input => manager.rebaseIntegrationSource(input);
+  const addMain = async name => {
+    await writeFile(join(f.mainPath, name), name);
+    await git(f.mainPath, ["add", name]);
+    await git(f.mainPath, ["commit", "-m", name]);
+    manager.invalidateInspectionCache(f.repositoryId, "test_main_advanced");
+    return git(f.mainPath, ["rev-parse", "HEAD"]);
+  };
+  const target = await addMain("main-first.txt");
+  const manual = f.store.createWorktreeIntegrationJob({ repositoryId: f.repositoryId,
+    status: "paused", phase: "awaiting_commit_policy_resolution", planFingerprint: "review",
+    details: { plan: { operationType: "merge", projectGitBinding: binding, mainWorktreeId: f.mainWorktreeId,
+      items: [tree, f.parentTree] }, commitPolicyBlocker: { worktreeId: f.parentTree.worktreeId, files: [{ path: "plan.md" }] } } });
+  for (const id of ["receipt", "queued"]) {
+    f.store.createUserMessageDelivery({ sessionId: shadow, messageId: id, deliveryId: "delivery:" + id,
+      binding: routes.get(shadow).activeBinding, agentId: agent.agentId, text: "Review",
+      source: { type: "mailbox_event", coordinationPurpose: "shadow_report" } });
+  }
+  f.store.claimAgentTask("receipt");
+  f.store.updateMessageDelivery("delivery:receipt", { status: "failed", lastError: "PROVIDER_RECEIPT_MISSING" });
+  f.store.db.run(`UPDATE agent_operations SET execution_evidence_json=?
+    WHERE operation_id='receipt'`, [JSON.stringify({ restartRecovery: { state: "awaiting_provider_receipt" } })]);
+  const turn = executionStatus => f.store.upsertSessionTurn({ sessionId: shadow, bindingId: "b:" + shadow,
+    routingVersion: 1, turnId: "shadow:turn", executionStatus });
+  const reader = createRepositoryWorktreeStatusReader({ store, gitWorkspaces: manager,
+    requireSessionReference: async id => ({ sessionId: id, logicalSessionId: id, metadata: { session: await store.getSession(id) } }) });
+  const follow = new WorktreeAutoFollowService({ store, jobs,
+    readDetail: id => reader.worktreeDetail(id, { forAutoFollow: true }),
+    readHead: path => git(path, ["rev-parse", "HEAD"]) });
+  jobs.authorizeAutomaticFollow = job => follow.authorizes(job);
+  await follow.set(owner, { enabled: true, expectedWorktreeId: tree.worktreeId });
+  turn("running");
+  await follow.tick();
+  assert.equal((await follow.state(tree.worktreeId)).reason, "SESSION_BUSY");
+  assert.equal(jobs.observed.size, 0);
+  turn("blocked");
+  const sync = async head => {
+    await follow.tick();
+    const state = await follow.state(tree.worktreeId);
+    assert.ok(state.jobId, JSON.stringify(state));
+    const result = await waitForTerminal(jobs, state.jobId);
+    assert.equal(result.status, "completed", result.error);
+    await git(tree.path, ["merge-base", "--is-ancestor", head, "HEAD"]);
+    assert.equal(await git(f.mainPath, ["rev-parse", "HEAD"]), head);
+    assert.deepEqual(f.store.getWorktreeIntegrationJob(manual.id), manual);
+    assert.equal(f.store.getAgentTask("receipt").status, "running");
+    assert.equal(f.store.getMessageDelivery("delivery:queued").status, "queued");
+  };
+  await sync(target);
+  turn("completed");
+  // The target can advance again before the next poll sees the first success.
+  await sync(await addMain("main-second.txt"));
+  await follow.tick();
+  assert.equal((await follow.state(tree.worktreeId)).status, "aligned");
+});
 
 test("Markdown ownership follows the source Session or an explicitly reviewed project, never a sibling project", async t => {
   const f = await fixture(t);

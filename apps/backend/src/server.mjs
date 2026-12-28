@@ -1907,8 +1907,8 @@ const repositoryWorktreeStatusReader = createRepositoryWorktreeStatusReader({
   projectToolsetAuthenticatedSession, projectToolsetStatusForPath,
   projectToolsets, gitWorkspaces, gitHubPushes,
   readAutoFollow: id => worktreeAutoFollowService?.state(id) ?? { enabled: false, status: "off" },
-  readLatestJob: async id => {
-    const job = await domainStore.getLatestWorktreeIntegrationJob(id);
+  readLatestJob: async (id, worktreeId) => {
+    const job = await domainStore.getLatestWorktreeIntegrationJob(id, worktreeId);
     return job && ["awaiting_confirmation", "queued", "running", "paused", "failed", "cancellation_requested", "replanning"].includes(job.status)
       ? worktreeIntegrationJobService.get(job.id) : null;
   }
@@ -2108,7 +2108,7 @@ const { repositoryWorktreeIntegrationService, worktreeIntegrationJobService } = 
   authorizeAutomaticFollow: job => worktreeAutoFollowService?.authorizes(job) ?? false
 });
 worktreeAutoFollowService = new WorktreeAutoFollowService({
-  store: domainStore, readDetail: id => repositoryWorktreeStatusReader.worktreeDetail(id), jobs: worktreeIntegrationJobService,
+  store: domainStore, readDetail: id => repositoryWorktreeStatusReader.worktreeDetail(id, { forAutoFollow: true }), jobs: worktreeIntegrationJobService,
   readHead: path => gitWorkspaces.gitOutput(path, ["rev-parse", "--verify", "HEAD"]),
   onEvent: emitEvent
 });

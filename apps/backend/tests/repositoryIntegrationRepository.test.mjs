@@ -108,6 +108,26 @@ test("durable Worktree execution creation is idempotent and repository-exclusive
       repositoryId: "repository:jobs", planFingerprint: "direct:active",
       status: "paused", details: { plan: { items: [] }, audit: [] }
     }), { code: "INTEGRATION_JOB_ACTIVE" });
+
+    const review = store.updateWorktreeIntegrationJob(next.id, { status: "paused", phase: "awaiting_commit_policy_resolution" });
+    const follow = worktreeId => store.createWorktreeIntegrationJob({
+      repositoryId: input.repositoryId, planFingerprint: "follow:" + worktreeId, status: "queued",
+      details: { automaticFollow: { worktreeId, revision: 1 }, plan: { operationType: "sync",
+        sourceWorktreeIds: [worktreeId], items: [{ worktreeId }, { worktreeId: "main" }] } }
+    });
+    const first = follow("wt:a"), second = follow("wt:b");
+    assert.throws(() => follow("wt:a"), { code: "INTEGRATION_JOB_ACTIVE" });
+    assert.deepEqual(store.getLatestWorktreeIntegrationJob(input.repositoryId), review);
+    assert.deepEqual(store.getLatestWorktreeIntegrationJob(input.repositoryId, "wt:a"), first);
+    assert.deepEqual(store.getLatestWorktreeIntegrationJob(input.repositoryId, "wt:b"), second);
+    assert.equal(store.findReplacementIntegrationJobId(input.repositoryId, review.id), null);
+    // A manual conflict retry drops the grant, but still owns the same source.
+    store.updateWorktreeIntegrationJob(first.id, { details: { ...first.details, automaticFollow: null } });
+    assert.throws(() => follow("wt:a"), { code: "INTEGRATION_JOB_ACTIVE" });
+    store.updateWorktreeIntegrationJob(first.id, { status: "completed" });
+    store.retireWorktreeIntegrationJob(first.id);
+    assert.deepEqual(store.getLatestWorktreeIntegrationJob(input.repositoryId, "wt:a"), review);
+    assert.deepEqual(store.getWorktreeIntegrationJob(second.id), second);
   } finally {
     await store.close();
   }
@@ -138,6 +158,7 @@ test("active Worktree execution index migrates once and remains stable on restar
       ["idx_worktree_integration_jobs_active"]
     );
     assert.match(migrated.sql, /status NOT IN \('completed','canceled'\)/);
+    assert.match(migrated.sql, /auto_follow_source_id/);
     assert.ok(store.selectOne(
       "SELECT migration_id FROM data_migrations WHERE migration_id = ?",
       ["worktree-integration-current-slot-v1"]
@@ -182,6 +203,8 @@ test("migration removes duplicate and hidden historical Worktree jobs", async ()
         (id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
         VALUES (?,'repository:duplicates',?,?, 'test','{}',?,?)`, [id, status, status, date, date]);
     }
+    store.db.run("UPDATE worktree_integration_jobs SET details_json=? WHERE id='job:old-running'",
+      [JSON.stringify({ automaticFollow: { worktreeId: "wt:following", revision: 2 } })]);
     prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=13");
     await store.close();
@@ -189,6 +212,8 @@ test("migration removes duplicate and hidden historical Worktree jobs", async ()
     store = new CorptieStore({ dbPath, manageProcessEnvironment: false });
     await store.initialize({ resolveDataPath: false });
     assert.deepEqual(store.listWorktreeIntegrationJobs("repository:duplicates").map(job => job.id), ["job:old-running"]);
+    assert.equal(store.getLatestWorktreeIntegrationJob("repository:duplicates", "wt:following").id, "job:old-running");
+    assert.equal(store.getLatestWorktreeIntegrationJob("repository:duplicates", "wt:other"), null);
 
     // A stopped repository must not resurrect a hidden paused job on upgrade.
     store.db.run("DELETE FROM worktree_integration_jobs WHERE id='job:old-running'");

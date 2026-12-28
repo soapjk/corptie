@@ -16,7 +16,7 @@ function fixture() {
   const latest = { value: null };
   const service = createRepositoryWorktreeStatusReader({ store: { getLogicalSession: () => logical,
     getLogicalSessionByLegacySessionId: () => logical, getSession: () => session,
-    hasBusyWorktreeSession: () => false },
+    hasRunningWorktreeSession: id => { assert.equal(id, "tree"); return false; } },
     requireSessionReference: () => ({ sessionId: "session", logicalSessionId: "logical", metadata: { session } }),
     readLatestJob: () => latest.value,
     gitWorkspaces: { repositoryStatus: async id => { assert.equal(id, "logical"); reads++; return { mainWorktreeId: "main", worktrees: [tree, main] }; } } });
@@ -61,7 +61,7 @@ test("session card shows its linked target, hides stale jobs and keeps the saved
   const target = { ...main, worktreeId: binding.worktreeId, branchName: binding.branchName, isMain: false };
   const service = createRepositoryWorktreeStatusReader({
     store: { getLogicalSession: () => logical, getProjectGitBinding: () => binding,
-      getGitWorktree: () => tree, hasBusyWorktreeSession: () => false },
+      getGitWorktree: () => tree, hasRunningWorktreeSession: () => false },
     requireSessionReference: () => ({ sessionId: session.id, logicalSessionId: logical.logicalSessionId, metadata: { session } }),
     readLatestJob: () => ({ id: "old", status: "running", plan: { items: [tree],
       projectGitBinding: { ...binding, revision: 1 } } }),
@@ -102,10 +102,21 @@ test("unsafe states disable operations without conflating dirty files and commit
     assert.equal((await f.service.worktreeDetail("session")).blockedReason, reason);
     row[field] = previous;
   }
-  for (const status of ["running", "blocked"]) {
-    f.session.status = status;
-    assert.equal((await f.service.worktreeDetail("session")).blockedReason, "SESSION_BUSY");
-  }
+  f.session.status = "running";
+  assert.equal((await f.service.worktreeDetail("session")).blockedReason, "SESSION_BUSY");
+  f.session.status = "blocked";
+  f.session.external.activeTurnId = "turn:waiting";
+  assert.equal((await f.service.worktreeDetail("session")).blockedReason, null);
+});
+
+test("auto-follow reads only checkout state, without loading manual review details", async () => {
+  const f = fixture();
+  f.latest.value = { status: "paused", phase: "awaiting_commit_policy_resolution", plan: { items: [f.tree] } };
+  const result = await f.service.worktreeDetail("session", { forAutoFollow: true });
+  assert.equal(result.blockedReason, null);
+  assert.equal(result.job, null);
+  assert.equal(result.worktree.behindMain, 2);
+  assert.equal((await f.service.worktreeDetail("session")).job.phase, "awaiting_commit_policy_resolution");
 });
 
 test("bounded Detail enrichment reads local Git markers and retains changed/conflict files", async t => {

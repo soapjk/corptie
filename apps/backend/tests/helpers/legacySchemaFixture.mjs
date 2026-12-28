@@ -61,6 +61,13 @@ export function prepareLegacySchemaFixture(db) {
   raw.exec("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; SAVEPOINT legacy_fixture");
   try {
     for (const { sql } of bindings) raw.exec(sql);
+    if (prior.get("idx_worktree_integration_jobs_active")?.includes("auto_follow_source_id")) {
+      raw.exec(`DROP INDEX idx_worktree_integration_jobs_active;
+        CREATE UNIQUE INDEX idx_worktree_integration_jobs_active ON worktree_integration_jobs(repository_id)
+          WHERE status NOT IN ('completed','canceled')`);
+    }
+    if (columns("worktree_integration_jobs").includes("auto_follow_source_id"))
+      raw.exec("ALTER TABLE worktree_integration_jobs DROP COLUMN auto_follow_source_id");
     raw.exec(`ALTER TABLE projects DROP COLUMN auto_cleanup_sessions;
       ALTER TABLE projects DROP COLUMN auto_advance_sessions;
       ALTER TABLE projects DROP COLUMN automation_revision;

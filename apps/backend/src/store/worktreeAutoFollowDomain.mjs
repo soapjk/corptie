@@ -44,3 +44,14 @@ export function changeWorktreeAutoFollow(store, id, expected, fields, replace) {
   store.setRuntimeState(STATE_KEY, { ...entries, [id]: entry });
   return { changed: true, entry };
 }
+
+// A completed Job is retired immediately. Clear its pointer in the same
+// transaction so a newer main commit cannot look like a user-canceled sync.
+export function completeWorktreeAutoFollow(store, job) {
+  const { worktreeId, revision } = job.details.automaticFollow;
+  const entries = store.getRuntimeState(STATE_KEY);
+  const entry = entries?.[worktreeId];
+  if (!entry || entry.revision !== revision || entry.jobId !== job.id) return;
+  store.setRuntimeState(STATE_KEY, { ...entries,
+    [worktreeId]: { ...entry, jobId: null, status: "waiting", reason: null } });
+}

@@ -28,14 +28,14 @@ function fixture() {
       const logical = this.getLogicalSessionByLegacySessionId(id) ?? this.getLogicalSession(id);
       return logical ? {logical, session:this.getSession(logical.legacySessionId)} : null;
     },
-    listWorktreeIntegrationJobsForWorktree(repo, id) {
-      return this.listWorktreeIntegrationJobs(repo).filter(job => {
-        const plan = job.details?.plan ?? job.plan;
-        return plan?.reservedWorktreeIds?.includes(id) || plan?.items?.some(item => item.worktreeId === id);
-      });
+    readAutoFollowDraftId(repo, id, revision) {
+      return this.listWorktreeIntegrationJobs(repo).find(job => job.details?.automaticFollow?.worktreeId === id
+        && job.details.automaticFollow.revision === revision && job.status === "awaiting_confirmation")?.id;
     }
   });
   const jobService = {
+    executionOwner: id => [...jobs.values()].find(job => job.status === "running"
+      && job.details?.plan?.items.some(item => item.worktreeId === id))?.id,
     preflight: async (repo, options) => {
       calls.push(["preflight", repo, options]);
       const job = { id: `job-${++count}`, repositoryId: repo, status: "awaiting_confirmation", planFingerprint: "proof",
@@ -168,6 +168,37 @@ test("actual active execution and Git operation wait then resume", async () => {
     await f.service.tick(); assert.equal(f.calls.length, 0); assert.equal((await f.service.state("tree")).reason, reason);
     f.detail.blockedReason = null; await f.service.tick(); assert.equal(f.calls.filter(call => call[0] === "confirm").length, 1);
   }
+});
+
+test("a running Session that wins the write lock only defers that sync, never discards a conflict", async () => {
+  const f = fixture();
+  await f.enable();
+  await f.service.tick();
+  const first = f.jobs.get((await f.service.state("tree")).jobId);
+  Object.assign(first, { status: "paused", phase: "awaiting_session_idle" });
+  f.detail.blockedReason = "SESSION_BUSY";
+  await f.service.tick();
+  assert.equal((await f.service.state("tree")).reason, "SESSION_BUSY");
+  assert.equal(first.status, "canceled");
+  f.detail.blockedReason = null;
+  await f.service.tick();
+  const next = f.jobs.get((await f.service.state("tree")).jobId);
+  assert.notEqual(next.id, first.id);
+  Object.assign(next, { status: "paused", phase: "awaiting_session_idle" });
+  next.plan.items[0].rebaseStarted = true;
+  await f.service.tick();
+  assert.equal(next.status, "paused");
+  assert.equal((await f.service.state("tree")).reason, "AUTO_FOLLOW_NEEDS_ATTENTION");
+});
+
+test("an aligned source never waits on queue or Session activity", async () => {
+  const f = fixture();
+  f.source.behindMain = 0;
+  f.detail.blockedReason = "SESSION_BUSY";
+  await f.enable();
+  await f.service.tick();
+  assert.equal((await f.service.state("tree")).status, "aligned");
+  assert.deepEqual(f.calls, []);
 });
 
 test("an aligned branch avoids full Git inspections until its tips change", async () => {

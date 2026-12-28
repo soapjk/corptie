@@ -1,6 +1,6 @@
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
-import {asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
+import {asyncMap} from "../utils/asyncCollections.mjs";
 import {withWorktreeOperationLock} from "../runtime/worktreeOperationLock.mjs";
 import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -2526,7 +2526,10 @@ export class WorktreeIntegrationJobService {
     if (this.activeJobs.has(jobId)) return;
     const admitted=(await this.#requireJob(jobId)),scope=this.#writeScope(admitted);
     const delivery = admitted.idempotencyKey?.startsWith("child-delivery:") && ["queued","running"].includes(admitted.status);
-    const blocker=await this.store.readIntegrationBlockerId(admitted.repositoryId,jobId,[...scope],Boolean(delivery));
+    // A paused conflict review may list every tree in its original plan.
+    // Follow checks the actual source Session and Git state under the write lock.
+    const blocker=!admitted.details.automaticFollow &&
+      await this.store.readIntegrationBlockerId(admitted.repositoryId,jobId,[...scope],Boolean(delivery));
     if(blocker || !this.#claimExecution(admitted,scope)) return;
     try {
       let job = (await this.#requireJob(jobId));
@@ -3347,14 +3350,9 @@ export class WorktreeIntegrationJobService {
                 || (!current.operationState && current.conflictFiles?.length)) {
               throw new WorktreeIntegrationJobError("WORKTREE_RECHECK_UNSAFE", "The source Worktree cannot be synchronized in its current Git state.", 409);
             }
-            const executing = await asyncSome(current.sessions ?? [], async binding => {
-              if (!binding.sessionId) return false;
-              const session = await this.store.getSession(binding.sessionId);
-              if (session?.status === "running") return true;
-              const turns = await this.store.listUnsettledSessionTurns?.(binding.sessionId) ?? [];
-              return turns.some(turn => turn.execution_status === "running");
-            });
-            if (executing) throw new WorktreeIntegrationJobError("ACTIVE_SESSION_IN_PROGRESS", "此 Worktree 的会话正在执行，已暂缓同步。", 409);
+            if (await this.store.hasRunningWorktreeSession(recorded.worktreeId)) {
+              throw new WorktreeIntegrationJobError("ACTIVE_SESSION_IN_PROGRESS", "此 Worktree 的会话正在执行，已暂缓同步。", 409);
+            }
             (await this.#item(latest, recorded.worktreeId, {
               mergeStatus: "running", rebaseStarted: true, sourceHeadBefore: recorded.sourceHeadBefore, error: null, startedAt: new Date().toISOString(), completedAt: null
             }, "rebasing", "rebase_started", { auditData: {
@@ -3434,7 +3432,9 @@ export class WorktreeIntegrationJobService {
     if (!await this.authorizeAutomaticFollow(job)) {
       throw new WorktreeIntegrationJobError("AUTO_FOLLOW_NOT_AUTHORIZED", "Automatic follow is disabled or its binding changed.", 409);
     }
-    const inspection = (await this.#associate(await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: [job.details.plan.mainWorktreeId, ...job.details.plan.items.map(item => item.worktreeId)] })));
+    const inspection = await this.inspectRepository(job.repositoryId, {
+      forceFresh: true, worktreeIds: job.details.plan.items.map(item => item.worktreeId)
+    });
     for (const recorded of job.details.plan.items) {
       const current = inspection.worktrees.find(item => item.worktreeId === recorded.worktreeId);
       if (!current || current.availability !== "available"

@@ -177,7 +177,16 @@ export class RepositoryIntegrationRepository {
   }
 
   insertIntegrationJob(input) {
-    const current = this.getLatestWorktreeIntegrationJob(input.repositoryId);
+    // Only server-authorized one-way follow has a separate source. Manual
+    // operations still share the repository slot, including pending reviews.
+    const prior = input.replacesReplanningJobId && this.selectOne(`SELECT auto_follow_source_id
+      FROM worktree_integration_jobs WHERE repository_id=? AND id=? AND status='replanning'`,
+      [input.repositoryId, input.replacesReplanningJobId]);
+    if (input.replacesReplanningJobId && !prior) throw integrationJobActiveError();
+    const source = prior?.auto_follow_source_id ?? input.details?.automaticFollow?.worktreeId ?? "";
+    const current = source ? this.selectOne(`SELECT id,status FROM worktree_integration_jobs
+      WHERE repository_id=? AND auto_follow_source_id=? AND ${currentIntegrationJob}`,
+      [input.repositoryId, source]) : this.getLatestWorktreeIntegrationJob(input.repositoryId);
     if (current) {
       if (current.id !== input.replacesReplanningJobId || current.status !== "replanning") throw integrationJobActiveError();
       this.db.run("UPDATE worktree_integration_jobs SET status='canceled' WHERE id=?", [current.id]);
@@ -189,8 +198,8 @@ export class RepositoryIntegrationRepository {
       `INSERT INTO worktree_integration_jobs (
          id, repository_id, status, phase, plan_fingerprint, fingerprint_version,
          idempotency_key, start_request_fingerprint, start_request_fingerprint_version, details_json,
-         error, created_at, updated_at, confirmed_at, completed_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         error, created_at, updated_at, confirmed_at, completed_at, auto_follow_source_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         requiredText(input.repositoryId, "repositoryId"),
@@ -208,7 +217,8 @@ export class RepositoryIntegrationRepository {
         timestamp,
         timestamp,
         input.confirmedAt ?? null,
-        input.completedAt ?? null
+        input.completedAt ?? null,
+        source
       ]
     );
     this.scheduleSave();
@@ -289,8 +299,9 @@ export class RepositoryIntegrationRepository {
 
   findReplacementIntegrationJobId(repositoryId, excludedId) {
     return this.selectOne(`SELECT id FROM worktree_integration_jobs WHERE repository_id=? AND id<>?
+      AND auto_follow_source_id=(SELECT auto_follow_source_id FROM worktree_integration_jobs WHERE id=?)
       AND status IN ('awaiting_confirmation','queued','running','paused') ORDER BY created_at DESC LIMIT 1`,
-      [repositoryId,excludedId])?.id ?? null;
+      [repositoryId,excludedId,excludedId])?.id ?? null;
   }
 
   listIntegrationRecoveryIds(afterId) {
@@ -311,10 +322,12 @@ export class RepositoryIntegrationRepository {
       ORDER BY created_at`,[repositoryId,worktreeId,worktreeId,worktreeId,worktreeId]).map(worktreeIntegrationJobFromRow);
   }
 
-  getLatestWorktreeIntegrationJob(repositoryId) {
+  getLatestWorktreeIntegrationJob(repositoryId, worktreeId = null) {
     return worktreeIntegrationJobFromRow(this.selectOne(
-      `SELECT * FROM worktree_integration_jobs WHERE repository_id = ? AND ${currentIntegrationJob}
-        ORDER BY created_at DESC LIMIT 1`, [repositoryId]));
+      `SELECT * FROM worktree_integration_jobs WHERE repository_id=? AND ${currentIntegrationJob}
+        AND (? IS NULL OR auto_follow_source_id IN ('',?))
+        ORDER BY auto_follow_source_id=COALESCE(?,'') DESC,created_at DESC LIMIT 1`,
+      [repositoryId, worktreeId, worktreeId, worktreeId]));
   }
 
   retireWorktreeIntegrationJob(id) {
