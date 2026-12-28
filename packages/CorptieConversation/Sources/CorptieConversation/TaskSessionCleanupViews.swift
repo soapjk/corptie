@@ -35,6 +35,7 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     case "CLEANUP_MERGE_REQUIRED": "缺少合入项目维护分支的成功记录"
     case "CLEANUP_GRACE": "距上次任务活动不足 30 分钟"
     case "CLEANUP_DEVICE_PROTECTION": "尚未收到所有设备的无草稿确认"
+    case "STORE_READ_TIMEOUT": String(localized: "主机读取会话数据超时，未完成清理检查。", bundle: .module)
     case "LOCAL_DRAFT": "有草稿或待发送的内容"
     case "TASK_NOT_FINISHED", "CHECKLIST_PENDING": "任务或清单尚未完成"
     case "SESSION_BUSY", "WAITING_INPUT", "START_IN_PROGRESS": "会话正在执行或等待处理"
@@ -177,8 +178,7 @@ public struct TaskSessionCleanupSheet: View {
     @State private var edited = false
     @State private var query = ""
     @State private var loading = true
-    @State private var failed = false
-    @State private var update: ClientUpdateRequired?
+    @State private var failure: TaskSessionCleanup.PreviewFailure?
 
     public init(scope: TaskSessionCleanupScope, cleanup: TaskSessionCleanup, open: @escaping TaskSessionCleanup.OpenClient,
                 protected: @escaping TaskSessionCleanup.Protected, submit: @escaping @MainActor ([TaskSessionCleanupItem]) -> Void) {
@@ -191,7 +191,7 @@ public struct TaskSessionCleanupSheet: View {
 
     public var body: some View {
         let visible = items.filter { query.isEmpty || ($0.title ?? $0.id).localizedCaseInsensitiveContains(query) }
-        let available = visible.filter { $0.state == .eligible && (!scope.completedOnly || verified.contains($0.id)) }
+        let available = visible.filter { scope.canSelect($0, verified: verified, failure: failure) }
         let chosen = available.filter { selected.contains($0.id) }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -202,7 +202,16 @@ public struct TaskSessionCleanupSheet: View {
             TextField("按名称筛选", text: $query)
                 .onChange(of: query) { _, _ in edited = true; selected.removeAll() }
             HStack {
-                Text("已选 \(chosen.count) / \(available.count)").font(.callout)
+                Group {
+                    if !available.isEmpty {
+                        Text("已选 \(chosen.count) / \(available.count)")
+                    } else if loading {
+                        Text("正在检查会话…", bundle: .module)
+                    } else if failure == nil && scope.completedOnly && query.isEmpty {
+                        Text("当前没有符合清理条件的会话", bundle: .module)
+                    }
+                }
+                .font(.callout)
                 Spacer()
                 Button("全选当前结果") { edited = true; selected = Set(available.prefix(500).map(\.id)) }
                     .buttonStyle(.corptieAction).disabled(available.isEmpty || available.count > 500)
@@ -211,11 +220,14 @@ public struct TaskSessionCleanupSheet: View {
             }
             List(selection: Binding(get: { selected }, set: { edited = true; selected = $0 })) {
                 ForEach(visible) { item in
-                    let waiting = scope.completedOnly && item.state == .eligible && !verified.contains(item.id)
+                    let selectable = scope.canSelect(item, verified: verified, failure: failure)
+                    let waiting = item.state == .eligible && !selectable
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.title ?? item.id).lineLimit(2)
-                            if let reason = item.reviewReason, item.state == .eligible && !waiting || item.reason == "CLEANUP_RETAIN" {
+                            if failure != nil && (waiting || item.waitingForReview || item.waitingForDevices) {
+                                Text("未完成检查，已保留会话", bundle: .module).font(.caption).foregroundStyle(.secondary)
+                            } else if let reason = item.reviewReason, item.state == .eligible && !waiting || item.reason == "CLEANUP_RETAIN" {
                                 Text(verbatim: reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                             } else if item.state == .retained {
                                 Text(taskSessionCleanupReason(item.reason)).font(.caption).foregroundStyle(.secondary)
@@ -227,7 +239,7 @@ public struct TaskSessionCleanupSheet: View {
                         if item.pinned == true { Image(systemName: "pin").accessibilityLabel("已固定") }
                     }
                     .tag(item.id)
-                    .selectionDisabled(waiting || item.state != .eligible)
+                    .selectionDisabled(!selectable)
                 }
             }
             #if os(iOS)
@@ -235,10 +247,11 @@ public struct TaskSessionCleanupSheet: View {
             #endif
             .listStyle(.plain)
             .overlay {
-                if !loading && visible.isEmpty && !failed { Text("没有匹配的任务会话").foregroundStyle(.secondary) }
+                if !loading && visible.isEmpty && failure == nil && (!scope.completedOnly || !query.isEmpty) {
+                    Text("没有匹配的任务会话").foregroundStyle(.secondary)
+                }
             }
-            if let update { Text(update.message).font(.callout) }
-            else if failed { Text("未能完成检查，请确认主机版本、连接和权限。可从会话菜单查看删除影响。").font(.callout) }
+            if let failure { failureMessage(failure).font(.callout) }
             if available.count > 500 {
                 Text("每次最多选择 500 个，请缩小选择范围。").font(.callout)
             }
@@ -260,6 +273,16 @@ public struct TaskSessionCleanupSheet: View {
         .frame(minWidth: 480, idealWidth: 540, minHeight: 410, idealHeight: 540)
         #endif
         .task { await load() }
+    }
+
+    private func failureMessage(_ failure: TaskSessionCleanup.PreviewFailure) -> Text {
+        switch failure {
+        case .storeTimeout: Text(taskSessionCleanupReason("STORE_READ_TIMEOUT"))
+        case .disconnected: Text("无法连接到项目所在主机。", bundle: .module)
+        case .denied: Text("当前设备没有清理权限。", bundle: .module)
+        case .update(let update): Text(update.message)
+        case .incomplete: Text("未能完成检查，可从会话菜单查看删除影响。", bundle: .module)
+        }
     }
 
     private func refresh(_ indices: [Int], client: TaskSessionCleanupClient) async throws {
@@ -310,12 +333,15 @@ public struct TaskSessionCleanupSheet: View {
                 }
                 delay = min(delay * 2, 8)
             }
-        } catch let issue as ClientUpdateRequired {
-            update = issue
-            failed = true
-            selected.removeAll()
-            verified.removeAll()
-        } catch { failed = !Task.isCancelled }
+        } catch {
+            guard !Task.isCancelled else { return }
+            let issue = TaskSessionCleanup.PreviewFailure(error)
+            failure = issue
+            if issue.blocksSubmission {
+                selected.removeAll()
+                verified.removeAll()
+            }
+        }
     }
 }
 

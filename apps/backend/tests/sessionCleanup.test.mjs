@@ -37,6 +37,24 @@ test("quick cleanup refuses extra options, duplicated targets and indirect calle
     "NOT_DELIVERED_TO_PARENT");
 });
 
+test("completed preview preserves store timeouts and stops on revoked access",async()=>{
+  const item={...row(1),intent:"completed"};
+  const {workerSessionId,logicalSessionId}=item;
+  const scope={intent:"completed",projectId};
+  const timeout=Object.assign(new Error("read expired"),{code:"STORE_READ_TIMEOUT",statusCode:503});
+  const api=new SessionCleanup({store:{readSessionCleanupCandidates:()=>{throw timeout;}}});
+  await assert.rejects(api.handle("preview",scope,actor),{code:"STORE_READ_TIMEOUT",statusCode:503});
+  api.store.readSessionCleanupCandidates=()=>[item];
+  const verify={...scope,verify:true,targets:[{workerSessionId,logicalSessionId}]};
+  api.deletion.inspect=async()=>{throw timeout;};
+  const {items}=await api.handle("preview",verify,actor);
+  assert.equal(items[0].state,"retained");
+  assert.equal(items[0].reason,"STORE_READ_TIMEOUT");
+  assert.equal(items[0].stamp,null);
+  api.deletion.inspect=async()=>{throw Object.assign(new Error("revoked"),{code:"TASK_DELETE_FORBIDDEN",statusCode:403});};
+  await assert.rejects(api.handle("preview",verify,actor),{code:"TASK_DELETE_FORBIDDEN",statusCode:403});
+});
+
 test("single deletion never expands to a different checkout, projection or child", () => {
   const single = {...row(1),intent:"single",shadows:[row(2)],shared:true};
   const plan = {...safe,sharedWorktree:true,sessionIds:[row(2).sessionId,row(1).sessionId],associatedSessionCount:2};

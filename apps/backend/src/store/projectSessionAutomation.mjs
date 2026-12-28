@@ -19,8 +19,6 @@ const eligible = complete => `${primaryWorker} AND t.parent_logical_session_id I
   AND s.archived=0 AND s.deleted_at IS NULL AND s.session_kind='worker' AND s.active_choice_json IS NULL
   AND NOT EXISTS (SELECT 1 FROM logical_sessions child WHERE child.parent_logical_session_id=t.logical_session_id
     AND child.session_kind='worker' AND child.deleted_at IS NULL AND child.deletion_status IS NOT 'deleted')
-  AND NOT EXISTS (SELECT 1 FROM session_items i WHERE i.session_id=s.id
-    AND i.type IN ('userInput','approval','choice') AND i.status IN ('pending','dispatching'))
   AND NOT EXISTS (SELECT 1 FROM agent_operations failed WHERE failed.session_id=s.id AND failed.status IN ('failed','cancelled')
     ${complete ? `AND NOT EXISTS (SELECT 1 FROM session_mailbox_messages m
       WHERE m.operation_id=failed.operation_id AND ${settledWakeup}
@@ -35,9 +33,12 @@ const eligible = complete => `${primaryWorker} AND t.parent_logical_session_id I
     AND (b.stopped=1 OR b.pause_reason IS NOT NULL OR EXISTS (SELECT 1 FROM verification_budget_charges c
       WHERE c.instruction_id=b.instruction_id AND c.status IN ('running','reserved'))))`;
 
-const scope = `FROM projects p JOIN logical_sessions t ON p.id=t.project_id
-  JOIN sessions s ON t.legacy_session_id=s.id AND s.project_id=p.id
-  JOIN provider_thread_bindings b ON b.provider_thread_id=t.active_thread_id AND b.logical_session_id=t.logical_session_id AND b.state='active'`;
+// Keep the logical ID lookup before the session probes. Otherwise SQLite can
+// walk the archived/pinned index and check unrelated sessions' message histories.
+const scope = `FROM logical_sessions t
+  CROSS JOIN sessions s ON s.id=t.legacy_session_id AND s.project_id=t.project_id
+  CROSS JOIN projects p ON p.id=t.project_id
+  CROSS JOIN provider_thread_bindings b ON b.provider_thread_id=t.active_thread_id AND b.logical_session_id=t.logical_session_id AND b.state='active'`;
 
 export function readProjectAutomationPage(store, { advance, cleanup, cursor = "" }) {
   // Reviewing a completed session is independent of permission to delete it.
@@ -77,7 +78,9 @@ export function currentAutomationScope(store, id, purpose, operationId = null) {
         ${complete ? `AND NOT EXISTS (SELECT 1 FROM agent_operations op WHERE op.operation_id=m.operation_id
           AND op.session_id=s.id AND op.status IN ('completed','failed','cancelled') AND ${settledWakeup})` : ""})
       AND ${operationId ? `NOT EXISTS (SELECT 1 FROM agent_operations o WHERE o.session_id=s.id AND o.status IN ('queued','running') AND o.operation_id<>?)`
-        : `NOT ${sessionArchiveBlocked} AND t.execution_status NOT IN ('running','queued','blocked')`}`,
+        : `NOT ${sessionArchiveBlocked} AND t.execution_status NOT IN ('running','queued','blocked')`}
+      AND NOT EXISTS (SELECT 1 FROM session_items i WHERE i.session_id=s.id
+        AND i.type IN ('userInput','approval','choice') AND i.status IN ('pending','dispatching'))`,
     [id, operationId ? "mailbox:" + operationId : "", ...operationId ? [operationId] : []]);
   if (!row?.userId) return null;
   const turn = store.selectOne(`SELECT final_item_id,execution_status,binding_id,sync_health,COALESCE(ended_at,updated_at) AS finished FROM session_turns
@@ -110,20 +113,23 @@ export function automationPlans(store, id) {
 }
 
 export function automationEvidence(store, id, purpose, summary) {
-  const current = currentAutomationScope(store,id,purpose);
-  if (!current) return null;
-  summary ??= JSON.parse(store.getWorkerSession(id).user_summary_json ?? "null");
+  // Reject stale summaries before looking through the session's history for
+  // unanswered interactions. Those may belong to any earlier turn.
+  summary ??= JSON.parse(store.getWorkerSession(id)?.user_summary_json ?? "null");
   const content = summary?.content;
-  if (summary?.state !== "ready" || content?.disposition !== purpose || content.targetMessageId !== current.replyId
-      || !content.sourceRefs?.includes(current.userId) || !content.sourceRefs.includes(current.replyId)
+  if (summary?.state !== "ready" || content?.disposition !== purpose
+      || purpose === "complete" && !["not_required","attention"].includes(content.intervention)
       || !content.basis?.hash || content.basis.hash !== new TaskSummaryRepository(store).basis(id)?.hash) return null;
+  const current = currentAutomationScope(store,id,purpose);
+  if (!current || content.targetMessageId !== current.replyId
+      || !content.sourceRefs?.includes(current.userId) || !content.sourceRefs.includes(current.replyId)) return null;
   const plans = automationPlans(store,id);
   if (plans.some(({plan,runtime})=>!plan.steps?.length || runtime.pauseReason || !runtime.state
       || ["cancelled","paused_user","paused_budget","waiting_user","waiting_dependency","running","queued"].includes(runtime.state)
       || plan.steps.some(step=>step.status==="blocked" || step.requiresUser && step.status!=="completed"))) return null;
   const remaining = plans.filter(({plan})=>plan.steps.some(step=>step.status!=="completed"));
   if (purpose === "complete") {
-    if (remaining.length || plans.some(({runtime})=>runtime.state==="needs_attention") || !current.workspace || !["not_required","attention"].includes(content.intervention)) return null;
+    if (remaining.length || plans.some(({runtime})=>runtime.state==="needs_attention") || !current.workspace) return null;
     for (const {updatedAt} of plans) current.lastActivityAt=Math.max(current.lastActivityAt,Date.parse(updatedAt));
     if (!Number.isFinite(current.lastActivityAt)) return null;
   } else if (content.intervention !== "required" || !content.nextAction || remaining.length>1

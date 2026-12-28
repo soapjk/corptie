@@ -154,8 +154,10 @@ export class SessionCleanup {
                 reason=this.retentionReason(row,stamp);
                 if (reason==="CLEANUP_DEVICE_PROTECTION") protectionStamp=window.stamp;
               }
+            } catch (error) {
+              if (intent==="completed" && ["UPDATE_REQUIRED","DEVICE_AUTH_CHANGED","TASK_DELETE_FORBIDDEN"].includes(error.code)) throw error;
+              reason = error.code === "STORE_READ_TIMEOUT" ? error.code : "INSPECTION_FAILED";
             }
-            catch { reason = "INSPECTION_FAILED"; }
           }
           items[index] = {workerSessionId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
             ...(reason==="CLEANUP_PENDING_REVIEW" && {reviewing:true}),

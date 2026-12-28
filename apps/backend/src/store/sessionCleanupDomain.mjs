@@ -68,10 +68,10 @@ const batchChecks = `
       OR EXISTS (SELECT 1 FROM artifact_session_publish_operations WHERE logical_session_id IN (t.logical_session_id,s.id))
       THEN 'ARTIFACT_ATTACHED'`;
 
-const projectionFields = `t.logical_session_id AS logicalSessionId, s.id AS sessionId,
+const projectionFields = (completed = false) => `t.logical_session_id AS logicalSessionId, s.id AS sessionId,
   t.active_workspace_id AS workspace, w.worktree_id AS deliveryTree, t.active_thread_id AS thread, t.routing_version AS route,
-  (SELECT id FROM session_items WHERE session_id=s.id AND type='userMessage'
-    ORDER BY created_at DESC,id DESC LIMIT 1) AS latestUserMessage,
+  ${completed ? "" : `(SELECT id FROM session_items WHERE session_id=s.id AND type='userMessage'
+    ORDER BY created_at DESC,id DESC LIMIT 1) AS latestUserMessage,`}
   (SELECT json_group_array(provider_id) FROM provider_thread_bindings
     WHERE logical_session_id=t.logical_session_id AND provider_session_id IS NOT NULL) AS providers`;
 
@@ -95,7 +95,7 @@ function resumableCleanup(store, projectId, row, sessions, workspace) {
 
 function singleScope(store, projectId, row) {
   const id = row.logicalSessionId;
-  const shadows = store.selectAll(`SELECT ${projectionFields},
+  const shadows = store.selectAll(`SELECT ${projectionFields()},
       CASE WHEN links.parent_worker_session_id<>? OR t.project_id IS NOT ? OR s.id IS NULL THEN 'RELATED_SESSIONS'
         ${activityChecks(true,{delegate:true})} END AS reason
     FROM (SELECT shadow_session_id,parent_worker_session_id FROM coordination_shadow_sessions WHERE main_session_id=?
@@ -123,11 +123,12 @@ function singleScope(store, projectId, row) {
 }
 
 // Reused in the writer transaction that freezes the exact inspected selection.
-function candidates(store, projectId, targets, cursor = "", intent = "batch") {
+function candidates(store, projectId, targets, cursor = "", intent = "batch", forReview = false) {
   const single = intent === "single";
+  const completed = intent === "completed";
   if (single && targets?.length !== 1) reject("CLEANUP_INVALID_SCOPE");
-  const rows = store.selectAll(`SELECT ${projectionFields}, t.title, (s.pinned OR t.pinned) AS pinned,
-      ${intent === "completed" ? "CASE WHEN json_valid(t.user_summary_json) THEN t.user_summary_json END AS summary, t.parent_logical_session_id AS parent, g.repository_id AS repositoryId," : ""}
+  const rows = store.selectAll(`SELECT ${projectionFields(completed)}, t.title, (s.pinned OR t.pinned) AS pinned,
+      ${completed ? "CASE WHEN json_valid(t.user_summary_json) THEN t.user_summary_json END AS summary, t.parent_logical_session_id AS parent, g.repository_id AS repositoryId," : ""}
       t.lifecycle_state AS lifecycle, ${single ? "NULL" : "r.execution_status"} AS lastState,
       COALESCE(w.worktree_id,t.active_workspace_id) IS NOT NULL
         AND (g.dedicated IS NOT 1 OR g.is_main OR g.availability!='available' OR g.detached OR g.locked OR g.prunable
@@ -148,7 +149,7 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
       AND t.deletion_status IS NOT 'deleted' ${single ? "" : "AND t.archived=0 AND s.archived=0"}
       ${targets ? "AND t.logical_session_id IN (SELECT value FROM json_each(?))" : "AND t.logical_session_id>?"}
     ORDER BY t.logical_session_id ${targets ? "" : "LIMIT 101"}`, targets ? [projectId, JSON.stringify(targets.map(t => t.workerSessionId))] : [projectId,cursor]);
-  const binding = intent === "completed" && projectGitHandlers.getProjectGitBinding(store,projectId);
+  const binding = completed && projectGitHandlers.getProjectGitBinding(store,projectId);
   return rows.map(row => {
     const { logicalSessionId, sessionId, title, workspace, deliveryTree, lastState } = row;
     const item = { workerSessionId:logicalSessionId, logicalSessionId, sessionId, title, providers:JSON.parse(row.providers),
@@ -156,9 +157,9 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
     if (workspace && deliveryTree && workspace !== deliveryTree) row.reason ??= "WORKSPACE_CHANGED";
     if (single) return {...item, ...singleScope(store,projectId,row)};
     const finished = lastState ? lastState === "completed" : row.lifecycle === "done";
-    const batchItem = { ...item, reason:row.reason ?? (row.treeUnavailable ? "WORKTREE_UNAVAILABLE" : finished ? null : "TASK_NOT_FINISHED"),
-      stamp:createHash("sha256").update(JSON.stringify([sessionId,item.workspace,row.latestUserMessage])).digest("hex") };
-    if (intent !== "completed" || batchItem.reason) return batchItem;
+    const reason = row.reason ?? (row.treeUnavailable ? "WORKTREE_UNAVAILABLE" : finished ? null : "TASK_NOT_FINISHED");
+    if (!completed) return {...item,reason,stamp:automationKey([sessionId,item.workspace,row.latestUserMessage])};
+    if (reason) return {...item,reason};
     if (item.pinned || row.parent || !item.workspace) return {...item,
       reason:item.pinned ? "SESSION_PINNED" : row.parent ? "RELATED_SESSIONS" : "WORKTREE_UNAVAILABLE"};
     const summary = JSON.parse(row.summary ?? "null");
@@ -168,13 +169,20 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch") {
       return {...item, reason:"CLEANUP_RETAIN", reviewReason:summary.cleanup.reason};
     if (binding?.status!=="ready" || binding.repositoryId!==row.repositoryId || binding.worktreeId===item.workspace)
       return {...item,reason:"WORKTREE_UNAVAILABLE"};
+    // Like the timer, the first page only queues unreviewed IDs. The queue
+    // checks the full scope before reading model inputs. No clearance or
+    // selection stamp is issued until the review and targeted checks pass.
+    if (!targets && !summary.cleanup) return {...item,reason:"CLEANUP_PENDING_REVIEW"};
     const evidence=automationEvidence(store,logicalSessionId,"complete",summary);
     if (!evidence || evidence.projectId!==projectId || item.workspace!==evidence.workspace)
       return {...item,reason:"CLEANUP_SCOPE_CHANGED"};
-    if (!summary.cleanup) return {...item,reason:"CLEANUP_PENDING_REVIEW"};
-    return {...batchItem,projectId,repositoryId:binding.repositoryId,projectGitBinding:binding,
+    if (!summary.cleanup) return {...item,reason:"CLEANUP_PENDING_REVIEW",...(forReview && {reviewContent:summary.content})};
+    // The eligibility query already selected the latest user message. Bind
+    // exactly that message without a second lookup in the history.
+    const batchStamp=automationKey([sessionId,item.workspace,evidence.userId]);
+    return {...item,reason,projectId,repositoryId:binding.repositoryId,projectGitBinding:binding,
       revision:evidence.revision,automatic:evidence.autoCleanupSessions===1,lastActivityAt:evidence.lastActivityAt,
-      stamp:automationKey([evidence.stamp,binding,batchItem.stamp,summary.content.generation]),reviewReason:summary.cleanup.reason};
+      stamp:automationKey([evidence.stamp,binding,batchStamp,summary.content.generation]),reviewReason:summary.cleanup.reason};
   });
 }
 
@@ -196,10 +204,10 @@ export const sessionCleanupHandlers = {
     const result=[];
     // Re-read on dequeue. Both the timer and the open sheet use this path,
     // and a previous batch may already have annotated all of these sessions.
-    const items=candidates(store,projectId,ids.map(workerSessionId=>({workerSessionId})),"","completed");
+    const items=candidates(store,projectId,ids.map(workerSessionId=>({workerSessionId})),"","completed",true);
     for (const item of items) {
       if (item.reason!=="CLEANUP_PENDING_REVIEW") continue;
-      const {basis,generation,focus,progress,messageSummary,reason}=JSON.parse(store.getWorkerSession(item.workerSessionId).user_summary_json).content;
+      const {basis,generation,focus,progress,messageSummary,reason}=item.reviewContent;
       const user=`SELECT substr(i.text,1,1000) AS text FROM session_items i
         WHERE i.session_id=? AND i.type='userMessage' AND ${visibleItem}`;
       const first=store.selectOne(user+" ORDER BY i.created_at,i.id LIMIT 1",[item.sessionId]);
