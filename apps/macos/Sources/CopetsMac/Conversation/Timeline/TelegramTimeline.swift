@@ -18,7 +18,7 @@ struct TelegramTimeline: NSViewRepresentable {
     private struct RowVersion: Equatable, Sendable {
         let revision: Int
         let expanded: Bool
-        let phase: String?
+        let phase: ExecutionToolLabel?
         let identity: ConversationReplyIdentity?
         let streaming: Bool
         let actions: Bool
@@ -27,7 +27,7 @@ struct TelegramTimeline: NSViewRepresentable {
         init(_ row: AppKitChatTimelineRow, invalidate: Bool = false) {
             revision = row.contentRevision
             expanded = row.isExpanded
-            phase = row.phaseButtonTitle
+            phase = row.phaseButtonLabel
             identity = row.replyIdentity
             streaming = row.isStreamingReply
             actions = row.showsReplyActions
@@ -60,17 +60,22 @@ struct TelegramTimeline: NSViewRepresentable {
             let changed = enabled != processClockEnabled
             guard changed || (enabled && rowsChanged) else { return }
             processClockEnabled = enabled
+            if changed {
+                let visible = table.visibleRows()
+                if visible.location != NSNotFound {
+                    for position in visible.location..<NSMaxRange(visible) where position < table.count {
+                        (table.viewNecessary(at: position) as? TelegramTimelineRow)?.setProcessClockActive(enabled)
+                    }
+                }
+            }
             guard let index = rows.lastIndex(where: {
-                $0.nativeStyle == .process && $0.processState == .running
+                $0.nativeStyle == .process && $0.processState == .running && $0.processLayout != .tools
             }) else {
                 stopProcessClock()
                 return
             }
             // The bottom spacer is row zero; prepending older history preserves this index.
             let position = rows.count - index
-            if changed, position < table.count, let view = table.viewNecessary(at: position) as? TelegramTimelineRow {
-                view.setProcessClockActive(enabled)
-            }
             guard enabled, rows[index].processStartedAt != nil else {
                 stopProcessClock()
                 return
@@ -419,31 +424,41 @@ struct TelegramTimeline: NSViewRepresentable {
             let scope = input.sessionID
             let language = row.processLanguageCode ?? AppLanguageController.shared.languageCode
             for section in ExecutionPhaseSections(steps: row.processSteps, phases: phases,
-                                                   disclosure: disclosure, language: language) {
-                let id = parentID + "/" + section.id
-                var button = AppKitChatTimelineRow(id: id, contentRevision: row.contentRevision,
-                    nativeText: "", copyText: "", nativeStyle: .process, title: "", metadata: "",
-                    expandableTurnId: id, isExpanded: section.expanded, showsHeader: false)
-                button.phaseButtonTitle = section.title
-                button.phaseButtonAction = { [session = $disclosureSession, states = $disclosures, revision = $disclosureRevision] in
-                    if session.wrappedValue != scope {
-                        states.wrappedValue.removeAll()
-                        session.wrappedValue = scope
+                                                   layout: row.processLayout, disclosure: disclosure,
+                                                   live: row.processState == .running, language: language) {
+                if let label = section.label {
+                    let id = parentID + "/" + section.id
+                    var button = AppKitChatTimelineRow(id: id, contentRevision: row.contentRevision,
+                        nativeText: "", copyText: "", nativeStyle: .process, title: "", metadata: "",
+                        expandableTurnId: id, isExpanded: section.expanded,
+                        processState: label.running ? .running : .completed, showsHeader: false)
+                    button.processLayout = .tools
+                    button.phaseButtonLabel = label
+                    button.isNestedCall = section.nested
+                    button.sessionID = row.sessionID
+                    button.phaseButtonAction = { [session = $disclosureSession, states = $disclosures, revision = $disclosureRevision] in
+                        if session.wrappedValue != scope {
+                            states.wrappedValue.removeAll()
+                            session.wrappedValue = scope
+                        }
+                        var next = states.wrappedValue[parentID] ?? disclosure
+                        section.toggle(in: &next)
+                        states.wrappedValue[parentID] = next
+                        revision.wrappedValue &+= 1
                     }
-                    var next = states.wrappedValue[parentID] ?? disclosure
-                    section.toggle(in: &next)
-                    states.wrappedValue[parentID] = next
-                    revision.wrappedValue &+= 1
+                    button.processParentID = parentID
+                    rows.append(button)
                 }
-                button.processParentID = parentID
-                rows.append(button)
                 for step in row.processSteps[section.visibleSteps] {
+                    let text = step.isCommentary ? (step.detail ?? step.title) : ""
                     var child = AppKitChatTimelineRow(id: row.id + "/step/" + step.id,
-                        contentRevision: row.contentRevision, nativeText: "", copyText: "",
-                        nativeStyle: .process, title: "", metadata: "", expandableTurnId: nil,
-                        isExpanded: true, processSteps: [step], showsHeader: false)
+                        contentRevision: row.contentRevision, nativeText: text, copyText: text,
+                        nativeStyle: step.isCommentary ? .agent : .process, title: "", metadata: "", expandableTurnId: nil,
+                        isExpanded: !step.isCommentary, processSteps: step.isCommentary ? [] : [step], showsHeader: false)
+                    child.sessionID = row.sessionID
                     child.processParentID = row.id
-                    child.processStep = step
+                    child.isCommentary = step.isCommentary
+                    if !step.isCommentary { child.processStep = step }
                     rows.append(child)
                 }
             }

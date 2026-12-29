@@ -295,12 +295,13 @@ struct PadTimelineProjectionTests {
             #"[{"id":"tool","turnId":"turn","type":"mcpToolCall","title":"Fetch records","text":"Fetching","turnStatus":"running","status":"running"}]"#.utf8))
         workspace.messages = running
         #expect(workspace.activeProcessEntryID == "process:turn")
-        #expect(workspace.processPresentations["process:turn"]?.currentStepTitle == "Fetch records")
+        #expect(workspace.processPresentations["process:run:tool"]?.currentStepTitle == "Fetch records")
 
         let finishedTool = try JSONDecoder().decode([ClientMessage].self, from: Data(
             #"[{"id":"tool","turnId":"turn","type":"mcpToolCall","title":"Fetch records","text":"Done","turnStatus":"running","status":"completed"}]"#.utf8))
         workspace.messages = finishedTool
         #expect(workspace.activeProcessEntryID == "process:turn")
+        #expect(workspace.processPresentations["process:run:tool"]?.currentStepTitle == nil)
         #expect(workspace.processPresentations["process:turn"]?.currentStepTitle == nil)
 
         let completed = try JSONDecoder().decode([ClientMessage].self, from: Data(

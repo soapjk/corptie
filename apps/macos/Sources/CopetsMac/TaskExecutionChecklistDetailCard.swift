@@ -36,7 +36,7 @@ struct ConversationChecklistDockProjection {
         let sameStructure = rows.count == previousRows.count && zip(previousRows, rows).allSatisfy { old, next in
             if onlyTail, next.id != rows.last?.id {
                 onlyTail = old.contentRevision == next.contentRevision && old.isExpanded == next.isExpanded
-                    && old.phaseButtonTitle == next.phaseButtonTitle && old.replyIdentity == next.replyIdentity
+                    && old.phaseButtonLabel == next.phaseButtonLabel && old.replyIdentity == next.replyIdentity
                     && old.isStreamingReply == next.isStreamingReply && old.showsReplyActions == next.showsReplyActions
             }
             return old.id == next.id && old.coordinationEvent == next.coordinationEvent && old.expandableTurnId == next.expandableTurnId

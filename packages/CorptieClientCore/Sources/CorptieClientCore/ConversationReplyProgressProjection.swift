@@ -1,7 +1,7 @@
 import Foundation
 
-/// Retains source payloads while presenting one live explanation and archiving
-/// older explanations alongside the original tool/process steps.
+/// Preserve the source order and streaming message identities while running.
+/// At completion, keep the same order in a single disclosure above the answer.
 public enum ConversationReplyProgressProjection {
     // Only the host's :failure envelope is a background diagnostic.
     // Preserve actionable requests, approvals and ordinary system events.
@@ -102,11 +102,66 @@ public enum ConversationReplyProgressProjection {
             let completed = ["complete", "completed"].contains(lastStatus ?? "")
                 || intermediate.contains { entries[$0].processReplyCompleted }
             let ended = completed || ["failed", "error", "cancelled", "canceled", "interrupted"].contains(lastStatus ?? "")
-            let latest = ended ? nil : intermediate.last { if case .message = entries[$0].kind { return true }; return false }
+            let request = input?.timelineTurnID == turnID ? input : nil
+            if !ended {
+                if intermediate.contains(where: { entries[$0].processLayout == .elapsed }) {
+                    for entry in entries[segment] { append(entry) }
+                    continue
+                }
+                let process = intermediate.first { entries[$0].isProcessGroup }.map { entries[$0] }
+                let id: String
+                let identity: String?
+                if let process, case .process(let key, _) = process.kind {
+                    id = key
+                    identity = process.processRowIdentity
+                } else {
+                    id = turnID ?? entries[first].id
+                    identity = entries[first].messageItems.first.map { "commentary:" + $0.id }
+                }
+                let firstItem = intermediate.lazy.compactMap { index -> Item? in
+                    switch entries[index].kind {
+                    case .message(let item): return item
+                    case .process(_, let items): return items.first
+                    }
+                }.first
+                let state: ConversationProcessState
+                switch lastStatus {
+                case "sending": state = .sending
+                case "confirmingdelivery": state = .confirmingDelivery
+                case "waiting": state = .waiting
+                default: state = .running
+                }
+                let startedAt = request?.processStartedAt ?? process?.replyStartedAt
+                    ?? firstItem?.processStartedAt ?? firstItem?.createdAt
+                let execution = request?.executionTurn ?? entries[first].executionTurn
+                let headerIndex = min(first, plans.first ?? first)
+                var hasParagraph = false
+                for current in segment {
+                    var entry = entries[current]
+                    if current == headerIndex {
+                        append(.init(kind: .process(turnId: id, items: []), processReplyState: state,
+                            processRowIdentity: identity, replyStartedAt: startedAt,
+                            executionTurn: execution, processLayout: .elapsed))
+                    }
+                    if case .process(let key, let items) = entry.kind {
+                        guard let head = items.first else { continue }
+                        append(.init(kind: .process(turnId: key, items: items), processReplyState: state,
+                            processRowIdentity: "run:" + head.id, replyStartedAt: startedAt,
+                            executionTurn: execution, processLayout: .tools))
+                    } else {
+                        if isIntermediate(current) {
+                            entry.sharesProgressSlot = hasParagraph
+                            hasParagraph = true
+                        }
+                        append(entry)
+                    }
+                }
+                continue
+            }
             var archived: [Item] = []
             var processID: String?
             var processIdentity: String?
-            for child in intermediate where child != latest {
+            for child in intermediate {
                 switch entries[child].kind {
                 case .message(let item): archived.append(item)
                 case .process(let id, let items):
@@ -120,14 +175,11 @@ public enum ConversationReplyProgressProjection {
                 }
                 return false
             }
-            // Keep the live explanation above the activity it describes. The
-            // history and standalone plans still precede the final response.
+            // Standalone plans and actionable questions stay outside the archive.
             for preceding in start..<first where !isQuestion(preceding) && !isPlan(preceding) { append(entries[preceding]) }
-            if let latest { result.append(entries[latest]) }
             if (!completed || !archived.isEmpty), let archiveID = processID ?? archived.first.map({ "commentary:" + $0.id }) {
-                let request = input?.timelineTurnID == turnID ? input : nil
                 var reason: String?
-                if ended && !completed {
+                if !completed {
                     reason = intermediate.lazy.compactMap { entries[$0].processFailureDetail }.last
                         ?? request?.timelineFailureDetail
                     // An earlier warning is not an explanation for stopping the turn.
@@ -139,19 +191,8 @@ public enum ConversationReplyProgressProjection {
                     }
                 }
                 result.append(.init(kind: .process(turnId: archiveID, items: archived),
-                    processReplyCompleted: completed, processReplyState: {
-                        if completed { return .completed }
-                        switch lastStatus?.lowercased() {
-                        case "sending": return .sending
-                        case "confirmingdelivery": return .confirmingDelivery
-                        case "waiting": return .waiting
-                        case "failed", "error": return .failed
-                        case "cancelled", "canceled", "interrupted": return .cancelled
-                        case .some: return .running
-                        case nil: return intermediate.compactMap { entries[$0].processReplyState }.last
-                            ?? ConversationProcessPresentation.state(for: archived)
-                        }
-                    }(), processFailureDetail: reason,
+                    processReplyCompleted: completed, processReplyState: completed ? .completed :
+                        (["failed", "error"].contains(lastStatus ?? "") ? .failed : .cancelled), processFailureDetail: reason,
                     processRowIdentity: processIdentity, replyStartedAt:
                         request?.processStartedAt
                         ?? intermediate.lazy.compactMap { entries[$0].replyStartedAt }.first,
@@ -166,8 +207,8 @@ public enum ConversationReplyProgressProjection {
     }
 
     public static func archivedProcess<Item: ConversationTimelineItem>(forRowID rowID: String, in entries: [ConversationEntry<Item>]) -> ConversationEntry<Item>? {
-        guard rowID.hasPrefix("message:") else { return nil }
-        let itemID = String(rowID.dropFirst("message:".count))
+        guard let prefix = ["message:", "process:run:", "process:commentary:"].first(where: { rowID.hasPrefix($0) }) else { return nil }
+        let itemID = String(rowID.dropFirst(prefix.count))
         return entries.first { entry in
             if case .process(_, let items) = entry.kind { return items.contains { $0.id == itemID } }
             return false
@@ -200,23 +241,34 @@ public enum ConversationReplyProgressProjection {
         aliases.reserveCapacity(source.count * 2)
         var bounds: [String: ReplyBounds] = [:]
         var processStates: [String: ConversationProcessState] = [:]
+        var elapsedStarts: [String: String] = [:]
+        var precedingClock: String?
         for entry in projected {
             aliases[entry.id] = entry.id
             let items: [Item]
             switch entry.kind {
-            case .message: items = entry.messageItems
+            case .message(let item):
+                items = entry.messageItems
+                if let precedingClock, ConversationPresentationKind.isCommentary(type: item.type, presentationRole: item.presentationRole) {
+                    aliases["process:commentary:" + item.id] = precedingClock
+                }
             case .process(let turnID, let value):
-                aliases["process:" + turnID] = entry.id
+                if entry.processLayout != .tools || aliases["process:" + turnID] == nil {
+                    aliases["process:" + turnID] = entry.id
+                }
+                if entry.processLayout == .elapsed { elapsedStarts[entry.id] = entry.replyStartedAt }
                 items = value
                 processStates[entry.id] = entry.processReplyState ?? ConversationProcessPresentation.state(for: value)
             }
+            precedingClock = entry.processLayout == .elapsed ? entry.id : nil
             for item in items { aliases["message:" + item.id] = entry.id }
         }
         // Old process segments can merge; map them by retained source identity.
         for entry in source {
-            if case .process(_, let items) = entry.kind,
-               let target = items.lazy.compactMap({ aliases["message:" + $0.id] }).first {
-                aliases[entry.id] = target
+            if case .process(_, let items) = entry.kind, let head = items.first,
+               let target = aliases["message:" + head.id] {
+                if processStates[entry.id] == nil { aliases[entry.id] = target }
+                aliases["process:run:" + head.id] = target
             }
         }
         // Accumulate dates per conversational segment, not raw turn ID: old
@@ -273,6 +325,10 @@ public enum ConversationReplyProgressProjection {
             }
         }
         flushBounds()
+        // A commentary-only reply need not have a process row in the source.
+        for (row, value) in elapsedStarts where bounds[row]?.startedAt == nil {
+            bounds[row] = ReplyBounds(startedAt: parseDate(value), endedAt: nil)
+        }
         return Result(entries: projected, rowIDsBySourceID: aliases, boundsByRowID: bounds)
     }
 }

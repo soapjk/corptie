@@ -828,7 +828,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                 var row = AppKitChatTimelineRow(id: id, contentRevision: hash.finalize(),
                     nativeText: "", copyText: "", nativeStyle: .process, title: "", metadata: "",
                     expandableTurnId: id, isExpanded: open, showsHeader: false)
-                row.phaseButtonTitle = title
+                row.phaseButtonLabel = .init(earlier: title)
                 row.processParentID = original.id
                 row.sessionID = original.sessionID
                 result.append(row)

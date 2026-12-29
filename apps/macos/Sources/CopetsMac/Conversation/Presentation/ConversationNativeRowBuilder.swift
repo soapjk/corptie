@@ -301,13 +301,13 @@ struct ConversationNativeRowBuilder {
             isExpanded = expanded
             processSubagentCount = ConversationExecutionProjection.subagentCount(for: items)
             processCount = ConversationExecutionProjection.displayedCount(for: items)
-            processDuration = executionProcessDurationText(for: items)
+            processDuration = entry.processLayout == .tools ? nil : executionProcessDurationText(for: items)
             processState = turn?.processState ?? entry.processReplyState
                 ?? (entry.processReplyCompleted ? .completed : projectedProcessState(for: items))
             let replyStart = (turn?.startedAt ?? entry.replyStartedAt).flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:))
                 ?? ConversationProcessPresentation.startedAt(for: items)
-            processStartedAt = !items.isEmpty && processState == .running ? replyStart : nil
-            if turn != nil || entry.processReplyState != nil, let start = replyStart {
+            processStartedAt = entry.processLayout != .tools && processState == .running ? replyStart : nil
+            if entry.processLayout != .tools, turn != nil || entry.processReplyState != nil, let start = replyStart {
                 // Segment end times do not stop the aggregate reply clock.
                 let end = processState == .running ? Date() : turn?.endedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)) ?? items.flatMap { [$0.processEndedAt, $0.createdAt] }
                     .compactMap { $0.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)) }.max()
@@ -393,6 +393,7 @@ struct ConversationNativeRowBuilder {
             row.queuedMessageTaskID = item.taskId
         }
         if row.nativeStyle == .process {
+            row.processLayout = entry.processLayout
             row.processPhases = ExecutionPhase.project(processSteps)
             row.processLanguageCode = AppLanguageController.shared.languageCode
             row.processFailureDetail = entry.processFailureDetail
@@ -591,6 +592,7 @@ struct ConversationNativeRowBuilder {
             let expanded = (!items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty)
                 && expandedTurnIds.contains(entry.processDisclosureID(resolvedTurn: turn))
             hasher.combine(turn)
+            hasher.combine(entry.processLayout)
             hasher.combine(entry.processReplyCompleted)
             hasher.combine(entry.processReplyState)
             hasher.combine(entry.processFailureDetail)
@@ -616,6 +618,16 @@ struct ConversationNativeRowBuilder {
             }
             if expanded {
                 items.forEach { hasher.combine(itemSignature($0)) }
+            } else if entry.processLayout == .tools {
+                // A parallel command can finish while the last call is unchanged.
+                for item in items {
+                    hasher.combine(item.id)
+                    hasher.combine(item.status)
+                    hasher.combine(item.toolExecution?.status)
+                    hasher.combine(item.toolExecution?.name)
+                    hasher.combine(item.toolExecution?.input)
+                    if item.toolExecution?.status == "failed" { hasher.combine(item.toolExecution?.result) }
+                }
             }
         }
         return hasher.finalize()

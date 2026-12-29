@@ -1629,6 +1629,16 @@ final class PadWorkspace {
         return PadTimelineReadingPosition.resolve(rowID) { timelineRowAliases[$0] }
     }
 
+    /// A reading anchor follows a tool into the finished reply. Its expansion
+    /// belongs to the live run and must never open the entire transcript.
+    func resolveProcessDisclosureRowID(_ rowID: String) -> String? {
+        guard let target = resolveTimelineRowID(rowID) else { return nil }
+        if target == rowID { return target }
+        guard let entry = displayEntryByID[target], entry.isProcessGroup else { return nil }
+        if rowID.hasPrefix("process:run:"), entry.processLayout != .tools { return nil }
+        return target
+    }
+
     func toggleAutomation(_ id: String) {
         if let child = automationRows.byID[id], let group = displayEntryByID[child.parentID]?.automationGroup {
             group.toggle(child.row.key, in: &automationDisclosures)
@@ -1961,7 +1971,7 @@ final class PadWorkspace {
             let state = entry.processReplyState ?? ConversationProcessPresentation.state(for: items)
             let currentStepTitle = state == .running ? processRows[entry.id]?.steps.last?.currentActionTitle : nil
             let bounds = processReplyBounds[entry.id]
-            let duration = bounds?.startedAt.flatMap { start in
+            let duration = entry.processLayout == .tools ? nil : bounds?.startedAt.flatMap { start in
                 (state == .running ? now : bounds?.endedAt).flatMap { end in
                     ConversationProcessPresentation.durationText(startedAt: start, endingAt: end,
                         showSeconds: state == .running)
@@ -1973,7 +1983,7 @@ final class PadWorkspace {
                 currentStepTitle: currentStepTitle, subagentCount: ConversationExecutionProjection.subagentCount(for: items)))
         }, uniquingKeysWith: { _, latest in latest })
         activeProcessEntryID = displayEntries.last(where: {
-            processPresentations[$0.id]?.state == .running
+            $0.processLayout != .tools && processPresentations[$0.id]?.state == .running
         })?.id
     }
 

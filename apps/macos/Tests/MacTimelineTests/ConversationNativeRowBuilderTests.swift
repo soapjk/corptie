@@ -310,7 +310,10 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
             "turnId": "turn:early", "turnStatus": "inProgress"])
         let populated = ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: [user, step]))
         let working = builder().nativeAppKitRow(try XCTUnwrap(populated.last), expandedTurnIds: [])
-        XCTAssertEqual(working.id, waiting.id)
+        XCTAssertEqual(populated.first(where: { $0.processLayout == .elapsed })?.id, waiting.id)
+        XCTAssertEqual(working.id, "process:run:first-tool")
+        XCTAssertEqual(working.processLayout, .tools)
+        XCTAssertNil(working.processStartedAt)
         XCTAssertEqual(working.processCount, 1)
         XCTAssertNotEqual(working.contentRevision, waiting.contentRevision)
     }
@@ -388,13 +391,9 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
             let process = try XCTUnwrap(entries.first(where: \.isProcessGroup))
             let row = builder().nativeAppKitRow(process, expandedTurnIds: [])
             XCTAssertEqual(row.processState, .running)
-            if items.count == 1 {
-                XCTAssertNil(row.processStartedAt)
-                XCTAssertEqual(row.processSummaryText(now: now, advancing: true, languageCode: "en"), "Working")
-            } else {
-                XCTAssertEqual(row.processStartedAt, ISO8601DateFormatter.corptieThreadItemDate(from: input.processStartedAt!))
-                XCTAssertTrue(row.processSummaryText(now: now, advancing: true, languageCode: "en").contains("1m 16s"))
-            }
+            XCTAssertEqual(row.processLayout, .elapsed)
+            XCTAssertEqual(row.processStartedAt, ISO8601DateFormatter.corptieThreadItemDate(from: input.processStartedAt!))
+            XCTAssertTrue(row.processSummaryText(now: now, advancing: true, languageCode: "en").contains("1m 16s"))
         }
     }
 
@@ -409,7 +408,10 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         let entries: [ChatDisplayEntry] = [.init(kind: .process(turnId: "turn:one", items: [first])),
             .init(kind: .message(explanation)), .init(kind: .process(turnId: "turn:one:process-segment:1", items: [last]))]
         let projected = ConversationReplyProgressProjection.entries(entries)
-        let running = builder().nativeAppKitRow(projected[1], expandedTurnIds: [])
+        XCTAssertEqual(projected.map(\.id), ["process:turn:one", "process:run:first-tool", "message:explanation", "process:run:last-tool"])
+        let running = builder().nativeAppKitRow(projected[0], expandedTurnIds: [])
+        let toolRows = [projected[1], projected[3]].map { builder().nativeAppKitRow($0, expandedTurnIds: []) }
+        XCTAssertTrue(toolRows.allSatisfy { $0.processStartedAt == nil && $0.processLayout == .tools })
         XCTAssertEqual(running.processState, .running)
         let start = try XCTUnwrap(running.processStartedAt)
         XCTAssertTrue(running.processSummaryText(now: start.addingTimeInterval(5), advancing: true, languageCode: "en").contains("Working for 5s"))
@@ -430,25 +432,25 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         }
     }
 
-    func testLatestExplanationReplacesEarlierOneAndCompletionArchivesAll() throws {
+    func testLiveExplanationsStayBesideTheirCallsAndCompletionArchivesAll() throws {
         let oldText = String(repeating: "Earlier explanation in full.\n", count: 40)
         let old = try item(["id": "old", "text": oldText, "presentationRole": "commentary", "turnStatus": "running"])
         let latest = try item(["id": "latest", "text": "Latest explanation", "presentationRole": "commentary", "turnStatus": "running"])
         let tool = try item(["id": "tool", "type": "mcpToolCall", "presentationRole": NSNull(), "turnStatus": "running"])
         let original: [ChatDisplayEntry] = [.init(kind: .message(old)), .init(kind: .process(turnId: "turn:one", items: [tool])), .init(kind: .message(latest))]
         let projected = ConversationReplyProgressProjection.entries(original)
-        XCTAssertEqual(projected.count, 2)
-        XCTAssertEqual(projected.first?.id, "message:latest")
-        guard case .process(let id, let items) = projected[1].kind else { return XCTFail("Expected the original process card") }
-        XCTAssertEqual(id, "turn:one")
-        XCTAssertEqual(items.map(\.id), ["old", "tool"])
-        XCTAssertEqual(items[0].text, oldText)
-        let expanded = builder().nativeAppKitRow(projected[1], expandedTurnIds: [id])
-        XCTAssertTrue(expanded.copyText.contains(oldText))
+        XCTAssertEqual(projected.map(\.id), ["process:turn:one", "message:old", "process:run:tool", "message:latest"])
+        let paragraph = builder().nativeAppKitRow(projected[1], expandedTurnIds: [])
+        XCTAssertTrue(paragraph.isCommentary)
+        XCTAssertEqual(paragraph.contentSurfaceRole, .assistant)
+        XCTAssertTrue(paragraph.copyText.contains("Earlier explanation in full."))
+        XCTAssertEqual(projected[1].messageItems.first?.text, oldText)
+        let expanded = builder().nativeAppKitRow(projected[2], expandedTurnIds: ["run:tool"])
+        XCTAssertTrue(expanded.isExpanded)
+        XCTAssertEqual(expanded.processSteps.map(\.id), ["tool"])
         let again = ConversationReplyProgressProjection.entries(projected)
         XCTAssertEqual(again.map(\.id), projected.map(\.id))
-        guard case .process(_, let repeatedItems) = again[1].kind else { return XCTFail("Missing process") }
-        XCTAssertEqual(repeatedItems.map(\.id), items.map(\.id))
+        XCTAssertEqual(again[2].id, expanded.id)
         let final = ChatDisplayEntry(kind: .message(try item(["id": "final", "turnStatus": "completed"])))
         let completed = ConversationReplyProgressProjection.entries(original + [final])
         XCTAssertEqual(completed.count, 2)
@@ -459,7 +461,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertEqual(builder().nativeAppKitRow(completed[0], expandedTurnIds: []).processState, .completed)
         XCTAssertEqual(ConversationReplyProgressProjection.archivedProcess(forRowID: "message:latest", in: completed)?.id, completed[0].id)
         let single = ConversationReplyProgressProjection.entries([.init(kind: .message(latest))])
-        XCTAssertEqual(single.map(\.id), ["message:latest"])
+        XCTAssertEqual(single.map(\.id), ["process:commentary:latest", "message:latest"])
     }
 
     func testArchivedExplanationsDoNotHideQuestionsOrCreatePhantomHistoryWeight() throws {
@@ -480,7 +482,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertEqual(projected.projectingReplyProgress().totalDisplayEntryCount, projected.totalDisplayEntryCount)
         let user = try item(["id": "user", "type": "userMessage", "presentationRole": NSNull()])
         let separated = ConversationReplyProgressProjection.entries([.init(kind: .message(first)), .init(kind: .message(user)), .init(kind: .message(next))])
-        XCTAssertEqual(separated.map(\.id), ["message:first", "message:user", "message:next"])
+        XCTAssertEqual(separated.map(\.id), ["process:commentary:first", "message:first", "message:user", "process:commentary:next", "message:next"])
     }
 
     func testSpecialReplyCardsKeepTheSameTypographyAndMeasurementsAcrossSkins() throws {

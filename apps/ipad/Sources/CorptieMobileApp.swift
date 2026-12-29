@@ -945,16 +945,17 @@ struct ConversationView: View {
         }
         .onChange(of: workspace.timelineRowAliases) {
             for old in Array(phaseStates.keys) {
-                guard let resolved = workspace.resolveTimelineRowID(old), resolved != old else { continue }
+                let resolved = workspace.resolveProcessDisclosureRowID(old)
+                guard resolved != old else { continue }
                 let state = phaseStates.removeValue(forKey: old)
                 let revision = phaseRevisions.removeValue(forKey: old)
-                if phaseStates[resolved] == nil {
+                if let resolved, phaseStates[resolved] == nil {
                     phaseStates[resolved] = state
                     phaseRevisions[resolved] = revision
                 }
             }
             for id in Array(expandedProcesses.keys) {
-                let resolved = workspace.resolveTimelineRowID(id)
+                let resolved = workspace.resolveProcessDisclosureRowID(id)
                 guard resolved != id else { continue }
                 expandedProcesses.removeValue(forKey: id)
                 if let resolved, let entry = workspace.displayEntryByID[resolved], entry.isProcessGroup {
@@ -999,14 +1000,14 @@ struct ConversationView: View {
             let presentation = ConversationProcessPresentation(state: state, count: cached.count, duration: duration ?? cached.duration,
                 currentStepTitle: state == .running ? cached.currentStepTitle : nil, subagentCount: cached.subagentCount)
             let disclosureID = entry.processDisclosureID(resolvedTurn: turn)
-            PadProcessCard(steps: workspace.processRows[entryID]?.steps ?? [],
+            PadProcessCard(layout: entry.processLayout, steps: workspace.processRows[entryID]?.steps ?? [],
                            phases: workspace.processRows[entryID]?.phases ?? [],
                            failureDetail: entry.processFailureDetail, presentation: presentation,
                            laneWidth: laneWidth,
                            startedAt: presentation.state == .running
                                ? start : nil,
                            canAdvance: PadProcessClockPolicy.canAdvance(
-                               isActiveProcess: entryID == workspace.activeProcessEntryID,
+                               isActiveProcess: entryID == workspace.activeProcessEntryID || entry.processLayout == .tools,
                                clientIsOnline: connection.canWriteWorkspace,
                                sessionExecutionStatus: workspace.syncExecutionStatus,
                                sceneIsActive: scenePhase == .active),
@@ -1834,6 +1835,7 @@ private struct PadCommandConfirmationView: View {
 }
 
 private struct PadProcessCard: View {
+    let layout: ConversationProcessLayout
     let steps: [ConversationExecutionStep]
     let phases: [ExecutionPhase]
     let failureDetail: String?
@@ -1855,14 +1857,20 @@ private struct PadProcessCard: View {
 
     var body: some View {
         let hasBody = !steps.isEmpty || !(failureDetail ?? "").isEmpty
-        let clockStart = presentation.state == .running && !steps.isEmpty ? startedAt : nil
+        let clockStart = presentation.state == .running && layout != .tools ? startedAt : nil
         ProcessCardLayout(expanded: expanded && hasBody, laneWidth: laneWidth - MessageCardMetrics.contentInset) {
             ProcessCard(presentation: clockPresentation(start: clockStart), phases: phases, languageCode: languageCode,
+                        layout: layout, steps: steps,
                         failureDetail: failureDetail, liveElapsed: liveElapsed(start: clockStart), isActive: canAdvance,
                         expanded: expanded, progressLabel: progressLabel, toggle: hasBody ? toggle : nil) {
-                ExecutionPhaseList(steps: steps, phases: phases, phaseState: phaseState,
+                ExecutionPhaseList(steps: steps, phases: phases, layout: layout,
+                    live: presentation.state == .running, isActive: canAdvance, phaseState: phaseState,
                     languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases) { step in
-                    PadExecutionStepCard(step: step)
+                    if step.isCommentary {
+                        PadMessageText(text: step.detail ?? step.title, fromUser: false)
+                    } else {
+                        PadExecutionStepCard(step: step)
+                    }
                 }
             }
         }
@@ -1912,11 +1920,7 @@ private struct PadExecutionStepCard: View {
     var body: some View {
         ExecutionStepCard(step: step, isCommentary: step.isCommentary, structuredPresentation: structuredPresentation,
                           hasOverflow: structuredPresentation?.hasOverflow ?? presentation.hasOverflow) {
-            if step.isCommentary {
-                PadMessageText(text: step.detail ?? step.title, fromUser: false)
-            } else {
-                PadMessageText(text: "", fromUser: false, steps: [presentation.displayedStep])
-            }
+            PadMessageText(text: "", fromUser: false, steps: [presentation.displayedStep])
         }
     }
 }
