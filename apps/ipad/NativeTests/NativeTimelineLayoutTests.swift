@@ -178,6 +178,25 @@ import CorptieConversation
 #endif
 
 @MainActor final class RunningRingLayoutTests: XCTestCase {
+    func testCommandListCapsTwelveActionsAtNineRowsOrAvailableHalfScreen() {
+        func height(_ count: Int, width: CGFloat, limit: CGFloat) -> CGFloat {
+            let steps = (0..<count).map {
+                ConversationExecutionStep(id: "c\($0)", kind: .action, state: .completed,
+                    title: "Command", detail: "$ git status --short", sourceType: "commandExecution")
+            }
+            let host = UIHostingController(rootView: ExecutionPhaseList(
+                steps: steps, phases: ExecutionPhase.project(steps), layout: .tools, live: false, phaseState: nil,
+                languageCode: "zh", failureDetail: nil, changePhases: { _ in }, listHeight: limit,
+                inspect: { _ in }) { _ in Color.clear.frame(height: 800) }.dynamicTypeSize(.large))
+            return host.sizeThatFits(in: CGSize(width: width, height: 1_000)).height
+        }
+        for width: CGFloat in [300, 480] {
+            XCTAssertEqual(height(3, width: width, limit: 288), 96, accuracy: 1)
+            XCTAssertEqual(height(12, width: width, limit: 288), 288, accuracy: 1)
+            XCTAssertEqual(height(12, width: width, limit: 164), 164, accuracy: 1)
+        }
+    }
+
     func testInlineActivityUsesAvailableWidthAndOnlyMountsDetailsOnDemand() {
         let steps = (1...15).map { index in
             ConversationExecutionStep(id: "cmd-\(index)", kind: .action, state: index == 15 ? .running : .completed,

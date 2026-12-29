@@ -9,7 +9,7 @@ import { FileButton, messagePath } from './SessionFiles'
 import { Attachment } from './Attachment'
 
 const plugins = [gfm]
-function CopyText({ text, label = '复制消息' }: { text: string; label?: string }) {
+export function CopyText({ text, label = '复制消息' }: { text: string; label?: string }) {
   const [done, set] = useState(false)
   const [error, fail] = useState(false)
   const timer = useRef<number | undefined>(undefined)
@@ -82,7 +82,7 @@ export const MessageRow = memo(function MessageRow({ row, id, focused, live, col
   return <div className={cn('message', user && 'mine', focused && 'match')} data-message={row.id}>
     {row.withdrawn ? <small className="muted">消息已撤回</small> : decision ?
       <Decision row={row} id={id} live={live} collaboration={collaboration}/> : execution ? <Execution row={row}/> :
-    <article className={cn(user ? 'bubble' : 'reply', progress && 'progress-text')}>
+    <article className={cn(user ? 'bubble' : 'reply', progress && 'progress-text', row.presentationRole === 'commentary' && 'commentary')}>
       {!!row.attachments?.length && <div className="media-grid">{row.attachments.map((file, index) =>
         <Attachment id={id} item={row.id} key={index + file} index={index} label={file}/>)}</div>}
       {row.audio?.map((clip, index) => <Attachment id={id} item={row.id} key={index} index={index}

@@ -29,6 +29,7 @@ function toolItem(event, previous, finished) {
     createdAt, status };
   const current = execution(item), prior = execution(previous);
   const tool = toolExecutionForItem(result, {
+    metrics: finished ? { durationMs: current?.durationMs ?? item.durationMs, exitCode: current?.exitCode ?? item.exitCode } : {},
     input: prior?.input ?? current?.input ?? item.command ?? item.arguments ?? (!finished ? item.text : null),
     result: current?.result ?? (finished ? item.aggregatedOutput ?? item.result ?? item.output ?? item.error ?? item.text : null)
   });

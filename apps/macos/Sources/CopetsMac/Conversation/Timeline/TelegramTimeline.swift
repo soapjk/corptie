@@ -458,6 +458,7 @@ struct TelegramTimeline: NSViewRepresentable {
                     child.sessionID = row.sessionID
                     child.processParentID = row.id
                     child.isCommentary = step.isCommentary
+                    child.isNestedCall = section.nested
                     if !step.isCommentary { child.processStep = step }
                     rows.append(child)
                 }

@@ -461,6 +461,7 @@ final class NativeTimelineLayoutCache {
             return heights[index]
         }
         let processBlocks: [Layout.ProcessBlock] = reusable?.processBlocks ?? (row.nativeStyle == .process && row.isExpanded && !row.hasVirtualProcessChildren
+            && !(row.processStep.map(ExecutionToolFields.supports) ?? false)
             ? row.processSteps.map { step in
                 let structured = step.tool != nil || step.changeSet != nil
                     ? ExecutionStructuredStepPresentation(step: step) : nil

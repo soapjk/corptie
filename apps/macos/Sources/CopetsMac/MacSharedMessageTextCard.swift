@@ -350,6 +350,10 @@ struct MacSharedMessageTextCard: View {
                     ExecutionPhaseButton(title, expanded: row.isExpanded, action: toggle)
                         .padding(.leading, row.isNestedCall ? 16 : 0)
                         .frame(width: layout.cardWidth, alignment: .leading)
+                } else if let step = row.processStep, ExecutionToolFields.supports(step) {
+                    ExecutionToolFields(step: step)
+                        .padding(.leading, row.isNestedCall ? 42 : 22)
+                        .frame(width: layout.cardWidth, alignment: .leading)
                 } else if row.processStep != nil, let block = layout.processBlocks.first {
                     MacProcessBlockView(block: block, cardWidth: layout.cardWidth, baseDirectory: baseDirectory)
                 }
@@ -434,6 +438,12 @@ struct MacSharedMessageTextCard: View {
                         copy: copy, performAction: performAction, selectText: selectText,
                         contextMenu: contextMenu, onImageGeometryChanged: onImageGeometryChanged,
                         resizeBinding: mountedLayout)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if row.isNestedCall {
+                    Rectangle().fill(Color.secondary.opacity(0.25))
+                        .frame(width: 1).padding(.leading, 7).allowsHitTesting(false)
                 }
             }
             .frame(minWidth: layout.canClipTableToLane ? 0 : nil, maxWidth: .infinity, maxHeight: nil,

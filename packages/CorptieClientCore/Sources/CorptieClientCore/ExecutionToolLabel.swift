@@ -8,6 +8,68 @@ public struct ExecutionToolLabel: Equatable, Sendable {
     public let preview: String?
     public let running: Bool
     public let failed: Bool
+    public private(set) var isAction = false
+    public private(set) var duration: String?
+    public private(set) var exitStatus: String?
+    public private(set) var stateLabel: String?
+
+    /// A leaf describes the work itself. Counts only belong to a run header.
+    public init(action step: ConversationExecutionStep, live: Bool, language: String, ordinal: Int? = nil) {
+        let zh = language.hasPrefix("zh")
+        isAction = true
+        running = live && step.state == .running
+        failed = step.state == .failed
+        if failed { stateLabel = zh ? "失败" : "Failed" }
+        else if step.state == .cancelled { stateLabel = zh ? "已停止" : "Stopped" }
+        else if running { stateLabel = zh ? "执行中" : "Running" }
+        if let milliseconds = step.tool?.durationMs, milliseconds >= 0 {
+            let value = milliseconds < 1000 ? "\(milliseconds) ms" :
+                (Double(milliseconds) / 1000).formatted(.number.precision(.fractionLength(0...1))) + (zh ? " 秒" : "s")
+            duration = value
+        }
+        if let code = step.tool?.exitCode { exitStatus = zh ? "退出码 \(code)" : "Exit \(code)" }
+        var target: String?
+        var verb: String
+        var icon: String
+        switch step.phaseCategory {
+        case .command:
+            let prompt = step.tool?.input == nil && step.sourceType == "commandExecution" && step.detail?.hasPrefix("$ ") == true
+                ? step.detail.map { String($0.dropFirst(2).prefix(while: { !$0.isNewline })) } : nil
+            let parsed = Self.commandAction(step.tool?.input ?? prompt, zh: zh)
+            verb = parsed.verb
+            icon = parsed.icon
+            target = parsed.target
+            if target == nil && verb.isEmpty {
+                verb = zh ? "命令" : "Command"
+                if let ordinal { verb += " \(ordinal)" }
+            }
+        case .read:
+            let search = step.isSearch
+            icon = search ? "magnifyingglass" : "doc.text"
+            verb = search ? (zh ? "搜索" : "Search") : (zh ? "读取" : "Read")
+            if search {
+                let fields = Self.json(step.tool?.input)
+                target = Self.identifier(fields?["query"] as? String ?? fields?["pattern"] as? String)
+            } else { target = Self.fileName(step.tool?.input) }
+        case .edit:
+            icon = "pencil"
+            verb = zh ? "修改" : "Edit"
+            target = Self.fileName(step.changeSet?.changes.first?.path ?? step.tool?.input)
+            if target == nil { verb = zh ? "修改文件" : "Edit files" }
+        case .tool, .verify:
+            icon = "wrench.and.screwdriver"
+            verb = step.actionName(zh: zh)
+        case .think:
+            icon = "ellipsis"
+            verb = zh ? "分析" : "Analysis"
+        default:
+            icon = step.subagent == nil ? "list.bullet" : "person.2"
+            verb = String(step.title.prefix(80))
+        }
+        title = verb
+        symbol = icon
+        preview = target
+    }
 
     public init(earlier: String) {
         title = earlier
@@ -15,6 +77,13 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         preview = nil
         running = false
         failed = false
+    }
+
+    public static func summary(_ steps: ArraySlice<ConversationExecutionStep>, live: Bool, language: String) -> Self? {
+        if steps.count == 1, let first = steps.first, first.isToolCall {
+            return Self(action: first, live: live, language: language)
+        }
+        return Self(steps, live: live, language: language)
     }
 
     public init?(_ steps: ArraySlice<ConversationExecutionStep>, live: Bool, language: String) {
@@ -89,7 +158,12 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         }
         if multiple {
             let count = steps.lazy.filter(\.isToolCall).count
-            if count > 1 && (steps.contains(where: { $0.isToolCall && $0.phaseCategory != category })
+            if count > 1 && !running && failure == nil && step.state == .completed
+                && steps.contains(where: { $0.isToolCall && $0.phaseCategory != category }) {
+                action = zh ? "已调用工具 \(count) 次" : "\(count) tool calls"
+                icon = "wrench.and.screwdriver"
+                sample = nil
+            } else if count > 1 && (steps.contains(where: { $0.isToolCall && $0.phaseCategory != category })
                 || (category != .read && category != .command)) {
                 action += zh ? " · 共 \(count) 次调用" : " · \(count) calls"
             }
@@ -113,6 +187,42 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         preview = sample
     }
 
+    // Only expose a short code identifier, not arbitrary query text, shell
+    // arguments, environment setup, credentials or regular expressions.
+    private static func identifier(_ value: String?) -> String? {
+        guard let value, !value.isEmpty, value.count <= 48,
+              value.first?.isLetter == true || value.hasPrefix("/"),
+              value.allSatisfy({ $0.isLetter || $0.isNumber || "_.:/-".contains($0) }),
+              !value.contains("//"), !["sk-", "ghp_", "github_pat_", "xoxb-", "AKIA"].contains(where: value.hasPrefix) else { return nil }
+        return value
+    }
+
+    static func commandText(_ input: String?) -> String? {
+        let fields = json(input)
+        return fields?["command"] as? String ?? fields?["cmd"] as? String ?? input
+    }
+
+    private static func commandAction(_ input: String?, zh: Bool) -> (verb: String, icon: String, target: String?) {
+        let command = commandText(input)
+        let words = (command ?? "").prefix(512).split(whereSeparator: \.isWhitespace)
+        let name = words.first?.split(separator: "/").last
+        let quotes = CharacterSet(charactersIn: "'\"")
+        if name == "rg" || name == "grep" {
+            let flags = ["-n", "-i", "-l", "-F", "-e", "--fixed-strings", "--line-number", "--"]
+            let term = words.dropFirst().drop(while: { flags.contains(String($0)) }).first
+            if let target = identifier(term.map { String($0).trimmingCharacters(in: quotes) }) {
+                return (zh ? "搜索" : "Search", "magnifyingglass", target)
+            }
+        } else if name == "cat" || name == "head" || name == "tail" || name == "sed" {
+            let target = words.prefix(while: { !$0.contains(where: { ";|&<>".contains($0) }) }).last
+            if let target, target.contains("."),
+               let file = fileName(String(target).trimmingCharacters(in: quotes)) {
+                return (zh ? "读取" : "Read", "doc.text", file)
+            }
+        }
+        return ("", "terminal", commandPreview(command))
+    }
+
     private static let actions: [String: Set<String>] = [
         "swift": ["build", "test", "run", "package"], "git": ["status", "log", "diff", "show"],
         "cargo": ["build", "check", "test"], "npm": ["run", "test"], "pnpm": ["build", "test", "run"],
@@ -123,8 +233,7 @@ public struct ExecutionToolLabel: Equatable, Sendable {
     // free-form arguments, environment assignments or output.
     private static func commandPreview(_ input: String?) -> String? {
         guard let input else { return nil }
-        let fields = json(input)
-        let value = fields?["command"] as? String ?? fields?["cmd"] as? String ?? input
+        let value = commandText(input) ?? input
         let words = value.prefix(240).split(maxSplits: 4, whereSeparator: \.isWhitespace)
         guard let executable = words.first?.split(separator: "/").last else { return nil }
         let name = String(executable)
@@ -133,6 +242,7 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         }
         guard words.count > 1, allowed.contains(String(words[1])) else { return name }
         let stem = name + " " + String(words[1])
+        if stem == "git status", words.count > 2, words[2] == "--short" { return stem + " --short" }
         if stem == "swift test", words.count >= 4, words[2] == "--filter",
            words[3].count <= 72, words[3].contains("Test"),
            words[3].allSatisfy({ $0.isLetter || $0.isNumber || "._/".contains($0) }) {
@@ -149,7 +259,8 @@ public struct ExecutionToolLabel: Equatable, Sendable {
     private static func fileName(_ input: String?) -> String? {
         guard let input else { return nil }
         let fields = json(input)
-        let path = fields?["file_path"] as? String ?? fields?["path"] as? String ?? input
+        let path = (fields?["file_path"] as? String ?? fields?["path"] as? String ?? input)
+            .replacingOccurrences(of: "\\", with: "/")
         guard let name = path.split(separator: "/").last, name.count <= 100,
               name.allSatisfy({ $0.isLetter || $0.isNumber || " ._-".contains($0) }) else { return nil }
         return String(name)

@@ -70,7 +70,7 @@ public struct ConversationProcessPresentation: Sendable {
             }
             if let duration, !duration.isEmpty {
                 let elapsed = Self.elapsedLabel(duration, languageCode: languageCode)
-                return (zh ? "用时 " : "Worked for ") + elapsed + suffix
+                return (zh ? "已完成 · " : "Worked for ") + elapsed + suffix
             }
             return (zh ? "已完成" : "Completed") + suffix
         default:

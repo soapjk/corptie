@@ -94,7 +94,7 @@ struct MessageBubbleWidthPolicyTests {
                 })
             }
             let collapsed = listHeight()
-            #expect(abs(collapsed - rows.reduce(0, +)) < 1)
+            #expect(abs(collapsed - rows.reduce(0, +)) < 1, "lane \(width), list \(collapsed), rows \(rows)")
             sections[1].toggle(in: &state)
             #expect(abs(listHeight() - collapsed - 60) < 1)
             sections[1].toggle(in: &state)
@@ -167,6 +167,74 @@ struct MessageBubbleWidthPolicyTests {
         host.setFrameSize(host.fittingSize)
         #expect(abs(host.bounds.width - 1040) < 1)
         guard let path = ProcessInfo.processInfo.environment["CORPTIE_INLINE_PROCESS_PREVIEW"] else { return }
+        try writePreview(host, to: path)
+    }
+
+    @Test @MainActor func compactCommandActionsExpandInlineWithoutMountingEveryOutput() throws {
+        _ = NSApplication.shared
+        let commands = [
+            "rg -n 'deleteSession' Sources", "sed -n '38,42p' Sources/SessionMenu.swift",
+            "cat Sources/SessionStore.swift", "rg -n 'canDelete' Sources", "head -n 30 Sources/SessionActions.swift",
+            "git status --short", "git diff", "rg -n 'isRunning' Sources", "cat Sources/SessionPolicy.swift",
+            "swift test --filter SessionMenuTests", "rg -n 'archiveSession' Sources", "git status --short"
+        ]
+        let steps: [ConversationExecutionStep] = try commands.enumerated().map { index, command in
+            let data: [String: Any] = ["schemaVersion": 1, "toolId": String(index), "name": "Bash",
+                "input": command, "result": "guard !session.isRunning else { return }\ntry store.deleteSession(session.id)",
+                "status": "completed", "durationMs": 320, "exitCode": 0]
+            let tool = try JSONDecoder().decode(ConversationToolExecution.self, from: JSONSerialization.data(withJSONObject: data))
+            return .init(id: String(index), kind: .action, state: .completed, title: "命令", detail: nil, tool: tool)
+        }
+        let phases = ExecutionPhase.project(steps)
+        let closed = ExecutionPhaseDisclosure(phases: phases)
+        var selection = closed
+        selection.toggle("item/1")
+        let selected = selection
+        func run(_ state: ExecutionPhaseDisclosure) -> some View {
+            ProcessCard(presentation: .init(state: .running, count: steps.count), phases: phases,
+                        languageCode: "zh", layout: .tools, steps: steps, isActive: false, expanded: true, toggle: {}) {
+                ExecutionPhaseList(steps: steps, phases: phases, layout: .tools, live: true,
+                    phaseState: state, languageCode: "zh", failureDetail: nil, changePhases: { _ in }) { step in
+                    ExecutionToolFields(step: step).padding(.leading, 42)
+                }
+            }.frame(width: 480, alignment: .leading)
+        }
+        let height = NSHostingView(rootView: run(closed)).fittingSize.height
+        #expect(height >= 13 * 26 && height < 13 * 28)
+        let opened = NSHostingView(rootView: run(selected)).fittingSize.height
+        #expect(opened > height + 40 && opened < height + 210, "closed \(height) pt, expanded \(opened) pt")
+        let longResult: [String: Any] = ["schemaVersion": 1, "toolId": "more", "name": "Bash",
+            "result": String(repeating: "line\n", count: 300), "status": "completed"]
+        let tool = try JSONDecoder().decode(ConversationToolExecution.self, from: JSONSerialization.data(withJSONObject: longResult))
+        let longStep = ConversationExecutionStep(id: "more", kind: .action, state: .completed, title: "命令", detail: nil, tool: tool)
+        let longHeight = NSHostingView(rootView: ExecutionToolFields(step: longStep).frame(width: 320)).fittingSize.height
+        #expect(longHeight >= 280 && longHeight < 310, "long output \(longHeight) pt")
+        guard let path = ProcessInfo.processInfo.environment["CORPTIE_INLINE_ACTION_PREVIEW"] else { return }
+        func column(_ scheme: ColorScheme) -> some View {
+            VStack(alignment: .leading, spacing: 12) {
+                ProcessCard(presentation: .init(state: .running, count: 0, duration: "1m 11s"), phases: [],
+                    languageCode: "zh", layout: .elapsed, expanded: false, toggle: nil) { EmptyView() }
+                Text("我先检查删除菜单和会话状态，看看哪个条件挡住了操作。")
+                    .font(.system(size: 15)).fixedSize(horizontal: false, vertical: true)
+                run(selected)
+                Divider().padding(.vertical, 4)
+                ProcessCard(presentation: .init(state: .completed, count: steps.count, duration: "1m 24s"),
+                    phases: phases, languageCode: "zh", layout: .turn, steps: steps, expanded: false, toggle: {}) { EmptyView() }
+                Text("会话仍在执行时，删除菜单会禁用。停止执行后就可以删除。")
+                    .font(.system(size: 15)).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(width: 480, alignment: .leading)
+            .padding(24)
+            .background(scheme == .light ? Color.white : Color(white: 0.10))
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+            .environment(\.colorScheme, scheme)
+        }
+        let host = NSHostingView(rootView: HStack(spacing: 0) { column(.light); column(.dark) })
+        host.setFrameSize(host.fittingSize)
+        try writePreview(host, to: path)
+    }
+
+    @MainActor private func writePreview(_ host: NSView, to path: String) throws {
         let window = NSWindow(contentRect: host.bounds, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host

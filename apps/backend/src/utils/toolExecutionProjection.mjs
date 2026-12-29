@@ -5,7 +5,17 @@ const TOOL_TYPES = new Set(["commandExecution", "fileChange", "mcpToolCall", "dy
 const MAX_NAME = 160;
 const MAX_PREVIEW = 2_000;
 
-export function toolExecutionForItem(item, { input = null, result = null } = {}) {
+function executionMetrics({ durationMs, exitCode, startedAt, endedAt }) {
+  if (durationMs == null && typeof startedAt === "string" && typeof endedAt === "string") {
+    durationMs = Date.parse(endedAt) - Date.parse(startedAt);
+  }
+  return {
+    ...(Number.isSafeInteger(durationMs) && durationMs >= 0 && { durationMs }),
+    ...(Number.isSafeInteger(exitCode) && { exitCode })
+  };
+}
+
+export function toolExecutionForItem(item, { input = null, result = null, metrics = item } = {}) {
   if (!TOOL_TYPES.has(item?.type)) return null;
   return {
     schemaVersion: 1,
@@ -13,7 +23,8 @@ export function toolExecutionForItem(item, { input = null, result = null } = {})
     name: boundedUnicodeText(item.title ?? item.type, MAX_NAME),
     status: toolStatus(item.status),
     input: preview(input),
-    result: preview(result)
+    result: preview(result),
+    ...executionMetrics(metrics)
   };
 }
 
@@ -37,7 +48,8 @@ export function publicToolExecution(value) {
     name: value.name,
     status: toolStatus(value.status),
     input: preview(value.input),
-    result: preview(value.result)
+    result: preview(value.result),
+    ...executionMetrics(value)
   };
 }
 
