@@ -1176,9 +1176,9 @@
 "离线期间仅可查看，重新连接后可编辑。" = "Read only while offline. Reconnect to edit these settings.";
 "当前连接无法修改自动化设置。" = "Automation settings are read only for this connection.";
 "自动清理会话" = "Automatically clean up sessions";
-"与手动清理共用安全检查。仅自动删除模型推荐、已停止活动满 30 分钟、工作树干净且已合入、所有设备均无草稿的会话。关闭后仍会批量评估。" = "Uses the same safety checks as manual cleanup. Only recommended sessions are deleted automatically, after 30 minutes of inactivity, once the worktree is clean and merged and all devices confirm there are no drafts. Batch reviews continue when off.";
+"项目主机只自动清理模型推荐、已停止活动满 30 分钟、工作树干净且已合入的会话。关闭后仍会为手动清理做后台检查。" = "The project host only removes recommended sessions after 30 minutes of inactivity, with a clean, merged worktree. Background checks for manual cleanup continue when off.";
 "开启自动清理会话？" = "Enable automatic session cleanup?";
-"没有清单的任务会话也会参与评估。有清单时须全部完成。保护期内收到新消息或检测到工作树有改动，就会取消本次清理。" = "Sessions without checklists are included. Any checklists must be complete. A new message or a detected worktree change during the grace period cancels cleanup.";
+"有清单时须全部完成。收到新消息或工作树有改动时会保留会话。自动清理不检查客户端草稿，请先保存需要的内容。" = "Any checklists must be complete. New messages or worktree changes keep the session. Automatic cleanup does not check drafts on your devices. Save anything you need first.";
 "到期后将永久删除会话历史、专属工作树和本地分支，无法恢复。" = "The session history, dedicated worktree, and local branch will then be permanently deleted. This cannot be undone.";
 "确认开启" = "Enable cleanup";
 "自动推进" = "Automatically continue";
@@ -1215,7 +1215,7 @@
 "已完成并合入" = "Completed and merged";
 "暂不可选" = "Currently unavailable";
 "查看原因" = "Show reasons";
-"正在核对工作区…" = "Checking worktree…";
+"等待主机下一次后台检查" = "Waiting for the next background check on the host";
 "每次最多选择 500 个，请缩小选择范围。" = "Select up to 500 sessions at a time. Narrow your search.";
 "含 %lld 个当前搜索结果以外的已选会话。" = "Selected outside these search results · %lld";
 "将永久删除会话历史、已合并的专属工作区及本地分支。提交后 5 秒内可撤销整批删除。" = "Permanently deletes session history, merged worktrees and local branches. You have 5 seconds to undo the batch.";

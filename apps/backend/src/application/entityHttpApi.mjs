@@ -285,7 +285,7 @@ export function handleEntityHttpRequest({
         desktopUserIdentity(request);
         if (!sessionCleanup) throw apiError("CAPABILITY_UNAVAILABLE", "Session cleanup is unavailable.", 503);
         const id = cleanupRoute[1];
-        const action = ["preview","protection"].includes(id) ? id : id ? "status" : "submit";
+        const action = ["preview","notices","protection"].includes(id) ? id : id ? "status" : "submit";
         if (url.search || request.method !== (action === "status" ? "GET" : "POST"))
           throw apiError("REQUEST_NOT_ALLOWED", "Invalid session cleanup request.", 400);
         const result = await sessionCleanup.handle(action, action === "status" ? id : await readJson(request), localMacUserActor());

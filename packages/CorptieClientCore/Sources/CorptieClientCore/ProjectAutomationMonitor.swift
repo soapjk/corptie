@@ -1,40 +1,25 @@
 import Foundation
 
-/// One monitor per connected workspace. The host owns scheduling and deletion.
-/// Enabled projects receive their own notices. Other projects share one draft
-/// protection request per host and principal. Draft content stays on the device.
+/// Only enabled projects can have automation notices. Reading notices never
+/// grants permission or schedules work on the host.
 @MainActor
 public enum ProjectAutomationMonitor {
     public typealias Project = (id: String, name: String, enabled: Bool)
 
-    static func groups(_ projects: [Project]) -> [[Project]] {
-        var result = projects.filter { $0.enabled }.map { [$0] }
-        let byHost = Dictionary(grouping: projects.filter { !$0.enabled }) { ClientWorkspaceScope.parse($0.id)?.scope }
-        for group in byHost.values {
-            for start in stride(from: 0, to: group.count, by: 100) {
-                result.append(Array(group[start..<min(start + 100, group.count)]))
-            }
-        }
-        return result
-    }
-
     public static func run(
         projects: () -> [Project],
         open: (String) async throws -> TaskSessionCleanupClient,
-        protect: TaskSessionCleanup.Protected,
         localize: (String) -> String,
         notify: (OperationNotificationEvent, String) -> Void
     ) async {
         var seen = Set<String>()
         while !Task.isCancelled {
             var current = Set<String>()
-            for group in groups(projects()) {
-                guard let project = group.first else { continue }
+            for project in projects() where project.enabled {
                 guard !Task.isCancelled else { return }
                 do {
                     let client = try await open(project.id)
-                    let notices = try await client.checkAutomation(projectID: project.id,
-                        additionalProjectIDs: group.dropFirst().map { $0.id }, protect: protect)
+                    let notices = try await client.automationNotices(projectID: project.id)
                     guard !Task.isCancelled else { return }
                     current.formUnion(notices.map(\.id))
                     let fresh = notices.filter { !seen.contains($0.id) }
@@ -53,7 +38,6 @@ public enum ProjectAutomationMonitor {
                                      outcome: failed ? .failed : .succeeded, name: localize(name), summary: summary), project.id)
                     }
                 } catch {
-                    // A failed read grants no clearance. The next cycle reads a fresh candidate set.
                     if Task.isCancelled { return }
                 }
             }

@@ -5,6 +5,8 @@ import { TaskSummaryRepository } from "./taskSummaryRepository.mjs";
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { visibleItem } from "./memoryMessageSources.mjs";
 
+// Re-evaluate each existing summary once when the recommendation policy changes.
+export const cleanupReviewVersion = 2;
 export const automationKey = values => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 
 // A project opt-in can authorize a specific, already requested step. It never
@@ -23,8 +25,7 @@ const eligible = complete => `${primaryWorker} AND t.parent_logical_session_id I
     ${complete ? `AND NOT EXISTS (SELECT 1 FROM session_mailbox_messages m
       WHERE m.operation_id=failed.operation_id AND ${settledWakeup}
         AND json_extract(failed.source_json,'$.type')='mailbox_event')` : ""}
-    AND failed.updated_at>=(SELECT COALESCE(ended_at,started_at,updated_at) FROM session_turns WHERE session_id=s.id
-      ORDER BY COALESCE(ended_at,started_at,updated_at) DESC,rowid DESC LIMIT 1))
+    AND failed.updated_at>=COALESCE(r.ended_at,r.started_at,r.updated_at))
   AND NOT EXISTS (SELECT 1 FROM session_message_queues q WHERE q.session_id=s.id AND (q.paused=1 OR q.pending_count>0))
   AND NOT EXISTS (SELECT 1 FROM session_mailbox_settings m WHERE m.recipient_session_id=t.logical_session_id AND m.paused=1)
   AND NOT EXISTS (SELECT 1 FROM session_automations a WHERE a.logical_session_id=t.logical_session_id
@@ -40,37 +41,55 @@ const scope = `FROM logical_sessions t
   CROSS JOIN projects p ON p.id=t.project_id
   CROSS JOIN provider_thread_bindings b ON b.provider_thread_id=t.active_thread_id AND b.logical_session_id=t.logical_session_id AND b.state='active'`;
 
+// A provider can finish an empty turn after the actual reply. Use the same
+// effective turn for the reply, inactivity window and failed-send cutoff.
+const emptyTurn = `u.final_item_id IS NULL AND u.execution_status='completed'
+  AND u.sync_health='healthy' AND u.binding_id=b.binding_id AND u.failure_json IS NULL
+  AND NOT EXISTS (SELECT 1 FROM session_items i WHERE i.session_id=u.session_id AND i.turn_id=u.turn_id)`;
+
+// A suggested follow-up is not always a user requirement. Reserve it for
+// auto-advance when enabled, even on a cleanup-only tick.
+const advanceEnabled = "p.auto_advance_sessions=1 AND t.lifecycle_state<>'done'";
+export const automationAction = `CASE json_extract(t.user_summary_json,'$.content.disposition')
+  WHEN 'complete' THEN 'cleanup'
+  WHEN 'advance' THEN CASE WHEN ${advanceEnabled} THEN 'advance' ELSE 'cleanup' END
+  ELSE 'retain' END`;
+
 export function readProjectAutomationPage(store, { advance, cleanup, cursor = "" }) {
-  // The switch controls deletion only. Every project prepares its recommended
-  // sessions for the sheet. Retained sessions need no recurring Git checks.
+  // The switch controls deletion only. Prepare safe manual choices as well
+  // as recommendations, without sending annotated summaries back to the model.
   if (!cleanup && (!advance || !store.selectOne("SELECT 1 FROM projects WHERE status='active' AND auto_advance_sessions=1 LIMIT 1")))
     return { items: [], next: null };
   const rows = store.selectAll(`SELECT t.logical_session_id AS id, p.id AS projectId,
-      json_type(t.user_summary_json,'$.cleanup') IS NULL AS needsReview,
-      json_extract(t.user_summary_json,'$.content.disposition') AS disposition
+      json_extract(t.user_summary_json,'$.cleanup.version') IS NOT ${cleanupReviewVersion} AS needsReview,
+      ${automationAction} AS action
     FROM logical_sessions t JOIN projects p ON p.id=t.project_id
     WHERE p.status='active' AND t.logical_session_id>?
       AND ${primaryWorker} AND t.parent_logical_session_id IS NULL AND t.archived=0 AND t.deleted_at IS NULL
       AND t.deletion_status IS NULL AND t.processing_source IS NULL AND t.execution_status NOT IN ('running','queued','blocked')
       AND json_valid(t.user_summary_json) AND json_extract(t.user_summary_json,'$.state')='ready'
-      AND ((? AND p.auto_advance_sessions=1 AND disposition='advance' AND t.lifecycle_state<>'done')
-        OR (? AND disposition='complete' AND t.pinned=0 AND t.active_workspace_id IS NOT NULL
-          AND (needsReview OR json_type(t.user_summary_json,'$.cleanup.recommendCleanup')='true')))
+      AND ((? AND action='advance')
+        OR (? AND action='cleanup' AND t.pinned=0 AND t.active_workspace_id IS NOT NULL))
     ORDER BY t.logical_session_id LIMIT 64`, [cursor,+advance,+cleanup]);
   return { items: rows, next: rows.length === 64 ? rows.at(-1).id : null };
 }
 
 export function currentAutomationScope(store, id, purpose, operationId = null) {
   const complete=purpose==="complete";
-  const row = store.selectOne(`SELECT p.id AS projectId, p.automation_revision AS revision,
+  const result = store.selectOne(`SELECT p.id AS projectId, p.automation_revision AS revision,
       ${purpose === "complete" ? "p.auto_cleanup_sessions AS autoCleanupSessions," : ""}
       s.id AS sessionId,t.active_thread_id AS thread,t.routing_version AS route,t.active_workspace_id AS workspace,
       b.binding_id AS bindingId,t.coordination_enabled AS coordinated,t.revision AS taskRevision,
+      r.final_item_id AS finalItemId, COALESCE(r.ended_at,r.updated_at) AS finished,
       (SELECT id FROM session_items i WHERE i.session_id=s.id AND i.type='userMessage'
         ORDER BY created_at DESC,id DESC LIMIT 1) AS userId
-    ${scope} WHERE p.status='active' AND t.logical_session_id=? AND ${eligible(complete)}
-      AND ${purpose === "advance" ? "p.auto_advance_sessions=1 AND t.lifecycle_state<>'done'" :
-        "t.pinned=0 AND s.pinned=0"}
+    ${scope}
+    CROSS JOIN session_turns r ON r.rowid=(SELECT u.rowid FROM session_turns u WHERE u.session_id=s.id
+      ${complete ? `AND NOT (${emptyTurn})` : ""}
+      ORDER BY COALESCE(u.ended_at,u.started_at,u.updated_at) DESC,u.rowid DESC LIMIT 1)
+    WHERE p.status='active' AND t.logical_session_id=? AND ${eligible(complete)}
+      AND r.binding_id=b.binding_id AND r.execution_status='completed' AND r.sync_health='healthy'
+      AND ${complete ? `t.pinned=0 AND s.pinned=0 AND ${automationAction}='cleanup'` : advanceEnabled}
       AND NOT EXISTS (SELECT 1 FROM session_mailbox_messages m WHERE m.recipient_session_id=t.logical_session_id
         AND m.disposition='pending' AND (m.intent IN ('action_required','response_required') OR m.manual_requested=1)
         AND m.message_id<>?
@@ -81,23 +100,21 @@ export function currentAutomationScope(store, id, purpose, operationId = null) {
       AND NOT EXISTS (SELECT 1 FROM session_items i WHERE i.session_id=s.id
         AND i.type IN ('userInput','approval','choice') AND i.status IN ('pending','dispatching'))`,
     [id, operationId ? "mailbox:" + operationId : "", ...operationId ? [operationId] : []]);
-  if (!row?.userId) return null;
-  const turn = store.selectOne(`SELECT final_item_id,execution_status,binding_id,sync_health,COALESCE(ended_at,updated_at) AS finished FROM session_turns
-    WHERE session_id=? ORDER BY COALESCE(ended_at,started_at,updated_at) DESC,rowid DESC LIMIT 1`,[row.sessionId]);
-  if (!turn?.final_item_id || turn.binding_id !== row.bindingId || turn.execution_status !== "completed" || turn.sync_health !== "healthy") return null;
+  if (!result?.userId || !result.finalItemId) return null;
+  const {finalItemId,finished,...row}=result;
   const user = store.selectOne(`SELECT source_json FROM session_events WHERE event_id=? AND session_id=?
     AND type='SessionUserMessageCreated' AND producer='user'`,["user-message:"+row.userId,row.sessionId]);
   const source = user && JSON.parse(user.source_json);
   if (!isDirectUserMessageSource(source?.type) || source.workerSessionId || source.automationId || source.scheduledTaskId) return null;
-  if (source.type === "remote-client") {
+  if (!complete && source.type === "remote-client") {
     if (!source.deviceId || !Number.isInteger(source.messageGrantRevision)) return null;
     row.deviceGrant = { deviceId: source.deviceId, messageGrantRevision: source.messageGrantRevision };
   }
   const last = store.selectOne(`SELECT id,created_at FROM session_items i WHERE i.session_id=? AND ${visibleItem}
     ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[row.sessionId]);
-  if (last?.id !== turn.final_item_id) return null;
+  if (last?.id !== finalItemId) return null;
   if (complete) {
-    row.lastActivityAt=Math.max(Date.parse(turn.finished),Date.parse(last.created_at));
+    row.lastActivityAt=Math.max(Date.parse(finished),Date.parse(last.created_at));
     if (!Number.isFinite(row.lastActivityAt)) return null;
   }
   return { ...row, workerSessionId:id, replyId:last.id };
@@ -116,9 +133,12 @@ export function automationEvidence(store, id, purpose, summary) {
   // unanswered interactions. Those may belong to any earlier turn.
   summary ??= JSON.parse(store.getWorkerSession(id)?.user_summary_json ?? "null");
   const content = summary?.content;
-  if (summary?.state !== "ready" || content?.disposition !== purpose
-      || purpose === "complete" && !["not_required","attention"].includes(content.intervention)
-      || !content.basis?.hash || content.basis.hash !== new TaskSummaryRepository(store).basis(id)?.hash) return null;
+  if (summary?.state !== "ready" || !content?.basis?.hash) return null;
+  if (content.disposition === "advance") {
+    if (content.intervention !== "required" || !content.nextAction) return null;
+  } else if (purpose !== "complete" || content.disposition !== "complete"
+      || !["not_required","attention"].includes(content.intervention)) return null;
+  if (content.basis.hash !== new TaskSummaryRepository(store).basis(id)?.hash) return null;
   const current = currentAutomationScope(store,id,purpose);
   if (!current || content.targetMessageId !== current.replyId
       || !content.sourceRefs?.includes(current.userId) || !content.sourceRefs.includes(current.replyId)) return null;
@@ -131,8 +151,7 @@ export function automationEvidence(store, id, purpose, summary) {
     if (remaining.length || plans.some(({runtime})=>runtime.state==="needs_attention") || !current.workspace) return null;
     for (const {updatedAt} of plans) current.lastActivityAt=Math.max(current.lastActivityAt,Date.parse(updatedAt));
     if (!Number.isFinite(current.lastActivityAt)) return null;
-  } else if (content.intervention !== "required" || !content.nextAction || remaining.length>1
-      || !remaining.length && plans.length || current.coordinated) return null;
+  } else if (remaining.length>1 || !remaining.length && plans.length || current.coordinated) return null;
   return { ...current, pending:remaining[0] ?? null,
     stamp:automationKey([current,content.basis.hash,plans.map(({plan,runtime})=>[plan.planId,plan.revision,runtime.generation])]) };
 }

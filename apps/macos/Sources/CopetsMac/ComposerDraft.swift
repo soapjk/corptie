@@ -39,12 +39,11 @@ final class ComposerDraftRepository {
 
     func protectedWorkerSessionIDs(_ items: [TaskSessionCleanupItem]) async throws -> Set<String> {
         var protected = Set<String>()
-        for item in items where item.needsDraftCheck {
+        for item in items where item.state == .eligible {
             try Task.checkCancellation()
             guard let id = item.sessionId else { protected.insert(item.id); continue }
             do {
-                if let saved = try await imageStore.load(sessionID: id),
-                   !saved.text.isEmpty || !saved.images.isEmpty || saved.files?.isEmpty == false || saved.mentions?.isEmpty == false {
+                if try await imageStore.load(sessionID: id)?.hasUnsentContent == true {
                     protected.insert(item.id)
                 }
             } catch { protected.insert(item.id) }
@@ -84,19 +83,27 @@ final class ComposerDraftRepository {
         }
     }
 
-    func removeDeletedSession(_ sessionID: String) async throws {
+    func removeDeletedSession(_ sessionID: String, preserveDraft: Bool = false) async throws {
         let draft = drafts.object(forKey: sessionID as NSString)
         draft?.onChange = nil
         if focusedDraft === draft { focusedDraft = nil }
         drafts.removeObject(forKey: sessionID as NSString)
         Self.consumeFocus(for: sessionID)
-        deadlines[sessionID] = nil
-        unsaved[sessionID] = nil
+        // For host cleanup, let the regular writer finish the last edit and
+        // leave the local draft and attachment copies intact.
+        if preserveDraft {
+            if let pending = unsaved[sessionID], writers[sessionID] == nil { scheduleSave(pending, sessionID: sessionID) }
+        } else {
+            deadlines[sessionID] = nil
+            unsaved[sessionID] = nil
+        }
         if let writer = writers[sessionID] {
             writer.cancel()
             await writer.value
         }
-        try await imageStore.removeDraft(sessionID: sessionID, currentImages: draft?.images ?? [], currentFiles: draft?.files ?? [])
+        if preserveDraft && unsaved[sessionID] != nil { return }
+        try await imageStore.removeDraft(sessionID: sessionID, currentImages: draft?.images ?? [], currentFiles: draft?.files ?? [],
+                                         preserveUnsent: preserveDraft)
     }
 
     func flushPendingWrites() async {

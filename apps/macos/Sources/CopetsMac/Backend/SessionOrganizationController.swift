@@ -279,13 +279,13 @@ final class SessionOrganizationController {
         }
     }
 
-    func removeLocalSession(_ id: String) async {
+    func removeLocalSession(_ id: String, preserveDraft: Bool = false) async {
         if selectedSession?.id == id { closeDetail() }
         SessionTimelineRepository.shared.remove(id)
         // Only after the server has confirmed deletion. Attempt every store
         // even when one local file is unavailable.
         let removals: [@MainActor () async throws -> Void] = [
-            { try await ComposerDraftRepository.shared.removeDeletedSession(id) },
+            { try await ComposerDraftRepository.shared.removeDeletedSession(id, preserveDraft: preserveDraft) },
             { try await SessionViewportController.shared.removeDeletedSession(id) },
             { [baseURL] in try await MacCredentialServices.loopbackMessageSender.removeDeletedSession(baseURL: baseURL, sessionID: id) }
         ]

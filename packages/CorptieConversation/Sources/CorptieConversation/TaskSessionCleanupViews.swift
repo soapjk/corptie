@@ -33,7 +33,7 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     case "CLEANUP_RETAIN": "模型建议保留"
     case "CLEANUP_MERGE_REQUIRED": "缺少合入项目维护分支的成功记录"
     case "CLEANUP_GRACE": "距上次任务活动不足 30 分钟"
-    case "CLEANUP_DEVICE_PROTECTION": "尚未收到所有设备的无草稿确认"
+    case "CLEANUP_PENDING_INSPECTION": String(localized: "等待主机下一次后台检查", bundle: .module)
     case "STORE_READ_TIMEOUT": String(localized: "主机读取会话数据超时，未完成清理检查。", bundle: .module)
     case "LOCAL_DRAFT": "有草稿或待发送的内容"
     case "TASK_NOT_FINISHED", "CHECKLIST_PENDING": "任务或清单尚未完成"
@@ -468,10 +468,8 @@ public struct TaskSessionCleanupSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: item.title ?? item.id).font(.subheadline).lineLimit(2)
                     Group {
-                        if failure != nil && (item.state == .eligible || item.waitingForDevices) {
+                        if item.state == .eligible {
                             Text("未完成检查，已保留会话", bundle: .module)
-                        } else if item.state == .eligible {
-                            Text("正在核对工作区…", bundle: .module)
                         } else {
                             Text(verbatim: taskSessionCleanupReason(item.reason))
                         }
@@ -536,20 +534,6 @@ public struct TaskSessionCleanupSheet: View {
         }
     }
 
-    private func refresh(_ indices: [Int], client: TaskSessionCleanupClient, batchSize: Int) async throws {
-        for start in stride(from: 0, to: indices.count, by: batchSize) {
-            try Task.checkCancellation()
-            let batch = indices[start..<min(start + batchSize, indices.count)]
-            let results = try await cleanup.previewCompleted(scope.projectId, items: batch.map { items[$0] },
-                                                             client: client, protected: protected)
-            try Task.checkCancellation()
-            for (index, item) in zip(batch, results) {
-                items[index] = item
-                selection.acceptPreview(item)
-            }
-        }
-    }
-
     private func load() async {
         defer { loading = false }
         do {
@@ -564,21 +548,6 @@ public struct TaskSessionCleanupSheet: View {
                     for item in page.items { selection.acceptPreview(item) }
                 }
             } while cursor != nil
-            guard scope.completedOnly else { return }
-            // Show all prepared recommendations before inspecting the remaining
-            // manual choices. A slow checkout cannot hold up the next page.
-            try await refresh(items.indices.filter { items[$0].needsWorkspaceCheck }, client: client, batchSize: 6)
-            // Only outstanding draft grants can require a follow-up. The
-            // recommendation snapshot never starts or waits on a model call.
-            var pending = items.indices.filter { items[$0].waitingForDevices }
-            var delay = 2
-            let deviceDeadline = ContinuousClock.now.advanced(by: .seconds(40))
-            while !pending.isEmpty && ContinuousClock.now < deviceDeadline {
-                try await Task.sleep(for: .seconds(delay))
-                try await refresh(pending, client: client, batchSize: limit)
-                pending.removeAll { !items[$0].waitingForDevices }
-                delay = min(delay * 2, 8)
-            }
         } catch {
             guard !Task.isCancelled else { return }
             let issue = TaskSessionCleanup.PreviewFailure(error)

@@ -182,8 +182,8 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
   }
   function preparePermanentDeletion(reference, logical, providerDeleted = false, cleanupOperationId = null) {
     const session = store.getSession(reference.sessionId);
+    const op = cleanupOperationId ? store.getWorkerSessionDeletionOperation(cleanupOperationId) : null;
     if (cleanupOperationId) {
-      const op = store.getWorkerSessionDeletionOperation(cleanupOperationId);
       if (op?.state !== "running" || op.stage !== "session_cleanup" || !op.input.quickCleanup
           || op.workerSessionId !== session?.workerSessionId || op.input.expected.projectId !== session.projectId
           || op.input.expected.logicalSessionId !== logical?.logicalSessionId
@@ -238,7 +238,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     store.db.run("INSERT INTO session_erasure_jobs VALUES(?,?,?,?)",[job.sessionId,job.logicalSessionId,job.workerSessionId,JSON.stringify(job)]);
     for (const id of new Set(ids)) store.db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
     store.deleteSession(job.sessionId,{deferItems:true});
-    return job;
+    return {job,cleanupIntent:op?.input.cleanupIntent};
   }
 
   return {
@@ -606,10 +606,11 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (!reference.bindingId && store.hasUnsettledSessionRuntimeWork(reference.sessionId)) fail("SESSION_BINDING_CHANGED");
       core.detachSession(reference.sessionId);
       core.detachSession(reference.providerSessionId);
-      const job = preparePermanentDeletion(reference, logical, providerDeleted, cleanupOperationId);
+      const {job,cleanupIntent} = preparePermanentDeletion(reference, logical, providerDeleted, cleanupOperationId);
       productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${reference.sessionId}:${logical?.logicalSessionId ?? "unbound"}`,
         createdAt: new Date().toISOString(), payload: { sessionId: reference.sessionId,
-          logicalSessionId: logical?.logicalSessionId ?? null, provider: reference.providerId }, options: { detachedSession: true } });
+          logicalSessionId: logical?.logicalSessionId ?? null, provider: reference.providerId,
+          ...(cleanupIntent==="completed" && {reason:"completed_cleanup"}) }, options: { detachedSession: true } });
       return job;
     }
   };

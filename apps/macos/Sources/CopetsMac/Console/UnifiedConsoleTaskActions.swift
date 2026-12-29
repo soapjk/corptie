@@ -24,12 +24,7 @@ enum DesktopTaskSessionDeletion {
                 guard let automation = project.sessionAutomation else { return nil }
                 return (project.id, project.name, automation.enabled)
             }
-        }, open: { try client(for: $0) }, protect: { items in
-            let drafts = try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
-            // A manual countdown cannot preempt itself. Hold the grant only
-            // when a background deletion could race with the undo window.
-            return drafts.union(items.lazy.filter { $0.automatic != false && cleanup.isPending($0.id) }.map(\.id))
-        }, localize: { L10n($0) }, notify: { notify($0, projectID: $1) })
+        }, open: { try client(for: $0) }, localize: { L10n($0) }, notify: { notify($0, projectID: $1) })
     }
 
     static func notify(_ event: OperationNotificationEvent, projectID: String) {

@@ -7,6 +7,12 @@ const validRequest = id => typeof id === "string" && /^[A-Za-z0-9_-]{8,128}$/.te
 const fields = (value, names) => value && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).every(key => names.includes(key));
 
+function requireCleanupUpdate() {
+  throw Object.assign(new Error("请更新客户端后再清理已完成会话。"), {
+    code:"UPDATE_REQUIRED",statusCode:409,target:"client",feature:"sessions.cleanup"
+  });
+}
+
 export function safePlanReason(plan, item) {
   if (plan.blockers.length || plan.risks.length) return plan.blockers[0]?.code ?? plan.risks[0]?.code ?? "INSPECTION_FAILED";
   if (plan.childWorkerSessionIds?.length) return "RELATED_SESSIONS";
@@ -21,17 +27,20 @@ export function safePlanReason(plan, item) {
   }
   if (plan.recoveryAvailable || plan.status !== "safe") return "RESOURCE_BUSY";
   const tree = plan.inspection?.worktree;
-  if (item?.intent === "completed") {
-    if (!tree) return "WORKTREE_UNAVAILABLE";
-    if (tree.dirty !== false || !item.projectGitBinding || !sameGitBinding(item.projectGitBinding,tree.projectGitBinding)
-        || tree.worktreeId !== item.workspace || tree.mergedIntoMain !== true || plan.parentWorkerSessionId
-        || plan.inspection.repositoryId !== item.repositoryId) return "WORKSPACE_CHANGED";
-  }
-  if (!tree) return ["none","retired","removed"].includes(plan.inspection?.status) ? null : "WORKTREE_UNAVAILABLE";
-  if (plan.parentWorkerSessionId && tree.deliveryComparison?.delivered !== true) return "NOT_DELIVERED_TO_PARENT";
+  const completed = item?.intent === "completed";
+  if (!tree) return !completed && ["none","retired","removed"].includes(plan.inspection?.status) ? null : "WORKTREE_UNAVAILABLE";
+  if (!completed && plan.parentWorkerSessionId && tree.deliveryComparison?.delivered !== true) return "NOT_DELIVERED_TO_PARENT";
   if (plan.inspection.status !== "available" || tree.isMain || tree.isDetached || tree.isLocked || tree.isPrunable
-      || !tree.headOid || !tree.branchName || !tree.worktreeId || !tree.path || tree.dirty
-      || !(tree.deliveryComparison?.delivered ?? tree.mergedIntoMain)) return "WORKSPACE_CHANGED";
+      || !tree.headOid || !tree.branchName || !tree.worktreeId || !tree.path) return "WORKSPACE_CHANGED";
+  if (completed) {
+    if (!item.projectGitBinding || !sameGitBinding(item.projectGitBinding,tree.projectGitBinding)
+        || tree.worktreeId !== item.workspace || plan.parentWorkerSessionId
+        || plan.inspection.repositoryId !== item.repositoryId) return "WORKSPACE_CHANGED";
+    // Git computes pendingIntegration from uncommitted changes and commits
+    // missing from this project's maintenance branch. Being behind is fine.
+    return tree.pendingIntegration === false ? null : "WORKSPACE_CHANGED";
+  }
+  if (tree.dirty || !(tree.deliveryComparison?.delivered ?? tree.mergedIntoMain)) return "WORKSPACE_CHANGED";
   return null;
 }
 
@@ -71,17 +80,11 @@ export class SessionCleanup {
   async handle(action, input, actor, authenticate = () => {}) {
     if (!isTaskDeletionUser(actor)) fail("TASK_DELETE_FORBIDDEN",403);
     authenticate();
-    if (action === "protection") {
+    if (action === "protection") requireCleanupUpdate();
+    if (action === "notices") {
       if (!this.automation) fail("CAPABILITY_UNAVAILABLE",503);
-      if (!fields(input,["projectId","additionalProjectIds","targets","intent","cursor"]) || !validId(input.projectId)
-          || input.additionalProjectIds !== undefined && (!Array.isArray(input.additionalProjectIds)
-            || input.additionalProjectIds.length>99 || !input.additionalProjectIds.every(validId))
-          || !Array.isArray(input.targets) || input.targets.length>500
-          || input.intent!=="batch" && (input.intent!=="completed" || !input.targets.length || input.additionalProjectIds!==undefined)
-          || input.cursor!==undefined && (!validId(input.cursor) || input.targets.length)
-          || input.targets.some(t=>!fields(t,["workerSessionId","logicalSessionId","stamp"])
-            || !validId(t.workerSessionId) || t.workerSessionId!==t.logicalSessionId || !validId(t.stamp))) fail("CLEANUP_INVALID_SCOPE");
-      return this.automation.protect(actor,input,authenticate);
+      if (!fields(input,["projectId"]) || !validId(input.projectId)) fail("CLEANUP_INVALID_SCOPE");
+      return {schemaVersion:1,items:[],notices:this.automation.projectNotices(input.projectId)};
     }
     if (action === "status") {
       if (!validRequest(input)) fail("INVALID_REQUEST_ID");
@@ -97,11 +100,7 @@ export class SessionCleanup {
       fail("CLEANUP_INVALID_SCOPE");
     // Older clients used a verified batch preview to select completed rows.
     // Ordinary explicit selection uses the unverified list and verifies on submit.
-    if (preview && intent==="batch" && verify===true) {
-      throw Object.assign(new Error("请更新客户端后再清理已完成会话。"), {
-        code:"UPDATE_REQUIRED",statusCode:409,target:"client",feature:"sessions.cleanup"
-      });
-    }
+    if (preview && intent==="batch" && verify===true) requireCleanupUpdate();
     if (intent === "single" && (targets?.length !== 1 || (preview && verify === undefined))) fail("CLEANUP_INVALID_SCOPE");
     if ((verify !== undefined && typeof verify !== "boolean") || (cursor !== undefined && (!validId(cursor) || targets)))
       fail("CLEANUP_INVALID_SCOPE");
@@ -134,31 +133,24 @@ export class SessionCleanup {
           }
           let reason = row.reason;
           let stamp = intent==="completed" ? null : row.stamp;
-          // Only an exact, current background result can skip interactive
-          // inspection. Never use a cached checkout for the submit path.
-          let window = includeManual && !targets && !reason && row.recommendCleanup
-            ? this.automation?.preparedWindow(row) : null;
-          if (verify && !reason) {
+          if (intent==="completed" && !reason) {
+            const window=this.automation?.preparedWindow(row);
+            stamp=window?.selection;
+            reason=window ? this.automation.retentionReason(row,stamp,window) : "CLEANUP_PENDING_INSPECTION";
+          } else if (verify && !reason) {
             authenticate();
             try {
               const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,{item:row});
               reason = this.planReason(plan,row);
               if (!reason && !await this.deletion.canEraseSelection(row)) reason = "PROVIDER_UNAVAILABLE";
-              if (!reason && intent==="completed") window=this.automation?.observe(row,plan);
             } catch (error) {
-              if (intent==="completed" && ["UPDATE_REQUIRED","DEVICE_AUTH_CHANGED","TASK_DELETE_FORBIDDEN"].includes(error.code)) throw error;
               reason = error.code === "STORE_READ_TIMEOUT" ? error.code : "INSPECTION_FAILED";
             }
           }
-          if (intent==="completed" && !reason && (window || verify)) {
-            stamp=window?.selection;
-            reason=this.retentionReason(row,stamp);
-          }
-          const protectionStamp=reason==="CLEANUP_DEVICE_PROTECTION" ? window?.stamp : undefined;
           items[index] = {workerSessionId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
             ...(includeManual && {recommendCleanup:row.recommendCleanup===true}),
             ...(row.reviewReason && {reviewReason:row.reviewReason}),
-            reason,protectionStamp,stamp:reason ? null : stamp,state:reason ? "retained" : "eligible"};
+            reason,stamp:reason ? null : stamp,state:reason ? "retained" : "eligible"};
         }
       };
       await Promise.all([inspectNext(),inspectNext()]);

@@ -214,6 +214,101 @@ test("stale summaries skip history and pending interactions in earlier turns sti
   }
 });
 
+test("cleanup skips only empty healthy turns on the same binding and keeps failed user sends protected",async t=>{
+  const f=await fixture(t);
+  const {store,namedStore,project,agent,sessionId:id,route}=f;
+  cleanupWorkspace(f,"merge");
+  automationTurn(f,"complete");
+  const binding=route.activeBinding.bindingId;
+  const scope=()=>currentAutomationScope(store,id,"complete");
+  const original=scope();
+  assert.equal(original.replyId,"reply");
+  for (const turn of ["empty","empty2"]) store.db.run(`INSERT INTO session_turns
+    (session_id,binding_id,routing_version,turn_id,execution_status,ended_at,updated_at)
+    VALUES(?,?,1,?,'completed','2026-03-14','2026-03-14')`,[id,binding,turn]);
+  assert.deepEqual(scope(),original);
+  const [input]=await namedStore.readCleanupReviewInputs(project.id,[id]);
+  assert.equal(input.context.latestReply,"reply");
+  const [manual]=await namedStore.readSessionCleanupCandidates(project.id,[{workerSessionId:id}],"","completed","manual");
+  assert.equal(manual.reason,null);
+  assert.equal(manual.lastActivityAt,Date.parse("2026-03-12"));
+  store.db.run(`INSERT INTO agent_operations(operation_id,agent_id,session_id,kind,priority,text,source_json,status,created_at,updated_at)
+    VALUES('send',?,?,'user',50,'','{"type":"desktop"}','failed','2026-03-13','2026-03-13')`,[agent.agentId,id]);
+  assert.equal(scope(),null);
+  store.db.run("UPDATE agent_operations SET status='completed' WHERE operation_id='send'");
+  for (const [status,health,thread] of [["failed","healthy",binding],["cancelled","healthy",binding],
+    ["completed","gap",binding],["completed","healthy","other"]]) {
+    store.db.run("UPDATE session_turns SET execution_status=?,sync_health=?,binding_id=? WHERE turn_id='empty2'",[status,health,thread]);
+    assert.equal(scope(),null);
+  }
+  store.db.run("UPDATE session_turns SET binding_id=? WHERE turn_id='empty2'",[binding]);
+  assert.deepEqual(scope(),original);
+  store.db.run(`INSERT INTO session_items(session_id,id,binding_id,turn_id,turn_status,type,title,text,presentation_role,created_at)
+    VALUES(?,'unfinished',?,'empty','completed','agentMessage','','in progress','commentary','2026-03-14')`,[id,binding]);
+  assert.equal(scope(),null);
+});
+
+test("a proposed follow-up can be reviewed against the final reply without racing auto-advance",async t=>{
+  const f=await fixture(t);
+  const {store,namedStore,project,sessionId:id}=f;
+  cleanupWorkspace(f,"merge");
+  await namedStore.projectTaskUpdateProject(project.id,{},{...automationSettings,autoAdvanceSessions:false});
+  automationTurn(f,"advance");
+  const page=async(advance,cleanup)=>(await namedStore.readProjectAutomationPage({advance,cleanup})).items;
+  const manual=async()=>(await namedStore.readSessionCleanupCandidates(project.id,[{workerSessionId:id}],"","completed","manual"))[0];
+  const review=()=>namedStore.readCleanupReviewInputs(project.id,[id]);
+  assert.equal((await page(false,true))[0].action,"cleanup");
+  assert.equal((await page(true,true))[0].action,"cleanup");
+  assert.deepEqual(await page(true,false),[]);
+  const pending=await manual();
+  assert.equal(pending.reason,null);
+  assert.equal(pending.recommendCleanup,false);
+  assert.equal(pending.automatic,false);
+  const [input]=await review();
+  assert.equal(input.context.firstRequest,"question");
+  assert.equal(input.context.latestReply,"reply");
+  assert.equal(input.context.nextAction,undefined);
+  await namedStore.saveCleanupReviews(project.id,[{...input,recommendCleanup:false,reason:"Still discussing"}]);
+  assert.equal((await manual()).automatic,false);
+  assert.equal((await manual()).recommendCleanup,false);
+  const {content}=JSON.parse(store.getWorkerSession(id).user_summary_json);
+  new TaskSummaryRepository(store).publish(id,"ready",{...content,generation:2});
+  const [revised]=await review();
+  await namedStore.saveCleanupReviews(project.id,[{...revised,recommendCleanup:true,reason:"Delivered"}]);
+  assert.equal((await manual()).automatic,true);
+  assert.equal((await page(false,true))[0].needsReview,0);
+  await namedStore.projectTaskUpdateProject(project.id,{},{...automationSettings,revision:1});
+  assert.equal((await page(true,true))[0].action,"advance");
+  assert.deepEqual(await page(false,true),[]);
+  assert.equal((await manual()).reason,"CLEANUP_NOT_COMPLETE");
+  assert.equal(automationEvidence(store,id,"complete"),null);
+  assert.ok(automationEvidence(store,id,"advance"));
+  store.db.run(`INSERT INTO session_turns(session_id,binding_id,routing_version,turn_id,execution_status,ended_at,updated_at)
+    VALUES(?,?,1,'empty','completed','2026-03-14','2026-03-14')`,[id,f.route.activeBinding.bindingId]);
+  assert.equal(automationEvidence(store,id,"advance"),null);
+});
+
+test("waiting, paused, incomplete and unsupported summaries cannot authorize cleanup",async t=>{
+  const f=await fixture(t);
+  const {store,namedStore,project,sessionId:id}=f;
+  cleanupWorkspace(f,"merge");
+  automationTurn(f,"advance");
+  const repository=new TaskSummaryRepository(store);
+  const {content}=JSON.parse(store.getWorkerSession(id).user_summary_json);
+  for (const disposition of ["waiting_user","waiting_dependency","paused","insufficient_evidence"]) {
+    repository.publish(id,"ready",{...content,disposition});
+    assert.deepEqual((await namedStore.readProjectAutomationPage({advance:true,cleanup:true})).items,[]);
+    assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
+    const [row]=await namedStore.readSessionCleanupCandidates(project.id,null,"","completed","manual");
+    assert.equal(row.reason,"CLEANUP_NOT_COMPLETE");
+  }
+  repository.publish(id,"ready",content);
+  const plan=await f.create();
+  await f.repository.saveRuntime(plan.planId,{enabled:true,state:"idle",generation:1,responsibleSessionId:id});
+  assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
+  assert.equal(automationEvidence(store,id,"complete"),null);
+});
+
 test("completed preview and review input stay scoped with 100 tasks and 100000 unrelated messages",async t=>{
   const f=await fixture(t);
   const {store,namedStore,agent,project}=f;
@@ -307,6 +402,14 @@ test("retiring a successful integration job preserves eligibility but incomplete
   assert.equal(operation.input.deleteWorktree,true);
   assert.equal(operation.input.quickCleanup,true);
   assert.equal(operation.input.cleanupIntent,"completed");
+  await namedStore.claimWorkerSessionDeletionPass(operation.operationId);
+  await namedStore.updateWorkerSessionDeletionOperation(operation.operationId,{state:"running",stage:"session_cleanup"});
+  const {bindingId,providerId,providerSessionId}=f.route.activeBinding;
+  await namedStore.removeSessionApplicationBinding({sessionId:id,logicalSessionId:id,bindingId,providerId,providerSessionId},
+    {cleanupOperationId:operation.operationId});
+  const deleted=(await namedStore.readPendingProductEventOutbox(100)).find(event=>event.type==="SessionDeleted");
+  assert.equal(deleted.payload.reason,"completed_cleanup");
+  assert.equal(deleted.payload.sessionId,id);
 });
 
 test("only an explicit user selection can claim a safe task while the model recommends keeping it",async t=>{
@@ -358,7 +461,7 @@ test("a restarted host preselects a merged task in the background and rechecks G
   automationTurn(f,"complete");
   const actor={type:"user",id:"user:local-macos"}, scope={projectId:project.id,intent:"completed"};
   const target={workerSessionId:id,logicalSessionId:id};
-  const tree={worktreeId:"feature",path:"/feature",branchName:"feature",headOid:"abc",dirty:false,mergedIntoMain:true,
+  const tree={worktreeId:"feature",path:"/feature",branchName:"feature",headOid:"abc",dirty:false,mergedIntoMain:true,pendingIntegration:false,
     projectGitBinding:await store.getProjectGitBinding(project.id)};
   let calls=0, claimed, inspections=0;
   const cleanup=new SessionCleanup({store,canEraseSelection:async()=>true,
@@ -375,10 +478,11 @@ test("a restarted host preselects a merged task in the background and rechecks G
   const backgroundAgent={capabilityProviderId:()=>"provider",async run(request) {
     calls++;
     assert.equal(JSON.parse(request.prompt)[0].messageSummary,"Completed the fix");
+    assert.equal(JSON.parse(request.prompt)[0].latestReply,"reply");
     return {validatedOutput:request.validateOutput(JSON.stringify({items:[{id:0,recommendCleanup:true,reason:"Delivered"}]}))};
   }};
   let now=Date.parse("2026-03-13");
-  cleanup.automation=new ProjectSessionAutomation({cleanup,devices:()=>[actor.id],now:()=>now,
+  cleanup.automation=new ProjectSessionAutomation({cleanup,now:()=>now,
     review:(projects,signal)=>reviewCleanupSessions({store,backgroundAgent,providerId:"provider",cwd:f.store.dataRoot,projects,signal})});
   t.after(()=>cleanup.automation.stop());
   const page=await cleanup.handle("preview",scope,actor);
@@ -393,19 +497,18 @@ test("a restarted host preselects a merged task in the background and rechecks G
   assert.equal(calls,1);
   assert.equal(inspections,1);
   const manual=await open();
-  assert.equal(manual.reason,"CLEANUP_DEVICE_PROTECTION");
+  assert.equal(manual.state,"eligible");
   assert.equal(manual.recommendCleanup,true);
-  assert.equal(manual.protectionStamp,cleanup.automation.windows.get(id).stamp);
+  assert.equal(manual.stamp,cleanup.automation.windows.get(id).selection);
+  assert.ok(manual.stamp);
   now+=10_000;
   await cleanup.automation.tick();
-  const [grant]=(await cleanup.handle("protection",{...scope,targets:[{...target,stamp:manual.protectionStamp}]},actor)).items;
-  assert.equal(grant.state,"eligible");
-  assert.equal((await open()).stamp,grant.stamp);
+  assert.equal((await open()).stamp,manual.stamp);
   assert.equal((await open()).reviewReason,"Delivered");
   assert.equal(calls,1);
   assert.equal(inspections,1);
   assert.equal(claimed,undefined);
-  await cleanup.handle("submit",{...scope,requestId:"post-restart",targets:[{...target,stamp:grant.stamp}]},actor);
+  await cleanup.handle("submit",{...scope,requestId:"post-restart",targets:[{...target,stamp:manual.stamp}]},actor);
   while (cleanup.pending.size) await tick();
   assert.equal(claimed?.input.cleanupIntent,"completed");
   assert.equal(claimed?.input.actor.id,actor.id);
@@ -440,6 +543,36 @@ test("only settled internal wakeups can be ignored, and they never authorize aut
   assert.equal(automationEvidence(store,id,"advance"),null);
 });
 
+test("old recommendations and old retention decisions are reviewed once without changing the summary",async t=>{
+  const f=await fixture(t);
+  const {store,namedStore,project,sessionId:id}=f;
+  await namedStore.projectTaskUpdateProject(project.id,{},automationSettings);
+  cleanupWorkspace(f,"merge");
+  automationTurn(f,"complete");
+  const summary=()=>JSON.parse(store.getWorkerSession(id).user_summary_json);
+  const before=summary().content;
+  const scan=async()=>(await namedStore.readProjectAutomationPage({advance:false,cleanup:true})).items[0];
+  const manual=async()=>(await namedStore.readSessionCleanupCandidates(project.id,[{workerSessionId:id}],"","completed","manual"))[0];
+  for (const previous of [true,false]) {
+    store.db.run("UPDATE logical_sessions SET user_summary_json=json_set(user_summary_json,'$.cleanup',json(?)) WHERE logical_session_id=?",
+      [JSON.stringify({recommendCleanup:previous,reason:"Previous"}),id]);
+    assert.equal((await scan()).needsReview,1);
+    const pending=await manual();
+    assert.equal(pending.recommendCleanup,false);
+    assert.equal(pending.automatic,false);
+    assert.equal(pending.reviewReason,undefined);
+    const [input]=await namedStore.readCleanupReviewInputs(project.id,[id]);
+    assert.ok(input);
+    await namedStore.saveCleanupReviews(project.id,[{...input,recommendCleanup:!previous,reason:"Current"}]);
+    await namedStore.saveCleanupReviews(project.id,[{...input,recommendCleanup:previous,reason:"Late"}]);
+    assert.equal((await scan()).needsReview,0);
+    assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
+    assert.equal((await manual()).automatic,!previous);
+    assert.equal(summary().cleanup.reason,"Current");
+    assert.deepEqual(summary().content,before);
+  }
+});
+
 test("cleanup review without checklist or automatic opt-in follows the exact summary generation and never grants automatic deletion",async t=>{
   const f=await fixture(t);
   const {store,namedStore,project,sessionId:id}=f;
@@ -456,7 +589,9 @@ test("cleanup review without checklist or automatic opt-in follows the exact sum
   await namedStore.saveCleanupReviews(project.id,[{...approve,basisHash:"stale"}]);
   assert.equal((await read()).reason,"CLEANUP_PENDING_REVIEW");
   await namedStore.saveCleanupReviews(project.id,[{...input,recommendCleanup:false,reason:"Keep discussion"}]);
-  assert.deepEqual(await page(),[]);
+  const retained=await page();
+  assert.equal(retained[0].id,id,"prepare non-recommended rows for explicit manual selection");
+  assert.equal(retained[0].needsReview,0);
   assert.deepEqual(await namedStore.readCleanupReviewInputs(project.id,[id]),[]);
   await namedStore.saveCleanupReviews(project.id,[approve]);
   assert.equal((await read()).reason,"CLEANUP_RETAIN");

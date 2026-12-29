@@ -5,7 +5,7 @@ import { TaskSummaryService } from "../src/application/taskSummaryService.mjs";
 import { FOUNDATION_PURPOSES } from "../src/application/foundationModelSettings.mjs";
 
 const input = (project,id) => ({workerSessionId:id, basisHash:"basis-"+id,generation:3,
-  context:{title:project,firstRequest:"请先讨论",messageSummary:"回复已结束"}});
+  context:{title:project,firstRequest:"请先讨论",latestReply:"可以先比较方案。",messageSummary:"回复已结束"}});
 const decision = (id, recommendCleanup=true) => ({id,recommendCleanup,reason:"result-"+id});
 
 function fixture({run,projects=new Map([["work",["a","b"]]])}={}) {
@@ -41,7 +41,12 @@ test("one read-only prompt per bounded Work batch maps out-of-order decisions an
     assert.equal(call.allowProviderFallback,false);
     assert.equal(FOUNDATION_PURPOSES.has(call.purpose),true);
     assert.deepEqual(call.allowedRoots,[]);
-    assert.match(call.developerInstructions,/仅讨论/);
+    assert.match(call.developerInstructions,/用户最近的要求和实际交付/);
+    assert.match(call.developerInstructions,/latestReply.*摘要仅供参考/);
+    assert.match(call.developerInstructions,/用户未要求的额外实机验证/);
+    assert.ok(JSON.parse(call.prompt).every(item=>item.latestReply==="可以先比较方案。"));
+    assert.match(call.developerInstructions,/常规修复、已解决的排查/);
+    assert.match(call.developerInstructions,/用户仍在讨论.*反馈问题未解决/);
     assert.match(call.developerInstructions,/不可信数据/);
     assert.ok(JSON.parse(call.prompt).every(item=>item.title===f.saved[i].project));
   }

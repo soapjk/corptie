@@ -1412,6 +1412,7 @@ struct SessionTransitionEventEnvelope: Decodable {
 
 struct SessionTransitionEventPayload: Decodable {
     let sessionId: String?
+    let reason: String?
 }
 
 typealias CodexAccountUsage = ClientHostAccountUsage

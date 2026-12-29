@@ -6,7 +6,7 @@ import Testing
 @testable import CorptieMac
 
 struct CorptieTaskDeletionInteractionTests {
-    @Test @MainActor func waitingForDeviceClearanceProtectsDraftsWithNoOpenEditor() async throws {
+    @Test @MainActor func manualCleanupKeepsDraftsWithNoOpenEditor() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let disk = ComposerDraftImageStore(directory: directory)
@@ -14,15 +14,38 @@ struct CorptieTaskDeletionInteractionTests {
         try await disk.save(.init(text: "", images: [], files: [
             .init(id: UUID(), fileName: "notes.txt", byteLength: 10)
         ]), sessionID: "attachment")
+        try await disk.save(.init(text: "", images: []), sessionID: "empty")
         let repository = ComposerDraftRepository(imageStore: disk)
         let items = try ["saved", "attachment", "empty"].map { id in
             try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
                 {"workerSessionId":"task-\(id)","logicalSessionId":"task-\(id)","sessionId":"\(id)",
-                 "state":"retained","reason":"CLEANUP_DEVICE_PROTECTION","protectionStamp":"token-\(id)"}
+                 "state":"eligible","stamp":"selection-\(id)"}
                 """.utf8))
         }
         let protected = try await repository.protectedWorkerSessionIDs(items)
         #expect(protected == ["task-saved", "task-attachment"])
+        try await repository.removeDeletedSession("attachment", preserveDraft: true)
+        let restored = try await disk.load(sessionID: "attachment")
+        #expect(restored?.files?.first?.fileName == "notes.txt")
+        try await repository.removeDeletedSession("saved")
+        let discarded = try await disk.load(sessionID: "saved")
+        #expect(discarded == nil)
+        try await repository.removeDeletedSession("empty", preserveDraft: true)
+        let empty = try await disk.load(sessionID: "empty")
+        #expect(empty == nil)
+    }
+
+    @Test @MainActor func completedCleanupPreservesEditsStillWaitingForTheDraftWriter() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let disk = ComposerDraftImageStore(directory: directory)
+        let repository = ComposerDraftRepository(imageStore: disk)
+        let draft = repository.draft(for: "editing")
+        _ = draft.updateFromEditor("Unsent text")
+        try await repository.removeDeletedSession("editing", preserveDraft: true)
+        let saved = try await disk.load(sessionID: "editing")
+        #expect(saved?.text == "Unsent text")
+        #expect(!repository.hasPendingWrites)
     }
 
     @Test func deletionUsesTheSelectedRowAndNeverFallsBackToAnotherOwner() throws {
