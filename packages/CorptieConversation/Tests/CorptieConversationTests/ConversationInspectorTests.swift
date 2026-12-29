@@ -32,6 +32,40 @@ struct ConversationInspectorTests {
         #expect(mobile.contains("UIPasteboard.general.string = title"))
     }
 
+    @Test(arguments: [2, 3], [ColorScheme.light, .dark])
+    @MainActor func scheduledWakeIconKeepsBellsAndFeetInsideItsSlot(scale: Int, scheme: ColorScheme) throws {
+        let side = 12 * scale
+        for size in [Image.Scale.medium, .large] {
+            let icon = ScheduledWakeIcon(isActive: false)
+                .imageScale(size)
+                .environment(\.displayScale, CGFloat(scale))
+                .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: icon)
+            renderer.scale = CGFloat(scale)
+            let image = try #require(renderer.cgImage)
+            #expect(image.width == side && image.height == side)
+
+            var rgba = [UInt8](repeating: 0, count: side * side * 4)
+            try rgba.withUnsafeMutableBytes { bytes in
+                let context = try #require(CGContext(data: bytes.baseAddress, width: side, height: side,
+                    bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            }
+            func visible(_ x: Int, _ y: Int) -> Bool { rgba[(y * side + x) * 4 + 3] > 0 }
+            let last = side - 1
+            #expect((0..<side).allSatisfy { i in
+                !visible(i, 0) && !visible(i, last) && !visible(0, i) && !visible(last, i)
+            })
+            // A blank or excessively shrunk symbol would also have clear edges.
+            for columns in [0..<(side / 3), (2 * side / 3)..<side] {
+                for rows in [0..<(side / 4), (3 * side / 4)..<side] {
+                    #expect(columns.contains { x in rows.contains { y in visible(x, y) } })
+                }
+            }
+        }
+    }
+
     @Test func worktreePreferenceUsesSharedNativeToggleWithoutAutoRebaseInViewCode() throws {
         let sourceURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
