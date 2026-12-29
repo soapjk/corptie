@@ -94,9 +94,12 @@ public enum ConversationReplyProgressProjection {
             }
             var intermediate: [Int] = []
             var plans: [Int] = []
+            var lastActivity = start
             for index in segment {
                 if isIntermediate(index) { intermediate.append(index) }
-                else if isPlan(index) { plans.append(index) }
+                else if isPlan(index) { plans.append(index); continue }
+                // A checklist can be pinned after a live group without advancing the reply.
+                lastActivity = index
             }
             guard let first = intermediate.first else { for entry in entries[segment] { append(entry) }; continue }
             let completed = ["complete", "completed"].contains(lastStatus ?? "")
@@ -128,7 +131,7 @@ public enum ConversationReplyProgressProjection {
                 switch lastStatus {
                 case "sending": state = .sending
                 case "confirmingdelivery": state = .confirmingDelivery
-                case "waiting": state = .waiting
+                case "waiting", "blocked": state = .waiting
                 default: state = .running
                 }
                 let startedAt = request?.processStartedAt ?? process?.replyStartedAt
@@ -147,7 +150,8 @@ public enum ConversationReplyProgressProjection {
                         guard let head = items.first else { continue }
                         append(.init(kind: .process(turnId: key, items: items), processReplyState: state,
                             processRowIdentity: "run:" + head.id, replyStartedAt: startedAt,
-                            executionTurn: execution, processLayout: .tools))
+                            executionTurn: execution, processLayout: .tools,
+                            isReplyTail: current == lastActivity && state == .running))
                     } else {
                         if isIntermediate(current) {
                             entry.sharesProgressSlot = hasParagraph

@@ -348,8 +348,7 @@ struct MacSharedMessageTextCard: View {
                     Color.clear.frame(width: layout.cardWidth, height: Self.estimatedHeight)
                         .accessibilityHidden(true)
                 } else if let title = row.phaseButtonLabel {
-                    ExecutionPhaseButton(title, expanded: row.isExpanded,
-                        isActive: processElapsedOverride?.isActive ?? true, action: toggle)
+                    ExecutionPhaseButton(title, expanded: row.isExpanded, action: toggle)
                         .padding(.leading, row.isNestedCall ? 16 : 0)
                         .frame(width: layout.cardWidth, alignment: .leading)
                 } else if row.processStep != nil, let block = layout.processBlocks.first {

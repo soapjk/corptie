@@ -397,6 +397,25 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         }
     }
 
+    func testCommentaryStopsPriorAnalysisWithoutReplacingTheRow() throws {
+        let thought = try item(["id": "step", "type": "reasoning", "presentationRole": NSNull(),
+                                "status": "inProgress", "turnStatus": "running"])
+        let note = try item(["id": "note", "presentationRole": "commentary", "turnStatus": "running"])
+        func row(_ items: [CodexThreadItem]) throws -> AppKitChatTimelineRow {
+            let entries = ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: items))
+            let group = try XCTUnwrap(entries.first { $0.processLayout == .tools })
+            return builder().nativeAppKitRow(group, expandedTurnIds: ["run:step"])
+        }
+        let live = try row([thought])
+        let history = try row([thought, note])
+        XCTAssertEqual(live.id, history.id)
+        XCTAssertTrue(history.isExpanded)
+        XCTAssertNotEqual(live.contentRevision, history.contentRevision)
+        XCTAssertEqual(live.processSummaryText(languageCode: "zh"), "正在分析")
+        XCTAssertEqual(history.processSummaryText(languageCode: "zh"), "分析")
+        XCTAssertEqual(history.processState, .running)
+    }
+
     func testMergedProcessClockIgnoresClosedSegmentsUntilWholeReplyEnds() throws {
         let first = try item(["id": "first-tool", "type": "mcpToolCall", "turnStatus": "running",
             "createdAt": "2026-10-29T12:00:01Z", "processStartedAt": "2026-10-29T12:00:00Z",

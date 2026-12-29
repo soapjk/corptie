@@ -2,6 +2,7 @@ import SwiftUI
 import Testing
 #if os(macOS)
 import AppKit
+import CorptieClientCore
 @testable import CorptieConversation
 
 @MainActor
@@ -20,6 +21,38 @@ struct TaskActivityIndicatorTests {
             }
         }
         override var isMiniaturized: Bool { minimized }
+    }
+
+    @Test func onlyTheGroupHeaderMountsAnActivityRing() {
+        _ = NSApplication.shared
+        let steps = ["a", "b"].map {
+            ConversationExecutionStep(id: $0, kind: .action, state: .running,
+                title: "Command", detail: nil, sourceType: "commandExecution")
+        }
+        let phases = ExecutionPhase.project(steps)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        func ringCount(_ view: NSView) -> Int {
+            if view is TaskRunningRingView { return 1 }
+            return view.subviews.reduce(0) { $0 + ringCount($1) }
+        }
+        for expanded in [false, true] {
+            let card = ProcessCard(presentation: .init(state: .running, count: steps.count),
+                phases: phases, languageCode: "zh", layout: .tools, steps: steps,
+                expanded: expanded, toggle: {}) {
+                ExecutionPhaseList(steps: steps, phases: phases, layout: .tools, live: true,
+                    phaseState: nil, languageCode: "zh", failureDetail: nil, changePhases: { _ in }) { _ in
+                    EmptyView()
+                }
+            }
+            let host = NSHostingView(rootView: card)
+            window.contentView = host
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            #expect(ringCount(host) == 1)
+        }
     }
 
     @Test func nativeHostTracksTheViewportAndWindowWithoutTakingFocus() throws {

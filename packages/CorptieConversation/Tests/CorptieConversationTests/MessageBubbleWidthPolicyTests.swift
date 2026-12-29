@@ -80,7 +80,7 @@ struct MessageBubbleWidthPolicyTests {
             try #require(sections.count == titles.count)
             let rows = try sections.map { section in
                 let label = try #require(section.label)
-                return height(of: ExecutionPhaseButton(label, expanded: false, isActive: false) {})
+                return height(of: ExecutionPhaseButton(label, expanded: false) {})
             }
             #if os(iOS)
             #expect(rows[0] == 44)
@@ -88,7 +88,7 @@ struct MessageBubbleWidthPolicyTests {
             #expect(rows[2] > rows[0])
             func listHeight() -> CGFloat {
                 height(of: ExecutionPhaseList(steps: steps, phases: phases, layout: .tools,
-                    live: false, isActive: false, phaseState: state,
+                    live: false, phaseState: state,
                     languageCode: "zh", failureDetail: nil, changePhases: { _ in }) { _ in
                     Color.clear.frame(height: 60)
                 })
