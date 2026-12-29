@@ -57,16 +57,23 @@ const writes = [
 // A desktop acting on its own enrolled SSH workspace has project management
 // rights. Forwarded device grants retain their narrower operation set.
 const ownerReads = [
+  /^\/client\/v1\/resources(?:\/projects|\/artifact(?::|%3[aA])[A-Za-z0-9:_%-]+(?:\/read)?)?$/,
   /^\/client\/v1\/projects\/[^/]+\/local-state$/,
   /^\/client\/v1\/session-cleanups\/[A-Za-z0-9_-]+$/,
   /^\/client\/v1\/control\/(?:repositories|automations)(?:\/[^/]+)?$/,
-  /^\/client\/v1\/worktrees\/(?:repositories\/[^/]+(?:\/(?:branches|integration-candidates|integration-jobs))?|jobs\/[^/]+)$/,
+  /^\/client\/v1\/worktrees\/(?:repositories(?:\/[^/]+(?:\/(?:branches|development-service|integration-candidates|integration-jobs))?)?|jobs\/[^/]+)$/,
+  /^\/client\/v1\/worktrees\/repositories\/[^/]+\/worktrees\/[^/]+\/(?:local-state|github-push-status|diff)$/,
   /^\/client\/v1\/sessions\/[^/]+\/(?:child-deliver(?:y|ies)|integration-acceptance|artifacts)$/
 ];
 const ownerWrites = [
+  /^\/client\/v1\/resources(?:\/artifact(?::|%3[aA])[A-Za-z0-9:_%-]+\/commands)?$/,
   /^\/client\/v1\/projects\/[^/]+\/(?:delete|repair-local-state)$/,
   /^\/client\/v1\/session-cleanups(?:\/(?:preview|protection))?$/,
-  /^\/client\/v1\/worktrees\/jobs\/[^/]+\/actions\/retry$/,
+  /^\/client\/v1\/worktrees\/repositories\/[^/]+\/(?:branches|integration-plans|integration-candidates|integration-jobs)$/,
+  /^\/client\/v1\/worktrees\/repositories\/[^/]+\/worktrees\/[^/]+\/(?:local-state|delete)$/,
+  /^\/client\/v1\/worktrees\/repositories\/[^/]+\/workspaces\/[^/]+\/actions\/(?:commit|commit-message|commit-prepare|merge|push|restart|synchronize|git-operation)$/,
+  /^\/client\/v1\/worktrees\/repositories\/[^/]+\/development-service\/actions\/(?:initialize|update|profile|start|restart|stop)$/,
+  /^\/client\/v1\/worktrees\/jobs\/[^/]+\/actions\/(?:retry|cancel|cancel-preview|resume|rollback|resolve-conflict|commit-policy-prepare|commit-policy-decisions|commit-policy-residue)$/,
   /^\/client\/v1\/control\/automations(?:\/[^/]+)?$/,
   /^\/client\/v1\/sessions\/[^/]+\/(?:verification-budgets\/[^/]+\/(?:extend|stop)|integration-acceptance-(?:intents|confirmations)|integration-snapshots|child-acceptance-(?:intents|confirmations)|child-deliver(?:y|ies))$/
 ];

@@ -275,7 +275,7 @@ export function startClientDeviceGateway({
         inspectProjectLocalState: projectId => projectInitializationService.localState(projectId),
         repairProjectLocalState: projectId => projectInitializationService.localState(projectId, { repair: true }),
         updateWorkerSession: (workerSessionId, patch, task) => projectService.updateWorkerSession(workerSessionId, patch, task),
-        assertCoordinationCanEnable: task => projectService.assertCoordinationCanEnable(task),
+        patchOwnedSessionMode: (owner, patch) => projectService.patchOwnedSessionMode(owner, patch),
         setWorkerSessionArchived: async (workerSessionId, archived, expected) => {
           const task = await setWorkerSessionArchivedForEntityRoutes(workerSessionId, archived, expected);
           projectService.emit("WorkerSessionChanged", task, archived ? "archived" : "unarchived");

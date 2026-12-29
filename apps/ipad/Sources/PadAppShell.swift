@@ -5,6 +5,14 @@ import CorptieClientCore
 import CorptieConversation
 @preconcurrency import UserNotifications
 
+extension PadConnection {
+    var resourceDeviceScope: String { inventoryScope ?? automationNotificationScope }
+
+    func openResource(_ focus: ClientResourceFocus) {
+        NotificationCenter.default.post(name: .corptieOpenResource, object: focus, userInfo: ["connection": self])
+    }
+}
+
 /// Feature state and the single event subscription outlive individual navigation pages.
 struct PadAppShell: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -112,8 +120,14 @@ struct PadAppShell: View {
             updateNotificationVisibility(sessionID: workspace.selection)
         }
         .onReceive(NotificationCenter.default.publisher(for: .corptieOpenResource)) { notification in
-            guard let focus = notification.object as? ClientResourceFocus else { return }
-            resourceFocus = focus; tab = .resources
+            guard let focus = notification.object as? ClientResourceFocus,
+                  let origin = notification.userInfo?["connection"] as? PadConnection else { return }
+            if let device = navigation.workbench.source(for: origin) {
+                navigation.workbench.selected = device
+            } else if origin !== connection { return }
+            navigation.resourceScope = origin.resourceDeviceScope
+            resourceFocus = focus
+            navigation.open(.resources, visibleTabs: tabPreferences.visibleTabs, isTablet: isTablet)
         }
         .task(id: scenePhase == .active ? workspace.reconciliationKey(connection) : nil) {
             guard scenePhase == .active else { return }
@@ -342,6 +356,7 @@ final class PadMobileNavigation {
     var openDevices = false
     var selection = PadTab.workspace
     var secondaryTab: PadTab?
+    var resourceScope: String?
     var resourceFocus: ClientResourceFocus?
     var compactOpenSessionRequest = 0
     var keyboardViewport = PadKeyboardViewport()
@@ -478,20 +493,66 @@ private struct PadResidentTabPage: View {
                 }, navigationGesturesEnabled: active)
                 .environment(controls)
         case .automations, .worktrees:
-            PadControlView(tab: page, connection: connection, store: controls, openSession: openSession,
-                           active: active && navigation.scenePhase == .active)
+            if isTablet, page == .worktrees, let source = managementSource, source.connection !== connection {
+                let visible = active && navigation.scenePhase == .active
+                if source.connection.supportsHostManagement {
+                    PadControlView(tab: page, connection: source.connection, store: source.controls,
+                        openSession: { id in openSession(id, on: source) }, active: visible)
+                        .id(source.id)
+                        .onChange(of: visible, initial: true) { _, value in
+                            if value { source.controls.activate(.worktrees, connection: source.connection) }
+                        }
+                } else {
+                    ContentUnavailableView("当前转接路径不支持 Worktree 管理", systemImage: "desktopcomputer",
+                                           description: Text("请直连该主机后查看。"))
+                }
+            } else {
+                PadControlView(tab: page, connection: connection, store: controls, openSession: openSession,
+                               active: active && navigation.scenePhase == .active)
+            }
         case .resources:
-            ResourceBrowser(focus: $navigation.resourceFocus, active: active,
-                connected: connection.connected, projects: workspace.projects.map { ($0.id, $0.displayName) },
-                currentProjectId: workspace.selection.flatMap { workspace.detailSession($0)?.projectId },
-                api: { ClientResourceAPI(transport: try await connection.transport(), route: .pairedDevice) },
-                openSession: openSession)
-                .id(connection.connectedCloudMacID?.uuidString ?? connection.serverID)
+            let source = managementSource
+            let device = source?.connection ?? connection
+            let data = source?.workspace ?? workspace
+            let scope = device.resourceDeviceScope
+            ResourceBrowser(focus: Binding(get: {
+                navigation.resourceScope == scope ? navigation.resourceFocus : nil
+            }, set: { focus in
+                guard scope == device.resourceDeviceScope, active else { return }
+                navigation.resourceScope = scope
+                navigation.resourceFocus = focus
+            }), active: active,
+                connected: device.connected, projects: data.projects.map { ($0.id, $0.displayName) },
+                currentProjectId: data.selection.flatMap { data.detailSession($0)?.projectId },
+                api: {
+                    guard device.resourceDeviceScope == scope else { throw ClientConnectionError.invalidCredential }
+                    return ClientResourceAPI(transport: try await device.transport(), route: .pairedDevice)
+                },
+                openSession: { id in
+                    guard device.resourceDeviceScope == scope else { return }
+                    if let source { openSession(id, on: source) }
+                    else { openSession(id) }
+                })
+                .id(scope)
         case .settings:
             PadSettingsView(connection: connection, workspace: workspace, controls: controls,
                             tabPreferences: preferences, navigation: navigation, active: active && navigation.scenePhase == .active,
                             showsDoneButton: false)
         }
+    }
+
+    private var managementSource: PadOutlineDevice? {
+        let workbench = navigation.workbench
+        if let selected = workbench.selected, workbench.contains(selected) { return selected }
+        return workbench.devices.first { $0.isPrimary } ?? workbench.devices.first { $0.directoryOnly == nil }
+    }
+
+    private func openSession(_ id: String, on source: PadOutlineDevice) {
+        guard navigation.workbench.contains(source) else { return }
+        navigation.workbench.selected = source
+        source.workspace.selection = id
+        navigation.compactOpenSessionRequest &+= 1
+        navigation.open(.workspace, visibleTabs: preferences.visibleTabs, isTablet: isTablet)
     }
 
     private func open(_ destination: PadTab) {

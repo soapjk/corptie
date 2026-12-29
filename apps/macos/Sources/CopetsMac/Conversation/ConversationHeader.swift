@@ -343,7 +343,7 @@ struct SessionConversationHeaderSurface: View {
                     RepositoryServiceStatusDot(status: status.service)
                         .help(repositoryServiceStatusHelp(status))
                 }
-                if hasWorktreeTarget, workspacePath != nil || session?.external?.workspace?.id != nil {
+                if hasWorktreeTarget, remoteTask || workspacePath != nil || session?.external?.workspace?.id != nil {
                     Button(action: openWorktreeManagement) {
                         Image(systemName: "arrow.triangle.branch")
                             .font(WorkbenchTypography.font(for: .conversationMetadata))
@@ -407,8 +407,12 @@ struct SessionConversationHeaderSurface: View {
             && session?.isConnected == false
     }
 
+    private var remoteTask: Bool {
+        ClientWorkspaceScope.isScoped(session?.id) && session?.workerSessionId != nil
+    }
+
     private var hasWorktreeTarget: Bool {
-        session?.external?.workspace?.id != nil || session?.external?.workspace?.repositoryId != nil || displayedRepositoryStatus != nil
+        remoteTask || session?.external?.workspace?.id != nil || session?.external?.workspace?.repositoryId != nil || displayedRepositoryStatus != nil
     }
 
     @ViewBuilder
@@ -485,6 +489,10 @@ struct SessionConversationHeaderSurface: View {
 
     private func openWorktreeManagement() {
         guard canAct else { return }
+        if let id = session?.id, ClientWorkspaceScope.isScoped(id) {
+            AppTabRouter.shared.openRemoteWorktrees(from: id)
+            return
+        }
         AppDelegate.shared?.openWorktreeManagement(
             repositoryId: WorktreeNavigationTarget.preferredRepositoryId(
                 sessionRepositoryId: session?.external?.workspace?.repositoryId,

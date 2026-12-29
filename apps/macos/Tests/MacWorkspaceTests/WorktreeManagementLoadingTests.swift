@@ -7,6 +7,39 @@ import Testing
 
 @Suite(.serialized)
 struct WorktreeManagementLoadingTests {
+    @MainActor @Test func remoteDiffAndOperationsUseTheSelectedPrincipal() async throws {
+        let principal = UUID(), hostID = UUID()
+        let grant = ClientSharedHost(hostId: hostID, name: "Linux", scope: "workspace", principalId: principal)
+        let base = BackendTransport(endpoint: try BackendEndpoint(#require(URL(string: "http://127.0.0.1"))),
+            data: { request in
+                let url = try #require(request.url)
+                #expect(url.path == "/client/v1/hosts/\(hostID.uuidString.lowercased())/api/client/v1/worktrees/repositories/r/worktrees/t/diff")
+                #expect(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == principal.uuidString.lowercased())
+                #expect(url.absoluteString.contains("%2B"))
+                #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "dir/a+b.md")
+                return (Data(#"{"kind":"text","working":{"text":"+remote","truncated":false}}"#.utf8),
+                        try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let client = WorktreeManagementClient(remote: try base.workspaceTransport(to: grant))
+        let response = try await client.worktreeChanges(repositoryId: "r", worktreeId: "t", file: "dir/a+b.md")
+        #expect(response.working?.text == "+remote")
+        let prefix = ["client", "v1", "worktrees"]
+        #expect(try WorktreeManagementClient.devicePath("worktree-management/jobs/j/retry") == prefix + ["jobs","j","actions","retry"])
+        #expect(try WorktreeManagementClient.devicePath("worktree-management/repositories/r/worktrees/t/git-operation")
+            == prefix + ["repositories","r","workspaces","t","actions","git-operation"])
+        #expect(throws: ClientConnectionError.outsideEndpoint) {
+            try WorktreeManagementClient.devicePath("worktree-management/repositories/../control")
+        }
+        let router = AppTabRouter()
+        let scope = ClientWorkspaceScope(hostID: hostID, principalID: principal)
+        router.openRemoteWorktrees(from: scope.scopedID("session:task"))
+        #expect(router.worktreeScope == scope)
+        #expect(router.pendingWorktreeNavigation?.target.sourceSessionID == scope.scopedID("session:task"))
+        router.openWorktrees(repositoryId: "r", worktreeId: "t", worktreePath: nil)
+        #expect(router.worktreeScope == nil)
+        #expect(router.pendingWorktreeNavigation?.target.sourceSessionID == nil)
+    }
+
     @MainActor
     @Test func cleanupOnlySendsTheReviewedRepositoryAndRefreshesBranchesOnCompletion() async throws {
         let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one",

@@ -192,24 +192,8 @@ enum MessageLinkResolver {
     }
 
     static func resolveArtifactFocus(_ url: URL) -> Result<ClientResourceFocus, MessageLinkResolutionError> {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == "artifact",
-              components.host == nil, components.fragment == nil,
-              let identifier = components.percentEncodedPath.removingPercentEncoding,
-              !identifier.isEmpty,
-              identifier.split(separator: ":", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty }),
-              identifier.utf8.allSatisfy({ byte in
-                  (65...90).contains(byte) || (97...122).contains(byte)
-                      || (48...57).contains(byte) || byte == 45 || byte == 95 || byte == 58
-              }) else { return .failure(.invalidArtifactLink) }
-        let id = "artifact:" + identifier
-        guard components.query != nil else { return .success(.init(id: id)) }
-        let parameters = (components.queryItems ?? []).filter { $0.name != "hash" }
-        guard parameters.count == 1, parameters[0].name == "version",
-              let rawVersion = parameters[0].value,
-              rawVersion.utf8.allSatisfy({ (48...57).contains($0) }),
-              let version = Int(rawVersion), version > 0 else { return .failure(.invalidArtifactLink) }
-        return .success(.init(id: id, version: version))
+        guard let focus = ClientResourceFocus(artifactLink: url) else { return .failure(.invalidArtifactLink) }
+        return .success(focus)
     }
 
     static func resolve(
@@ -401,7 +385,12 @@ enum MessageLinkOpener {
     /// target for which an error was shown. Returning true prevents NSTextView
     /// from retrying the unsafe/raw destination through its default handler.
     @MainActor
-    static func handle(_ url: URL, baseDirectory: String?) -> Bool {
+    static func handle(_ url: URL, baseDirectory: String?, sourceSessionID: String? = nil) -> Bool {
+        if ClientWorkspaceScope.isScoped(sourceSessionID),
+           !["artifact", "https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+            presentError(L10n("远端路径无法在本机打开"))
+            return true
+        }
         switch MessageLinkResolver.resolve(url, baseDirectory: baseDirectory) {
         case .failure(let error):
             presentError(error.localizedMessage)
@@ -410,7 +399,7 @@ enum MessageLinkOpener {
             let didOpen: Bool
             switch target.kind {
             case .artifact(let focus):
-                AppTabRouter.shared.openResource(focus)
+                AppTabRouter.shared.openResource(focus, from: sourceSessionID)
                 didOpen = true
             case .web, .file, .directory:
                 didOpen = NSWorkspace.shared.open(target.url)

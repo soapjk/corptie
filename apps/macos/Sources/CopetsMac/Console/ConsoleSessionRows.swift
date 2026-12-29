@@ -278,6 +278,7 @@ private struct SessionProjectLabelLayout: Layout {
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
     @State private var presentation: ConsoleRowPresentation?
+    @State private var showingRequests = false
     @Environment(\.consoleHasProjectHeader) private var hasProjectHeader
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     @Environment(\.consoleSessionCardHandlesFeedback) private var inCard
@@ -358,10 +359,6 @@ struct ConsoleSessionListItem: View {
         } else if let outlineActivity {
             if outlineActivity.sessionId == nil && outlineActivity.deliveryTarget == nil { OutlineActivityLabel(activity: outlineActivity) }
         }
-        if let count = session?.runningRequestShadowCount, count > 0 {
-            activityCapsule(String(count), color: Color(red: 0.02, green: 0.43, blue: 0.45),
-                            description: L10nFormat("%lld request shadows running", count))
-        }
         if runningChildren > 0 && (trailingDisclosure == nil || (task?.hierarchy?.childCount ?? 0) == 0) {
             activityCapsule(String(runningChildren), color: .purple,
                             description: L10nFormat("%lld subtasks running", runningChildren))
@@ -430,6 +427,20 @@ struct ConsoleSessionListItem: View {
                     if !child { contextLabels }
                 }
                 .allowsHitTesting(false)
+                if let session, session.runningRequestShadowCount > 0 {
+                    let count = session.runningRequestShadowCount
+                    Button { showingRequests.toggle() } label: {
+                        activityCapsule(String(count), color: Color(red: 0.02, green: 0.43, blue: 0.45),
+                                        description: L10nFormat("%lld request shadows running", count))
+                    }
+                    .buttonStyle(.corptieInline)
+                    .popover(isPresented: $showingRequests) {
+                        ConversationRequestShadows(parent: ClientWorkspaceScope.parse(session.id)?.resource ?? session.id,
+                                                   count: count) {
+                            try await DesktopSessionSync.transport(for: session.id)
+                        }.id(session.id).frame(width: 360)
+                    }
+                }
                 if !child {
                     if let preview = session?.replyPreview {
                         Text(verbatim: preview).foregroundStyle(.secondary)

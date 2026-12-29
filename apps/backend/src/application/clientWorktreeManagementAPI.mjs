@@ -30,6 +30,15 @@ export class ClientWorktreeManagementAPI {
     return this.worktrees.repository(validId(repositoryId, "INVALID_REPOSITORY_ID"), { forceFresh });
   }
 
+  async diff(repositoryId, worktreeId, path) {
+    if (path !== null && (typeof path !== "string" || !path || path.includes("\0") || path.startsWith("/") ||
+        path.split("/").some(part => part === ".." || part === "." || !part))) {
+      throw deviceError("INVALID_WORKTREE_PATH", 400);
+    }
+    return this.worktrees.worktreeDiff(validId(repositoryId, "INVALID_REPOSITORY_ID"),
+      validId(worktreeId, "INVALID_WORKTREE_ID"), path);
+  }
+
   async gitHubPushStatus(repositoryId, worktreeId) {
     return this.worktrees.worktreeGitHubPushStatus(
       validId(repositoryId, "INVALID_REPOSITORY_ID"),

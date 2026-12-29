@@ -86,3 +86,36 @@ test("ready Sessions select their mode while saving; routing never queries the s
   finishSave({ value: {id: "session:1"} });
   await saving;
 });
+
+test("owner mode selection overrides a stale runtime, rolls back a rejected route and isolates runtime bindings", async () => {
+  const owner = { logicalSessionId: "session:one", workerSessionId: "session:one", historicalSessionId: "runtime:one",
+    isCurrentWorker: true, sessionKind: "worker", routingVersion: 7, coordinationEnabled: true };
+  const ref = {sessionId: owner.historicalSessionId, metadata: {session: {
+    superAgentEnabled: true, workerSessionId: owner.workerSessionId, superAgentRole: "ordinary"
+  }}};
+  let reject;
+  const store = {
+    query() { assert.fail("ready routing queried the database"); },
+    command() { assert.fail("ready routing wrote to the database"); },
+    patchOwnedSessionMetadata(id, patch, version) {
+      assert.equal(id, owner.logicalSessionId);
+      assert.equal(patch.coordinationEnabled, false);
+      assert.equal(version, owner.routingVersion);
+      return new Promise((_, fail) => { reject = fail; });
+    }
+  };
+  const turns = new CoordinationTurnService({store, dispatch: {}});
+  const tasks = new ProjectApplicationService({store});
+  tasks.setSessionMode = (...args) => turns.setSessionMode(...args);
+  const saving = tasks.patchOwnedSessionMode(owner, {coordinationEnabled: false});
+  assert.equal(turns.enabled(ref), false);
+  reject(new Error("binding changed"));
+  await assert.rejects(saving, /binding changed/);
+  assert.equal(turns.enabled(ref), true);
+  store.patchOwnedSessionMetadata = async () => ({coordinationEnabled: false});
+  await tasks.patchOwnedSessionMode(owner, {coordinationEnabled: false});
+  assert.equal(turns.enabled(ref), false);
+  assert.equal(turns.enabled({...ref, sessionId: "runtime:other"}), true);
+  assert.throws(() => tasks.patchOwnedSessionMode({...owner, isCurrentWorker:false}, {coordinationEnabled:true}),
+    {code:"COORDINATION_SESSION_REQUIRED"});
+});

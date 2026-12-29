@@ -176,7 +176,7 @@ struct PadConversationInspector: View {
                 }
             }, resident: .init(taskTitle: task?.title ?? "", projectTitle: project?.projectTitle, projectDescription: project?.description ?? "", maintenanceBranch: project?.maintenanceBranch), turnSnapshot: turn.snapshot,
             referenceManagement: references,
-            openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) },
+            openArtifact: { connection.openResource($0) },
             openSession: { id in if let target=permittedDetailSession(id) { workspace.selection=target } })
     }
     private var nativeDetailNavigation: ConversationDetailActions {
@@ -227,7 +227,7 @@ struct PadConversationInspector: View {
                    let focus = ConversationInspectorPolicy.artifactFocus(artifact,
                        logicalID: workspace.detailSession(sessionID)?.logicalSessionId, sessionID: sessionID),
                    focus.id == target.id {
-                    NotificationCenter.default.post(name: .corptieOpenResource, object: focus)
+                    connection.openResource(focus)
                 }
             case "reference": if let url = detailReferenceURL(target.id) { openURL(url) }
             case "memory":

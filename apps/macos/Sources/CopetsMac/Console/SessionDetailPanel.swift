@@ -247,7 +247,9 @@ struct SessionDetailPanel: View {
                         worktreeAPI: { ClientSessionWorktreeAPI(transport: route.transport, route: .pairedDevice, expectedWorktreeID: $0) },
                         onWorktreeJob: { _ in }, resident: .init(taskTitle: session.title,
                             projectTitle: backendClient.appState.deviceProjects.target(session.projectId)?.projectTitle,
-                            maintenanceBranch: backendClient.appState.deviceProjects.target(session.projectId)?.maintenanceBranch)),
+                            maintenanceBranch: backendClient.appState.deviceProjects.target(session.projectId)?.maintenanceBranch),
+                        openArtifact: { AppTabRouter.shared.openResource($0, from: session.id) },
+                        openSession: { AppTabRouter.shared.openRelatedSession($0, from: session.id) }),
                     activity: activity, api: { ClientDetailAPI(transport: route.transport, route: .pairedDevice) })
                     .id(session.id)
             }

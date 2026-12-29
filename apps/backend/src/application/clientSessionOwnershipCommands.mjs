@@ -52,17 +52,10 @@ export async function clientSessionOwnershipCommand(api, identity, id, command, 
           { historicalSessionId, logicalSessionId, routingVersion });
         return { logicalSessionId, sessionId:historicalSessionId, workerSessionId:owner.workerSessionId, archived:Boolean(result.archived) };
       }
-      if (changesMode) {
-        if (typeof fields.coordinationEnabled !== 'boolean') throw deviceError('INVALID_SESSION_COMMAND',400);
-        if (owner.archived || owner.sessionArchived || owner.sessionDeletedAt || !owner.historicalSessionId
-            || (owner.workerSessionId && !owner.isCurrentWorker)) throw deviceError('COORDINATION_SESSION_REQUIRED',409);
-        if (owner.sessionKind !== 'worker') throw deviceError('COORDINATION_SESSION_REQUIRED',409);
-        if (fields.coordinationEnabled && !owner.coordinationEnabled) {
-          if (!api.entityCommands?.assertCoordinationCanEnable) throw deviceError('CAPABILITY_UNSUPPORTED',409);
-          await api.entityCommands.assertCoordinationCanEnable({legacy_session_id:owner.historicalSessionId});
-        }
-      }
-      const result = await api.store.patchOwnedSessionMetadata(id,fields,owner.routingVersion);
+      if (changesMode && !api.entityCommands?.patchOwnedSessionMode) throw deviceError('CAPABILITY_UNSUPPORTED',409);
+      const result = changesMode
+        ? await api.entityCommands.patchOwnedSessionMode(owner, fields)
+        : await api.store.patchOwnedSessionMetadata(id,fields,owner.routingVersion);
       return { ...sessionOwnershipDTO(result),sessionId:owner.historicalSessionId };
     } });
 }

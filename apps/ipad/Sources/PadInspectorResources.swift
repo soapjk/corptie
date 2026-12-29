@@ -347,7 +347,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 let focus = ConversationInspectorPolicy.artifactFocus(artifact,
                     logicalID: workspace.detailSession(sessionID)?.logicalSessionId, sessionID: sessionID)
                 Button {
-                    if let focus { NotificationCenter.default.post(name: .corptieOpenResource, object: focus) }
+                    if let focus { connection.openResource(focus) }
                 } label: {
                     ConversationArtifactRow(title: artifact["title"].text ?? "Artifact",
                         summary: artifact["summary"].text ?? "", visibility: artifact["visibility"].text ?? "",
@@ -483,7 +483,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 deliveryLogicalSessionID:task?.logicalSessionId,
                 deliveryRefreshID:String(task?.resourceVersion ?? 0),deliveryAPI:{
                     ClientWorkerSessionHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
-                }, openDeliveryArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }) {
+                }, openDeliveryArtifact: { connection.openResource($0) }) {
                 if let parentID=definition?["parentLogicalSessionId"].text ?? task?.parentLogicalSessionId,
                    let parentSession=workspace.detailSession(parentID)?.id {
                     Button { workspace.selection=parentSession } label: {

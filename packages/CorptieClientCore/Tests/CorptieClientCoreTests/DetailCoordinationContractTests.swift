@@ -15,6 +15,22 @@ struct DetailCoordinationContractTests {
             "cards": [["id": "task-information", "kind": "taskInfo", "version": 1, "revision": "1", "loadState": "ready", "data": task, "actions": [action]]],
             "order": ["task-information"]])
     }
+    @Test func runningRequestsUseTheParentProjectionEvenAfterTheModeIsOff() throws {
+        var fields = try #require(JSONSerialization.jsonObject(with: Self.document()) as? [String: Any])
+        var cards = try #require(fields["cards"] as? [[String: Any]])
+        var task = try #require(cards[0]["data"] as? [String: Any])
+        task["coordinationExecution"] = ["status":"off", "reason":"", "requests":[
+            ["requestId":"r1", "messageId":"m1", "question":"first", "status":"running", "shadowSessionId":"session:s1"],
+            ["requestId":"r2", "messageId":"m2", "question":"second", "status":"running", "shadowSessionId":"session:s2"],
+            ["requestId":"r3", "messageId":"m3", "status":"waiting"]
+        ]] as [String: Any]
+        cards[0]["data"] = task
+        fields["cards"] = cards
+        let document = try ClientDetailBusinessDocument.decode(JSONSerialization.data(withJSONObject: fields))
+        #expect(document.runningRequestShadows.map(\.id) == ["r1", "r2"])
+        #expect(document.runningRequestShadows.compactMap(\.shadowSessionId) == ["session:s1", "session:s2"])
+    }
+
     @Test @MainActor func removedSessionInformationNeverReturnsFromSnapshotsOrOrdering() throws {
         var fields = try #require(JSONSerialization.jsonObject(with: Self.document()) as? [String: Any])
         var cards = try #require(fields["cards"] as? [[String: Any]])

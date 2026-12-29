@@ -137,14 +137,14 @@ struct ProjectDetailView: View {
                                 .padding(.top, 8)
                         }
 
-                        Divider()
-
-                        Button(L10n("在资源管理中查看")) {
-                            AppTabRouter.shared.openResource(.init(id: "", projectId: project.id))
-                            dismiss()
-                        }
-                        .buttonStyle(.corptieAction)
                     }
+                    Divider()
+                    Button(L10n("在资源管理中查看")) {
+                        let id = ClientWorkspaceScope.parse(project.id)?.resource ?? project.id
+                        AppTabRouter.shared.openResource(.init(id: "", projectId: id), from: project.id)
+                        dismiss()
+                    }
+                    .buttonStyle(.corptieAction)
 
                     DisclosureGroup(L10n("高级选项"), isExpanded: $showAdvanced) {
                         VStack(alignment: .leading, spacing: 12) {

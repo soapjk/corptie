@@ -294,6 +294,8 @@ export class ClientDeviceGateway {
       const projectAvatar = /^\/client\/v1\/projects\/([^/]+)\/avatar$/.exec(path);
       const control = /^\/client\/v1\/control\/(automations|agents|skills|repositories)$/.exec(path);
       const repository = /^\/client\/v1\/control\/repositories\/([^/]+)$/.exec(path);
+      const worktreeRepositories = path === "/client/v1/worktrees/repositories";
+      const worktreeDiff = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/worktrees\/([^/]+)\/diff$/.exec(path);
       const worktreeRepository = /^\/client\/v1\/worktrees\/repositories\/([^/]+)$/.exec(path);
       const worktreeLocalState = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/worktrees\/([^/]+)\/local-state$/.exec(path);
       const worktreePushStatus = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/worktrees\/([^/]+)\/github-push-status$/.exec(path);
@@ -321,6 +323,7 @@ export class ClientDeviceGateway {
         && url.searchParams.size === 1 && url.searchParams.has("providerId");
       const syncReceipt = commandReceipt && request.method === "GET" && url.search === "?protocol=session-sync-v1";
       if (url.search && !composerCatalog && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
+          && !(worktreeDiff && request.method === "GET" && url.searchParams.size === 1 && url.searchParams.has("path"))
           && !(worktreeBranches && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("comparisonTarget"))
           && !/^\/client\/v1\/worker-sessions\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(projectWorkerSessions && request.method === "GET")
@@ -888,12 +891,18 @@ export class ClientDeviceGateway {
         this.authenticateRequest(request);
         return reply(response, 200, result);
       }
-      if (this.worktreeAPI && (worktreeLocalState || worktreeRepository || worktreePushStatus || worktreeDelete
+      if (this.worktreeAPI && (worktreeRepositories || worktreeDiff || worktreeLocalState || worktreeRepository || worktreePushStatus || worktreeDelete
           || worktreeWorkspaceAction || worktreeService || worktreeServiceAction || worktreePlan
           || worktreeBranches || worktreeCandidate || worktreeRepositoryJobs || worktreeJob || worktreeJobAction)) {
         worktreeDiagnosticAllowed = true;
         let result;
-        if (worktreeLocalState && ["GET", "POST"].includes(request.method)) {
+        if (worktreeRepositories && request.method === "GET") {
+          result = await this.worktreeAPI.repositories();
+        } else if (worktreeDiff && request.method === "GET") {
+          result = await this.worktreeAPI.diff(decode(worktreeDiff[1], "INVALID_REPOSITORY_ID"),
+            decode(worktreeDiff[2], "INVALID_WORKTREE_ID"), url.searchParams.get("path"));
+        } else if (worktreeLocalState && ["GET", "POST"].includes(request.method)) {
+          if (request.method === "POST" && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           const input = request.method === "POST" ? await body(request, 1024) : null;
           this.authenticateRequest(request);
           result = await this.worktreeAPI.localState(decode(worktreeLocalState[1], "INVALID_REPOSITORY_ID"),
@@ -1198,7 +1207,7 @@ export class ClientDeviceGateway {
           controlRead: Boolean(management && this.controlAPI), controlWrite: Boolean(!identity.sshWorkspace && !identity.cloudWorkspace && this.worktreeAPI),
           automationDetails: Boolean(management && this.controlAPI && this.sessionAPI?.inspector?.schedules),
           automationCreation: Boolean(management && this.controlAPI && this.sessionAPI?.schedule && this.resourceWritesAllowed),
-          resourceLibrary: Boolean(!identity.sshWorkspace && !identity.cloudWorkspace && this.resourceAPI),
+          resourceLibrary: Boolean(management && this.resourceAPI),
           worktreeSync: Boolean(!identity.sshWorkspace && !identity.cloudWorkspace && this.worktreeAPI && this.resourceWritesAllowed),
           eventStream: true, eventRecovery: "snapshot-on-connect",
           realtime: { protocol: "sse-v2", pushPayloads: true, serverSnapshots: true, operationNotifications: { schemaVersion: 1 } }, remoteFileAccess: false });

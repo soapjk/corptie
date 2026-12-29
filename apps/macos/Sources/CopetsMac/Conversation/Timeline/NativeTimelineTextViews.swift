@@ -301,6 +301,7 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
     }
 
     var linkBaseDirectory: String?
+    var linkSessionID: String?
     var cardContextMenu: NSMenu?
     // Read AppKit's selection only when routing a menu; no selection observer or
     // extra view invalidation is needed for ordinary mouse/keyboard selection.
@@ -391,6 +392,9 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
             url = nil
         }
         guard let url else { return false }
+        if let linkSessionID, ClientWorkspaceScope.isScoped(linkSessionID) {
+            return MessageLinkOpener.handle(url, baseDirectory: nil, sourceSessionID: linkSessionID)
+        }
         return linkHandler(url, linkBaseDirectory)
     }
 

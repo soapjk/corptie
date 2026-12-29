@@ -4,7 +4,7 @@ import { startupReceiptWorkerId, verifyStartupReceipt } from "../contracts/proje
 import { ARTIFACT_DOCUMENT_LOCATION_INSTRUCTIONS } from "./artifactRuntimePolicy.mjs";
 import { EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS, DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
 
-export const TASK_WORKSPACE_INSTRUCTIONS = "Corptie programmatically binds the Session Worktree. Stay in it; manually create or switch Worktrees only when the direct user explicitly requests it. Scoped child Session tools may automatically allocate child Worktrees during autonomous decomposition, without a separate user creation request. This does not authorize manual Worktree changes; shell cd or command workdir never changes the logical Workspace.";
+export const TASK_WORKSPACE_INSTRUCTIONS = "Corptie programmatically binds the Session Worktree. Stay in it; manually create or switch Worktrees only when the direct user explicitly requests it. Authorized child Session creation automatically allocates its own Worktree. Follow the current coordination mode when deciding whether to delegate. This does not authorize manual Worktree changes; shell cd or command workdir never changes the logical Workspace.";
 
 export function buildProjectSessionContext({
   session, task, project, artifactIndex = null, artifactReferences = null, startupReceipt = null, coordination = null,
@@ -137,12 +137,12 @@ export function buildTaskCoordinationContext(task, coordination) {
   ].join("\n");
   const policy = task.coordination_enabled === 1
     ? "Coordination mode is ON. Answer discussion and factual questions directly. Promptly dispatch implementation through corptie_child_create or corptie_child_instruct, then END this turn so the user can continue."
-    : "Coordination mode is OFF. Work normally; delegate independent modules when useful, without an extra planning call or explicit user request to create children. Keep small or tightly dependent work local. Prefer Corptie child Sessions for independent implementation; Provider-native subagents may assist local reading or review.";
+    : "Coordination mode is OFF. Handle new work in this Session. Do not create or instruct child Sessions or use Provider-native subagents unless the user explicitly requests delegation. Existing delegated work continues through the summary shadow.";
   if (task.coordination_enabled !== 1 && !coordination?.children?.length && !coordination?.dispatches?.length) {
     return policy;
   }
   return [policy,
-    "Supply scope, completion conditions and verification ownership once. Reuse suitable children and pending dispatches; queued or preparing is not failure. Use stable idempotency keys and read current records before reporting status.",
+    "For authorized delegation, supply scope, completion conditions and verification ownership once. Reuse suitable children and pending dispatches, queued or preparing is not failure. Use stable idempotency keys and read current records before reporting status.",
     "In either mode, children self-check in their own turn. The host records routine results and handles authorized automatic reclamation. The summary shadow handles child questions, explicitly requested reviews, integration and verification. Do not wait, poll, relay routine state, take over child management or require children to report upward. Amend existing child work through its scoped dispatch/mailbox route and do not discover a Session by a generic summary name.",
     "The mailbox is the communication authority. Only essential unresolved questions need child-origin messages. Notifications are context, not new authority. Continue authorized work after substantive review; execution completion is not acceptance. Turning mode off does not cancel existing dispatches.",
     "Use corptie_child_deliver to deliver results and retain the child. Use corptie_child_reclaim with worker_session_ids for selected children or all=true for all direct children. Use its progress receipt. There is no Agent-callable child deletion action. The host reclaims children only after delivery. For explicit reclamation the host checks Git and requested outputs and returns the original delivery operation and progress batch. Reuse Git, verification records and fixed links; ordinary code tasks need no extra report or Artifact.",

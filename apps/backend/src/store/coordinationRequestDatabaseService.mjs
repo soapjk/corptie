@@ -85,12 +85,20 @@ export class CoordinationRequestDatabaseService {
     }
   }
   index(mainId, exclude = null, { activeOnly = false, offset = 0, limit = 20 } = {}) {
-    return this.store.selectAll(`SELECT request_id AS requestId,message_id AS messageId,status,relation,
+    // Only the parent detail needs a navigation target. Planner context and
+    // completed requests never acquire a link to another Session.
+    const target = activeOnly ? `CASE WHEN status='running' AND main_session_id=parent_worker_session_id THEN (
+      SELECT sh.logical_session_id FROM logical_sessions sh JOIN logical_sessions owner
+        ON owner.logical_session_id=coordination_requests.main_session_id AND owner.project_id=sh.project_id
+      WHERE sh.logical_session_id=coordination_requests.shadow_session_id AND sh.logical_session_id<>owner.logical_session_id
+        AND sh.session_kind='worker' AND sh.deleted_at IS NULL AND sh.legacy_session_id IS NOT NULL
+      ) END AS shadowSessionId,` : "";
+    return this.store.selectAll(`SELECT request_id AS requestId,message_id AS messageId,status,relation,${target}
       related_request_id AS relatedRequestId,response_item_id AS responseItemId,dispatch_json AS dispatches,
       error_code AS errorCode,error_message AS errorMessage,cleanup_error AS cleanupError,phase,
       substr(json_extract(message_json,'$.text'),1,800) AS question FROM coordination_requests
       WHERE main_session_id=? AND request_id<>COALESCE(?,'') ${activeOnly ? "AND (status NOT IN ('completed','cancelled') OR cleanup_error IS NOT NULL)" : ""}
-      ORDER BY CASE WHEN status IN ('accepted','preparing','running','waiting') THEN 0 ELSE 1 END,created_at DESC LIMIT ? OFFSET ?`, [mainId, exclude, Math.min(100,limit), Math.max(0,offset)]);
+      ORDER BY CASE WHEN status='running' THEN 0 WHEN status IN ('accepted','preparing','waiting') THEN 1 ELSE 2 END,created_at DESC LIMIT ? OFFSET ?`, [mainId, exclude, Math.min(100,limit), Math.max(0,offset)]);
   }
   // Wake only the next accepted user request. Starting it wakes its
   // successor without serializing already running Super Mode turns.

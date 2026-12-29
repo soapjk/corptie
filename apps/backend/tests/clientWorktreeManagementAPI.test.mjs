@@ -103,3 +103,17 @@ test("paired Worktree facade uses repository services and a closed action allowl
   await assert.rejects(api.developmentServiceAction("repo:one", "arbitrary", {}), { code: "ROUTE_NOT_AVAILABLE" });
   await assert.rejects(api.jobAction("job:one", "arbitrary", {}), { code: "ROUTE_NOT_AVAILABLE" });
 });
+
+test("device diff is scoped to both repository and Worktree and accepts a single relative path", async () => {
+  const calls = [];
+  const api = new ClientWorktreeManagementAPI({ worktrees: {
+    repositories: async () => [{id:"repo"}],
+    worktreeDiff: async (...args) => { calls.push(args); return {files:[]}; }
+  }});
+  assert.deepEqual(await api.repositories(), { repositories: [{id:"repo"}] });
+  for (const file of [null, "dir/文档 + test.md"]) await api.diff("repo", "tree", file);
+  for (const file of ["../outside", "/etc/file", "dir/../file", "x\0y", ""]) {
+    await assert.rejects(api.diff("repo", "tree", file), {code:"INVALID_WORKTREE_PATH"});
+  }
+  assert.deepEqual(calls, [["repo","tree",null], ["repo","tree","dir/文档 + test.md"]]);
+});

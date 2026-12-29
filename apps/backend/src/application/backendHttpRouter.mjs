@@ -253,7 +253,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     sessionForkService, readJson, sendJson, errorStatus, unifiedErrorStatus, sessionTitleErrorPayload
   })) return;
 
-  if (handleSessionOwnershipHttpRequest({ request, response, url, store, readJson, sendJson })) return;
+  if (handleSessionOwnershipHttpRequest({ request, response, url, store, projectService: ports.projectService, readJson, sendJson })) return;
 
   if (handleSessionOrganizationHttpRequest({
     request, response, url, store, normalizeSessionId, listGatewaySessions,

@@ -328,6 +328,8 @@ test("real TLS route boundary and authenticated local approval", async () => {
     list: async kind => ({ schemaVersion: 1, items: [{ id: `${kind}:one` }] }),
     repository: async id => ({ schemaVersion: 1, repository: { id } })
   }, worktreeAPI: {
+    repositories: async () => ({repositories:[{id:"repo:one"}]}),
+    diff: async (repositoryId, worktreeId, path) => ({repositoryId, worktreeId, path}),
     localState: async (repositoryId, worktreeId, input) => ({ schemaVersion: 1, repositoryId, worktreeId,
       state: input === null ? "missing" : "ready", scope: "worktreeLocal" }),
     repository: async (id, options) => ({ repository: { id }, inventory: { worktrees: [] }, options }),
@@ -713,6 +715,14 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/client/v1/capabilities", { token: creds.accessToken })).body.controlRead, true);
     assert.equal((await call("/client/v1/capabilities", { token: creds.accessToken })).body.controlWrite, true);
     assert.equal((await call("/client/v1/worktrees/repositories/repo%3Aone", { token: creds.accessToken })).status, 200);
+    const list = "/client/v1/worktrees/repositories";
+    assert.equal((await call(list)).status, 401);
+    assert.deepEqual((await call(list, {token:creds.accessToken})).body.repositories, [{id:"repo:one"}]);
+    const diffPath = list + "/repo%3Aone/worktrees/tree%3Aone/diff";
+    assert.equal((await call(diffPath)).status, 401);
+    assert.deepEqual((await call(diffPath + "?path=folder%2Fa%2Bb", {token:creds.accessToken})).body,
+      {repositoryId:"repo:one", worktreeId:"tree:one", path:"folder/a+b"});
+    assert.equal((await call(diffPath + "?path=a&path=b", {token:creds.accessToken})).status, 403);
     const localPath = "/client/v1/worktrees/repositories/repo%3Aone/worktrees/tree%3Aone/local-state";
     assert.equal((await call(localPath)).status, 401);
     assert.equal((await call(localPath, { token: creds.accessToken })).body.state, "missing");

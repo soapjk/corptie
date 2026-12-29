@@ -37,12 +37,12 @@ struct ConversationToolStrip<QuickMessages: View>: View {
         let owner = BackendClient.shared.appState.session(sessionID) ?? sessions.row(id: sessionID)?.session
         let ownerID = owner?.logicalSessionId ?? owner?.external?.logicalSessionId ?? sessionID
         let checklistOwner = ClientWorkspaceScope.parse(ownerID)?.resource ?? ownerID
-        let shadows = sessions.shadowsByOwner[ownerID] ?? []
-        // The list (including its shadows) is only available once the parent is indexed.
-        let count = parent.map { ($0.hierarchy?.childCount ?? 0) + shadows.count } ?? 0
+        let shadows = ClientWorkspaceScope.isScoped(sessionID) ? [] : sessions.shadowsByOwner[ownerID] ?? []
+        let requests = owner?.runningRequestShadowCount ?? 0
+        let count = (parent?.hierarchy?.childCount ?? 0) + (parent == nil ? requests : max(shadows.count, requests))
         let notices = (inbox.noticesBySession[sessionID] ?? [])
         ConversationShortcutBar(checklistBadge: plan.flatMap { $0.closed == true ? nil : "\($0.completedCount ?? 0)/\($0.steps.count)" } ?? (hasDeliveries ? "" : nil),
-            childCount: count, runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
+            childCount: count, runningChildren: requests > 0 || (parent?.hierarchy?.runningChildCount ?? 0) > 0,
             noticeCount: notices.count, showsQuickMessages: true,
             scheduledTaskCount: scheduledTaskCount,
             messageQueue: ConversationMessageQueue(state: messageQueue) {
@@ -57,7 +57,17 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                             && plan.logicalSessionId == checklistOwner, isExpanded: true, deliveryControl: delivery, target: ownerID)
                 } else { delivery }
             case .children:
-                if let parent { ConversationChildList(parent: parent, shadows: shadows, close: close) }
+                VStack(spacing: 0) {
+                    if requests > 0 {
+                        ConversationRequestShadows(parent: ClientWorkspaceScope.parse(sessionID)?.resource ?? sessionID,
+                                                   count: requests) {
+                            try await DesktopSessionSync.transport(for: sessionID)
+                        }.id(sessionID)
+                    }
+                    if let parent, (parent.hierarchy?.childCount ?? 0) > 0 || !shadows.isEmpty {
+                        ConversationChildList(parent: parent, shadows: shadows, close: close)
+                    }
+                }
             case .schedules:
                 ConversationScheduledTasks(logicalSessionID: checklistOwner, count: scheduledTaskCount,
                     connected: connected, api: {

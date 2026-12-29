@@ -350,7 +350,7 @@ private struct MainTabPageHost: NSViewRepresentable {
             case .automations:
                 root = AnyView(AutomationsView())
             case .worktrees:
-                root = AnyView(WorktreeManagementView())
+                root = AnyView(WorktreeDevicePage(router: router))
             case .resources:
                 root = AnyView(MacResourcePage(router: router))
             case .settings:
@@ -579,9 +579,24 @@ final class AppTabRouter: ObservableObject {
     @Published var navigationError: String?
     @Published var resourceFocus: ClientResourceFocus?
 
-    func openResource(_ focus: ClientResourceFocus) {
-        resourceFocus = focus
+    private(set) var resourceScope: ClientWorkspaceScope?
+    private(set) var worktreeScope: ClientWorkspaceScope?
+
+    func openRelatedSession(_ id: String, from source: String?) {
+        guard let target = AppStateStore.shared.deviceProjects.presentationID(id, from: source) else { return }
+        openSession(target, source: .userSelection)
+    }
+
+    func openResource(_ focus: ClientResourceFocus, from source: String? = nil) {
+        let scope = source.flatMap { ClientWorkspaceScope.parse($0)?.scope }
+        guard !ClientWorkspaceScope.isScoped(source) || scope != nil else { return }
+        setResourceSelection(focus, scope: scope)
         selectTab(.resources)
+    }
+
+    func setResourceSelection(_ focus: ClientResourceFocus?, scope: ClientWorkspaceScope?) {
+        resourceScope = scope
+        resourceFocus = focus
     }
 
     // Each resident page owns a distinct observable state. Updating one tab's
@@ -600,12 +615,20 @@ final class AppTabRouter: ObservableObject {
     }
 
     func selectFromNavigationRail(_ tab: AppTab) {
+        if tab == .resources, selectedTab == .console {
+            let scope = BackendClient.shared.selectedSession.flatMap { ClientWorkspaceScope.parse($0.id)?.scope }
+            if scope != resourceScope { resourceScope = scope; resourceFocus = nil }
+        }
         guard tab == .worktrees, let session = BackendClient.shared.selectedSession else {
             selectTab(tab)
             return
         }
-        // The repository management client talks only to this Mac.
-        guard !ClientWorkspaceScope.isScoped(session.id), AppStateStore.shared.deviceProjects.includesLocal else {
+        if ClientWorkspaceScope.isScoped(session.id) {
+            openRemoteWorktrees(from: session.id)
+            return
+        }
+        worktreeScope = nil
+        guard AppStateStore.shared.deviceProjects.includesLocal else {
             pendingWorktreeNavigation = nil
             selectTab(tab)
             return
@@ -689,7 +712,17 @@ final class AppTabRouter: ObservableObject {
         if pendingAutomationId == automationId { pendingAutomationId = nil }
     }
 
+    func openRemoteWorktrees(from sessionID: String) {
+        guard let source = ClientWorkspaceScope.parse(sessionID) else { return }
+        worktreeScope = source.scope
+        pendingWorktreeNavigation = .init(target: .init(repositoryId: nil, worktreeId: nil,
+            worktreePath: nil, fromSessionTab: true, sourceSessionID: sessionID))
+        sidebarState(for: .worktrees).visibility = .all
+        selectTab(.worktrees)
+    }
+
     func openWorktrees(repositoryId: String?, worktreeId: String?, worktreePath: String?, jobId: String? = nil) {
+        worktreeScope = nil
         pendingWorktreeNavigation = WorktreeNavigationRequest(
             target: WorktreeNavigationTarget(
                 repositoryId: repositoryId,
@@ -749,6 +782,7 @@ struct WorktreeNavigationTarget: Equatable {
     let worktreePath: String?
     var jobId: String? = nil
     var fromSessionTab = false
+    var sourceSessionID: String? = nil
 
     static func preferredRepositoryId(
         sessionRepositoryId: String?,

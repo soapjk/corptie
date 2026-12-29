@@ -25,7 +25,7 @@ test("paired Super Agent commands target the logical worker and preserve its rev
       if (checks === 1) throw Object.assign(new Error("unsupported"), {code:"COORDINATION_ISOLATION_UNSUPPORTED",statusCode:409});
     };
     const api = new ClientSessionAPI({store:f.store, messageStore:f.store, entityCommands:{
-      updateWorkerSession: projects.updateWorkerSession.bind(projects), assertCoordinationCanEnable:projects.assertCoordinationCanEnable
+      patchOwnedSessionMode: projects.patchOwnedSessionMode.bind(projects)
     }});
     await api.schemaReady;
     const mobile = new ClientReadAPI(f.store);
@@ -34,6 +34,9 @@ test("paired Super Agent commands target the logical worker and preserve its rev
     const worker = initial.find(row => row.id === session.id);
     assert.equal(worker.superAgentEnabled,false);
     assert.equal(Object.hasOwn(initial.find(row => row.id === other.id),"superAgentEnabled"),false);
+    const selected = [], changed = [];
+    projects.setSessionMode = (id, runtime, enabled) => committed => selected.push({id,runtime,enabled,committed});
+    projects.onCoordinationChanged = id => changed.push(id);
     const identity = {deviceId:"paired-super-mode"};
     const change = (requestId, coordinationEnabled, owner = worker.logicalSessionId) =>
       clientSessionOwnershipCommand(api,identity,owner,"update",{requestId,coordinationEnabled},()=>identity);
@@ -58,6 +61,8 @@ test("paired Super Agent commands target the logical worker and preserve its rev
     assert.equal(Boolean(f.seed.getSessionOwnership(worker.logicalSessionId).coordinationEnabled),true);
     const disabled = await change("disable_123",false);
     assert.equal(disabled.status,"completed");
+    assert.deepEqual(selected, [true,false].map(enabled => ({id:f.task.id, runtime:session.id, enabled, committed:true})));
+    assert.deepEqual(changed, [f.task.id,f.task.id]);
     assert.equal((await page()).find(row => row.id === session.id).superAgentEnabled,false);
     assert.equal(checks,2);
     const chat = await change("not_worker",true,"logical:" + other.id);

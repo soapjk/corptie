@@ -53,6 +53,27 @@ export class ProjectApplicationService {
   #modeSelections = new Map();
   async updateWorkerSession(id, patch, knownWorkerSession) {
     if (typeof patch?.coordinationEnabled !== "boolean") return this.#saveWorkerSession(id, patch);
+    return this.#selectMode(id, patch, knownWorkerSession,
+      (finish, sessionId) => this.#saveWorkerSession(id, patch, finish, sessionId));
+  }
+  // Keep the logical owner, routing guard and atomic metadata patch of the
+  // device command while selecting the same runtime policy as the task editor.
+  patchOwnedSessionMode(owner, patch) {
+    if (typeof patch.coordinationEnabled !== "boolean") {
+      throw Object.assign(new Error("INVALID_SESSION_COMMAND"), {code:"INVALID_SESSION_COMMAND",statusCode:400});
+    }
+    if (owner.sessionKind !== "worker" || !owner.isCurrentWorker || !owner.historicalSessionId ||
+        owner.workerSessionId !== owner.logicalSessionId || owner.archived || owner.sessionArchived || owner.sessionDeletedAt) {
+      throw Object.assign(new Error("COORDINATION_SESSION_REQUIRED"), {code:"COORDINATION_SESSION_REQUIRED",statusCode:409});
+    }
+    const worker = {id: owner.workerSessionId, legacy_session_id: owner.historicalSessionId, coordination_enabled: owner.coordinationEnabled};
+    return this.#selectMode(worker.id, patch, worker, finish =>
+      this.#persistSession(worker.id, finish, async () => ({
+        value: await this.store.patchOwnedSessionMetadata(owner.logicalSessionId, patch, owner.routingVersion),
+        coordinationChanged: Boolean(owner.coordinationEnabled) !== patch.coordinationEnabled
+      })));
+  }
+  async #selectMode(id, patch, knownWorkerSession, persist) {
     // Sequence selection/validation, not persistence: a slow write cannot hold
     // the Session's mode lock or delay dispatch after a selection is admitted.
     const select = async () => {
@@ -64,7 +85,7 @@ export class ProjectApplicationService {
         if (!workerSession.coordination_enabled) await this.assertCoordinationCanEnable(workerSession);
       }
       const finishMode = this.setSessionMode?.(id, workerSession?.legacy_session_id, patch.coordinationEnabled);
-      return { saving: this.#saveWorkerSession(id, patch, finishMode, workerSession?.legacy_session_id) };
+      return { saving: persist(finishMode, workerSession?.legacy_session_id) };
     };
     const previous = this.#modeSelections.get(id);
     const selection = previous ? previous.catch(() => {}).then(select) : select();
@@ -77,18 +98,24 @@ export class ProjectApplicationService {
     }
   }
   async #saveWorkerSession(id, patch, finishMode, modeSessionId) {
-    let result;
-    try {
-      result = modeSessionId ? await this.#call("projectTaskUpdateWorkerSession", id, patch, modeSessionId)
+    return this.#persistSession(id, finishMode, async () => {
+      const result = modeSessionId ? await this.#call("projectTaskUpdateWorkerSession", id, patch, modeSessionId)
         : await this.#call("projectTaskUpdateWorkerSession", id, patch);
       if (result.refusal) throw Object.assign(new Error(result.refusal.message), result.refusal);
+      return { ...result, notify: !result.unchanged };
+    });
+  }
+  async #persistSession(id, finishMode, write) {
+    let result;
+    try {
+      result = await write();
     } catch (error) {
       if (error.outcome !== "unknown") finishMode?.(false);
       throw error;
     }
     finishMode?.(true);
-    if (result.coordinationChanged) await this.onCoordinationChanged?.(result.value.id);
-    if (!result.unchanged) this.emit("WorkerSessionChanged", result.value, "updated");
+    if (result.coordinationChanged) await this.onCoordinationChanged?.(id);
+    if (result.notify) this.emit("WorkerSessionChanged", result.value, "updated");
     return result.value;
   }
   async reviseWorkerSession(...args) {

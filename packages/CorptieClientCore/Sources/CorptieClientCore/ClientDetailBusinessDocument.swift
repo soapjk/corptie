@@ -11,6 +11,15 @@ public struct ClientDetailBusinessDocument: Decodable, Equatable, Sendable {
     public let cards: [ClientDetailBusinessCard]
     public let order: [String]
     public var orderedCards: [ClientDetailBusinessCard] { order.compactMap { id in cards.first { $0.id == id } } }
+    public var runningRequestShadows: [ClientCoordinationRequest] {
+        for card in cards {
+            if case .task(let task) = card.payload {
+                return (task.coordinationExecution?.requests ?? []).filter { $0.status == "running" }
+            }
+        }
+        return []
+    }
+
     func applyingCardUpdates(_ data: Data) throws -> Self {
         struct Base: Decodable { let baseRevision: String }
         guard data.count <= ClientDetailProtocol.maxDocumentBytes else { throw ClientDetailFailure.limit }
@@ -89,6 +98,7 @@ public struct ClientCoordinationRequest: Decodable, Equatable, Identifiable, Sen
     public let messageId: String
     public let status: String
     public let question: String?
+    public var shadowSessionId: String? = nil
     public let cleanupError: String?
     public let errorMessage: String?
     public let phase: String?
