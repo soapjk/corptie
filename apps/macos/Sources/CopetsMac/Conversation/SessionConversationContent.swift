@@ -119,7 +119,8 @@ struct SessionConversationSurface: View {
     @State private var appKitScrollToBottomRevision = 0
     @State private var quickMessagePresentation = ComposerQuickMessagePresentation()
     private var checklistOwner: String {
-        selectedSession?.logicalSessionId ?? selectedSession?.external?.logicalSessionId ?? sessionId
+        let owner = selectedSession?.logicalSessionId ?? selectedSession?.external?.logicalSessionId ?? sessionId
+        return ClientWorkspaceScope.parse(owner)?.resource ?? owner
     }
     private var currentChecklist: ConversationExecutionPlan? {
         let cached = cachedSessionId == sessionId ? cachedChecklistDock.latestChecklist.flatMap {
@@ -581,7 +582,8 @@ struct SessionConversationSurface: View {
 
     private func receiveChecklistChange(_ event: Notification) {
         guard acceptsPresentationUpdates, let target = event.object as? String,
-              target == checklistOwner || target == selectedSession?.workerSessionId,
+              target == (selectedSession?.logicalSessionId ?? selectedSession?.external?.logicalSessionId ?? sessionId)
+                  || target == selectedSession?.workerSessionId,
               let next = event.userInfo?["checklist"] as? ConversationExecutionPlan,
               next.matchesChecklistOwner(logicalSessionID: checklistOwner, workerSessionID: selectedSession?.workerSessionId) else { return }
         if next.planId != checklistEventPlan?.planId || next.revision > (checklistEventPlan?.revision ?? -1)
@@ -749,9 +751,9 @@ struct SessionConversationSurface: View {
 
     private var childProgress: ConversationChildProgress? {
         ConversationChildProgress(activeBatches: activeDelegations, owner: checklistOwner, api: {
-            ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
-        }, openArtifact: { AppTabRouter.shared.openResource($0) },
-           openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
+            try DesktopSessionSync.detailAPI(for: sessionId)
+        }, openArtifact: { AppTabRouter.shared.openResource($0, from: sessionId) },
+           openSession: { AppTabRouter.shared.openRelatedSession($0, from: sessionId) })
     }
 
     private var showsReadinessNotice: Bool {

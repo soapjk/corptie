@@ -4,6 +4,32 @@ import Testing
 @testable import CorptieClientCore
 
 @Suite struct ClientResourceTests {
+    @Test func workspaceLinksPreserveThePinAndAreReadFromTheIssuingDevice() async throws {
+        let hash = String(repeating: "a", count: 64)
+        let url = try #require(URL(string: "artifact:shared%3Adoc?version=2&hash=\(hash)&referenceId=pin%3Aone"))
+        let pin = try #require(ClientResourceFocus(artifactLink: url))
+        #expect(pin == ClientResourceFocus(id: "artifact:shared:doc", version: 2, hash: hash, referenceId: "pin:one"))
+        let host = UUID(), principal = UUID()
+        let grant = ClientSharedHost(hostId: host, name: "Linux", scope: "workspace", principalId: principal)
+        let base = BackendTransport(endpoint: try BackendEndpoint(#require(URL(string: "http://127.0.0.1"))), data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/hosts/\(host.uuidString.lowercased())/api/client/v1/resources/artifact:shared:doc/read")
+            #expect(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == principal.uuidString.lowercased())
+            let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(query.contains(.init(name: "hash", value: hash)))
+            #expect(query.contains(.init(name: "referenceId", value: "pin:one")))
+            #expect(query.contains(.init(name: "version", value: "2")))
+            let data = Data("""
+            {"artifactId":"artifact:shared:doc","version":2,"contentHash":"\(hash)","referenceId":"pin:one",
+             "mimeType":"text/markdown","content":"# Linux","range":{"offset":0},"complete":true}
+            """.utf8)
+            return (data, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let api = ClientResourceAPI(transport: try base.workspaceTransport(to: grant), route: .pairedDevice)
+        let result = try await api.read(pin.id, version: 2, hash: pin.hash, referenceId: pin.referenceId, offset: 0, readId: "pinned-remote")
+        #expect(result.content == "# Linux")
+    }
+
     static let item = """
     {"id":"artifact:one","type":"artifact","title":"SDK","summary":"plan","owner":{"type":"session","id":"session:one"},"projectId":null,"projectName":"","sourceSessionId":"session:one","sourceTitle":"Source","updatedAt":"2026-10-18T00:00:00Z","createdAt":"2026-10-18T00:00:00Z","revision":1,"status":"active","currentVersion":1,"approvedVersion":null,"previewHash":null,"previewState":"draft","capabilities":["read"]}
     """
@@ -58,7 +84,7 @@ import Testing
         let mime = "Text/HTML; charset=utf-8"
         let version = ClientResourceDetail.Version(version: 3, contentHash: hash, byteLength: bytes.count,
                                                    mimeType: mime, approvalStatus: "draft", createdAt: "now")
-        for scenario in ["valid", "truncated", "wrongOffset", "wrongHash", "wrongReference", "wrongMime", "wrongEncoding"] {
+        for scenario in ["valid", "remote", "truncated", "wrongOffset", "wrongHash", "wrongReference", "wrongMime", "wrongEncoding"] {
             let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
                 let url = try #require(request.url)
                 let params = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
@@ -79,8 +105,8 @@ import Testing
                 ]
                 return (try JSONSerialization.data(withJSONObject: page), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw URLError(.unsupportedURL) })
-            let api = ClientResourceAPI(transport: transport, route: .desktop)
-            if scenario == "valid" {
+            let api = ClientResourceAPI(transport: transport, route: scenario == "remote" ? .pairedDevice : .desktop)
+            if scenario == "valid" || scenario == "remote" {
                 let result = try await api.readHTML("artifact:one", version: version, referenceId: "pin", readId: "html-preview")
                 #expect(result.text == first + last)
                 #expect(result.hash == hash && result.referenceId == "pin")

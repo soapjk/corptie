@@ -32,6 +32,7 @@ final class WorktreeManagementClient: ObservableObject {
     @Published private(set) var pushingWorktreeIds: Set<String> = []
     @Published private(set) var inspectingGitHubPushWorktreeIds: Set<String> = []
 
+    let remote: BackendTransport?
     private let baseURL: URL
     private let session: URLSession
     private let cacheLifetime: TimeInterval
@@ -55,12 +56,14 @@ final class WorktreeManagementClient: ObservableObject {
     }()
 
     init(
+        remote: BackendTransport? = nil,
         baseURL: URL = CorptieAppEnvironment.backendBaseURL,
         session: URLSession = .shared,
         cacheLifetime: TimeInterval = 15,
         automaticRefreshInterval: TimeInterval = 60,
         now: @escaping () -> Date = Date.init
     ) {
+        self.remote = remote
         self.baseURL = baseURL
         self.session = session
         self.cacheLifetime = cacheLifetime
@@ -78,6 +81,15 @@ final class WorktreeManagementClient: ObservableObject {
     var canRetryCandidatePreparation: Bool { lastBranchSelection != nil || lastCandidatePreparationBody != nil }
     var jobPollingTaskID: String? {
         job.map { "\($0.id):\(jobPollingGeneration)" }
+    }
+
+    func complete(_ event: OperationNotificationEvent) {
+        guard let scope = remote?.workspaceScope else {
+            OperationNotificationManager.shared.complete(event)
+            return
+        }
+        let directory = AppStateStore.shared.deviceProjects
+        if let host = directory.creationHost(scope.key) { directory.complete(event, on: host) }
     }
 
     func activate() async {
@@ -204,6 +216,25 @@ final class WorktreeManagementClient: ObservableObject {
     @discardableResult
     func navigate(to target: WorktreeNavigationTarget) async -> Bool {
         guard !isMutating else { return false }
+        if let sourceID = target.sourceSessionID {
+            guard let remote, let scope = remote.workspaceScope,
+                  let owner = try? scope.resourceID(sourceID) else { return false }
+            do {
+                let binding = try await ClientSessionWorktreeAPI(transport: remote, route: .pairedDevice).detail(sessionID: owner)
+                try Task.checkCancellation()
+                guard binding.attached, let repository = binding.repositoryId, let tree = binding.worktree else {
+                    await loadRepositories()
+                    if let reason = binding.blockedReason { errorMessage = reason }
+                    return true
+                }
+                return await navigate(to: .init(repositoryId: repository, worktreeId: tree.worktreeId,
+                                                worktreePath: nil, fromSessionTab: true))
+            } catch {
+                guard !Self.isCancellation(error) else { return false }
+                errorMessage = error.localizedDescription
+                return true
+            }
+        }
         if target.fromSessionTab && target.repositoryId?.isEmpty != false {
             errorMessage = L10n("无法读取当前会话绑定的仓库 ID。")
             return true
@@ -341,12 +372,12 @@ final class WorktreeManagementClient: ObservableObject {
                 envelope.result.branch,
                 envelope.result.destinationUrl
             )
-            OperationNotificationManager.shared.complete(.init(category: .gitPush, outcome: .succeeded, name: "Git push", summary: worktree.branchName ?? "", repositoryID: repositoryId, worktreeID: worktree.worktreeId))
+            complete(.init(category: .gitPush, outcome: .succeeded, name: "Git push", summary: worktree.branchName ?? "", repositoryID: repositoryId, worktreeID: worktree.worktreeId))
             errorMessage = nil
             await loadRepository(repositoryId, force: true)
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.pushWorktreeToGitHub")
-            OperationNotificationManager.shared.complete(.init(category: .gitPush, outcome: OperationNotificationOutcome.errorOutcome(error), name: "Git push", summary: worktree.branchName ?? "", repositoryID: repositoryId, worktreeID: worktree.worktreeId))
+            complete(.init(category: .gitPush, outcome: OperationNotificationOutcome.errorOutcome(error), name: "Git push", summary: worktree.branchName ?? "", repositoryID: repositoryId, worktreeID: worktree.worktreeId))
             errorMessage = error.localizedDescription
         }
     }
@@ -368,13 +399,13 @@ final class WorktreeManagementClient: ObservableObject {
                 "Removed %@ and its local branch.",
                 envelope.result.branchName ?? envelope.result.path
             )
-            OperationNotificationManager.shared.complete(.init(category: .worktree, outcome: .succeeded, name: "Worktree cleanup", repositoryID: repositoryId))
+            complete(.init(category: .worktree, outcome: .succeeded, name: "Worktree cleanup", repositoryID: repositoryId))
             errorMessage = nil
             await loadRepository(repositoryId, force: true)
             return true
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.deleteWorktree")
-            OperationNotificationManager.shared.complete(.init(category: .worktree, outcome: OperationNotificationOutcome.errorOutcome(error), name: "Worktree cleanup", repositoryID: repositoryId))
+            complete(.init(category: .worktree, outcome: OperationNotificationOutcome.errorOutcome(error), name: "Worktree cleanup", repositoryID: repositoryId))
             errorMessage = error.localizedDescription
             return false
         }
@@ -452,7 +483,7 @@ final class WorktreeManagementClient: ObservableObject {
                 failed: failed.count
             )
         )
-        OperationNotificationManager.shared.complete(.init(category: .worktree,
+        complete(.init(category: .worktree,
             outcome: failed.isEmpty ? .succeeded : (removed.isEmpty ? .failed : .partial),
             name: "Worktree cleanup", summary: L10nFormat("Removed %d; skipped %d; failed %d", removed.count, skipped.count, failed.count),
             repositoryID: repositoryId))
@@ -536,7 +567,7 @@ final class WorktreeManagementClient: ObservableObject {
                     body: [:]
                 )
             }
-            OperationNotificationManager.shared.complete(.init(category: .worktree, outcome: .succeeded, name: "Worktree operation", summary: worktree.branchName ?? "", repositoryID: repositoryId, worktreeID: worktree.worktreeId))
+            complete(.init(category: .worktree, outcome: .succeeded, name: "Worktree operation", summary: worktree.branchName ?? "", repositoryID: repositoryId, worktreeID: worktree.worktreeId))
             await loadRepository(repositoryId, force: true)
             errorMessage = nil
             return true
@@ -544,7 +575,7 @@ final class WorktreeManagementClient: ObservableObject {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.executeIndividualOperation")
             let operationError = error.localizedDescription
             if !Self.isCancellation(error) {
-                OperationNotificationManager.shared.complete(.init(category: .worktree,
+                complete(.init(category: .worktree,
                     outcome: OperationNotificationOutcome.errorOutcome(error), name: stage, summary: worktree.branchName ?? "",
                     repositoryID: repositoryId, worktreeID: worktree.worktreeId))
             }
@@ -701,13 +732,13 @@ final class WorktreeManagementClient: ObservableObject {
             selectWorktree(id)
             operationNoticeTitle = "Worktree synchronization"
             operationNotice = L10nFormat("Synchronized the local main branch into %@.", branch)
-            OperationNotificationManager.shared.complete(.init(category: .worktree, outcome: .succeeded,
+            complete(.init(category: .worktree, outcome: .succeeded,
                 name: "Worktree synchronization", summary: branch, repositoryID: repositoryID, worktreeID: id))
         } catch {
             await loadRepository(repositoryID, force: true, presentsLoadingState: false)
             if let checkedOutID { selectWorktree(checkedOutID) }
             errorMessage = error.localizedDescription
-            OperationNotificationManager.shared.complete(.init(category: .worktree,
+            complete(.init(category: .worktree,
                 outcome: checkedOutID == nil ? OperationNotificationOutcome.errorOutcome(error) : .partial,
                 name: "Worktree synchronization", summary: branch, repositoryID: repositoryID, worktreeID: checkedOutID))
         }
@@ -848,8 +879,8 @@ final class WorktreeManagementClient: ObservableObject {
                 "worktree-management/repositories/\(repositoryId)/integration-jobs",
                 method: "POST", body: JSONEncoder().encode(submission)
             )
-            OperationNotificationManager.shared.track(jobID: envelope.job.id, resourceName: detail?.repository.name)
-            if let notification = envelope.job.notification { OperationNotificationManager.shared.observe(notification) }
+            if remote == nil { OperationNotificationManager.shared.track(jobID: envelope.job.id, resourceName: detail?.repository.name) }
+            if remote == nil, let notification = envelope.job.notification { OperationNotificationManager.shared.observe(notification) }
             applyJob(envelope.job)
             detailCache.removeValue(forKey: repositoryId)
             setCandidateReview(.empty)
@@ -1210,7 +1241,7 @@ final class WorktreeManagementClient: ObservableObject {
             )
             self.applyJob(envelope.job)
             errorMessage = nil
-            await AppStateSyncController.shared.refreshSnapshot()
+            if remote == nil { await AppStateSyncController.shared.refreshSnapshot() }
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.resolveConflictWithAgent")
             errorMessage = error.localizedDescription
@@ -1225,7 +1256,9 @@ final class WorktreeManagementClient: ObservableObject {
             let envelope: WorktreeIntegrationJobEnvelope = try await get(
                 "worktree-management/jobs/\(current.id)"
             )
-            if let notification = envelope.job.notification { OperationNotificationManager.shared.observe(notification) }
+            guard !Task.isCancelled, job?.id == current.id, selection.repositoryId == envelope.job.repositoryId,
+                  envelope.job.id == current.id, !rejectsJobSnapshot(envelope.job) else { return false }
+            if remote == nil, let notification = envelope.job.notification { OperationNotificationManager.shared.observe(notification) }
             let changed = envelope.job != current
             if changed { applyJob(envelope.job) }
             if !envelope.job.shouldPoll { await refreshSelected() }
@@ -1439,11 +1472,11 @@ final class WorktreeManagementClient: ObservableObject {
         defer { isMutating = false }
         do {
             try await operation()
-            if let category { OperationNotificationManager.shared.complete(.init(category: category, outcome: .succeeded, name: name, repositoryID: repositoryID)) }
+            if let category { complete(.init(category: category, outcome: .succeeded, name: name, repositoryID: repositoryID)) }
             errorMessage = nil
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.mutate")
-            if let category, !Self.isCancellation(error) { OperationNotificationManager.shared.complete(.init(category: category, outcome: OperationNotificationOutcome.errorOutcome(error), name: name, repositoryID: repositoryID)) }
+            if let category, !Self.isCancellation(error) { complete(.init(category: category, outcome: OperationNotificationOutcome.errorOutcome(error), name: name, repositoryID: repositoryID)) }
             errorMessage = error.localizedDescription
         }
     }
@@ -1470,13 +1503,37 @@ final class WorktreeManagementClient: ObservableObject {
         try await request(path, method: "POST", body: JSONSerialization.data(withJSONObject: body))
     }
 
+    /// Translate the desktop paths to the existing paired-device operations.
+    /// The target is always the transport captured for this management page.
+    static func devicePath(_ path: String) throws -> [String] {
+        var parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if parts.first == "worktree-management" { parts.removeFirst() }
+        guard ["repositories", "jobs"].contains(parts.first ?? ""),
+              !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+            throw ClientConnectionError.outsideEndpoint
+        }
+        if parts.first == "jobs", parts.count == 3 { parts.insert("actions", at: 2) }
+        if parts.count == 5, parts[2] == "worktrees", parts.last == "git-operation" {
+            parts[2] = "workspaces"
+            parts.insert("actions", at: 4)
+        }
+        return ["client", "v1", "worktrees"] + parts
+    }
+
     private func request<Response: Decodable>(
         _ path: String,
         method: String,
         body: Data?,
         queryItems: [URLQueryItem] = []
     ) async throws -> Response {
-        let pathURL = baseURL.appending(path: path)
+        let pathURL: URL
+        if let remote {
+            guard remote.workspaceScope != nil,
+                  let url = try remote.endpoint.request(path: Self.devicePath(path)).url else {
+                throw ClientConnectionError.invalidCredential
+            }
+            pathURL = url
+        } else { pathURL = baseURL.appending(path: path) }
         var components = URLComponents(url: pathURL, resolvingAgainstBaseURL: false)
         if !queryItems.isEmpty {
             components?.queryItems = queryItems
@@ -1489,6 +1546,17 @@ final class WorktreeManagementClient: ObservableObject {
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
+        if let remote {
+            do {
+                let (data, _) = try await remote.data(for: request)
+                return try decoder.decode(Response.self, from: data)
+            } catch let failure as ClientServiceFailure {
+                let message = ClientWorktreeBusyContext.failureMessage(code: failure.code, context: failure.busyContext, localize: L10n)
+                    ?? failure.message ?? failure.code
+                throw WorktreeManagementClientError(message: message, code: failure.code,
+                    candidateDiff: failure.candidateDiff, diagnosis: failure.diagnosis, busyContext: failure.busyContext)
+            }
+        }
         let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             let envelope = try? decoder.decode(WorktreeManagementErrorEnvelope.self, from: data)

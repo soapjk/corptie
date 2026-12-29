@@ -196,7 +196,7 @@ struct CorptieTaskDetailView: View {
                 deliveryLogicalSessionID: ClientWorkspaceScope.parse(task.id)?.resource ?? task.logicalSessionId,
                 deliveryRefreshID: String(task.resourceVersion), deliveryAPI: {
                     try DesktopSessionSync.hierarchy(for: task.id)
-                }, openDeliveryArtifact: ClientWorkspaceScope.isScoped(task.id) ? nil : { AppTabRouter.shared.openResource($0) }) {
+                }, openDeliveryArtifact: { AppTabRouter.shared.openResource($0, from: task.id) }) {
                 Button { showEdit = true } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
                     .buttonStyle(.corptieInline)
                     .help(L10n("编辑会话"))

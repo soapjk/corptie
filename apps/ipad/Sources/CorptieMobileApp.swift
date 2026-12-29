@@ -1146,7 +1146,7 @@ struct ConversationView: View {
                             } else if let progress = message.coordinationProgress {
                                 CoordinationProgressCard(progress: progress, api: {
                                     ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
-                                }, openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }, openSession: { id in
+                                }, openArtifact: { connection.openResource($0) }, openSession: { id in
                                     if let target = workspace.sessions.first(where: { $0.id == id || $0.logicalSessionId == id }) { workspace.selection = target.id }
                                 })
                             } else if message.presentationKind == .collaborationMessage
@@ -2452,7 +2452,9 @@ struct MobileMessageBubble: View {
     }
 
     private func openMessageLink(_ url: URL) {
-        if let resource = ConversationLocalResource(url: url) {
+        if let focus = ClientResourceFocus(artifactLink: url) {
+            connection.openResource(focus)
+        } else if let resource = ConversationLocalResource(url: url) {
             selectedResource = resource
         } else if ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
             UIApplication.shared.open(url) { success in if !success { linkFailed = true } }

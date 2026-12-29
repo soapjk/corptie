@@ -155,6 +155,30 @@ public struct ClientResourceFocus: Hashable, Sendable {
     public let hash: String?
     public let projectId: String?
     public let referenceId: String?
+    /// Links carry immutable resource selectors. The authenticated message supplies the device separately.
+    public init?(artifactLink url: URL) {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "artifact", parts.host == nil, parts.fragment == nil,
+              let identifier = parts.percentEncodedPath.removingPercentEncoding,
+              !identifier.split(separator: ":", omittingEmptySubsequences: false).contains(where: \.isEmpty),
+              identifier.range(of: #"^[a-zA-Z0-9:_-]+\z"#, options: .regularExpression) != nil else { return nil }
+        let id = "artifact:" + identifier
+        guard parts.query != nil else { self.init(id: id); return }
+        var fields: [String: String] = [:]
+        for field in parts.queryItems ?? [] {
+            guard ["version", "hash", "referenceId"].contains(field.name), fields[field.name] == nil,
+                  let value = field.value, !value.isEmpty else { return nil }
+            fields[field.name] = value
+        }
+        guard let raw = fields["version"], raw.utf8.allSatisfy({ (48...57).contains($0) }),
+              let version = Int(raw), version > 0 else { return nil }
+        if let hash = fields["hash"],
+           hash.utf8.count != 64 || !hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) { return nil }
+        if let ref = fields["referenceId"],
+           ref.utf8.count > 512 || ref.range(of: #"^[A-Za-z0-9:_-]+\z"#, options: .regularExpression) == nil { return nil }
+        self.init(id: id, version: version, hash: fields["hash"], referenceId: fields["referenceId"])
+    }
+
     public init(id: String, version: Int? = nil, hash: String? = nil, projectId: String? = nil, referenceId: String? = nil) {
         self.id = id; self.version = version; self.hash = hash; self.projectId = projectId
         self.referenceId = referenceId

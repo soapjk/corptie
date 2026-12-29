@@ -59,7 +59,7 @@ struct PadConversationShortcuts: View {
         let owner = workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID
         return ConversationChildProgress(activeBatches: workspace.activeDelegations, owner: owner, api: {
             ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
-        }, openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }, openSession: { id in
+        }, openArtifact: { connection.openResource($0) }, openSession: { id in
             if let target = workspace.detailSession(id) { workspace.selection = target.id }
         })
     }
@@ -81,10 +81,11 @@ struct PadConversationShortcuts: View {
         let session = workspace.detailSession(sessionID)
         let scheduledTaskCount = openScheduledTask == nil ? 0 : session?.activeScheduledTaskCount ?? 0
         let parent = quickMessageWorkerSessionID.flatMap { workspace.shortcutTaskByID[$0] }
+        let requests = session?.runningRequestShadowCount ?? 0
         let children = parent.flatMap { workspace.shortcutChildren[$0.id] } ?? []
         return ConversationShortcutBar(checklistBadge: plan.map { "\($0.completedCount ?? 0)/\($0.steps.count)" },
-            childCount: max(parent?.hierarchy?.childCount ?? 0, children.count),
-            runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
+            childCount: max(parent?.hierarchy?.childCount ?? 0, children.count) + requests,
+            runningChildren: requests > 0 || (parent?.hierarchy?.runningChildCount ?? 0) > 0,
             noticeCount: workspace.conversationNotice.isEmpty || workspace.noticeError != nil ? 0 : 1, showsQuickMessages: true,
             scheduledTaskCount: scheduledTaskCount,
             messageQueue: ConversationMessageQueue(state: workspace.messageQueue,
@@ -112,7 +113,13 @@ struct PadConversationShortcuts: View {
                     }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
                 }
             case .children:
-                if let parent {
+                if requests > 0 {
+                    ConversationRequestShadows(parent: session?.logicalSessionId ?? sessionID, count: requests) {
+                        guard workspace.selection == sessionID else { throw CancellationError() }
+                        return try await connection.transport()
+                    }.id(sessionID)
+                }
+                if let parent, !children.isEmpty || (parent.hierarchy?.childCount ?? 0) > 0 {
                     ScrollView {
                         LazyVStack(alignment: .leading) {
                             ForEach(children, id: \.id) { child in

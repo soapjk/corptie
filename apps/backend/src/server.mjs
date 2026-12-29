@@ -2784,6 +2784,7 @@ const handleEntityRoutes = createEntityHttpRoutes({
 });
 
 const backendHttpPorts = Object.freeze({
+  get projectService() { return projectService; },
   get readSessionMessageReceipt() { return readSessionMessageReceipt; },
   get detailWritesAllowed() { return detailMigration.detailWritesAllowed; },
   get detailActionService() { return detailActionService; },

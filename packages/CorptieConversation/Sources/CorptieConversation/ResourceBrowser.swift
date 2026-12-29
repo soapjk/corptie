@@ -683,10 +683,8 @@ private struct ResourceDetail: View {
     @State private var version = 0
     @State private var loadedVersion = 0
     @State private var chunks: [ResourceDocumentChunk] = []
-    #if os(macOS)
     private enum HTMLMode { case preview, source, failed }
     @State private var htmlMode: HTMLMode?
-    #endif
     @State private var loadedPages = 0
     @State private var readTask: Task<Void, Never>?
     @State private var offset: Int? = 0
@@ -725,14 +723,12 @@ private struct ResourceDetail: View {
         let canOpen = selectedVersion != nil && detail.resource.capabilities.contains("read")
         let restricted = String(localized: "当前版本不可读取", bundle: .module)
         return HStack(spacing: 8) {
-            #if os(macOS)
             if let mode = htmlMode, loadedVersion == version {
                 ProviderSegments(title: strings("HTML 视图")) {
                     ProviderSegment(title: strings("预览"), icon: "eye", selected: mode == .preview) { htmlMode = .preview }
                     ProviderSegment(title: strings("源码"), icon: "chevron.left.forwardslash.chevron.right", selected: mode != .preview) { htmlMode = .source }
                 }
             }
-            #endif
             if openFile != nil {
                 Button(strings("打开"), systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
                     .buttonStyle(.corptieAction)
@@ -749,6 +745,15 @@ private struct ResourceDetail: View {
                            || readSelection?.version != version)
             }
             #if os(macOS)
+            if desktopHeader != nil, detail.resource.capabilities.contains("export") {
+                Button { startExport() } label: {
+                    Image(systemName: "square.and.arrow.down").frame(width: 24, height: 26)
+                }
+                .buttonStyle(.corptieInline)
+                .disabled(selectedVersion == nil || busy)
+                .help(Text("导出当前所选版本", bundle: .module))
+                .accessibilityLabel(Text("导出此版本…", bundle: .module))
+            }
             if desktopHeader != nil, detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
                 Button { toggleKept(pin) } label: {
                     Image(systemName: pin.isKept == true ? "bookmark.fill" : "bookmark")
@@ -1018,7 +1023,15 @@ private struct ResourceDetail: View {
             } else { Text("此版本无法直接预览。").foregroundStyle(.secondary) }
         }
         if selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" { Text("此资源引用仓库中的文件，不存储独立正文。", bundle: .module).foregroundStyle(.secondary) }
-        if loadedVersion == version { ForEach(chunks) { chunk in ResourceDocumentView(chunk: chunk) } }
+        if loadedVersion == version {
+            if htmlMode == .preview, let chunk = chunks.first {
+                ResourceHTMLPreview(html: chunk.text) { [readID] in
+                    if self.readID == readID { htmlMode = .failed }
+                }.id(readID).frame(minHeight: 420)
+            } else {
+                ForEach(chunks) { chunk in ResourceDocumentView(chunk: chunk) }
+            }
+        }
         if let error { Text(error).font(.caption).foregroundStyle(.red); Button(strings("重试")) { beginRead() }.buttonStyle(.corptieAction) }
         if loading && !binary { ProgressView().controlSize(.small) }
         if offset != nil && !loading && !binary && error == nil {
@@ -1178,9 +1191,7 @@ private struct ResourceDetail: View {
             guard active, version > 0 else { return }
             if loadedVersion == version && (!chunks.isEmpty || previewImage != nil) { return }
             chunks = []; previewImage = nil; loadedPages = 0; offset = 0; error = nil; binary = false; readID = UUID().uuidString
-            #if os(macOS)
             htmlMode = nil
-            #endif
             loading = false; loadedVersion = version; readSelection = nil
             await loadNext()
         }
@@ -1265,8 +1276,7 @@ private struct ResourceDetail: View {
         loading = true
         defer { if readID == expectedRead { loading = false } }
         do {
-            #if os(macOS)
-            if desktopHeader != nil, selectedVersion.isHTML,
+            if selectedVersion.isHTML, detail.resource.capabilities.contains("read"),
                (1...ClientResourceAPI.previewByteLimit).contains(selectedVersion.byteLength) {
                 let page = try await api().readHTML(target.id, version: selectedVersion,
                                                     referenceId: target.referenceId, readId: expectedRead)
@@ -1281,6 +1291,7 @@ private struct ResourceDetail: View {
                 error = nil
                 return
             }
+            #if os(macOS)
             if desktopHeader != nil, detail.resource.capabilities.contains("read"),
                selectedVersion.mimeType == "application/pdf", selectedVersion.byteLength <= 16 * 1024 * 1024,
                let previewImageFile {

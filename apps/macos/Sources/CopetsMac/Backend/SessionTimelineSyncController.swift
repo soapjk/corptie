@@ -45,6 +45,13 @@ enum DesktopSessionSync {
         return (try await authenticatedTransport(), id)
     }
 
+    static func detailAPI(for source: String?) throws -> ClientDetailAPI {
+        if let source, ClientWorkspaceScope.isScoped(source) {
+            return ClientDetailAPI(transport: try workspace(source).transport, route: .pairedDevice)
+        }
+        return ClientDetailAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop)
+    }
+
     static func hierarchy(for source: String, directory: DesktopProjectDirectory? = nil) throws -> ClientWorkerSessionHierarchyAPI {
         if ClientWorkspaceScope.isScoped(source) {
             let route = try workspace(source, directory: directory)

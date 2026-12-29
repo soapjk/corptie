@@ -5,7 +5,7 @@ import { requireSessionOwner, presentSessionManagement } from './clientSessionOw
 // Local-user command surface. Provider/Tool Host actors must use their scoped
 // protocol handler; passing Session headers cannot impersonate a desktop user.
 // Mutations use the logical Session and its routing version.
-export function handleSessionOwnershipHttpRequest({ request, response, url, store, readJson, sendJson }) {
+export function handleSessionOwnershipHttpRequest({ request, response, url, store, projectService, readJson, sendJson }) {
   const root = '/desktop/session-owners';
   const management = /^\/sessions\/([^/]+)\/management$/.exec(url.pathname);
   if (!management && url.pathname !== root && !url.pathname.startsWith(root + '/')) return false;
@@ -21,7 +21,9 @@ export function handleSessionOwnershipHttpRequest({ request, response, url, stor
         const allowed = ['title','titleSessionId','mainAgentId','autoTitleEnabled','coordinationEnabled'];
         if (!input || Object.keys(input).some(key => !allowed.includes(key))) throw Object.assign(new Error('INVALID_SESSION_COMMAND'),{statusCode:400});
         desktopUserIdentity(request);
-        const updated = await store.patchOwnedSessionMetadata(id,input,owner.routingVersion);
+        const updated = Object.hasOwn(input, 'coordinationEnabled')
+          ? await projectService.patchOwnedSessionMode(owner, input)
+          : await store.patchOwnedSessionMetadata(id,input,owner.routingVersion);
         sendJson(response,200,sessionOwnershipDTO(updated));
         return;
       }

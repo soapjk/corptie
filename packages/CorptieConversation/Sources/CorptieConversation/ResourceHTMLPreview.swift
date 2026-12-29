@@ -1,16 +1,31 @@
-#if os(macOS)
 import SwiftUI
 import WebKit
 
+#if os(macOS)
+typealias ResourceWebRepresentable = NSViewRepresentable
+#else
+typealias ResourceWebRepresentable = UIViewRepresentable
+#endif
+
 /// One web view per selected, immutable version. Its only resource is supplied
 /// from memory, with the sandbox active before any author markup is parsed.
-struct ResourceHTMLPreview: NSViewRepresentable {
+struct ResourceHTMLPreview: ResourceWebRepresentable {
     let html: String
     let failed: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(html: html, failed: failed) }
 
-    func makeNSView(context: Context) -> WKWebView {
+    #if os(macOS)
+    func makeNSView(context: Context) -> WKWebView { makeView(context) }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) { stop(view) }
+    #else
+    func makeUIView(context: Context) -> WKWebView { makeView(context) }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { stop(view) }
+    #endif
+
+    private func makeView(_ context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: "corptie-preview")
@@ -21,9 +36,7 @@ struct ResourceHTMLPreview: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {}
-
-    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+    private static func stop(_ view: WKWebView) {
         view.navigationDelegate = nil
         view.uiDelegate = nil
         view.stopLoading()
@@ -65,6 +78,7 @@ struct ResourceHTMLPreview: NSViewRepresentable {
             return .allow
         }
 
+        @available(iOS 18.4, *)
         func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                      initiatedByFrame frame: WKFrameInfo) async -> [URL]? { nil }
 
@@ -76,4 +90,3 @@ struct ResourceHTMLPreview: NSViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed() }
     }
 }
-#endif

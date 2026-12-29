@@ -495,6 +495,30 @@ test("the workspace relay permits the scoped conversation surface only", () => {
       assert.equal(workspacePath(method, path), false);
     }
   }
+  for (const [method, path] of [
+    ["GET", ""], ["GET", "/projects"], ["GET", "/artifact:report?version=2"],
+    ["GET", "/artifact%3Areport/read?version=2&referenceId=reference%3Aone"],
+    ["POST", ""], ["POST", "/artifact:report/commands"]
+  ]) {
+    const endpoint = "/client/v1/resources" + path;
+    assert.equal(workspacePath(method, endpoint, true), true);
+    assert.equal(workspacePath(method, endpoint), false);
+  }
+  for (const path of ["artifact:report/local-file", "artifact:report/reveal", "artifact:report%2Fsecret/read", "artifact:report/commands"]) {
+    assert.equal(workspacePath("GET", "/client/v1/resources/" + path, true), false);
+  }
+  assert.equal(workspacePath("POST", "/client/v1/resources/artifact:one/read", true), false);
+  const trees = "/client/v1/worktrees/repositories";
+  for (const [method,suffix] of [
+    ["GET",""], ["GET","/r/worktrees/t/diff?path=dir%2Ffoo%2Bbar"], ["GET","/r/worktrees/t/local-state"],
+    ["POST","/r/integration-candidates"], ["POST","/r/workspaces/t/actions/commit-prepare"],
+    ["POST","/r/worktrees/t/delete"], ["POST","/r/branches"]
+  ]) {
+    assert.equal(workspacePath(method, trees + suffix, true), true, suffix);
+    assert.equal(workspacePath(method, trees + suffix), false, suffix);
+  }
+  assert.equal(workspacePath("POST", trees + "/r/worktrees/t/diff", true), false);
+  assert.equal(workspacePath("POST", trees + "/r/workspaces/t/actions/shell", true), false);
   const job = "/client/v1/worktrees/jobs/job:one/actions/";
   assert.equal(workspacePath("POST", job + "retry", true), true);
   assert.equal(workspacePath("POST", job + "retry"), false);

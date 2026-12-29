@@ -365,7 +365,7 @@ struct MacSharedMessageTextCard: View {
                         .frame(width: layout.cardWidth, alignment: .leading)
                 }
                 else if let progress = row.coordinationProgress {
-                    MacCoordinationProgressCard(progress: progress)
+                    MacCoordinationProgressCard(sessionID: row.sessionID, progress: progress)
                 }
                 else if let disclosure = row.automationDisclosure {
                     ConversationAutomationDisclosure(row: disclosure.control, laneWidth: layout.cardWidth, toggle: toggle)
@@ -804,6 +804,7 @@ private struct MacProcessCardRegion: View {
 
 /// Receives cached rendering inputs only; it never parses Markdown or measures text.
 private struct MacMessageProseRegion: View {
+    @Environment(\.messageTextSelectionIdentity) private var selectionIdentity
     let text: NSAttributedString
     let textHeight: CGFloat
     let blocks: [NativeTimelineLayoutCache.Layout.RichBlock]
@@ -844,7 +845,7 @@ private struct MacMessageProseRegion: View {
                         let viewport = max(20, floor(width))
                         ConversationMarkdownTableView(table: table, layout: tableLayout,
                             viewportWidth: heldTableWidth ?? viewport,
-                            openLink: { _ = MessageLinkOpener.handle($0, baseDirectory: baseDirectory) })
+                            openLink: { _ = MessageLinkOpener.handle($0, baseDirectory: baseDirectory, sourceSessionID: selectionIdentity?.sessionID) })
                             .frame(width: viewport, height: tableLayout.height, alignment: .topLeading)
                             .clipped()
                             .contentShape(Rectangle())
@@ -1731,6 +1732,7 @@ struct MeasuredMessageText: NSViewRepresentable {
         }
         view.identifier = identifier
         view.linkBaseDirectory = baseDirectory
+        view.linkSessionID = selectionIdentity?.sessionID
         view.cardContextMenu = contextMenu ?? inheritedMenu
         if view.textContainer?.maximumNumberOfLines != maximumLines { view.textContainer?.maximumNumberOfLines = maximumLines }
         let mode: NSLineBreakMode = maximumLines > 0 ? .byTruncatingTail : .byWordWrapping
@@ -1810,12 +1812,13 @@ struct MeasuredMessageText: NSViewRepresentable {
 }
 
 private struct MacCoordinationProgressCard: View {
+    let sessionID: String?
     let progress: ClientCoordinationProgress
     @ObservedObject private var language = AppLanguageController.shared
     var body: some View {
         CoordinationProgressCard(progress: progress, api: {
-            ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
-        }, openArtifact: { AppTabRouter.shared.openResource($0) }, openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
+            try DesktopSessionSync.detailAPI(for: sessionID)
+        }, openArtifact: { AppTabRouter.shared.openResource($0, from: sessionID) }, openSession: { AppTabRouter.shared.openRelatedSession($0, from: sessionID) })
         .environment(\.locale, language.locale)
     }
 }

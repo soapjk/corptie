@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import CorptieClientCore
 import CorptieConversation
@@ -31,11 +32,11 @@ private struct WorktreeLocalStateSheet: View {
                     if BackgroundTaskCenter.shared.start(id: "worktree-local-state:\(repositoryID):\(worktree.worktreeId)", title: name, operation: {
                         do {
                             _ = try await client.localState(repositoryId: repositoryID, worktreeId: worktree.worktreeId, repair: true)
-                            OperationNotificationManager.shared.complete(.init(category: .environment, outcome: .succeeded, name: name,
+                            client.complete(.init(category: .environment, outcome: .succeeded, name: name,
                                 repositoryID: repositoryID, worktreeID: worktree.worktreeId))
                             return .success(L10n("本地目录已就绪"))
                         } catch {
-                            OperationNotificationManager.shared.complete(.init(category: .environment, outcome: .errorOutcome(error), name: name,
+                            client.complete(.init(category: .environment, outcome: .errorOutcome(error), name: name,
                                 repositoryID: repositoryID, worktreeID: worktree.worktreeId))
                             return .failure(error.localizedDescription)
                         }
@@ -279,13 +280,57 @@ private struct PendingGitOperationAction: Identifiable {
     var id: String { "\(worktree.worktreeId):\(action)" }
 }
 
+struct WorktreeDevicePage: View {
+    @ObservedObject var router: AppTabRouter
+    private let directory = AppStateStore.shared.deviceProjects
+    @State private var displayedRoute: DesktopManagementRoute?
+
+    var body: some View {
+        let route = displayedRoute ?? directory.managementRoute(preferred: router.worktreeScope)
+        Group {
+            if route.local {
+                WorktreeManagementView()
+            } else if let transport = route.transport, route.ready {
+                WorktreeManagementView(remote: transport) {
+                    ClientWorkerSessionHierarchyAPI(transport: transport, surface: .pairedDevice)
+                }
+                .environment(\.worktreeDeviceScope, transport.workspaceScope)
+                .id(ObjectIdentifier(transport))
+            } else {
+                ContentUnavailableView(L10n("设备暂不可用"), systemImage: "wifi.slash")
+            }
+        }
+        .onChange(of: router.worktreeScope) { _, scope in
+            displayedRoute = directory.managementRoute(preferred: scope)
+        }
+        .onReceive(directory.managementUpdates(preferred: router.worktreeScope)) { next in
+            if displayedRoute != next { displayedRoute = next }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var worktreeDeviceScope: ClientWorkspaceScope? = nil
+}
+
+extension AppTabRouter {
+    func openWorktreeSession(_ id: String, worker: String? = nil, scope: ClientWorkspaceScope?) {
+        if let scope {
+            guard let target = AppStateStore.shared.deviceProjects.presentationID(id, in: scope) else { return }
+            openSession(target, source: .userSelection)
+        } else if let worker, !worker.isEmpty {
+            openTaskSession(workerSessionId: worker, sessionId: id, source: .userSelection)
+        } else {
+            openSession(id, source: .userSelection)
+        }
+    }
+}
+
 struct WorktreeManagementView: View {
     private let router = AppTabRouter.shared
     private let sidebar: MainSidebar
     private let hierarchyAPI: @MainActor () async throws -> ClientWorkerSessionHierarchyAPI
     @Environment(\.colorScheme) private var colorScheme
-    private let directory = AppStateStore.shared.deviceProjects
-    @State private var coverage = AppStateStore.shared.deviceProjects.coverage
     @ObservedObject private var language = AppLanguageController.shared
     @EnvironmentObject private var sidebarState: TabSidebarState
     private let backendClient: BackendClient
@@ -333,7 +378,8 @@ struct WorktreeManagementView: View {
     @AppStorage("worktrees.listHidden", store: CorptieAppEnvironment.userDefaults) private var listHidden = false
 
     init(
-        client: WorktreeManagementClient = .shared,
+        client: WorktreeManagementClient? = nil,
+        remote: BackendTransport? = nil,
         sidebar: MainSidebar = .shared,
         backendClient: BackendClient = .shared,
         hierarchyAPI: @escaping @MainActor () async throws -> ClientWorkerSessionHierarchyAPI = {
@@ -344,26 +390,18 @@ struct WorktreeManagementView: View {
         self.backendClient = backendClient
         _isBackendOnline = State(initialValue: backendClient.isOnline)
         self.hierarchyAPI = hierarchyAPI
-        _client = StateObject(wrappedValue: client)
+        _client = StateObject(wrappedValue: client ?? (remote == nil ? .shared : WorktreeManagementClient(remote: remote)))
     }
 
     private var refreshRepositoriesButton: some View {
         Button { Task { await client.loadRepositories(forceSelectedReload: true) } } label: {
             Image(systemName: "arrow.clockwise").frame(width: 28, height: 28)
         }.buttonStyle(.corptieInline).help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
-            .disabled(!coverage.local)
     }
 
     var body: some View {
         GeometryReader { geometry in
-            VStack(spacing: 0) {
-                if coverage.local {
-                    pageColumns
-                } else {
-                    MainWindowPageHeader(title: AppTab.worktrees.title)
-                    DesktopLocalInventoryNotice(coverage: coverage, title: L10n("Worktree 管理"))
-                }
-            }
+            pageColumns
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onChange(of: geometry.size.width, initial: true) { _, width in
                     let next = layoutMode.resized(to: width - 2)
@@ -375,11 +413,21 @@ struct WorktreeManagementView: View {
         .ignoresSafeArea(.container, edges: .top)
         .mainSidebar(.worktrees, configuration: MainSidebarConfiguration(
             placeholder: L10n("Search repositories"), identifier: "worktree.repository.search",
-            text: $repositoryQuery, primary: AnyView(refreshRepositoriesButton)
+            text: $repositoryQuery, primary: AnyView(refreshRepositoriesButton), loadsDeviceProjects: true
         )) { repositoryColumn }
-        .onReceive(directory.coverageUpdates) { next in
-            if next != coverage { coverage = next }
-        }
+        .onReceive(AppStateStore.shared.deviceProjects.worktreeUpdates
+            .filter { $0.scope == client.remote?.workspaceScope && sidebarState.isSelected &&
+                ($0.repository == nil || $0.repository == client.selection.repositoryId) }
+            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)) { event in
+                guard sidebarState.isSelected, !client.isMutating, !client.isLoading else { return }
+                Task {
+                    if event.repository == nil {
+                        await client.loadRepositories(forceSelectedReload: true, presentsLoadingState: false)
+                    } else if client.job?.shouldPoll == true {
+                        await client.pollJob()
+                    } else { await client.refreshSelected() }
+                }
+            }
         .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
         .toolbar(removing: .sidebarToggle)
@@ -443,13 +491,12 @@ struct WorktreeManagementView: View {
             worktreeQuery = ""
             statusFilter = .all
             showingRepositoryPicker = false
-            OperationNotificationManager.shared.visibleRepositoryID = id
+            if client.remote == nil { OperationNotificationManager.shared.visibleRepositoryID = id }
         }
         .onChange(of: client.visibleJob?.id, initial: true) { _, id in
-            OperationNotificationManager.shared.visibleJobID = id
+            if client.remote == nil { OperationNotificationManager.shared.visibleJobID = id }
         }
         .task(id: worktreeReloadTrigger) {
-            guard coverage.local else { return }
             guard isBackendOnline else {
                 client.dismissError()
                 return
@@ -463,7 +510,9 @@ struct WorktreeManagementView: View {
         }
         .task(id: worktreeNavigationTrigger) {
             guard worktreeNavigationTrigger.canNavigate,
-                  let request = router.pendingWorktreeNavigation else { return }
+                  let request = router.pendingWorktreeNavigation,
+                  request.target.sourceSessionID.flatMap({ ClientWorkspaceScope.parse($0)?.scope }) == client.remote?.workspaceScope
+            else { return }
             if await client.navigate(to: request.target) {
                 guard router.pendingWorktreeNavigation?.id == request.id else { return }
                 if client.errorMessage == nil, let worktreeId = client.selection.worktreeId {
@@ -620,7 +669,7 @@ struct WorktreeManagementView: View {
         }
         .environment(\.locale, language.locale)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if coverage.local, let error = client.errorMessage {
+            if let error = client.errorMessage {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Label(L10n("Worktree operation failed"), systemImage: "exclamationmark.triangle.fill")
@@ -712,35 +761,27 @@ struct WorktreeManagementView: View {
     }
 
     private var worktreeReloadTrigger: String {
-        "\(isBackendOnline):\(sidebarState.isSelected):\(coverage.local)"
+        "\(isBackendOnline):\(sidebarState.isSelected)"
     }
 
     private var worktreeNavigationTrigger: WorktreeNavigationTaskTrigger {
         WorktreeNavigationTaskTrigger(
             requestId: pendingNavigationID,
             isBackendOnline: isBackendOnline,
-            isTabSelected: sidebarState.isSelected && coverage.local
+            isTabSelected: sidebarState.isSelected
         )
     }
 
     private var repositoryColumn: some View {
         VStack(spacing: 0) {
-            if coverage.local {
-                HStack(spacing: 6) {
-                    Text(L10n("Local repositories"))
-                    if coverage.remote {
-                        let explanation = L10nFormat("%@仅支持本机，未列出远端设备。", L10n("Worktree 管理"))
-                        Image(systemName: "info.circle").help(explanation).accessibilityLabel(explanation)
-                    }
-                    Spacer()
-                    Text(L10n("Worktree count"))
-                }
-                .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary)
-                .padding(.horizontal, 22).frame(height: 36)
+            HStack(spacing: 6) {
+                Text(L10n("Repositories"))
+                Spacer()
+                Text(L10n("Worktree count"))
             }
-            if !coverage.local {
-                Text(L10n("所选设备不支持仓库管理")).font(.callout).foregroundStyle(.secondary).padding()
-            } else if client.repositories.isEmpty && client.isLoading {
+            .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary)
+            .padding(.horizontal, 22).frame(height: 36)
+            if client.repositories.isEmpty && client.isLoading {
                 ProgressView(L10n("Loading repositories…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if client.repositories.isEmpty && client.errorMessage != nil {
                 ContentUnavailableView {
@@ -1114,7 +1155,7 @@ struct WorktreeManagementView: View {
             }
             Spacer(minLength: 0)
             MainWindowTaskSurfaceView()
-            if selectedBranchName == nil, let tree = client.selectedWorktree {
+            if client.remote == nil, selectedBranchName == nil, let tree = client.selectedWorktree {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tree.path)])
                 } label: {
@@ -1165,7 +1206,7 @@ struct WorktreeManagementView: View {
             } else if let worktree = client.selectedWorktree {
                 VStack(alignment: .leading, spacing: 18) {
                     WorktreeDetailHeading(tree: worktree) { id in
-                        router.openSession(id, source: .userSelection)
+                        router.openWorktreeSession(id, scope: client.remote?.workspaceScope)
                     }
                     if projection.isFiltering && !projection.matches.contains(worktree.worktreeId) {
                         Button(L10n("Current Worktree is outside the results. Clear filters")) { worktreeQuery = ""; statusFilter = .all }
@@ -1418,7 +1459,7 @@ struct WorktreeManagementView: View {
                             }
                             if let sessionId = association.sessionId {
                                 Button(association.title ?? sessionId) {
-                                    router.openSession(sessionId, source: .userSelection)
+                                    router.openWorktreeSession(sessionId, scope: client.remote?.workspaceScope)
                                 }
                                 .buttonStyle(.corptieLink)
                                 .controlSize(.small)
@@ -1984,15 +2025,7 @@ struct WorktreeManagementView: View {
     }
 
     private func openConflictSession(sessionId: String, workerSessionId: String?) {
-        if let workerSessionId, !workerSessionId.isEmpty {
-            router.openTaskSession(
-                workerSessionId: workerSessionId,
-                sessionId: sessionId,
-                source: .userSelection
-            )
-        } else {
-            router.openSession(sessionId, source: .userSelection)
-        }
+        router.openWorktreeSession(sessionId, worker: workerSessionId, scope: client.remote?.workspaceScope)
     }
 
     private func manualConflictRetryButton() -> some View {
@@ -2167,7 +2200,7 @@ struct WorktreeManagementView: View {
             Text(verbatim: tree.path).truncationMode(.middle).help(tree.path)
         } else if let name = WorktreePresentationPolicy.sessionTitle(tree) {
             if let id = tree.associations.first?.sessionId {
-                Button { router.openSession(id, source: .userSelection) } label: {
+                Button { router.openWorktreeSession(id, scope: client.remote?.workspaceScope) } label: {
                     Text(verbatim: name).truncationMode(.tail)
                 }.buttonStyle(.corptieInline).help(name)
             } else {
@@ -3202,7 +3235,7 @@ private struct WorktreeIntegrationFlowSheet: View {
                             if let sessionId = diagnosis.sessionId {
                                 Button(L10n("Open Task Session")) {
                                     isPresented = false
-                                    router.openTaskSession(workerSessionId: diagnosis.workerSessionId, sessionId: sessionId, source: .userSelection)
+                                    router.openWorktreeSession(sessionId, worker: diagnosis.workerSessionId, scope: client.remote?.workspaceScope)
                                 }
                                 .buttonStyle(.corptieAction)
                             }
@@ -3559,8 +3592,10 @@ private struct WorktreeIntegrationPlanReview: View {
                 .font(.caption)
             if let main = candidate.plan.items.first(where: \.isMain) {
                 Text(main.path).font(.caption.monospaced()).textSelection(.enabled)
-                Button(L10n("Show main in Finder")) { reveal(main.path) }
-                    .buttonStyle(.corptieLink)
+                if client.remote == nil {
+                    Button(L10n("Show main in Finder")) { reveal(main.path) }
+                        .buttonStyle(.corptieLink)
+                }
             }
             Text(L10n("Next: preserve these changes yourself (for example commit or stash them), then return and re-run preflight."))
                 .font(.caption)
@@ -3586,7 +3621,7 @@ private struct WorktreeIntegrationPlanReview: View {
                         }
                     }
                     Spacer()
-                    Button(L10n("Show in Finder")) { reveal(item.path) }.buttonStyle(.corptieAction)
+                    if client.remote == nil { Button(L10n("Show in Finder")) { reveal(item.path) }.buttonStyle(.corptieAction) }
                 }
             }
             Text(L10n("Next: finish or abort the existing Git operation in each task Worktree, resolve all conflict files, then re-run preflight."))
@@ -3634,8 +3669,10 @@ private struct WorktreeIntegrationPlanReview: View {
                         .font(.caption2)
                         .textSelection(.enabled)
                 }
-                Button(L10n("Show in Finder")) { reveal(item.path) }
-                    .buttonStyle(.corptieLink)
+                if client.remote == nil {
+                    Button(L10n("Show in Finder")) { reveal(item.path) }
+                        .buttonStyle(.corptieLink)
+                }
             } else if let worktreeId = risk.worktreeId {
                 Text(L10nFormat("Affected Worktree ID: %@", worktreeId))
                     .font(.caption2.monospaced())

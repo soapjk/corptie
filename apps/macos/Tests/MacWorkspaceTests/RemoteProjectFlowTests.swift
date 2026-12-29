@@ -517,11 +517,23 @@ final class RemoteProjectFlowTests: XCTestCase {
         let active = try XCTUnwrap(store.session(session.id))
         XCTAssertEqual(active.superAgentEnabled, true)
         XCTAssertEqual(active.workspaceMode?.revision, 5)
-        let refreshed = TaskSession.workspace(scope, owner: "logical:thread", project: "p",
+        var refreshed = TaskSession.workspace(scope, owner: "logical:thread", project: "p",
             title: "T", role: "remote-agent", updated: "later", status: "complete", existing: active)
         XCTAssertEqual(refreshed.actions, active.actions)
         XCTAssertEqual(refreshed.workspaceConfiguration, active.workspaceConfiguration)
         XCTAssertEqual(refreshed.superAgentEnabled, true)
+        func inventoryMode(_ revision: Int) throws -> ClientSession {
+            try JSONDecoder().decode(ClientSession.self, from: Data("""
+            {"id":"session:thread","logicalSessionId":"logical:thread","workerSessionId":"logical:thread",
+             "title":"T","sessionKind":"worker","superAgentEnabled":false,"superAgentRevision":\(revision),
+             "executionStatus":"complete","updatedAt":"later"}
+            """.utf8))
+        }
+        refreshed.applyDirectoryRow(try inventoryMode(4), previous: active)
+        XCTAssertEqual(refreshed.superAgentEnabled, true)
+        refreshed.applyDirectoryRow(try inventoryMode(6), previous: active)
+        XCTAssertEqual(refreshed.superAgentEnabled, false)
+        XCTAssertEqual(refreshed.workspaceMode?.revision, 6)
         let status = await backend.switchComposerProvider(session: active, to: "other")
         XCTAssertEqual(status, .committed)
         let switched = try XCTUnwrap(store.session(session.id))

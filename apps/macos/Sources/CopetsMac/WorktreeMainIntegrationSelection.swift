@@ -154,6 +154,7 @@ struct WorktreeMainIntegrationSelection: View {
 }
 
 struct WorktreeSessionLinks: View {
+    @Environment(\.worktreeDeviceScope) private var scope
     let associations: [ManagedWorktreeAssociation]
     var beforeOpeningSession: () -> Void = {}
 
@@ -162,7 +163,7 @@ struct WorktreeSessionLinks: View {
             if let id = association.sessionId {
                 Button(association.title ?? id) {
                     beforeOpeningSession()
-                    AppTabRouter.shared.openSession(id, source: .userSelection)
+                    AppTabRouter.shared.openWorktreeSession(id, scope: scope)
                 }
                 .font(.caption)
                 .buttonStyle(.corptieLink)

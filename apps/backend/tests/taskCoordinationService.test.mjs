@@ -977,11 +977,10 @@ test("standalone delivery replays the operation without authorizing child cleanu
 test("ordinary coordination context exposes useful children without an extra planning phase or an empty index", () => {
   const task = { id: "session:parent", coordination_enabled: 0 };
   const empty = buildTaskCoordinationContext(task, { children: [], dispatches: [] });
-  assert.match(empty, /delegate independent modules when useful/);
-  assert.match(empty, /Prefer Corptie child Sessions/);
-  assert.match(empty, /Provider-native subagents may assist local reading or review/);
-  assert.match(empty, /without an extra planning call or explicit user request to create children/);
-  assert.match(empty, /without an extra planning call/);
+  assert.match(empty, /Coordination mode is OFF. Handle new work in this Session/);
+  assert.match(empty, /unless the user explicitly requests delegation/);
+  assert.match(empty, /Existing delegated work continues through the summary shadow/);
+  assert.doesNotMatch(empty, /without .*explicit user request/);
   assert.doesNotMatch(empty, /Current bounded child\/dispatch index/);
   assert.match(buildTaskCoordinationContext({parent_logical_session_id:task.id}, {}), /corptie_child_deliver[^.]*request_key/);
   const populated = buildTaskCoordinationContext(task, { children: [{ id: "session:existing", title: "已有工作" }], dispatches: [] });
@@ -3703,7 +3702,11 @@ test("request shadow badge publishes owner deltas when its running count changes
   const bothRunning = ownerRevision();
   assert.ok(bothRunning > visible);
   assert.equal(count(), 2);
+  const visibleRequests = async () => (await f.turns.state(f.reference("session:parent"))).requests
+    .filter(row => row.status === "running").map(row => row.question).sort();
+  assert.deepEqual(await visibleRequests(), ["first", "second"]);
   f.seedRequest(first.request_id, {status: "completed"});
+  assert.deepEqual(await visibleRequests(), ["second"]);
   assert.ok(ownerRevision() > bothRunning);
   assert.equal(count(), 1);
   assert.equal(f.store.getSession(f.source.sessionId).hasRunningRequestShadow, true);
@@ -3733,6 +3736,11 @@ test("independent request Sessions answer concurrently without locking the main 
       assert.equal((await f.requests.get(first.request_id)).status,"running");
       assert.equal(f.store.getSession(f.source.sessionId).hasRunningRequestShadow,true);
       assert.equal((await f.requests.get(second.request_id)).status,"completed");
+      const detail = await f.turns.state(f.reference("session:parent"));
+      const running = detail.requests.filter(row => row.status === "running");
+      assert.deepEqual(running.map(row => row.requestId), [first.request_id]);
+      assert.ok(running[0].shadowSessionId);
+      assert.equal(running[0].shadowSessionId, (await f.requests.get(first.request_id)).shadow_session_id);
       assert.equal(f.store.getWorkerSession(f.parent.id).legacy_session_id,f.source.sessionId);
       assert.equal(f.store.listUnsettledSessionTurns(f.source.sessionId).length,0);
       await f.drainEffects();

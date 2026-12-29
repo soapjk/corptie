@@ -7,8 +7,24 @@ extension ClientProject {
     var avatarVersion: String? { hasAvatar ? updatedAt : nil }
 }
 
-/// The management APIs currently run on this Mac. Their views don't need
-/// invalidations when an individual remote task or session changes.
+/// Management pages observe connection changes independently of Session updates.
+struct DesktopManagementRoute: Equatable {
+    let local: Bool
+    let transport: BackendTransport?
+    var scope: ClientWorkspaceScope? { transport?.workspaceScope }
+    var connected = true
+    var ready: Bool { local || (scope != nil && connected) }
+    var key: String { local ? "local" : scope?.key ?? "disconnected" }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.local == rhs.local && lhs.transport === rhs.transport && lhs.connected == rhs.connected
+    }
+    func rawID(_ id: String?) -> String? {
+        guard let id else { return nil }
+        if local { return ClientWorkspaceScope.isScoped(id) ? nil : id }
+        return try? scope?.resourceID(id)
+    }
+}
+
 struct DesktopDeviceCoverage: Equatable {
     let local: Bool
     let remote: Bool
@@ -31,6 +47,7 @@ final class DesktopProjectDirectory: ObservableObject {
 
     @Published private(set) var revision: UInt64 = 0
     let hostListChanged = PassthroughSubject<Void, Never>()
+    let worktreeUpdates = PassthroughSubject<(scope: ClientWorkspaceScope, repository: String?), Never>()
     private(set) var hosts: [ProjectDevice] = [] {
         didSet { if hosts != oldValue { hostListChanged.send() } }
     }
@@ -203,10 +220,17 @@ final class DesktopProjectDirectory: ObservableObject {
                         }
                         // The authenticated stream already multiplexes operation events.
                         if case .controlPage(let page) = event {
-                            self.receiveRoles(page, host: host, route: route)
+                            if page.kind == .repositories {
+                                self.worktreeUpdates.send((scope, nil))
+                            } else if page.kind == .roles {
+                                self.receiveRoles(page, host: host, route: route)
+                            }
                             continue
                         }
                         guard case .inventory(let delta) = event else {
+                            if case .operation(let job) = event {
+                                self.worktreeUpdates.send((scope, job.repositoryId))
+                            }
                             self.observeNotification(event, scope: scope)
                             continue
                         }
@@ -528,6 +552,25 @@ final class DesktopProjectDirectory: ObservableObject {
         $revision.map { [unowned self] _ in coverage }.removeDuplicates().eraseToAnyPublisher()
     }
 
+    /// An explicit link keeps its authenticated principal even across a reconnect.
+    /// Filtering devices may change the catalog, never the owner of the link.
+    func managementRoute(preferred: ClientWorkspaceScope?) -> DesktopManagementRoute {
+        let visible = visibleHosts
+        if let preferred, let host = visible.first(where: { routes[$0.id]?.workspaceScope == preferred }) {
+            return .init(local: false, transport: routes[host.id], connected: pages[host.id]?.error == nil)
+        }
+        if includesLocal { return .init(local: true, transport: nil) }
+        guard let host = visible.first(where: { routes[$0.id] != nil }) else {
+            return .init(local: false, transport: nil)
+        }
+        return .init(local: false, transport: routes[host.id], connected: pages[host.id]?.error == nil)
+    }
+
+    func managementUpdates(preferred: ClientWorkspaceScope?) -> AnyPublisher<DesktopManagementRoute, Never> {
+        $revision.map { [unowned self] _ in managementRoute(preferred: preferred) }
+            .removeDuplicates().eraseToAnyPublisher()
+    }
+
     func connection(to host: ProjectDevice) -> BackendTransport? {
         guard let route = routes[host.id], hosts.contains(where: { $0.hasSameAccess(as: host) }) else { return nil }
         return route
@@ -536,7 +579,12 @@ final class DesktopProjectDirectory: ObservableObject {
     // Linked rows can refer to a runtime ID. Never resolve it against another device.
     func presentationID(_ raw: String, from source: String?) -> String? {
         guard let source, ClientWorkspaceScope.isScoped(source) else { return raw }
-        guard let scope = try? route(for: source).workspaceScope, !ClientWorkspaceScope.isScoped(raw) else { return nil }
+        guard let scope = try? route(for: source).workspaceScope else { return nil }
+        return presentationID(raw, in: scope)
+    }
+
+    func presentationID(_ raw: String, in scope: ClientWorkspaceScope) -> String? {
+        guard !ClientWorkspaceScope.isScoped(raw), routes.values.contains(where: { $0.workspaceScope == scope }) else { return nil }
         let id = scope.scopedID(raw)
         return runtimeOwners[id] ?? id
     }
@@ -1051,7 +1099,13 @@ extension TaskSession {
         }
         hasRunningRequestShadow = row.hasRunningRequestShadow
         runningRequestShadowCount = row.runningRequestShadowCount
-        superAgentEnabled = row.superAgentEnabled ?? superAgentEnabled
+        if let mode = ClientSessionSuperMode(session: row) {
+            if workspaceMode?.supersedes(mode) != true { workspaceMode = mode }
+            superAgentEnabled = workspaceMode?.enabled
+        } else if workspaceMode?.sessionID != row.id {
+            workspaceMode = nil
+            superAgentEnabled = row.superAgentEnabled
+        }
     }
 
     mutating func keepRuntimeSummary(_ previous: TaskSession) {

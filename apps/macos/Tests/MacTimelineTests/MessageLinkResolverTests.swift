@@ -8,13 +8,15 @@ final class MessageLinkResolverTests: XCTestCase {
         let hash = String(repeating: "ab", count: 32)
         for destination in [
             "artifact:picture?version=2",
-            "artifact:picture?version=2&hash=short",
             "artifact:picture?version=2&hash=\(hash)",
-            "artifact:picture?hash=\(hash)&version=2"
+            "artifact:picture?hash=\(hash)&version=2",
+            "artifact:picture?version=2&hash=\(hash)&referenceId=reference%3Aone"
         ] {
             let url = try XCTUnwrap(URL(string: destination))
             let result = try MessageLinkResolver.resolve(url, baseDirectory: nil).get()
-            XCTAssertEqual(result.kind, .artifact(.init(id: "artifact:picture", version: 2)))
+            XCTAssertEqual(result.kind, .artifact(.init(id: "artifact:picture", version: 2,
+                hash: destination.contains("hash=") ? hash : nil,
+                referenceId: destination.contains("referenceId=") ? "reference:one" : nil)))
             XCTAssertEqual(result.url, url)
         }
     }
@@ -38,7 +40,8 @@ final class MessageLinkResolverTests: XCTestCase {
             "?version=999999999999999999999&hash=\(hash)",
             "?version=2&version=3&hash=\(hash)",
             "?version=2&hash=\(hash)&extra=1", "?version=&hash=\(hash)",
-            "?", "#section"
+            "?version=2&hash=short", "?version=2&hash=\(hash)&hash=\(hash)",
+            "?version=2&referenceId=", "?version=2&referenceId=a%2Fb", "?", "#section"
         ] {
             let result = MessageLinkResolver.resolve(try XCTUnwrap(URL(string: "artifact:report" + suffix)), baseDirectory: nil)
             XCTAssertEqual(result, .failure(.invalidArtifactLink), suffix)
