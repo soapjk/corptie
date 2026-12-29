@@ -755,6 +755,7 @@ struct PadPhoneAccountPage: View {
             refreshDevices: { Task { await connection.refreshCloudDevices() } },
             refreshProfile: { Task { await connection.refreshAccountProfile() } }
         )
+        .refreshable { await connection.refreshAccountProfile() }
         .navigationTitle("我的账号")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)

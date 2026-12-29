@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import CorptieClientCore
 import CorptieClientSecurity
@@ -286,6 +287,35 @@ struct PadCloudAccountRecoveryTests {
         #expect(host?.status == "当前连接 · 局域网")
     }
 
+    @Test func profileRefreshWaitsForReadAndLeavesTheDirectoryAndLANHostAlone() async throws {
+        let connection = try directoryConnection()
+        let store = AccountProfileStore.shared
+        defer {
+            AccountDirectoryProtocol.profileStatus.withLock { $0 = 200 }
+            AccountDirectoryProtocol.listStatus = 200
+            store.disconnect()
+        }
+        await connection.restoreCloudConnection()
+        await store.refresh()?.value
+        let user = try #require(store.profile)
+        let devices = connection.cloudDevices
+        let generation = connection.deliveryTransportGeneration
+        AccountDirectoryProtocol.listStatus = 503
+        AccountDirectoryProtocol.profileStatus.withLock { $0 = 503 }
+        await connection.refreshAccountProfile()
+        #expect(store.isUnavailable && store.profile == user)
+        #expect(connection.accountDirectory == .ready && connection.cloudDevices == devices)
+
+        AccountDirectoryProtocol.profileStatus.withLock { $0 = 200 }
+        connection.busy = true
+        await connection.refreshAccountProfile()
+        #expect(store.isUnavailable)
+        connection.busy = false
+        await connection.refreshAccountProfile()
+        #expect(store.phase == .ready && store.profile == user)
+        #expect(connection.deliveryTransportGeneration == generation && connection.hasIndependentLANPairing)
+    }
+
     @Test func directoryFailureDoesNotReachTargetOrEraseCurrentList() async throws {
         let connection = try directoryConnection()
         defer { AccountProfileStore.shared.disconnect() }
@@ -560,6 +590,7 @@ struct PadCloudAccountRecoveryTests {
 }
 
 private final class AccountDirectoryProtocol: URLProtocol, @unchecked Sendable {
+    static let profileStatus = OSAllocatedUnfairLock(initialState: 200)
     nonisolated(unsafe) static var listStatus = 200
     nonisolated(unsafe) static var revokeStatus = 200
     nonisolated(unsafe) static var revokeCount = 0
@@ -588,7 +619,8 @@ private final class AccountDirectoryProtocol: URLProtocol, @unchecked Sendable {
             body = status == 200 ? "{\"device\":\(device(2, revoked: true))}" : #"{"code":"REMOVAL_DENIED"}"#
         default:
             if request.url?.path == "/v1/account" {
-                body = #"{"sub":"account","name":"Test"}"#
+                status = Self.profileStatus.withLock { $0 }
+                body = status == 200 ? #"{"sub":"account","name":"Test"}"# : #"{"code":"PROFILE_FAILED"}"#
             } else {
                 status = Self.listStatus
                 body = status == 200 ? "{\"devices\":[\(device(1)),\(device(2))]}" : #"{"code":"LIST_FAILED"}"#

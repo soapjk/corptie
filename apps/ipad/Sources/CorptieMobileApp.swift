@@ -90,6 +90,7 @@ struct CorptieMobileApp: App {
 
 #if DEBUG && targetEnvironment(simulator)
 import CorptieClientSecurity
+import os
 
 // Exercise the real account and management pages without a paired device or a live account.
 private struct AccountLayoutFixture: View {
@@ -145,6 +146,7 @@ private struct AccountLayoutFixture: View {
 }
 
 private final class AccountFixtureProtocol: URLProtocol, @unchecked Sendable {
+    private static let profileReads = OSAllocatedUnfairLock(initialState: 0)
     static let localID = UUID()
     static let firstMac = UUID(uuidString: "3F2A91C8-07E3-47D5-A410-59C3DFA462DA")!
     static let secondMac = UUID(uuidString: "7D05BE46-AE76-49A9-8D76-FE86092AABCA")!
@@ -161,7 +163,9 @@ private final class AccountFixtureProtocol: URLProtocol, @unchecked Sendable {
         let phone = record(Self.localID, "iPhone", "mobile")
         let body: String
         if request.url?.path == "/v1/account" {
-            body = #"{"sub":"fixture","name":"林知夏","email":"zhixia.lin@example.test","email_verified":true,"created_at":"2026-10-04T12:00:00Z"}"#
+            let read = Self.profileReads.withLock { count in count += 1; return count }
+            let name = read == 1 ? "林知夏" : "林知夏（已更新）"
+            body = #"{"sub":"fixture","name":"\#(name)","email":"zhixia.lin@example.test","email_verified":true,"created_at":"2026-10-04T12:00:00Z"}"#
         } else if request.httpMethod == "POST" {
             body = "{\"device\":\(phone)}"
         } else {
