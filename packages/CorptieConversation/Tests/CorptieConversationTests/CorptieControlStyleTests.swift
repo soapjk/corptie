@@ -9,6 +9,16 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct CorptieControlStyleTests {
+    @Test func deletionExplainsHowToHandleQueuedMessagesWithoutOfferingToStopARun() {
+        let code = "MESSAGE_QUEUE_PENDING"
+        let reason = taskSessionCleanupReason(code)
+        #expect(reason.contains("消息队列") || reason.contains("Message queue"))
+        #expect(reason.contains("取消") || reason.contains("cancel"))
+        #expect(reason != taskSessionCleanupReason("SESSION_BUSY"))
+        #expect(!TaskDeletionOptionVisibility(blockerCodes: [code], childCount: 0).hasContent)
+        #expect(!TaskDeletionConfirmationPolicy.isCodeRisk(code))
+    }
+
     @Test func deletionOptionsOnlyAppearForVisibleControlsOrCascadeNotice() {
         for codes in [[], ["TASK_DELETE_SCOPE_INVALID"], ["WORKTREE_LOCKED", "MAIN_WORKTREE"]] {
             #expect(!TaskDeletionOptionVisibility(blockerCodes: codes, childCount: 0).hasContent)

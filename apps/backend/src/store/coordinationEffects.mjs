@@ -29,6 +29,17 @@ export function coordinationEffectId(kind, identity) {
   return `coordination-effect:${createHash("sha256").update(stable([kind, identity])).digest("hex")}`;
 }
 
+// Only an unclaimed wake can cover startup recovery. The ready index keeps
+// this lookup off the historical receipts, including abandoned claims.
+export function hasPendingRequestWake(store, requestId, attempt) {
+  return !!store.selectOne(`SELECT 1 FROM coordination_effect_queue
+    WHERE topic=? AND event_type='coordination.request' AND status='pending'
+      AND json_extract(payload_json,'$.phase')='pending'
+      AND json_extract(payload_json,'$.input.requestId')=?
+      AND json_extract(payload_json,'$.input.attempt')=? LIMIT 1`,
+    [COORDINATION_EFFECT_TOPIC, requestId, attempt]);
+}
+
 // Match the partial-index predicate literally. A bound event_type alone
 // cannot tell SQLite that the query is restricted to these two kinds.
 const pendingRefreshSql = `SELECT * FROM coordination_effect_queue
