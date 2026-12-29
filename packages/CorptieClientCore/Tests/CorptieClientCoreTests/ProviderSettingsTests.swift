@@ -100,6 +100,46 @@ struct ProviderSettingsTests {
         #expect(window.notice(at: .now) == nil)
     }
 
+    @Test func draftReadsOnlyTheSelectedHostsCurrentAccountAndPreservesRefreshFailure() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "https://host.example")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET")
+            #expect(url.path == "/client/v1/provider-settings/quotas")
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            let json = #"""
+            {"serverId":"target","groups":[
+              {"id":"codex-app-server","name":"Codex","state":"available","accounts":[
+                {"id":"a","name":"Other","current":false,"state":"ready","usage":{"rateLimits":{"primary":{"usedPercent":1}}}},
+                {"id":"b","name":"Active","current":true,"state":"failed","usage":{"available":true,"provider":null,"model":null,
+                  "rateLimits":{"primary":{"usedPercent":45}},"rateLimitResetCredits":{"availableCount":2}}}]},
+              {"id":"other","name":"Other","state":"available","accounts":[
+                {"id":"c","name":"Active","current":true,"state":"ready","usage":{"provider":"other","model":"m"}}]},
+              {"id":"mismatch","name":"Mismatch","state":"available","accounts":[
+                {"id":"d","name":"Active","current":true,"state":"failed","usage":{"provider":"other"}}]},
+              {"id":"empty","name":"Empty","state":"failed","accounts":[]}
+            ]}
+            """#
+            return (Data(json.utf8), response)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let api = ClientProviderSettingsAPI(transport: transport, expectedHost: "target")
+        let cached = try #require(try await api.draftUsage(provider: "codex-app-server", model: "astra"))
+        #expect(cached.account.provider == "codex-app-server")
+        #expect(cached.account.model == "astra")
+        #expect(cached.account.rateLimits?.primary?.usedPercent == 45)
+        #expect(cached.account.rateLimitResetCredits?.availableCount == 2)
+        #expect(cached.accountLoadFailed == true && cached.accountFresh == false && cached.context == nil)
+        #expect(try await api.draftUsage(provider: "other", model: "m")?.accountLoadFailed == false)
+        #expect(try await api.draftUsage(provider: "other", model: "astra") == nil)
+        #expect(try await api.draftUsage(provider: "mismatch", model: "m") == nil)
+        #expect(try await api.draftUsage(provider: "missing", model: nil) == nil)
+        #expect(try await api.draftUsage(provider: "empty", model: nil)?.accountLoadFailed == true)
+        let other = ClientProviderSettingsAPI(transport: transport, expectedHost: "different")
+        await #expect(throws: ClientConnectionError.outsideEndpoint) {
+            try await other.draftUsage(provider: "codex-app-server", model: "astra")
+        }
+    }
+
     @Test func mismatchedHostCannotSupplyReadOrReceiveEdits() async throws {
         let api = ClientProviderSettingsAPI(transport: try engineTransport("host-b"), expectedHost: "host-a")
         await #expect(throws: ClientConnectionError.self) { try await api.readEngines() }

@@ -508,6 +508,8 @@
 "最近记录的额度" = "Last recorded quota";
 "额度不可用" = "Quota unavailable";
 "额度加载失败" = "Quota failed to load";
+"重试加载额度" = "Retry quota";
+"额度刷新失败，显示上次记录。" = "Quota refresh failed. Showing the last recorded value.";
 "套餐重置" = "Plan reset";
 "未提供" = "Unavailable";
 "剩余重置次数" = "Banked resets remaining";
