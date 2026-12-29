@@ -367,7 +367,7 @@ extension PadProjectActivityTests {
         }
         func rows() -> PadDeviceRows {
             PadDeviceRows(workspace: workspace, sort: .updated, searchText: "", showingArchived: false,
-                          archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
+                          archivedSessions: [], focusedProject: nil, expandedParentIDs: [])
         }
         func projectIDs(_ rows: PadDeviceRows) -> [String] {
             PadProjectOrder().ordered(rows.orderedProjects, by: .updated, project: { $0 },
@@ -376,7 +376,7 @@ extension PadProjectActivityTests {
         try inventory(false)
         let start = rows()
         #expect(projectIDs(start) == ["b", "a"])
-        #expect(start.workerSessions.map(\.id) == ["first", "second", "removed"])
+        #expect(start.projectSessions.map(\.id) == ["first", "second", "removed", "discussion"])
         #expect(start.visibleChats.map(\.id) == ["chat1", "chat2"])
         try inventory(true)
         let beforeDiscussion = workspace.outlineRevision
@@ -384,20 +384,20 @@ extension PadProjectActivityTests {
         #expect(workspace.outlineRevision > beforeDiscussion)
         let latest = rows()
         #expect(projectIDs(latest) == ["a", "b"])
-        #expect(latest.workerSessions.map(\.id) == ["second", "first", "new"])
-        #expect(latest.workersByProject["b"]?.rows(showsAll: false, selection: nil, unreadIDs: []).items.map(\.id)
+        #expect(latest.projectSessions.map(\.id) == ["discussion", "second", "first", "new"])
+        #expect(latest.sessionsByProject["b"]?.items.map(\.id)
             == ["second", "first", "new"])
         #expect(latest.visibleChats.map(\.id) == ["chat2", "chat1"])
         #expect(latest.visibleChats.first?.executionStatus == "running")
         workspace.recordFormalMessageActivity(sessionID: "first", timestamp: "2030")
         let direct = rows()
         #expect(projectIDs(direct) == ["b", "a"])
-        #expect(direct.workerSessions.first?.id == "first")
-        #expect(direct.workerSessions.map(direct.sessionSortTime) == ["2030", "2028", "2024"])
-        #expect(latest.workerSessions.map(latest.sessionSortTime) == ["2028", "2026", "2024"])
+        #expect(direct.projectSessions.first?.id == "first")
+        #expect(direct.projectSessions.map(direct.sessionSortTime) == ["2030", "2029", "2028", "2024"])
+        #expect(latest.projectSessions.map(latest.sessionSortTime) == ["2029", "2028", "2026", "2024"])
     }
 
-    @Test func newestRunningWorkerEntersCollapsedPreviewOnInsertAndKeepsItsPlaceThroughProgress() throws {
+    @Test func newestRunningWorkerLeadsFullGroupAndKeepsItsPlaceThroughProgress() throws {
         let workspace = PadWorkspace()
         func worker(_ id: String, _ status: String, _ time: String) -> [String: String] {
             ["id": id, "sessionKind": "worker", "workerSessionId": "task:\(id)", "projectId": "p",
@@ -411,32 +411,32 @@ extension PadProjectActivityTests {
             try workspace.applyInventory(JSONDecoder().decode(ClientInventoryDelta.self,
                 from: JSONSerialization.data(withJSONObject: payload)))
         }
-        func preview(_ sort: PadOutlineSort = .initial) -> [String]? {
+        func orderedIDs(_ sort: PadOutlineSort = .initial) -> [String]? {
             let rows = PadDeviceRows(workspace: workspace, sort: sort, searchText: "", showingArchived: false,
-                archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
-            return rows.workersByProject["p"]?.rows(showsAll: false, selection: nil, unreadIDs: []).items.map(\.id)
+                archivedSessions: [], focusedProject: nil, expandedParentIDs: [])
+            return rows.sessionsByProject["p"]?.items.map(\.id)
         }
         var old = (0..<8).map { worker("row\($0)", "completed", "2026-12-19T08:00:0\($0)Z") }
         for i in old.indices { old[i]["lastMessageAt"] = old[i]["sortAt"] }
         try apply(1, old, reset: true)
         let new = worker("new", "running", "2026-12-19T09:00:00Z")
         try apply(2, [new])
-        #expect(preview() == ["new", "row7", "row6", "row5", "row4"])
-        #expect(preview(.standard) == ["new", "row0", "row1", "row2", "row3"])
+        #expect(orderedIDs() == ["new", "row7", "row6", "row5", "row4", "row3", "row2", "row1", "row0"])
+        #expect(orderedIDs(.standard) == ["new", "row0", "row1", "row2", "row3", "row4", "row5", "row6", "row7"])
         let version = workspace.outlineRevision
         old[0]["updatedAt"] = "2026-12-19T10:00:00Z"
         old[0]["lastMessageAt"] = "2026-12-19T10:00:00Z"
         try apply(3, [old[0]])
         #expect(workspace.outlineRevision == version)
         #expect(workspace.sessionsByID["row0"]?.lastMessageAt == "2026-12-19T10:00:00Z")
-        #expect(preview()?.first == "new")
+        #expect(orderedIDs()?.first == "new")
         old[0]["executionStatus"] = "running"
         old[0]["sortAt"] = "2026-12-19T10:01:00Z"
         try apply(4, [old[0]])
-        #expect(preview() == ["row0", "new", "row7", "row6", "row5"])
-        #expect(preview(.standard) == ["new", "row0", "row1", "row2", "row3"])
+        #expect(orderedIDs() == ["row0", "new", "row7", "row6", "row5", "row4", "row3", "row2", "row1"])
+        #expect(orderedIDs(.standard) == ["new", "row0", "row1", "row2", "row3", "row4", "row5", "row6", "row7"])
         try apply(5, old + [new], reset: true)
-        #expect(preview()?.first == "row0")
+        #expect(orderedIDs()?.first == "row0")
     }
 
     @Test(arguments: [PadOutlineSort.standard, .updated])
@@ -458,12 +458,13 @@ extension PadProjectActivityTests {
             from: JSONSerialization.data(withJSONObject: initial)))
         func visible(_ query: String) -> PadDeviceRows {
             PadDeviceRows(workspace: workspace, sort: sort, searchText: query, showingArchived: false,
-                          archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
+                          archivedSessions: [], focusedProject: nil, expandedParentIDs: [])
         }
         let all = visible("")
-        #expect(all.workersByProject["p"]?.count == 1000)
+        #expect(all.sessionsByProject["p"]?.count == 1001)
+        #expect(visible("Discussion").projectSessions.map(\.id) == ["discussion"])
         #expect(all.visibleChats.first?.id == "personal")
-        #expect(visible("Task-999").workerSessions.map(\.id) == ["row999"])
+        #expect(visible("Task-999").projectSessions.map(\.id) == ["row999"])
         #expect(workspace.discussionsByProject["p"]?.first?.id == "discussion")
         let version = workspace.outlineRevision
         try workspace.applyInventory(JSONDecoder().decode(ClientInventoryDelta.self, from: Data("""

@@ -3,7 +3,6 @@ import { rawID, scoped, scopeOf } from '../../../bridge/devices'
 
 export type Order = 'standard' | 'updated' | 'name'
 export type Mode = 'groups' | 'list' | 'cards'
-export const previewCount = 5
 export type ChatBot = { id: string; name: string; deviceName?: string; deviceId?: string; deviceIcon?: string }
 export function chatGroups(chats: Session[], bots: ChatBot[], archived: boolean) {
   const available = new Map(bots.map(bot => [bot.id, bot]))
@@ -47,7 +46,7 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
   for (const project of projectList) projects.set(project.id, { project, discussions: [], tasks: [] })
   for (const row of sessions) {
     if (!row.projectId) {
-      if (!row.workerSessionId && (!row.sessionKind || row.sessionKind === 'assistantChat')) chats.push(row)
+      chats.push(row)
       continue
     }
     // Session and project inventories are paged independently. Don't drop a
@@ -60,12 +59,18 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
     if (row.sessionKind === 'projectChat') group.discussions.push(row)
     else tasks.push(row)
   }
-  const byLogical = new Map(tasks.map(s => [s.logicalSessionId || s.id, s]))
+  const byLogical = new Map<string, Session>()
+  for (const row of tasks) {
+    if (row.sessionPurpose !== 'coordinationShadow' && !row.shadowOwnerSessionId)
+      byLogical.set(row.logicalSessionId || row.workerSessionId || row.id, row)
+  }
   const children = new Map<string, Session[]>()
   const parents = new Map<string, string>()
   const roots: Session[] = []
   for (const row of prioritize(sessionsBy(tasks, order))) {
-    const parent = row.parentLogicalSessionId && byLogical.get(row.parentLogicalSessionId)
+    const parentId = row.shadowOwnerSessionId ?? (row.sessionPurpose === 'coordinationShadow'
+      ? row.workerSessionId : row.parentLogicalSessionId)
+    const parent = parentId && byLogical.get(parentId)
     if (parent && parent.projectId === row.projectId && parent.id !== row.id) {
       let valid = true
       // Guard against malformed cyclic parent references.

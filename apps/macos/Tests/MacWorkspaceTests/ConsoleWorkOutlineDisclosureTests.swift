@@ -14,7 +14,6 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
 
     private final class State: ObservableObject {
         @Published var expanded = false
-        @Published var showsAll = false
         @Published var taskExpanded = false
         @Published var allowsCollapse = true
         var mounted: Set<String> = []
@@ -30,7 +29,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         var body: some View {
             ConsoleNativeOutline(groups: {
                 [ConsoleNativeOutlineGroup(id: "project", header: AnyView(Text("Project")),
-                    rows: nested ? Array(tasks.prefix(1)) : (state.showsAll ? tasks : Array(tasks.prefix(5))),
+                    rows: nested ? Array(tasks.prefix(1)) : tasks,
                     isExpanded: state.expanded, allowsCollapse: state.allowsCollapse, showsDisclosureIndicator: false, showsRowDisclosureIndicator: false, expansionChanged: { state.expanded = $0 },
                     rowHeight: { _ in nested ? ConsoleSessionItemLayout.groupedTask.height : 30 },
                     childRows: { task in
@@ -335,7 +334,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 expanded: expanded, canCreate: canCreate, toggle: searching ? nil : { toggled.append(name) },
                 create: { created.append($0) })
             return ConsoleChatSection.group(id: key.outlineID, header: AnyView(header), rows: rows,
-                showsAll: false, expanded: expanded, expansionChanged: { _ in }, searching: searching)
+                expanded: expanded, expansionChanged: { _ in }, searching: searching)
         }
         let groups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = [
             .init(id: "assistant", header: AnyView(ConsolePrimarySectionHeading(title: L10n("BOT"))),
@@ -445,14 +444,13 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
     func testLayoutOnlyPresentationDoesNotReconfigureProjectRows() throws {
         _ = NSApplication.shared
         let probe = RefreshProbe()
-        func root(_ revision: UInt64, showsAll: Bool = false) -> ConsoleNativeOutline<RefreshProbeRow, Text> {
+        func root(_ revision: UInt64, inserted: Bool = false) -> ConsoleNativeOutline<RefreshProbeRow, Text> {
             ConsoleNativeOutline(groups: {
                 [ConsoleNativeOutlineGroup(id: "project", header: AnyView(Text("Project")),
-                    rows: (showsAll ? ["session", "older"] : ["session"]).map { RefreshProbeRow(id: $0) }, isExpanded: true)]
+                    rows: (inserted ? ["session", "older"] : ["session"]).map { RefreshProbeRow(id: $0) }, isExpanded: true)]
             }, presentation: .init(entityRevision: revision, sessionRevision: 1, archiveRevision: 1,
                 projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedWorkerSessionID: nil,
-                selectedProjectID: nil, online: true, language: "en", search: "",
-                fullyExpandedProjectIDs: showsAll ? ["project"] : [])) { row in
+                selectedProjectID: nil, online: true, language: "en", search: "")) { row in
                 probe.configurations += 1
                 return Text(row.id)
             }
@@ -475,9 +473,9 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         host.rootView = root(2)
         settle(0.1)
         XCTAssertGreaterThan(probe.configurations, initial, "Real data publications must still refresh mounted rows")
-        host.rootView = root(2, showsAll: true)
+        host.rootView = root(3, inserted: true)
         settle(0.1)
-        XCTAssertEqual(outline.numberOfRows, 3, "Show more changes must not be mistaken for layout-only updates")
+        XCTAssertEqual(outline.numberOfRows, 3, "New sessions must not be mistaken for layout-only updates")
     }
 
     // The test runner need not be in front for its real outline and layers to play.
@@ -639,7 +637,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             }, presentation: .init(entityRevision: 1, sessionRevision: 1, archiveRevision: 1,
                 projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedWorkerSessionID: nil,
                 selectedProjectID: nil, online: true, language: "en", search: "",
-                fullyExpandedProjectIDs: [], deviceSelection: Set(devices))) { Text($0.id) }
+                deviceSelection: Set(devices))) { Text($0.id) }
         }
         let host = NSHostingView(rootView: root(["local", "a", "b"]))
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 300, height: 400),
@@ -710,14 +708,14 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(outline.numberOfRows, 3)
     }
 
-    func testNativeListLimitsPreviewVirtualizesFullListAndRestoresAfterRapidToggles() throws {
+    func testNativeListVirtualizesFullListAndRestoresAfterRapidToggles() throws {
         _ = NSApplication.shared
         let state = State(), session = try motionSession()
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 600),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: NativeSurface(state: state,
-            tasks: motionTasks(count: 1_000, session: session), session: session))
+            tasks: motionTasks(count: 5, session: session), session: session))
         window.contentView = host
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
@@ -732,7 +730,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let expanding = motionPositions(nextRow)
         XCTAssertGreaterThan(expanding.count, 2, "Expansion must visibly interpolate, not jump in one update")
         XCTAssertGreaterThan(nextRow.frame.minY, collapsedY + 100)
-        XCTAssertEqual(table.numberOfRows, 7, "Only the five preview tasks enter the native list")
+        XCTAssertEqual(table.numberOfRows, 7)
         XCTAssertLessThanOrEqual(state.mounted.count, 5)
         state.expanded = false
         let collapsing = motionPositions(nextRow)
@@ -740,7 +738,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(nextRow.frame.minY, collapsedY, accuracy: 1)
         state.expanded = true
         settle(0.35)
-        state.showsAll = true
+        host.rootView = NativeSurface(state: state, tasks: motionTasks(count: 1_000, session: session), session: session)
         settle(0.2)
         XCTAssertEqual(table.numberOfRows, 1_002)
         XCTAssertLessThan(state.mounted.count, 100, "The native list must mount a viewport, not all 1,000 task rows")
@@ -805,7 +803,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         }
     }
 
-    func testDefaultPreviewUsesPreparedFiveRootsAcrossRepeatedProjectToggles() async throws {
+    func testFullHierarchyIsReusedAcrossRepeatedProjectToggles() async throws {
         let suite = "ConsoleProjectOutlineDisclosureTests.preview.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -822,9 +820,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             preferences.toggleProject(projectID: "project:motion")
             await store.prepare(key: key, tasks: tasks, projects: [], sessions: [])
             let rows = try XCTUnwrap(store.prepared.projectRowsByProjectID["project:motion"])
-            XCTAssertEqual(rows.rootCount, 999)
-            XCTAssertEqual(rows.rows(showsAll: false).map(\.id), ["task:0", "task:999", "task:1", "task:2", "task:3", "task:4"])
-            XCTAssertEqual(rows.rows(showsAll: true).count, 1_000)
+            XCTAssertEqual(rows.allRows.map(\.id), tasks.map(\.id))
+            XCTAssertEqual(rows.nativeChildren["task:0"]?.map(\.id), ["task:999"])
         }
         XCTAssertEqual(store.computationCount, 1)
         XCTAssertFalse(store.lastComputationUsedMainThread)

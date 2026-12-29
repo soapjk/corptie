@@ -112,7 +112,7 @@ final class ArchivedSessionController: ObservableObject {
     }
 
     private func loadArchivedSessionPage(reset: Bool) async {
-        do {
+        func page(cursor: String?) async throws -> SessionsResponse {
             var components = URLComponents(url: baseURL.appending(path: "sessions"), resolvingAgainstBaseURL: false)!
             var queryItems = [
                 URLQueryItem(name: "archived", value: "true"),
@@ -121,26 +121,40 @@ final class ArchivedSessionController: ObservableObject {
             if let archivedSessionsKind {
                 queryItems.append(URLQueryItem(name: "sessionKind", value: archivedSessionsKind.rawValue))
             }
-            if !reset, let archivedSessionsNextCursor {
-                queryItems.append(URLQueryItem(name: "cursor", value: archivedSessionsNextCursor))
+            if let cursor {
+                queryItems.append(URLQueryItem(name: "cursor", value: cursor))
             }
             components.queryItems = queryItems
             let (data, response) = try await urlSession.data(from: components.url!)
             guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
                 throw URLError(.badServerResponse)
             }
+            return try JSONDecoder().decode(SessionsResponse.self, from: data)
+        }
 
-            let decoded = try JSONDecoder().decode(SessionsResponse.self, from: data)
-            let pageSessions = decoded.sessions.filter { $0.archived == true }
-            let explicitlyArchivedSessions: [TaskSession]
-            if reset {
-                explicitlyArchivedSessions = pageSessions
-            } else {
-                var byID = Dictionary(uniqueKeysWithValues: archivedSessions.map { ($0.id, $0) })
-                pageSessions.forEach { byID[$0.id] = $0 }
-                explicitlyArchivedSessions = archivedSessions.compactMap { byID.removeValue(forKey: $0.id) }
-                    + pageSessions.compactMap { byID.removeValue(forKey: $0.id) }
-            }
+        do {
+            // The sidebar needs a complete tree. Accumulate once so a parent
+            // on a later page never causes a partial tree to be published.
+            var cursor = reset ? nil : archivedSessionsNextCursor
+            var cursors = Set<String>()
+            var explicitlyArchivedSessions = reset ? [] : archivedSessions
+            var offsets = Dictionary(uniqueKeysWithValues: explicitlyArchivedSessions.enumerated().map { ($1.id, $0) })
+            repeat {
+                let decoded = try await page(cursor: cursor)
+                try Task.checkCancellation()
+                for row in decoded.sessions where row.archived == true {
+                    if let index = offsets[row.id] {
+                        explicitlyArchivedSessions[index] = row
+                    } else {
+                        offsets[row.id] = explicitlyArchivedSessions.count
+                        explicitlyArchivedSessions.append(row)
+                    }
+                }
+                guard decoded.page?.hasMore == true else { cursor = nil; break }
+                guard let next = decoded.page?.nextCursor, !next.isEmpty, next != cursor, cursors.insert(next).inserted
+                else { throw URLError(.badServerResponse) }
+                cursor = next
+            } while archivedSessionsKind == nil
             if archivedSessions != explicitlyArchivedSessions {
                 let selectedID = selection.selectedSessionID
                 let previousSelected = selectedID.flatMap { id in
@@ -154,13 +168,14 @@ final class ArchivedSessionController: ObservableObject {
                     selection.notifySelectedSessionChanged(selectedID)
                 }
             }
-            archivedSessionsHasMore = decoded.page?.hasMore ?? false
-            archivedSessionsNextCursor = decoded.page?.nextCursor
+            archivedSessionsHasMore = cursor != nil
+            archivedSessionsNextCursor = cursor
             archivedSessionsLoadError = nil
             if lastError != nil {
                 lastError = nil
             }
         } catch {
+            guard !Task.isCancelled else { return }
             ClientFailureDiagnostics.log(error, operation: "ArchivedSessionController." + #function)
             let message = error.localizedDescription
             archivedSessionsLoadError = message

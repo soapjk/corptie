@@ -15,7 +15,7 @@ export function SessionMenu({ point, pinned, archived, busy, manage, close, run 
   const { session, x, y, origin } = point
   const floating = useFloatingState(archived ? undefined : session.id)
   const standalone = !session.projectId && session.sessionKind === 'assistantChat'
-  const owned = session.projectId && session.sessionKind !== 'projectChat' && manage
+  const owned = session.projectId && session.sessionKind !== 'projectChat' && session.sessionPurpose !== 'coordinationShadow' && manage
   useLayoutEffect(() => {
     const menu = ref.current!
     const place = () => {

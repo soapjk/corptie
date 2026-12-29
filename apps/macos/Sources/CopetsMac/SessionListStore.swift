@@ -337,8 +337,7 @@ final class SessionIndexStore: ObservableObject {
             if old?.title != new?.title
                 || old?.roleId != new?.roleId
                 || old?.resolvedSessionKind != new?.resolvedSessionKind
-                || old?.isVisibleInSessionList != new?.isVisibleInSessionList
-                || old?.needsSidebarAttention != new?.needsSidebarAttention
+                || old?.sessionPurpose != new?.sessionPurpose
                 || old?.executionTaskStatus != new?.executionTaskStatus
                 || old?.parentLogicalSessionId != new?.parentLogicalSessionId
                 || old?.logicalSessionId != new?.logicalSessionId
@@ -377,10 +376,7 @@ final class SessionIndexStore: ObservableObject {
     }
 
     var rows: [SessionRowModel] {
-        orderedIDs.compactMap { id in
-            guard let row = rowsByID[id], !row.session.isCoordinationShadow else { return nil }
-            return row
-        }
+        orderedIDs.compactMap { rowsByID[$0] }
     }
 
     var shadowsByOwner: [String: [SessionRowModel]] {

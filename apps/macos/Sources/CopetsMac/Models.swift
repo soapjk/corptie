@@ -172,9 +172,8 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         return projectId?.isEmpty == false ? .projectChat : .legacy
     }
 
-    var isVisibleInSessionList: Bool {
-        !isCoordinationShadow && (sessionPurpose ?? .ordinary).isVisibleInSessionList(
-            workerSessionID: resolvedSessionKind == .worker ? workerSessionId : nil, processingSource: processingSource)
+    var outlineParentID: String? {
+        isCoordinationShadow ? shadowOwnerSessionId ?? workerSessionId : parentLogicalSessionId
     }
 
     var isCoordinationShadow: Bool { sessionPurpose == .coordinationShadow || shadowOwnerSessionId != nil }

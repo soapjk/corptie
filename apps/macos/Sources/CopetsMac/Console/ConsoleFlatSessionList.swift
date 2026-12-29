@@ -25,11 +25,11 @@ extension ConsoleFlatSessionList where MenuContent == EmptyView {
             id: { $0.id }, title: { $0.listTitle }, sortAt: { $0.session.sortAt ?? "" },
             pinned: { $0.session.pinned == true })
         return (chats,
-                roots.filter { $0.session.resolvedSessionKind != .assistantChat })
+                roots.filter { !$0.session.isPersonalChat })
     }
 
     @MainActor static func orderedRows(_ rows: [SessionRowModel], sort: ProjectOutlineSort) -> [SessionRowModel] {
-        sort.ordered(rows.filter { !$0.session.isCoordinationShadow && $0.session.hasValidProductClassification }, id: { $0.id },
+        sort.ordered(rows, id: { $0.id },
             title: { $0.listTitle }, sortAt: { $0.session.sortAt ?? "" },
             pinned: { $0.session.pinned == true })
     }

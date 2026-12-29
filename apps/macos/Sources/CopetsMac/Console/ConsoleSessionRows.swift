@@ -104,7 +104,7 @@ struct ConsoleSessionRow<MenuContent: View>: View {
             .contextMenu {
                 menuContent(session, $isRenaming)
             }
-            .taskSessionCleanupRow(BackgroundTaskCenter.shared.taskSessionCleanup, workerSessionID: session.workerSessionId,
+            .taskSessionCleanupRow(BackgroundTaskCenter.shared.taskSessionCleanup, workerSessionID: session.isCoordinationShadow ? nil : session.workerSessionId,
                                    sessionID: session.id, title: session.title, timestamp: session.lastMessageAt)
         .sheet(isPresented: $isRenaming) {
             // The sheet inherits the injected client. Observing it here would

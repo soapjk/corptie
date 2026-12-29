@@ -1,5 +1,52 @@
 import Foundation
 
+/// Resolve list edges using logical owners, retaining the original row IDs.
+/// This is a display index only. Missing, cross-project and cyclic links must
+/// never remove a row or authorize an action on its proposed parent.
+public struct SessionListHierarchy: Sendable {
+    public let parentByID: [String: String]
+    public let childrenByID: [String: [String]]
+
+    public init<Row: Identifiable>(_ rows: [Row], project: (Row) -> String?,
+                                   owner: (Row) -> String?, parent: (Row) -> String?) where Row.ID == String {
+        guard rows.contains(where: { parent($0) != nil }) else {
+            parentByID = [:]
+            childrenByID = [:]
+            return
+        }
+        var owners: [String: (id: String, project: String?)] = [:]
+        for row in rows {
+            if let key = owner(row), owners[key] == nil { owners[key] = (row.id, project(row)) }
+        }
+        var links: [String: String] = [:]
+        for row in rows {
+            guard let key = parent(row), let target = owners[key],
+                  target.project == project(row), target.id != row.id else { continue }
+            links[row.id] = target.id
+        }
+        // Break one edge per cycle. Each chain is visited once, including
+        // when a child arrives on an earlier page than its parent.
+        var visited: [String: String] = [:]
+        for row in rows where links[row.id] != nil && visited[row.id] == nil {
+            var id = row.id
+            while let next = links[id], visited[id] == nil {
+                visited[id] = row.id
+                if visited[next] == row.id {
+                    links[id] = nil
+                    break
+                }
+                id = next
+            }
+        }
+        var children: [String: [String]] = [:]
+        for row in rows {
+            if let id = links[row.id] { children[id, default: []].append(row.id) }
+        }
+        parentByID = links
+        childrenByID = children
+    }
+}
+
 /// A single O(n) projection per inventory change. Never scans a whole Project in
 /// each row body and never treats unloaded children as a server-side count.
 public struct TaskHierarchyIndex: Sendable {

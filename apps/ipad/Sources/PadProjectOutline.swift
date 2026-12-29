@@ -37,8 +37,6 @@ final class PadOutlineDevice: Identifiable {
     let directoryOnly: ClientSharedHost?
     let gatewayScope: String
     var expandedParents = Set<String>()
-    var fullyExpanded = Set<String>()
-    var fullBotGroups = Set<BotChatKey>()
     var entityRoute: PadEntityRoute?
     var controlTab: PadTab?
     var retry = 0
@@ -301,8 +299,6 @@ private struct PadDeviceProjection: View {
         let outlineRevision: Int
         let archived: [ClientSession]
         let parents: Set<String>
-        let cleanup: UInt64
-        let creating: Set<String>
         let sort: PadOutlineSort
         let query: String
         let archive: Bool
@@ -311,14 +307,9 @@ private struct PadDeviceProjection: View {
     // The inventory drives the outline. A navigation transition only changes
     // interaction and animation, never the identity or contents of the rows.
     private var input: Input {
-        let pending = Set(primary.creations.compactMap { item -> String? in
-            guard item.connection.automationNotificationScope == connection.automationNotificationScope, item.matchesDevice, item.phase != .ready else { return nil }
-            return item.receipt?.sessionID
-        })
         return Input(projects: workspace.projects, roleIDs: source.controls.roleIDs, focusedProjectID: focused?.id,
             tasks: workspace.tasks, outlineRevision: workspace.outlineRevision,
-            archived: source.archived, parents: source.expandedParents, cleanup: workspace.cleanup.revision,
-            creating: pending, sort: sort, query: search, archive: archive)
+            archived: source.archived, parents: source.expandedParents, sort: sort, query: search, archive: archive)
     }
 
     var body: some View {
@@ -335,7 +326,7 @@ private struct PadDeviceProjection: View {
                 let next = PadDeviceRows(workspace: workspace, sort: sort, searchText: search,
                     showingArchived: archive, archivedSessions: source.archived,
                     focusedProject: focused,
-                    expandedParentIDs: source.expandedParents, creatingSessionIDs: input.creating, roleIDs: input.roleIDs)
+                    expandedParentIDs: source.expandedParents, roleIDs: input.roleIDs)
                 // Only a live activity reorder should leave the absolute offset
                 // unchanged. Inserts, removals and navigation need native anchoring.
                 if active, sort == .updated, previous.sort == sort,
@@ -381,15 +372,13 @@ private struct PadDeviceProjection: View {
     private func revealSelectedChild() {
         guard connection.showsCurrentDevice, let selected = workspace.selection,
               selected != revealedSelection,
-              let workerSessionID = workspace.sessionsByID[selected]?.workerSessionId,
-              let child = workspace.tasks.first(where: { $0.id == workerSessionID }) else { return }
-        revealedSelection = selected
-        guard let parent = workspace.parentTask(of: child)?.id else { return }
-        expandedProjectIDs.insert(source.key(child.projectId))
-        source.fullyExpanded.insert(child.projectId)
-        source.expandedParents.insert(parent)
-        if let parentTask = workspace.tasks.first(where: { $0.id == parent }) {
-            Task { await workspace.loadTaskChildren(parentTask, connection: connection) }
+              let session = workspace.sessionsByID[selected], let project = session.projectId else { return }
+        var id = selected
+        while let parentID = source.rows.parentByID[id], let parent = workspace.sessionsByID[parentID] {
+            revealedSelection = selected
+            expandedProjectIDs.insert(source.key(project))
+            if let worker = parent.workerSessionId { source.expandedParents.insert(worker) }
+            id = parentID
         }
     }
 }
@@ -663,10 +652,11 @@ struct PadProjectOutline: View {
         guard !showingArchived, !workspace.creations.isEmpty else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return workspace.creations.filter { item in
-            item.isVisible(on: connection) && workbench.source(for: item.connection) != nil &&
-            (focusedProject == nil || item.task?.projectID == focusedProject?.id) &&
-            (query.isEmpty || item.title.localizedCaseInsensitiveContains(query)
-                || item.projectName?.localizedCaseInsensitiveContains(query) == true)
+            guard item.isVisible(on: connection), let source = workbench.source(for: item.connection) else { return false }
+            if item.phase == .ready, let id = item.receipt?.sessionID, source.workspace.sessionsByID[id] != nil { return false }
+            return (focusedProject == nil || item.task?.projectID == focusedProject?.id) &&
+                (query.isEmpty || item.title.localizedCaseInsensitiveContains(query)
+                    || item.projectName?.localizedCaseInsensitiveContains(query) == true)
         }
     }
 
@@ -771,14 +761,14 @@ struct PadProjectOutline: View {
 
     private func workerRows() -> [PadOutlineItem<ClientSession>] {
         let all = devices.flatMap { source in
-            source.rows.workerSessions.map { PadOutlineItem(source, $0) }
+            source.rows.projectSessions.map { PadOutlineItem(source, $0) }
         }
         guard devices.count > 1, sort != .standard else { return all }
         // A child follows its parent even when timestamps interleave across devices.
         var children: [String: [PadOutlineItem<ClientSession>]] = [:]
         var roots: [PadOutlineItem<ClientSession>] = []
         for item in all {
-            if item.source.rows.branches[item.value.id] != nil, let parent = item.value.parentLogicalSessionId {
+            if let parent = item.source.rows.parentByID[item.value.id] {
                 children[item.source.key(parent), default: []].append(item)
             } else { roots.append(item) }
         }
@@ -788,7 +778,7 @@ struct PadProjectOutline: View {
         var result: [PadOutlineItem<ClientSession>] = []
         func append(_ row: PadOutlineItem<ClientSession>) {
             result.append(row)
-            if let nested = children.removeValue(forKey: row.source.key(row.value.logicalSessionId ?? row.value.id)) {
+            if let nested = children.removeValue(forKey: row.source.key(row.value.id)) {
                 for child in nested { append(child) }
             }
         }
@@ -844,40 +834,18 @@ struct PadProjectOutline: View {
         let source = row.source
         let projectID = row.value.id
         if (hasSearch || expandedProjectIDs.contains(row.id)), source.directoryOnly == nil,
-           let group = source.rows.workersByProject[projectID] {
-            let rows = group.rows(showsAll: source.fullyExpanded.contains(projectID) || hasSearch || showingArchived,
-                                  selection: source.workspace.selection, unreadIDs: source.workspace.unreadSessionIDs)
+           let group = source.rows.sessionsByProject[projectID] {
+            let rows = group.items
             let selected = showsSelection(in: source) ? source.workspace.selection : nil
-            ForEach(rows.items.enumerated(), id: \.element.id) { index, session in
-                let next = rows.items.startIndex + index + 1
-                let nextID = next < rows.items.endIndex ? rows.items[next].id : nil
+            ForEach(rows.enumerated(), id: \.element.id) { index, session in
+                let next = index + 1
+                let nextID = next < rows.endIndex ? rows[next].id : nil
                 let depth = nextID.flatMap { source.rows.branches[$0]?.depth } ?? 0
-                let separator = nextID.map { $0 != selected } ?? (isPhone && rows.hiddenCount > 0)
+                let separator = nextID.map { $0 != selected } ?? false
                 items(source, .groupedWorker(session, separator, depth))
-                    .padGroupGuide(phone: isPhone, last: next == rows.items.endIndex && rows.hiddenCount == 0)
-            }
-            if rows.hiddenCount > 0 {
-                showAllTasksButton(source: source, projectID: projectID, hiddenCount: rows.hiddenCount)
-                    .padGroupMoreButton(phone: isPhone)
+                    .padGroupGuide(phone: isPhone, last: next == rows.endIndex)
             }
         }
-    }
-
-    private func showAllTasksButton(source: PadOutlineDevice, projectID: String, hiddenCount: Int) -> some View {
-        Button {
-            withAnimation(!isPhone || reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation) {
-                _ = source.fullyExpanded.insert(projectID)
-            }
-        } label: {
-            Label("展开其余 \(hiddenCount) 个会话", systemImage: "chevron.down")
-                .font(isPhone ? .caption : .footnote)
-                .foregroundStyle(.secondary)
-                .padding(.vertical, isPhone ? 8 : 0)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: isPhone ? .center : .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.corptieInline)
-        .accessibilityLabel("展开全部会话，还剩 \(hiddenCount) 个")
     }
 
     @ViewBuilder private var mergedRows: some View {
@@ -886,6 +854,16 @@ struct PadProjectOutline: View {
         } else {
             if !showingArchived, focusedProject == nil, !hasSearch || devices.contains(where: { !$0.rows.visibleChats.isEmpty }) {
                 chatGroup
+            }
+            if !isFlat, devices.contains(where: { !$0.rows.ungroupedSessions.isEmpty }) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(devices) { source in
+                        ForEach(source.rows.ungroupedSessions) { row in
+                            items(source, .worker(row, false))
+                        }
+                    }
+                }
+                .phoneSessionCard(isPhone)
             }
             if isFlat {
                 let rows = workerRows()
@@ -902,7 +880,7 @@ struct PadProjectOutline: View {
                 }
                 groups
             }
-            if creationRows.isEmpty, devices.allSatisfy({ $0.rows.workerSessions.isEmpty && $0.rows.chatGroups.isEmpty &&
+            if creationRows.isEmpty, devices.allSatisfy({ $0.rows.projectSessions.isEmpty && $0.rows.chatGroups.isEmpty &&
                 (showingArchived || focusedProject != nil || hasSearch || !isChatExpanded || $0.remoteIssue != nil) &&
                 (isFlat || $0.rows.orderedProjects.isEmpty) && !$0.loading &&
                 (!showingArchived || $0.archiveLoaded || $0.directoryOnly != nil || $0.remoteIssue != nil) }) {
@@ -1382,40 +1360,18 @@ struct PadProjectOutline: View {
             activeSwipeID = nil
             for source in devices {
                 source.workspace.botExpansion.collapseAll()
-                source.fullBotGroups.removeAll()
             }
             workbench.creationFocus.collapseBots()
         }
     }
 
     @ViewBuilder private func botSessions(_ group: BotChatGroup<Int>, chats: [ClientSession], source: PadOutlineDevice) -> some View {
-        let key = group.id
-        let selected = source.workspace.selection
-        let full = hasSearch || source.fullBotGroups.contains(key)
-        let preview = group.rows.prefix(BotChatPreview.visibleCount(total: group.rows.count, showsAll: full))
-        let selectedChat = selected.flatMap { source.workspace.sessionsByID[$0] }
-        let extra = !full && selectedChat?.isPersonalChat == true && selectedChat?.roleId == key.roleID
-            ? group.rows.dropFirst(preview.count).first { chats[$0].id == selected } : nil
-        let remaining = group.rows.count - preview.count - (extra == nil ? 0 : 1)
-        let highlighted = showsSelection(in: source) ? selected : nil
-        ForEach(preview.lazy.map { chats[$0] }.enumerated(), id: \.element.id) { index, session in
-            let separator = index + 1 < preview.count ? chats[preview[index + 1]].id != highlighted
-                : extra != nil && highlighted == nil
+        let selected = showsSelection(in: source) ? source.workspace.selection : nil
+        ForEach(group.rows.lazy.map { chats[$0] }.enumerated(), id: \.element.id) { index, session in
+            let last = index + 1 == group.rows.count
+            let separator = !last && chats[group.rows[index + 1]].id != selected
             items(source, .chat(session, separator))
-                .padGroupGuide(phone: isPhone, last: index + 1 == preview.count && extra == nil && remaining == 0)
-        }
-        if let extra { items(source, .chat(chats[extra], false)).padGroupGuide(phone: isPhone, last: remaining == 0) }
-        if remaining > 0 {
-            Button {
-                source.fullBotGroups.insert(key)
-            } label: {
-                Label("展开其余 \(remaining) 个会话", systemImage: "chevron.down")
-                    .font(isPhone ? .caption : .footnote)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: isPhone ? .center : .leading)
-            }
-            .buttonStyle(.corptieInline)
-            .accessibilityIdentifier("outline-more-" + source.key(key.outlineID) + "-history")
-            .padGroupMoreButton(phone: isPhone)
+                .padGroupGuide(phone: isPhone, last: last)
         }
     }
 
@@ -1434,7 +1390,6 @@ struct PadProjectOutline: View {
             guard !hasSearch else { return }
             activeSwipeID = nil
             expansion.toggle(key)
-            if expanded { source.fullBotGroups.remove(key) }
             if let id = key.roleID, name != nil {
                 workbench.creationFocus.disclose(.bot(id), on: source.id, expanded: !expanded)
             }
@@ -1588,7 +1543,7 @@ private struct PadOutlineRow: View {
     private var entityCommands: PadEntityCommandState { connection.projectCommands() }
     private var projectsByID: [String: ClientProject] { source.rows.projectsByID }
     private var hierarchyProjection: PadTaskOutlineHierarchy { source.rows.hierarchyProjection }
-    private var workersByProject: [String: PadProjectWorkerGroup] { source.rows.workersByProject }
+    private var sessionsByProject: [String: PadProjectSessionGroup] { source.rows.sessionsByProject }
     private var taskMetadata: [String: ClientWorkerSession] { source.rows.taskMetadata }
     private var usesCards: Bool { isPhone && viewMode == "cards" }
     private var canManageHere: Bool { source.ready && !entityCommands.isBusy }
@@ -1798,9 +1753,13 @@ private struct PadOutlineRow: View {
                           nextDepth: nextDepth)
     }
 
+    private func listTitle(_ session: ClientSession) -> String {
+        session.sessionPurpose == .coordinationShadow ? "\(PadL10n("影子会话")) · \(session.title)" : session.title
+    }
+
     private func phoneSessionLabelForVoiceOver(_ session: ClientSession, scheduled: Bool = false,
                                                verificationPaused: Bool = false) -> Text {
-        var label = Text(verbatim: session.title)
+        var label = Text(verbatim: listTitle(session))
         if let branch = source.rows.branches[session.id] {
             label = Text("\(label)，父会话 \(branch.parentTitle)，第 \(branch.depth) 层")
         }
@@ -1821,7 +1780,7 @@ private struct PadOutlineRow: View {
                 if branch.depth > PadSessionBranch.maximumIndent {
                     Text("L\(branch.depth)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                Text(verbatim: session.title)
+                Text(verbatim: listTitle(session))
                     .font(isPhone ? phoneFonts.preview : .subheadline)
                     .fontWeight(layout.selected ? .semibold : .regular)
                     .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
@@ -1838,7 +1797,7 @@ private struct PadOutlineRow: View {
             .padding(.trailing, isPhone ? PadSessionListRow.phoneGroupInset : 12)
             .frame(minHeight: 44)
         } else {
-            layout.groupedContent(session.title, dynamicTypeSize: dynamicTypeSize) {
+            layout.groupedContent(listTitle(session), dynamicTypeSize: dynamicTypeSize) {
                 phoneTimestamp(ConversationTimestampText.date(from: workspace.phoneMessageTime(session)))
             } status: {
                 HStack(spacing: 4) {
@@ -1895,7 +1854,7 @@ private struct PadOutlineRow: View {
                     .font(phoneFonts.preview).foregroundStyle(.secondary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(session.title).font(phoneFonts.title)
+                    Text(listTitle(session)).font(phoneFonts.title)
                         .multilineTextAlignment(.leading).lineLimit(card || dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 0)
                     if !card { phoneTimestamp(date).font(phoneFonts.date) }
@@ -1983,7 +1942,7 @@ private struct PadOutlineRow: View {
             phoneSessionLabel(session, activity: activity, lifecycleState: lifecycleState, trailing: trailing)
         } else {
             VStack(alignment: .leading, spacing: 2) {
-                ProjectOutlineSessionRow(session.title, activity: activity, lifecycleState: lifecycleState,
+                ProjectOutlineSessionRow(listTitle(session), activity: activity, lifecycleState: lifecycleState,
                     isActive: isActive, isUnread: workspace.unreadSessionIDs.contains(session.id),
                     titleFont: PadOutlineMetrics.sessionTitle) {
                         trailing()
@@ -2038,8 +1997,9 @@ private struct PadOutlineRow: View {
                                         nextDepth: Int? = nil) -> some View {
         let session = showingArchived ? item : workspace.sessionsByID[item.id] ?? item
         let layout = sessionListRow(session, grouped: grouped, showsSeparator: showsSeparator, nextDepth: nextDepth)
-        let task = session.workerSessionId.flatMap { taskMetadata[$0] }
-        if (session.sessionPurpose ?? .ordinary) == .ordinary, let task, (task.sessionPurpose ?? .ordinary) == .ordinary {
+        let task = session.sessionPurpose == .coordinationShadow ? nil : session.workerSessionId.flatMap { taskMetadata[$0] }
+        if (session.sessionPurpose ?? .ordinary) == .ordinary, let task, task.projectId == session.projectId,
+           (task.sessionPurpose ?? .ordinary) == .ordinary {
             hierarchyTaskRow(task, session: session, layout: layout)
         } else if let task, task.canRequestConflictDeletion(for: session) {
             sessionRow(session, layout: layout)
@@ -2071,13 +2031,13 @@ private struct PadOutlineRow: View {
         let toggle = { toggleProject(project.id) }
         let isSelected = selectedProjectID == project.id
         let discussions = workspace.discussionsByProject[project.id] ?? []
-        return PadGroupHeader(expanded: isExpanded, count: workersByProject[project.id]?.count ?? 0,
+        return PadGroupHeader(expanded: isExpanded, count: sessionsByProject[project.id]?.count ?? 0,
                               compact: compactCounts, unread: !isExpanded && workspace.unreadProjectIDs.contains(project.id),
                               device: source.titleDevice, identifier: "project-header-\(project.id)",
                               deviceIdentifier: "project-device-\(project.id)",
                               directoryOnly: source.directoryOnly != nil,
                               firstRowSelected: isExpanded && isSelected && showsPersistentSelection &&
-                                  workersByProject[project.id]?.firstSessionID == workspace.selection,
+                                  sessionsByProject[project.id]?.firstSessionID == workspace.selection,
                               action: toggle) { size in
             PadProjectAvatar(project: project, size: size, image: projectAvatars.image(for: project), style: .project)
         } title: {
@@ -2165,7 +2125,6 @@ private struct PadOutlineRow: View {
         onProjectExpansion(id, !expandedProjectIDs.contains(source.key(id)))
         withAnimation(reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation) {
             if expandedProjectIDs.contains(source.key(id)) {
-                source.fullyExpanded.remove(id)
                 expandedProjectIDs.remove(source.key(id))
             } else {
                 expandedProjectIDs.insert(source.key(id))
@@ -2175,7 +2134,8 @@ private struct PadOutlineRow: View {
 
     private func hierarchyTaskRow(_ task: ClientWorkerSession, session: ClientSession, layout: PadSessionListRow) -> some View {
         let count = max(task.hierarchy?.childCount ?? 0, hierarchyProjection.childCountByParent[task.id] ?? 0)
-        let parent = count > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
+        let listed = source.rows.childCounts[session.id] ?? 0
+        let parent = listed > 0 || count > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
         let expanded = hasSearch || source.expandedParents.contains(task.id)
         return VStack(alignment: .leading, spacing: 0) {
             taskRow(task, session: session, layout: layout) {
@@ -2202,12 +2162,14 @@ private struct PadOutlineRow: View {
                     Button {
                         if !source.expandedParents.insert(task.id).inserted {
                             source.expandedParents.remove(task.id)
-                        } else {
+                        } else if !showingArchived, count > 0 || task.hierarchy?.pendingChildren?.isEmpty == false {
                             Task { await workspace.loadTaskChildren(task, connection: connection) }
                         }
                     } label: {
                         HStack(spacing: layout.phoneGroup ? 6 : 3) {
-                            if layout.grouped {
+                            if count == 0, listed > 0 {
+                                Text(listed, format: .number).font(.caption2.monospacedDigit())
+                            } else if layout.grouped {
                                 PadPhoneChildProgress(hierarchy: task.hierarchy, count: count, isActive: isActive,
                                                       compact: layout.depth > 0 || layout.tablet && compactCounts)
                             } else {

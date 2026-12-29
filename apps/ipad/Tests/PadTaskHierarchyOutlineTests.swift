@@ -54,8 +54,8 @@ import CorptieConversation
         #expect(store.loadMobile(serverID: "linux", defaults: defaults) == [mac, linux])
     }
 
-    @Test func filteringAndPendingSessionsStayWithinTheOwningInventory() throws {
-        func rows(_ title: String, _ pending: Set<String>) throws -> PadDeviceRows {
+    @Test func filteringStaysWithinTheOwningInventory() throws {
+        func rows(_ title: String) throws -> PadDeviceRows {
             let workspace = PadWorkspace()
             workspace.projects = [try JSONDecoder().decode(ClientProject.self, from: Data("""
             {"id":"project","name":"\(title)","status":"active","updatedAt":"now"}
@@ -65,55 +65,55 @@ import CorptieConversation
                                                         workerSessionID: "logical:parent", projectID: "project")]
             workspace.rebuildGroups()
             return PadDeviceRows(workspace: workspace, sort: .standard, searchText: "linux", showingArchived: false,
-                archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: pending)
+                archivedSessions: [], focusedProject: nil, expandedParentIDs: [])
         }
-        let mac = try rows("Mac", [])
-        let linux = try rows("Linux", [])
-        #expect(mac.orderedProjects.isEmpty && mac.workerSessions.isEmpty)
+        let mac = try rows("Mac")
+        let linux = try rows("Linux")
+        #expect(mac.orderedProjects.isEmpty && mac.projectSessions.isEmpty)
         #expect(linux.orderedProjects.map(\.id) == ["project"])
-        #expect(linux.workersByProject["project"]?.count == 1)
-        let pending = try rows("Linux", ["row"])
-        #expect(pending.workerSessions.isEmpty && pending.orderedProjects.count == 1)
+        #expect(linux.sessionsByProject["project"]?.count == 1)
+        #expect(linux.projectSessions.map(\.id) == ["row"])
     }
 
     @Test func sessionGuidesUseVisibleSiblingsAndCollapsedRowsKeepCountsAndUnread() throws {
         let workspace = PadWorkspace()
         func worker(_ id: String, parent: String? = nil, project: String = "project") throws -> ClientSession {
             var session = try padBoundSession(id, logicalID: "logical:" + id,
-                                              workerSessionID: "task:" + id, projectID: project)
+                                              workerSessionID: "logical:" + id, projectID: project)
             session.parentLogicalSessionId = parent.map { "logical:" + $0 }
             return session
         }
+        workspace.tasks = try [task("root"), task("first")]
         workspace.sessions = try [worker("root"), worker("first", parent: "root"),
                                   worker("grandchild", parent: "first"), worker("last", parent: "root"),
                                   worker("foreign", parent: "root", project: "elsewhere")]
         workspace.rebuildGroups()
-        func visible(_ parents: Set<String>, query: String = "", pending: Set<String> = []) -> PadDeviceRows {
+        func visible(_ parents: Set<String>, query: String = "") -> PadDeviceRows {
             PadDeviceRows(workspace: workspace, sort: .standard, searchText: query, showingArchived: false,
-                          archivedSessions: [], focusedProject: nil, expandedParentIDs: parents, creatingSessionIDs: pending)
+                          archivedSessions: [], focusedProject: nil, expandedParentIDs: parents)
         }
-        let expanded = visible(["task:root", "task:first"])
-        #expect(expanded.workerSessions.map(\.id) == ["root", "first", "grandchild", "last", "foreign"])
+        let expanded = visible(["logical:root", "logical:first"])
+        #expect(expanded.projectSessions.map(\.id) == ["root", "first", "grandchild", "last", "foreign"])
         #expect(expanded.branches["foreign"] == nil)
         #expect(expanded.branches["first"]?.continues(at: 0) == true)
         #expect(expanded.branches["last"]?.continues(at: 0) == false)
         let branch = try #require(expanded.branches["grandchild"])
         #expect(branch.depth == 2 && branch.parentTitle == "first")
         #expect(branch.continues(at: 0) && !branch.continues(at: 1))
-        #expect(expanded.workersByProject["project"]?.count == 4)
+        #expect(expanded.sessionsByProject["project"]?.count == 4)
         #expect(!expanded.showsUnread("root", unread: ["grandchild"]))
-        let partial = visible(["task:root"], pending: ["last"])
-        #expect(partial.branches["first"]?.continues(at: 0) == false)
+        let partial = visible(["logical:root"])
+        #expect(partial.branches["first"]?.continues(at: 0) == true)
         #expect(partial.showsUnread("first", unread: ["grandchild"]))
-        #expect(partial.workersByProject["project"]?.count == 3)
+        #expect(partial.sessionsByProject["project"]?.count == 4)
         let folded = visible([])
-        #expect(folded.workerSessions.map(\.id) == ["root", "foreign"])
-        #expect(folded.branches.isEmpty && folded.workersByProject["project"]?.count == 4)
+        #expect(folded.projectSessions.map(\.id) == ["root", "foreign"])
+        #expect(folded.branches.isEmpty && folded.sessionsByProject["project"]?.count == 4)
         #expect(folded.showsUnread("root", unread: ["grandchild"]))
         #expect(!folded.showsUnread("root", unread: ["foreign"]))
         let filtered = visible([], query: "grandchild")
-        #expect(filtered.workerSessions.map(\.id) == ["grandchild"])
-        #expect(filtered.branches.isEmpty && filtered.workersByProject["project"]?.count == 1)
+        #expect(filtered.projectSessions.map(\.id) == ["grandchild"])
+        #expect(filtered.branches.isEmpty && filtered.sessionsByProject["project"]?.count == 1)
     }
 
     @Test func deepSessionsRetainTheirParentAfterVisualIndentationStops() {
@@ -220,7 +220,7 @@ import CorptieConversation
             try workspace.applyInventory(delta)
         }
         func matches(_ query: String, project: String? = nil) -> [String] {
-            PadOutlineSort.filteredWorkerSessions(workspace.sessions, showingArchived: false,
+            PadOutlineSort.filteredProjectSessions(workspace.sessions, showingArchived: false,
                 focusedProjectID: project, query: query, projectName: { $0 == "project" ? "Corptie" : nil }).map(\.id)
         }
         try update(1, status: "running")
@@ -245,7 +245,7 @@ import CorptieConversation
         #expect(workspace.processingProjectIDs.isEmpty)
     }
 
-    @Test func onlyDedicatedIntegrationWorkersJoinOrdinaryProjectSessions() throws {
+    @Test func allSessionPurposesAreListedWithoutSourceOrProjectRequirements() throws {
         func session(_ id: String, workerSessionID: String? = "task:integration_conflicts:job:replacement-1",
                      purpose: SessionPurpose? = .temporaryProcessing, kind: String = "worker",
                      archived: Bool = false, project: String? = "project") throws -> ClientSession {
@@ -264,38 +264,43 @@ import CorptieConversation
             session("old-task", workerSessionID: "old", purpose: .ordinary, archived: true)
         ]
         func visible(archived: Bool) -> [String] {
-            PadOutlineSort.filteredWorkerSessions(sessions, showingArchived: archived, focusedProjectID: nil,
+            PadOutlineSort.filteredProjectSessions(sessions, showingArchived: archived, focusedProjectID: nil,
                                                     query: "", projectName: { _ in nil }).map(\.id)
         }
-        #expect(visible(archived: false) == ["legacy", "replacement"])
-        #expect(visible(archived: true) == ["old-task"])
+        #expect(visible(archived: false) == ["legacy", "replacement", "helper", "missing", "shadow", "discussion", "no-project"])
+        #expect(visible(archived: true) == ["old-helper", "old-task"])
     }
 
-    @Test func projectPreviewKeepsNewConflictAndCountsOnlyHiddenRoots() throws {
-        let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
-        let ordinary = try (0..<1000).map { try padBoundSession("s\($0)", logicalID: "l\($0)", projectID: "project") }
-        let child = try padBoundSession("child", logicalID: "child", projectID: "project")
-        let roots = Set(ordinary.map(\.id) + ["merge"])
-        func group(_ status: String) throws -> PadProjectWorkerGroup {
-            let merge = try JSONDecoder().decode(ClientSession.self, from: Data("""
-            {"id":"merge","title":"Merge","sessionKind":"worker","sessionPurpose":"temporaryProcessing",
-             "workerSessionId":"task:integration_conflicts:job","projectId":"project","executionStatus":"\(status)","updatedAt":"now"}
-            """.utf8))
-            return PadProjectWorkerGroup(ordinary + [child, merge], rootIDs: roots)
+    @Test func shadowOnlyParentUsesActualChildCountAndSearchKeepsOrphans() throws {
+        let workspace = PadWorkspace()
+        let parent = try padBoundSession("parent", logicalID: "logical:parent",
+                                         workerSessionID: "logical:parent", projectID: "project")
+        let shadow = try JSONDecoder().decode(ClientSession.self, from: Data("""
+        {"id":"shadow","logicalSessionId":"logical:shadow","sessionPurpose":"coordinationShadow","sessionKind":"worker",
+         "workerSessionId":"logical:parent","shadowOwnerSessionId":"logical:parent","projectId":"project",
+         "title":"Summary","executionStatus":"completed","updatedAt":"now"}
+        """.utf8))
+        func rows(_ expanded: Set<String> = [], query: String = "") -> PadDeviceRows {
+            workspace.rebuildGroups()
+            return PadDeviceRows(workspace: workspace, sort: .standard, searchText: query, showingArchived: false,
+                                 archivedSessions: [], focusedProject: nil, expandedParentIDs: expanded)
         }
-        let first = ordinary.prefix(limit).map(\.id)
-        for status in ["running", "blocked", "failed"] {
-            let preview = try group(status).rows(showsAll: false, selection: nil, unreadIDs: [])
-            #expect(preview.items.map(\.id) == first + ["merge"])
-            #expect(preview.hiddenCount == ordinary.count - limit)
-        }
-        let completed = try group("completed")
-        #expect(completed.rows(showsAll: false, selection: nil, unreadIDs: ["merge"]).items.last?.id == "merge")
-        #expect(completed.rows(showsAll: false, selection: "merge", unreadIDs: []).items.last?.id == "merge")
-        #expect(completed.rows(showsAll: false, selection: nil, unreadIDs: []).hiddenCount == ordinary.count + 1 - limit)
-        let expanded = completed.rows(showsAll: true, selection: nil, unreadIDs: [])
-        #expect(expanded.items.map(\.id) == ordinary.map(\.id) + ["child", "merge"])
-        #expect(expanded.hiddenCount == 0)
+        workspace.sessions = [shadow]
+        #expect(rows().ungroupedSessions.map(\.id) == ["shadow"])
+        workspace.sessions = [shadow, parent]
+        #expect(rows().projectSessions.map(\.id) == ["parent", "shadow"])
+        workspace.tasks = [try task()]
+        let closed = rows()
+        #expect(closed.projectSessions.map(\.id) == ["parent"])
+        #expect(closed.childCounts["parent"] == 1)
+        #expect(closed.sessionsByProject["project"]?.count == 2)
+        #expect(closed.showsUnread("parent", unread: ["shadow"]))
+        let open = rows(["logical:parent"])
+        #expect(open.projectSessions.map(\.id) == ["parent", "shadow"])
+        #expect(open.parentByID["shadow"] == "parent")
+        #expect(open.branches["shadow"]?.depth == 1)
+        #expect(rows(query: "Summary").projectSessions.map(\.id) == ["shadow"])
+        #expect(workspace.sessionIDByWorkerSessionID["logical:parent"] == "parent")
     }
 
     @Test func projectionKeepsChildrenAndFooterInsideTheParentSubtree() throws {

@@ -43,26 +43,20 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         _ = NSApplication.shared
         let chats = try (0..<8).map { SessionRowModel(session: try session("chat-\($0)")) }
         let project = SessionRowModel(session: try session("worker", projectID: "project", workerSessionID: "task"))
-        func bot(_ id: String, all: Bool = false, expanded: Bool = true, searching: Bool = false)
+        func bot(_ id: String, expanded: Bool = true, searching: Bool = false)
             -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
-            ConsoleChatSection.group(id: id, header: AnyView(Text(id)), rows: chats, showsAll: all,
+            ConsoleChatSection.group(id: id, header: AnyView(Text(id)), rows: chats,
                 expanded: expanded, expansionChanged: { _ in }, searching: searching)
         }
-        let collapsed = bot("bot:a")
-        let expanded = bot("bot:a", all: true)
-        XCTAssertEqual(collapsed.rows.count, 6)
-        XCTAssertEqual(expanded.rows.count, 9)
-        XCTAssertEqual(collapsed.rows.last?.id, expanded.rows.last?.id)
-        XCTAssertEqual(collapsed.chatPreviewExpanded, false)
-        XCTAssertEqual(expanded.chatPreviewExpanded, true)
+        let group = bot("bot:a")
+        XCTAssertEqual(group.rows.count, chats.count)
         XCTAssertFalse(bot("bot:b", expanded: false).isExpanded)
-        XCTAssertNotEqual(collapsed.rows.last?.id, bot("bot:b").rows.last?.id)
         XCTAssertEqual(bot("bot:b", searching: true).rows.count, chats.count)
         let projects = ConsoleNativeOutlineGroup(id: "projects-heading", header: AnyView(Text("项目")),
             rows: [ConsoleNativeOutlineEntry.session(project)], isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,
             rowHeight: { _ in ConsoleSessionItemLayout.listedTask.height })
-        let host = NSHostingView(rootView: ConsoleNativeOutline(groups: { [collapsed, projects] }) { Text($0.id) })
+        let host = NSHostingView(rootView: ConsoleNativeOutline(groups: { [group, projects] }) { Text($0.id) })
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 300, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
@@ -74,10 +68,10 @@ final class ConsoleFlatSessionListTests: XCTestCase {
             return view.subviews.lazy.compactMap { find($0) }.first
         }
         let outline = try XCTUnwrap(find(host))
-        XCTAssertEqual(outline.numberOfRows, 9)
+        XCTAssertEqual(outline.numberOfRows, 11)
         let chatRowHeight = ConsoleSessionItemLayout.chat.height + 2 * ConsoleSessionItemLayout.cardVerticalInset
         XCTAssertEqual(outline.rect(ofRow: 1).height, chatRowHeight + outline.intercellSpacing.height)
-        XCTAssertEqual(outline.rect(ofRow: 8).height, ConsoleSessionItemLayout.listedTask.height + outline.intercellSpacing.height)
+        XCTAssertEqual(outline.rect(ofRow: 10).height, ConsoleSessionItemLayout.listedTask.height + outline.intercellSpacing.height)
         let chatHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: true))
         let chatRow = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         XCTAssertEqual(chatHeader.frame.minX, chatRow.frame.minX, accuracy: 0.5,
@@ -98,7 +92,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertEqual(chatRow.frame.minX - chatHeader.frame.minX,
             groupedRow.frame.minX - groupedHeader.frame.minX, accuracy: 0.5)
         XCTAssertEqual(groupedOutline.rect(ofRow: 1).height, chatRowHeight + groupedOutline.intercellSpacing.height)
-        XCTAssertEqual(groupedOutline.rect(ofRow: 6).height, ConsoleChatSection.rowHeight + groupedOutline.intercellSpacing.height)
+        XCTAssertEqual(groupedOutline.rect(ofRow: 6).height, chatRowHeight + groupedOutline.intercellSpacing.height)
         XCTAssertEqual(outline.rect(ofRow: 0).height, 35 + outline.intercellSpacing.height)
         for width: CGFloat in [220, 420, 300] {
             groupedWindow.setContentSize(NSSize(width: width, height: 500))
@@ -161,7 +155,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertEqual(worker.providerId, "claude-code")
     }
 
-    func testHeaderCountIncludesEarlierAndNestedWorkersButNotProjectChat() async throws {
+    func testHeaderCountIncludesAllWorkersButNotProjectChat() async throws {
         var sessions = try (0..<7).map { i in
             var worker = try session("session:\(i)", projectID: "p", workerSessionID: "session:\(i)")
             worker.sortAt = "2020-01-01T00:00:00Z"
@@ -177,7 +171,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let group = try XCTUnwrap(store.sidebar?.projects["p"])
         XCTAssertEqual(group.sessionCount, 7)
         XCTAssertEqual(group.roots.count, 6)
-        XCTAssertEqual(group.earlier.count, 6)
+        XCTAssertEqual(group.discussionID, "chat")
     }
 
     func testProjectDiscussionHeaderReflectsSessionWakeWithoutTask() throws {
@@ -216,7 +210,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertFalse(result.projects.contains { $0.id == chat.id })
     }
 
-    func testShadowAppearsOnlyInItsOwnersChildRows() throws {
+    func testShadowIsRetainedEvenWithoutOwnerAndNeverReplacesWorker() throws {
         let parent = SessionRowModel(session: try session("parent", projectID: "p", workerSessionID: "parent"))
         let sibling = SessionRowModel(session: try session("other", projectID: "p", workerSessionID: "other"))
         var shadow = try session("shadow", projectID: "p", workerSessionID: parent.id)
@@ -227,25 +221,25 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertTrue(SessionCollectionDiffer.changedFields(from: beforeBinding, to: shadow).contains(.metadata))
         let child = SessionRowModel(session: try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(shadow)))
         let sections = ConsoleFlatSessionList<EmptyView>.partitionedRows([child, sibling, parent], sort: .standard)
-        XCTAssertEqual(sections.projects.map(\.id), [sibling.id, parent.id])
+        XCTAssertEqual(sections.projects.map(\.id), [child.id, sibling.id, parent.id])
         let store = SessionIndexStore()
         store.replaceAll(with: [shadow, parent.session])
-        XCTAssertEqual(store.rows.map(\.id), [parent.id])
+        XCTAssertEqual(store.rows.map(\.id), [shadow.id, parent.id])
         XCTAssertEqual(store.shadowsByOwner[parent.id]?.map(\.id), [shadow.id])
         XCTAssertNil(store.shadowsByOwner[sibling.id])
         XCTAssertEqual(store.taskSessionLookup.firstSession(for: parent.id)?.id, parent.id)
         let missingParent = ConsoleFlatSessionList<EmptyView>.partitionedRows([child], sort: .standard)
-        XCTAssertTrue(missingParent.projects.isEmpty)
+        XCTAssertEqual(missingParent.projects.map(\.id), [child.id])
         shadow.shadowOwnerSessionId = sibling.id
         XCTAssertThrowsError(try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(shadow)))
         shadow.shadowOwnerSessionId = nil
         let decoded = try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(shadow))
         store.replaceAll(with: [decoded, parent.session])
         XCTAssertTrue(store.shadowsByOwner.isEmpty)
-        XCTAssertEqual(store.rows.map(\.id), [parent.id])
+        XCTAssertEqual(store.rows.map(\.id), [shadow.id, parent.id])
     }
 
-    func testChatAlwaysShowsFiveMostRecentAndShowMoreRevealsTheRest() throws {
+    func testChatShowsAllRowsInOrder() throws {
         let rows = try (0..<9).map { index in
             var value = try session("chat-\(index)")
             value.lastMessageAt = "2026-11-11T00:00:0\(index)Z"
@@ -253,18 +247,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
             return SessionRowModel(session: value)
         }
         let chats = ConsoleFlatSessionList<EmptyView>.partitionedRows(rows, sort: .name).chats
-        let count = BotChatPreview.visibleCount(total: chats.count, showsAll: false)
-        XCTAssertEqual(chats.prefix(count).map(\.id), ["chat-8", "chat-7", "chat-6", "chat-5", "chat-4"])
-        var showsAll = false
-        for _ in 0..<3 {
-            showsAll.toggle()
-            XCTAssertEqual(BotChatPreview.visibleCount(total: chats.count, showsAll: showsAll), 9)
-            showsAll.toggle()
-            XCTAssertEqual(BotChatPreview.visibleCount(total: chats.count, showsAll: showsAll), 5)
-        }
-        XCTAssertEqual(BotChatPreview.visibleCount(total: 3, showsAll: false), 3)
-        XCTAssertEqual(BotChatPreview.visibleCount(total: 0, showsAll: false), 0)
-        XCTAssertEqual(BotChatPreview.visibleCount(total: 5, showsAll: false), 5)
+        XCTAssertEqual(chats.map(\.id), (0..<9).reversed().map { "chat-\($0)" })
     }
 
     func testProjectSubtitleUsesDirectProjectThenTaskBindingAndUnassignedFallback() throws {

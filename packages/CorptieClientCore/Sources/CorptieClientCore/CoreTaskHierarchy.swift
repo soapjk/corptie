@@ -18,14 +18,11 @@ public struct TaskHierarchyAction: Codable, Sendable, Hashable {
 public enum SessionPurpose: String, Codable, Sendable {
     case ordinary, temporaryProcessing, coordinationShadow
 
-    /// Only dedicated integration workers (including replacement runs) have a
-    /// user-facing conversation among temporary processing sessions.
-    public func isVisibleInSessionList(workerSessionID: String?, processingSource: String? = nil) -> Bool {
+    /// Activity binding is independent of whether the conversation is listed.
+    public func supportsActivityBinding(workerSessionID: String, processingSource: String?) -> Bool {
         switch self {
         case .ordinary: return true
         case .temporaryProcessing:
-            guard let workerSessionID else { return false }
-            // New worker IDs are opaque. Older cached rows lacked processingSource.
             if let processingSource {
                 return processingSource == "worktree_management" || processingSource == "child_reclamation"
             }

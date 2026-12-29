@@ -13,7 +13,8 @@ export function projectRow(d: Device, row: Project): Project {
 export function sessionRow(d: Device, row: Session, archived = false): Session {
   const key = (value?: string | null) => value ? scoped(d.scope, value) : undefined
   return { ...row, id: scoped(d.scope, row.id), projectId: key(row.projectId), workerSessionId: key(row.workerSessionId),
-    logicalSessionId: key(row.logicalSessionId), parentLogicalSessionId: key(row.parentLogicalSessionId), roleId: key(row.roleId),
+    logicalSessionId: key(row.logicalSessionId), parentLogicalSessionId: key(row.parentLogicalSessionId),
+    shadowOwnerSessionId: key(row.shadowOwnerSessionId), roleId: key(row.roleId),
     device: titleDevice(d), summaryOnly: !!d.readOnly || d.messages === false }
 }
 export function searchRow(d: Device, row: Hit): Hit {

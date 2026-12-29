@@ -41,7 +41,7 @@ extension UnifiedConsoleView {
 
     func archivedTasks(for projectID: String, activity: [String: String]? = nil) -> [CorptieWorkerSession] {
         sortedOutlineTasks(entityClient.tasks.filter {
-            $0.projectId == projectID && $0.archived == true && $0.isVisibleInSessionList
+            $0.projectId == projectID && $0.archived == true && $0.sessionPurpose != .coordinationShadow
                 && (searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText))
         }, activity: activity)
     }
@@ -61,8 +61,9 @@ extension UnifiedConsoleView {
         let rows = outlineWorkerRowsByProjectID[project.id] ?? []
         return List {
             Section {
-                if let row = projectChatRows.first {
-                    projectChatRow(row)
+                let discussions = projectChatRows
+                if !discussions.isEmpty {
+                    ForEach(discussions) { row in projectChatRow(row) }
                 } else {
                     Label(L10n("Start Project Chat"), systemImage: "scope")
                         .foregroundStyle(.secondary)

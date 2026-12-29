@@ -729,7 +729,7 @@ extension ClientWorkerSession {
     func canRequestConflictDeletion(for session: ClientSession) -> Bool {
         guard sessionPurpose == .temporaryProcessing, session.sessionPurpose == .temporaryProcessing,
               let processingSource, session.processingSource == processingSource,
-              SessionPurpose.temporaryProcessing.isVisibleInSessionList(workerSessionID: id, processingSource: processingSource),
+              processingSource == "worktree_management" || processingSource == "child_reclamation",
               session.sessionKind == "worker", session.workerSessionId == id, session.projectId == projectId,
               logicalSessionId == id, session.logicalSessionId == id, currentSessionId == session.id,
               !archived, !session.archived, deletionStatus != "deleting" else { return false }
@@ -752,30 +752,22 @@ extension ProjectOutlineSort {
                 sortAt: { latestSessionActivity[$0.id] ?? (formalMessagesOnly ? "" : $0.updatedAt) })
     }
 
-    static func filteredWorkerSessions(_ items: [ClientSession], showingArchived: Bool, focusedProjectID: String?,
-                                       query: String, projectName: (String) -> String?) -> [ClientSession] {
+    static func filteredProjectSessions(_ items: [ClientSession], showingArchived: Bool, focusedProjectID: String?,
+                                        query: String, projectName: (String) -> String?) -> [ClientSession] {
         items.filter { session in
-            guard session.sessionKind == "worker", session.archived == showingArchived,
-                  let projectID = session.projectId else { return false }
-            if let focusedProjectID, projectID != focusedProjectID { return false }
-            let purpose = session.sessionPurpose ?? .ordinary
-            // Dedicated conflict sessions stay outside the ordinary archive workflow.
-            guard purpose.isVisibleInSessionList(workerSessionID: session.workerSessionId, processingSource: session.processingSource),
-                  !showingArchived || purpose == .ordinary else { return false }
+            guard session.archived == showingArchived, showingArchived || !session.isPersonalChat else { return false }
+            if let focusedProjectID, session.projectId != focusedProjectID { return false }
             return query.isEmpty || session.title.localizedCaseInsensitiveContains(query)
-                || projectName(projectID)?.localizedCaseInsensitiveContains(query) == true
+                || session.projectId.flatMap(projectName)?.localizedCaseInsensitiveContains(query) == true
         }
     }
 
     func phoneHostSessions(_ items: [ClientSession], archived: Bool, query: String) -> [ClientSession] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let workers = Self.filteredWorkerSessions(items, showingArchived: archived, focusedProjectID: nil,
-                                                  query: term, projectName: { _ in nil })
-        let chats = items.filter {
-            $0.archived == archived && $0.isPersonalChat
-                && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
+        let matches = items.filter {
+            $0.archived == archived && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
         }
-        return ordered(chats + workers, id: { $0.id }, title: { $0.title },
+        return ordered(matches, id: { $0.id }, title: { $0.title },
                        sortAt: { $0.sortAt ?? "" }, pinned: { $0.pinned })
     }
 
@@ -787,47 +779,14 @@ extension ProjectOutlineSort {
     }
 }
 
-/// Index overflow integrations when the order changes so a read receipt
-/// or selection never rescans the whole group.
-struct PadProjectWorkerGroup {
+struct PadProjectSessionGroup {
+    let items: [ClientSession]
     let count: Int
-    private let workers: [ClientSession]
-    var firstSessionID: String? { workers.first?.id }
-    private var previewEnd: Int
-    private var overflowCount = 0
-    private var integrations: [Range<Int>] = []
+    var firstSessionID: String? { items.first?.id }
 
-    init(_ workers: [ClientSession], rootIDs: Set<String>, hiddenChildren: Int = 0) {
-        count = workers.count + hiddenChildren
-        self.workers = workers
-        previewEnd = workers.endIndex
-        let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
-        guard workers.count > limit else { return }
-        let roots = workers.indices.filter { rootIDs.contains(workers[$0].id) }
-        guard roots.count > limit else { return }
-        previewEnd = roots[limit]
-        overflowCount = roots.count - limit
-        for index in limit..<roots.count {
-            let start = roots[index]
-            guard workers[start].sessionPurpose == .temporaryProcessing else { continue }
-            let end = index + 1 < roots.count ? roots[index + 1] : workers.endIndex
-            integrations.append(start..<end)
-        }
-    }
-
-    func rows(showsAll: Bool, selection: String?, unreadIDs: Set<String>) -> (items: ArraySlice<ClientSession>, hiddenCount: Int) {
-        guard !showsAll, overflowCount > 0 else { return (workers[...], 0) }
-        var items = workers.prefix(previewEnd)
-        var hidden = overflowCount
-        for range in integrations {
-            let session = workers[range.lowerBound]
-            let state = SessionExecutionState(executionStatus: session.executionStatus)
-            guard selection == session.id || unreadIDs.contains(session.id)
-                    || state == .running || state == .blocked || state == .failed else { continue }
-            items.append(contentsOf: workers[range])
-            hidden -= 1
-        }
-        return (items, hidden)
+    init(_ items: [ClientSession], collapsedCount: Int) {
+        self.items = items
+        count = items.count + collapsedCount
     }
 }
 
@@ -863,7 +822,10 @@ struct PadDeviceRows {
 
     var projectsByID: [String: ClientProject] = [:]
     var hierarchyProjection = PadTaskOutlineHierarchy()
-    var workerSessions: [ClientSession] = []
+    var projectSessions: [ClientSession] = []
+    private(set) var ungroupedSessions: [ClientSession] = []
+    private(set) var parentByID: [String: String] = [:]
+    private(set) var childCounts: [String: Int] = [:]
     private(set) var branches: [String: PadSessionBranch] = [:]
     private var hiddenDescendants: [String: [String]] = [:]
 
@@ -873,7 +835,7 @@ struct PadDeviceRows {
         return !unread.isDisjoint(with: descendants)
     }
 
-    var workersByProject: [String: PadProjectWorkerGroup] = [:]
+    var sessionsByProject: [String: PadProjectSessionGroup] = [:]
     var taskMetadata: [String: ClientWorkerSession] = [:]
     private(set) var visibleChats: [ClientSession] = []
     // Rows and indices are a single snapshot. Disclosing a BOT never regroups the conversation inventory.
@@ -882,21 +844,21 @@ struct PadDeviceRows {
 
     func isActivityReorder(of old: Self) -> Bool {
         guard projectActivity != old.projectActivity || newerSessionActivity != old.newerSessionActivity ||
-                !workerSessions.elementsEqual(old.workerSessions, by: { $0.id == $1.id }),
+                !projectSessions.elementsEqual(old.projectSessions, by: { $0.id == $1.id }),
               orderedProjects.elementsEqual(old.orderedProjects, by: { $0.id == $1.id }),
               chatGroups.elementsEqual(old.chatGroups, by: { $0.id == $1.id && $0.rows.count == $1.rows.count }),
-              workerSessions.count == old.workerSessions.count else { return false }
+              projectSessions.count == old.projectSessions.count else { return false }
         guard visibleChats.elementsEqual(old.visibleChats, by: { $0.id == $1.id }) else { return false }
-        let projects = Dictionary(old.workerSessions.lazy.map { ($0.id, $0.projectId ?? "") },
+        let projects = Dictionary(old.projectSessions.lazy.map { ($0.id, $0.projectId ?? "") },
                                   uniquingKeysWith: { first, _ in first })
-        return workerSessions.allSatisfy { projects[$0.id] == ($0.projectId ?? "") }
+        return projectSessions.allSatisfy { projects[$0.id] == ($0.projectId ?? "") }
     }
 
     init() {}
 
     @MainActor init(workspace: PadWorkspace, sort: PadOutlineSort, searchText: String, showingArchived: Bool,
                     archivedSessions: [ClientSession], focusedProject: ClientProject?,
-                    expandedParentIDs: Set<String>, creatingSessionIDs: Set<String>, roleIDs: [String] = []) {
+                    expandedParentIDs: Set<String>, roleIDs: [String] = []) {
         self.init()
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasSearch = !query.isEmpty
@@ -913,35 +875,25 @@ struct PadDeviceRows {
         hierarchyProjection = PadTaskOutlineHierarchy(filtered: orderedTasks, inventory: workspace.tasks,
             expanded: expandedParentIDs, searching: !query.isEmpty)
         taskMetadata = Dictionary(workspace.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
-        let creating = creatingSessionIDs
-        var matching = PadOutlineSort.filteredWorkerSessions(
+        let matching = PadOutlineSort.filteredProjectSessions(
             showingArchived ? archivedSessions : workspace.sessions, showingArchived: showingArchived,
             focusedProjectID: focusedProject?.id, query: query, projectName: { projectsByID[$0]?.displayName })
-        if !creating.isEmpty { matching.removeAll { creating.contains($0.id) } }
-        let hidden = workspace.cleanup.hiddenWorkerSessionIDs
-        if !hidden.isEmpty { matching.removeAll { $0.workerSessionId.map(hidden.contains) == true } }
         let sorted = sort.ordered(matching, id: { $0.id }, title: { $0.title }, sortAt: { session in
             let time = workspace.sessionSortTime(session)
             if time > (session.sortAt ?? "") { newerSessionActivity[session.id] = time }
             return time
         }, pinned: { $0.pinned })
-        let visibleByLogicalID = Dictionary(sorted.map { ($0.logicalSessionId ?? $0.id, $0) },
-                                            uniquingKeysWith: { first, _ in first })
-        let children = Dictionary(grouping: sorted) { session -> String? in
-            guard !showingArchived, let owner = session.parentLogicalSessionId,
-                  let parent = visibleByLogicalID[owner], parent.projectId == session.projectId,
-                  parent.id != session.id else { return nil }
-            return parent.id
-        }
-        let roots = children[nil] ?? []
-        let rootWorkerIDs = Set(roots.map(\.id))
+        let tree = SessionListHierarchy(sorted, project: \.projectId, owner: {
+            $0.sessionPurpose == .coordinationShadow ? nil : $0.logicalSessionId ?? $0.id
+        }, parent: \.outlineParentID)
+        parentByID = tree.parentByID
+        childCounts = tree.childrenByID.mapValues(\.count)
+        let children = Dictionary(grouping: sorted) { tree.parentByID[$0.id] }
         var ordered: [ClientSession] = []
-        var visited = Set<String>()
         var hiddenCount: [String: Int] = [:]
         var descendants: [String: [String]] = [:]
         var lines: [String: PadSessionBranch] = [:]
         func append(_ session: ClientSession, branch: PadSessionBranch? = nil, hiddenBy: String? = nil) {
-            guard visited.insert(session.id).inserted else { return }
             if let hiddenBy {
                 descendants[hiddenBy, default: []].append(session.id)
                 hiddenCount[session.projectId ?? "", default: 0] += 1
@@ -950,7 +902,13 @@ struct PadDeviceRows {
                 if let branch { lines[session.id] = branch }
             }
             guard let siblings = children[session.id] else { return }
-            let expanded = hasSearch || session.workerSessionId.map(expandedParentIDs.contains) == true
+            // Rows without a management record have no disclosure button.
+            // Always expose their children until metadata arrives.
+            let task = session.workerSessionId.flatMap { taskMetadata[$0] }
+            let canCollapse = task != nil && task?.projectId == session.projectId
+                && (task?.sessionPurpose ?? .ordinary) == .ordinary
+                && (session.sessionPurpose ?? .ordinary) == .ordinary
+            let expanded = hasSearch || !canCollapse || session.workerSessionId.map(expandedParentIDs.contains) == true
             let owner = hiddenBy ?? (expanded ? nil : session.id)
             for (offset, child) in siblings.enumerated() {
                 let path: PadSessionBranch? = owner == nil
@@ -958,21 +916,23 @@ struct PadDeviceRows {
                 append(child, branch: path, hiddenBy: owner)
             }
         }
-        for root in roots { append(root) }
+        for root in children[nil] ?? [] { append(root) }
         branches = lines
         hiddenDescendants = descendants
-        workerSessions = ordered
-        workersByProject = Dictionary(grouping: ordered, by: { $0.projectId ?? "" }).mapValues { rows in
-            PadProjectWorkerGroup(rows, rootIDs: rootWorkerIDs,
-                                  hiddenChildren: hiddenCount[rows.first?.projectId ?? "", default: 0])
+        projectSessions = ordered
+        sessionsByProject = Dictionary(grouping: ordered, by: { $0.projectId ?? "" }).mapValues { rows in
+            PadProjectSessionGroup(rows, collapsedCount: hiddenCount[rows.first?.projectId ?? "", default: 0])
+        }
+        if sessionsByProject.keys.contains(where: { projectsByID[$0] == nil }) {
+            ungroupedSessions = ordered.filter { projectsByID[$0.projectId ?? ""] == nil }
         }
         if !query.isEmpty || showingArchived {
             orderedProjects = orderedProjects.filter {
-                workersByProject[$0.id] != nil || (!showingArchived && $0.displayName.localizedCaseInsensitiveContains(query))
+                sessionsByProject[$0.id] != nil || (!showingArchived && $0.displayName.localizedCaseInsensitiveContains(query))
             }
         }
         let chats = showingArchived ? [] : workspace.independentSessions.filter {
-            !creating.contains($0.id) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
+            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
         }
         visibleChats = sort == .name ? workspace.orderedSessions(chats, sort: sort) : chats
         if !showingArchived, focusedProject == nil {
@@ -2987,12 +2947,12 @@ final class PadWorkspace {
                   old.projectId != nil || (old.isPersonalChat && old.roleId == row.roleId),
                   old.projectId == row.projectId, old.title == row.title,
                   old.workerSessionId == row.workerSessionId, old.logicalSessionId == row.logicalSessionId,
-                  old.parentLogicalSessionId == row.parentLogicalSessionId, old.lifecycleState == row.lifecycleState,
+                  old.parentLogicalSessionId == row.parentLogicalSessionId, old.shadowOwnerSessionId == row.shadowOwnerSessionId,
+                  old.lifecycleState == row.lifecycleState,
                   old.sessionKind == row.sessionKind, old.sessionPurpose == row.sessionPurpose,
                   old.archived == row.archived,
                   old.sortAt == row.sortAt, old.pinned == row.pinned,
-                  old.processingSource == row.processingSource,
-                  old.sessionPurpose == .ordinary || old.sessionPurpose == nil else { return false }
+                  old.processingSource == row.processingSource else { return false }
         }
         var chatsChanged = false
         var chatUnreadChanged = false
@@ -3127,7 +3087,7 @@ final class PadWorkspace {
         var unreadSessions: Set<String> = []
         var unreadProjects: Set<String> = []
         var independent = false
-        for session in sessions where session.sessionPurpose != .coordinationShadow && isUnread(session) {
+        for session in sessions where isUnread(session) {
             unreadSessions.insert(session.id)
             if let projectID = session.projectId {
                 unreadProjects.insert(projectID)

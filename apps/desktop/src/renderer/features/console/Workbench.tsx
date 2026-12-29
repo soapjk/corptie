@@ -55,7 +55,6 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const [newProject, showProject] = useState(false)
   const [chatPicker, pickDevice] = useState(false)
   const [anchor, setAnchor] = useState<{ session: string; id: string; nonce: number }>()
-  const attemptedPage = useRef<string>('')
   const [target, setTarget] = useState<{ session: string }>()
   const previous = useRef(0)
   const routeKey = active.map(d => d.scope).join(',')
@@ -140,15 +139,10 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     }
   }, [navigation, host.scope, restore])
   useEffect(() => {
-    if (!target) { attemptedPage.current = ''; return }
+    if (!target) return
     const row = sessions.items.find(s => s.id === target.session || s.logicalSessionId === target.session)
-    if (row) {
-      choose(row)
-    } else if (attemptedPage.current !== target.session && sessions.hasMore(scopeOf(target.session)) && !sessions.error) {
-      attemptedPage.current = target.session
-      sessions.next(scopeOf(target.session))
-    }
-  }, [target, sessions.items, sessions.more, sessions.error, choose])
+    if (row) choose(row)
+  }, [target, sessions.items, choose])
 
   function pick(row: Hit) {
     const device = owner(row.id)
@@ -298,9 +292,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           mode={mode} order={order}
           archived={archive} pins={pins} menu={menu} choose={archive ? inspect : choose} reveal={archive ? undefined : reveal}
           createChat={canCreateChat ? beginChat : undefined} createTask={canCreateTask ? beginTask : undefined}/>}
-        {projects.more && <button className="more" onClick={() => projects.next()}>加载更多项目</button>}
-        {visible.more && <button className="more" onClick={() => visible.next()}>加载更多会话</button>}
-        {target && !sessions.busy && !sessions.hasMore(scopeOf(target.session)) && <p role="status">找不到对应会话
+        {target && !sessions.busy && !sessions.error && <p role="status">找不到对应会话
           <IconButton label="关闭提示" onClick={() => setTarget(undefined)}><X size={13}/></IconButton></p>}
       </div>
     </aside>
@@ -314,7 +306,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
         <h2>{summary?.title || '归档会话'}</h2><p>{summary?.device?.name}</p>
         <p>{summary?.summary || summary?.updatedAt}</p>
         {summary ? summary.summaryOnly ? <p>归档 · 只读，请在对应设备恢复或删除。</p> :
-          summary.projectId && summary.sessionKind !== 'projectChat' &&
+          summary.projectId && summary.sessionKind !== 'projectChat' && summary.sessionPurpose !== 'coordinationShadow' &&
           <button disabled={creating} onClick={() => prompt({ session: summary, action: 'restore' })}>恢复会话</button>
           : <p>选择归档会话查看摘要</p>}
       </div> : current?.summaryOnly ? <div className="empty archive-preview">
@@ -329,7 +321,6 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
             <button onClick={() => showProject(true)}><FolderPlus size={15}/>新建本机项目</button>
           </>}
           {sessions.busy || (!directory && discovering) ? <Status/> :
-          sessions.more ? <button onClick={() => sessions.next()}>加载更多会话</button> :
           start ? <button className="primary" onClick={start}><SquarePen size={15}/>新建会话</button> :
           <span>{!active.length ? '未连接所选设备' : '设备没有开放创建权限'}</span>}</div>}
     </main>

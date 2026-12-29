@@ -16,7 +16,7 @@ public struct TaskActivityBinding: Sendable {
     public init?(workerSessionID: String, projectID: String, logicalSessionID: String?, currentSessionID: String?,
                  archived: Bool, lifecycleState: String, purpose: SessionPurpose?, processingSource: String? = nil) {
         let purpose = purpose ?? .ordinary
-        guard !archived, purpose.isVisibleInSessionList(workerSessionID: workerSessionID, processingSource: processingSource),
+        guard !archived, purpose.supportsActivityBinding(workerSessionID: workerSessionID, processingSource: processingSource),
               !workerSessionID.isEmpty, !projectID.isEmpty else { return nil }
         self.workerSessionID = workerSessionID
         self.projectID = projectID

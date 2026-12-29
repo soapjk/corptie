@@ -61,7 +61,6 @@ import CorptieConversation
             return nil
         }
         try await waitUntil { !workbench.devices.isEmpty }
-        workbench.devices[0].fullyExpanded.insert(project.id)
         try await waitUntil { scrollView(in: host.view, conversation: false) != nil }
         let outline = try XCTUnwrap(scrollView(in: host.view, conversation: false))
         let nav = try XCTUnwrap(navigation(in: host))

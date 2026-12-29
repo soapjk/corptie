@@ -182,7 +182,6 @@ try {
   })
   await scenario('outline', async p => {
     await openThread(p, '桌面工作台布局')
-    await click(p, '展开其余 1 个会话')
     await sessionButton(p, '分支与工作树').waitFor()
     await click(p, '子会话 · 长会话滚动性能')
     await sessionButton(p, '离线性能回放').waitFor()

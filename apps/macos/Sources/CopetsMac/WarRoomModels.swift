@@ -101,10 +101,6 @@ func repositoryIDs(for project: Project?, in repositories: [GitRepository]) -> [
 }
 
 struct CorptieWorkerSession: Identifiable, Codable, Hashable {
-    var isVisibleInSessionList: Bool {
-        (sessionPurpose ?? .ordinary).isVisibleInSessionList(workerSessionID: id, processingSource: processingSource)
-    }
-
     var creationScene: SessionCreationScene {
         if sessionPurpose == .temporaryProcessing { return .temporaryProcessing }
         return outlineParentID == nil ? .task : .childTask

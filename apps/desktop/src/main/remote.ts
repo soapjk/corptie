@@ -61,7 +61,7 @@ export class Remote implements Source {
   private constructor(private connection: Connection, readonly host: Host, readonly grant?: Grant) {
     this.management = new RemoteManagement(connection, host, key => {
       const row = this.advertised.get(key)
-      if (!row || row.archived || (row.workerSessionId && row.workerSessionId !== row.logicalSessionId)) return undefined
+      if (!row || row.archived || row.sessionPurpose === 'coordinationShadow' || (row.workerSessionId && row.workerSessionId !== row.logicalSessionId)) return undefined
       return row.logicalSessionId || (row.sessionKind === 'worker' ? undefined : row.id)
     })
   }
@@ -123,9 +123,12 @@ export class Remote implements Source {
   }
   async sessions(cursor: string | null, archived = false) {
     const data = await this.list(session, 'sessions', cursor, undefined, archived)
-    const items = data.items.filter(s => s.sessionPurpose !== 'coordinationShadow' && !s.shadowOwnerSessionId)
-      .map(({ lastAgentMessageSequence, lastReadMessageSequence, activeScheduledTaskCount, verificationPause, parentWorkerSessionId, shadowOwnerSessionId: _shadowOwner, ...s }) => ({
-        ...s, logicalSessionId: s.logicalSessionId ?? s.workerSessionId,
+    const items = data.items.map(({ lastAgentMessageSequence, lastReadMessageSequence, activeScheduledTaskCount,
+      verificationPause, parentWorkerSessionId, ...s }) => {
+      const shadow = s.sessionPurpose === 'coordinationShadow' || !!s.shadowOwnerSessionId
+      return {
+        ...s, sessionPurpose: shadow ? 'coordinationShadow' : s.sessionPurpose,
+        logicalSessionId: shadow ? s.logicalSessionId : s.logicalSessionId ?? s.workerSessionId,
         parentLogicalSessionId: s.parentLogicalSessionId ?? parentWorkerSessionId,
         updatedAt: s.lastMessageAt ?? s.updatedAt, scheduled: activeScheduledTaskCount ?? 0,
         paused: !!verificationPause,
@@ -133,7 +136,8 @@ export class Remote implements Source {
           ? lastAgentMessageSequence : undefined,
         unread: !archived && ['complete','completed','idle'].includes(s.executionStatus ?? '') &&
           (lastAgentMessageSequence ?? 0) > (lastReadMessageSequence ?? 0)
-      }))
+      }
+    })
     for (const row of items) this.advertised.set(row.id, { ...row, archived })
     return { ...data, items }
   }
@@ -187,7 +191,7 @@ export class Remote implements Source {
   async changeSession(key: string, change: SessionChange) {
     if (this.host.readOnly || (this.grant && !this.grant.principalId)) throw new Error('CAPABILITY_UNSUPPORTED')
     const row = this.advertised.get(key)
-    if (!row || this.changes.has(key)) throw new Error('TARGET_CHANGED')
+    if (!row || row.sessionPurpose === 'coordinationShadow' || this.changes.has(key)) throw new Error('TARGET_CHANGED')
     this.changes.add(key)
     try {
       if (row.sessionKind === 'assistantChat' && !row.projectId) {

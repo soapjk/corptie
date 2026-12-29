@@ -178,8 +178,8 @@ test('worker creation keeps the original runtime key and rejects a conflicting l
       if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, workerSessionManagement: true }
       if (path.startsWith('sessions?')) return { items: [
         { id: sessionId, workerSessionId, sessionKind: 'worker', projectId: draft.projectId, parentWorkerSessionId: 'logical:parent' },
-        { id: 'session:shadow', logicalSessionId: 'logical:shadow', sessionKind: 'worker', sessionPurpose: 'coordinationShadow' },
-        { id: 'session:delegated', shadowOwnerSessionId: workerSessionId, sessionKind: 'worker' }
+        { id: 'session:shadow', workerSessionId, logicalSessionId: 'logical:shadow', sessionKind: 'worker', sessionPurpose: 'coordinationShadow' },
+        { id: 'session:delegated', workerSessionId, shadowOwnerSessionId: workerSessionId, sessionKind: 'worker' }
       ] }
       assert.equal(path, 'projects/work%3Ap/worker-sessions')
       if (!body) return { defaultRoleId: 'role', agents: [{ id: 'role' }], providers: [{ id: 'p' }] }
@@ -196,7 +196,11 @@ test('worker creation keeps the original runtime key and rejects a conflicting l
   assert.equal((await source.catalog(draft.projectId)).agents[0].id, draft.agentId)
   assert.equal(await source.create(draft), sessionId)
   const { items } = await source.sessions(null)
-  assert.deepEqual(items.map(row => row.id), [sessionId])
+  assert.deepEqual(items.map(row => row.id), [sessionId, 'session:shadow', 'session:delegated'])
+  assert.equal(items[1].logicalSessionId, 'logical:shadow')
+  assert.equal(items[2].logicalSessionId, undefined)
+  assert.equal(items[2].sessionPurpose, 'coordinationShadow')
+  await assert.rejects(source.changeSession(items[1].id, { action: 'archive', archived: true }), /TARGET_CHANGED/)
   assert.equal(items[0].logicalSessionId, workerSessionId)
   assert.equal(items[0].parentLogicalSessionId, 'logical:parent')
   owner = 'session:other'

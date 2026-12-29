@@ -103,13 +103,7 @@ struct DesktopDeviceConnection: View {
 struct DesktopArchivePagination: View {
     @ObservedObject var directory: DesktopProjectDirectory
     var body: some View {
-        ForEach(directory.archiveSources, id: \.self) { host in
-            let key = DesktopProjectDirectory.archiveKey(host)
-            if let page = directory.pages[key], !page.loading, page.cursor != nil {
-                Button(L10n("加载更多")) { Task { await directory.load(key, next: true) } }
-                    .buttonStyle(.corptieLink)
-            }
-        }
+        Color.clear.frame(height: 0)
         .task(id: directory.archiveSources) {
             for id in directory.archiveSources where directory.pages[DesktopProjectDirectory.archiveKey(id)] == nil {
                 Task { await directory.load(DesktopProjectDirectory.archiveKey(id)) }

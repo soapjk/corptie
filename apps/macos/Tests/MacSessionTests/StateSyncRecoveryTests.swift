@@ -43,7 +43,7 @@ private actor SnapshotTestServer {
         XCTAssertEqual(store.tasks.count, 2)
         XCTAssertNil(store.task("session:broken")?.userSummary)
         XCTAssertEqual(store.task("session:conflict")?.userSummary?.errorCode, "-32603")
-        XCTAssertTrue(store.task("session:conflict")?.isVisibleInSessionList == true)
+        XCTAssertTrue(store.task("session:conflict")?.sessionPurpose == .temporaryProcessing)
         do {
             _ = try await decoder.decodeSnapshot(snapshot(owner: "session:wrong"))
             XCTFail("A mismatched worker owner must still reject the snapshot")
