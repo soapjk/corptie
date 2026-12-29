@@ -261,6 +261,8 @@ public struct ScheduledWakeIcon: View {
             }
             #endif
         }
+        // Keep the bells and feet at least one pixel inside the slot at 2× and 3×.
+        .padding(0.5)
         .frame(width: 12, height: 12)
         #if os(iOS)
         .onAppear { isVisible = true }
@@ -270,18 +272,14 @@ public struct ScheduledWakeIcon: View {
     }
 
     private func coloredIcon(progress: CGFloat) -> some View {
-        AngularGradient(
-            colors: [.cyan, .blue, .purple, .pink, .orange, .cyan],
-            center: .center,
-            angle: .degrees(Double(progress) * 360)
-        )
-        .frame(width: 12, height: 12)
-        .mask { alarm }
-    }
-
-    private var alarm: some View {
         Image(systemName: "alarm")
-            .font(.system(size: 10, weight: .semibold))
-            .frame(width: 12, height: 12)
+            .resizable()
+            .scaledToFit()
+            .fontWeight(.semibold)
+            .foregroundStyle(AngularGradient(
+                colors: [.cyan, .blue, .purple, .pink, .orange, .cyan],
+                center: .center,
+                angle: .degrees(Double(progress) * 360)
+            ))
     }
 }
