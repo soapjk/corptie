@@ -115,7 +115,7 @@ test("SSH enrollment binds the expected host and principal independently of the 
   const gatewayId = authority.state.serverId;
   const hostId = randomUUID();
   const request = { deviceId: gatewayId, connectionId: "saved", hostId };
-  const grant = { scope: "workspace", principalId: randomUUID(), hostId, expires: Date.now() + 86400000 };
+  const grant = { scope: "workspace", principalId: randomUUID(), hostId, expires: Date.now() + 86400000, deviceIcon: "ubuntu" };
   for (const other of [gatewayId, "invalid", randomUUID()]) {
     relay.contact = async () => ({ ...grant, hostId: other });
     await assert.rejects(relay.open(request), { code: "HOST_IDENTITY_INVALID" });
@@ -127,6 +127,78 @@ test("SSH enrollment binds the expected host and principal independently of the 
   assert.equal(Object.hasOwn(authority.state.hostShares[0], "expires"), false);
   relay.contact = () => assert.fail("the existing pinned route should be reused");
   assert.deepEqual(await relay.open(request), { hostId });
+  const reopened = new ClientDeviceAuthority(dir);
+  await reopened.initialize({ existingGrantsOnly: true });
+  const restarted = new HostReadRelay(reopened, null);
+  t.after(() => restarted.close());
+  assert.equal(restarted.list()[0].deviceIcon, "ubuntu");
+});
+
+test("a reused SSH grant learns its icon on the first stream and keeps it across restarts", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "corptie-host-icon-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const authority = new ClientDeviceAuthority(dir);
+  await authority.initialize();
+  const hostId = randomUUID(), deviceId = authority.state.serverId;
+  const saved = { connectionId: "saved", hostIdentity: "original", label: "Build" };
+  let reported = "ubuntu", status = 200;
+  const target = http.createServer((req, res) => {
+    res.writeHead(status, { "Content-Type": "text/event-stream", "X-Corptie-Device-Icon": reported,
+      "X-Private-Header": "not-for-forwarding" });
+    res.end("event: stream-ready\ndata: {}\n\n");
+  });
+  const ssh = { repository: { connection: async () => saved },
+    transport: { openBackendChannel: () => net.connect(target.address().port, "127.0.0.1") } };
+  const relay = new HostReadRelay(authority, () => ssh);
+  const gateway = http.createServer((req, res) => relay.proxy(req, res, hostId, req.url, () => ({ deviceId })));
+  for (const server of [target, gateway]) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => { server.closeAllConnections(); server.close(); });
+  }
+  t.after(() => relay.close());
+  const request = { deviceId, connectionId: saved.connectionId };
+  relay.contact = async () => ({ hostId, principalId: randomUUID(), scope: "workspace" });
+  await relay.open(request);
+  assert.equal(relay.list()[0].deviceIcon, undefined);
+  const saves = t.mock.method(authority, "save");
+  const read = async (path = "/client/v2/events?inventoryMode=complete") => {
+    const response = await fetch("http://127.0.0.1:" + gateway.address().port + path);
+    assert.equal(response.status, status);
+    assert.match(await response.text(), /stream-ready/);
+    assert.equal(response.headers.has("x-private-header"), false);
+    await authority.tail;
+    return response.headers.get("x-corptie-device-icon");
+  };
+  assert.equal(await read(), "ubuntu");
+  assert.equal(relay.list()[0].deviceIcon, "ubuntu");
+  assert.equal(await read(), "ubuntu");
+  assert.equal(await read("/client/v1/projects"), null);
+  reported = "../bad.svg";
+  assert.equal(await read(), null);
+  reported = "debian";
+  status = 403;
+  assert.equal(await read(), null);
+  assert.equal(relay.list()[0].deviceIcon, "ubuntu");
+  assert.equal(saves.mock.callCount(), 1);
+  status = 200;
+  assert.equal(await read(), "debian");
+  assert.equal(saves.mock.callCount(), 2);
+  await relay.close();
+
+  const reopened = new ClientDeviceAuthority(dir);
+  await reopened.initialize();
+  const restarted = new HostReadRelay(reopened, () => ssh);
+  t.after(() => restarted.close());
+  restarted.contact = () => assert.fail("reading the saved icon must not contact the host");
+  assert.equal((await restarted.directory(deviceId))[0].deviceIcon, "debian");
+  assert.deepEqual(await restarted.open(request), { hostId });
+  const oldRoute = restarted.workspaceRoute(hostId, deviceId);
+  saved.hostIdentity = "replacement";
+  restarted.contact = async () => ({ hostId, principalId: randomUUID(), scope: "workspace", deviceIcon: "../invalid" });
+  await restarted.open(request);
+  await reopened.rememberHostIcon(oldRoute, "ubuntu");
+  assert.equal(restarted.list()[0].deviceIcon, undefined);
 });
 
 test("one device switch grants only live SSH workspaces and disconnects active streams", async t => {
@@ -243,6 +315,7 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   const desktop = await mac.call("/internal/client-devices/open-desktop-host", { connectionId: "saved" }, "desktop");
   assert.deepEqual(desktop, { status: 200, body: { hostId } });
   const desktopHosts = await list("desktop");
+  assert.equal(desktopHosts[0].hostIdentity, saved.hostIdentity);
   const principal = desktopHosts[0].principalId;
   assert.deepEqual(await list(), [], "saving a credential does not publish the host");
   assert.equal((await mac.call(path, undefined, phone)).status, 403);
@@ -297,6 +370,7 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.equal(desktopHosts[0].hostId, hostId);
   assert.notEqual(principal, workspace.principalId);
   assert.equal(workspace.connectionId, undefined);
+  assert.equal(workspace.hostIdentity, undefined);
   assert.equal((await mac.call(path, undefined, phone, principal)).status, 403);
   assert.equal((await mac.call(path + "/browse-directory", { path: "/" }, phone)).status, 200);
   assert.equal((await mac.call(path + "/git/options", { maintenance: { branch: "develop" } }, phone)).status, 200);

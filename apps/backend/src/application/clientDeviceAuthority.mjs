@@ -20,6 +20,12 @@ function recordIcon(peers, report) {
   if (icon) for (const peer of peers) peer.deviceIcon = icon;
 }
 
+// The desktop and its delegated routes can share artwork, never credentials.
+export function recordHostIcon(shares, route, icon) {
+  const peers = shares.filter(s => s.hostId === route.hostId && s.hostIdentity === route.hostIdentity);
+  recordIcon(peers, icon);
+}
+
 // Apply the previous deadline once when loading stored authorizations.
 // Never reactivate a key that had already expired before the upgrade.
 export function restoreWorkspaceGrants(state, now = Date.now) {
@@ -256,6 +262,15 @@ export class ClientDeviceAuthority {
     const peers = state.devices.filter(d => !d.revoked && d.deviceKey === key);
     if (peers.some(d => d.remoteAccess)) for (const peer of peers) peer.remoteAccess = true;
     recordIcon(peers, report);
+  }
+
+  rememberHostIcon(route, icon) {
+    return this.change(state => {
+      // Another response, a revocation or a new enrollment may have won the queue.
+      const current = state.hostShares?.find(s => s.key === route.key);
+      if (!current || current.deviceIcon === icon) return unchanged;
+      recordHostIcon(state.hostShares, current, icon);
+    });
   }
 
   setRemoteAccess(input) {

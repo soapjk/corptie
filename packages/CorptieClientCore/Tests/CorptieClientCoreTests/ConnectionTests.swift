@@ -3,6 +3,30 @@ import Testing
 @testable import CorptieClientCore
 
 struct ConnectionTests {
+    @Test func streamReadyUsesOnlyRecognizedResponseIcons() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        for header in ["ubuntu", "../bad.svg", nil] {
+            let transport = BackendTransport(endpoint: endpoint, data: { _ in throw ClientConnectionError.invalidResponse },
+                bytes: { request in
+                    var headers = ["Content-Type": "text/event-stream"]
+                    headers["X-Corptie-Device-Icon"] = header
+                    let payload = #"{"schemaVersion":2,"pushPayloads":true,"eventRecovery":"server-snapshot","deviceIcon":"windows"}"#
+                    let stream = AsyncThrowingStream<Data, Error> { continuation in
+                        continuation.yield(Data("event: stream-ready\ndata: \(payload)\n\n".utf8))
+                        continuation.finish()
+                    }
+                    let response = try #require(HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers))
+                    return (BackendByteStream(chunks: stream), response)
+                })
+            var updates = ClientEvents(transport: transport).subscribeRealtime(sessionId: nil).makeAsyncIterator()
+            guard case .ready(let hello) = try await updates.next() else {
+                Issue.record("Missing stream-ready")
+                return
+            }
+            #expect(hello.deviceIcon == (header == "ubuntu" ? .ubuntu : nil))
+        }
+    }
+
     @Test func hostReadTransportRoutesProjectsAndRejectsWrites() async throws {
         let id = UUID()
         let endpoint = try BackendEndpoint(URL(string: "https://gateway.example")!)

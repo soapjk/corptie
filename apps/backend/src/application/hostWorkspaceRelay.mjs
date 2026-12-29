@@ -1,6 +1,7 @@
 import http from "node:http";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
+import { deviceIcon } from "./deviceIcon.mjs";
 
 export const enrollmentProgram = `import http.client, json, os, socket, stat, sys
 data = json.load(sys.stdin)
@@ -147,8 +148,18 @@ export async function proxyWorkspace({ req, res, route, path, open, authorize, h
       return revoke();
     }
     try { authorize(); } catch { response.destroy(); return revoke(); }
-    onDeviceIcon?.(response.headers["x-corptie-device-icon"]);
-    res.writeHead(response.statusCode, pick(response.headers, ["content-type","content-length","etag","content-range","accept-ranges","cache-control","x-corptie-image-variant","x-corptie-revision"]));
+    const headers = pick(response.headers, ["content-type","content-length","etag","content-range","accept-ranges",
+      "cache-control","x-corptie-image-variant","x-corptie-revision"]);
+    const icon = response.statusCode >= 200 && response.statusCode < 300 && deviceIcon(response.headers["x-corptie-device-icon"]);
+    if (icon) {
+      onDeviceIcon?.(icon);
+      // A reused grant may predate the first contact with this host. Pass the
+      // confirmed icon to the local desktop when its inventory stream opens.
+      if (route.deviceId === route.gatewayId && (path === "/client/v2/events" || path.startsWith("/client/v2/events?"))) {
+        headers["x-corptie-device-icon"] = icon;
+      }
+    }
+    res.writeHead(response.statusCode, headers);
     res.flushHeaders(); response.on("error", revoke); response.pipe(res);
   });
   upstream.once("upgrade", (response, remote, remaining) => {
