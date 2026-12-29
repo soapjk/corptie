@@ -360,8 +360,8 @@ export class ClientDeviceGateway {
         return reply(response, 200, { ...result, ...sameDevice, deviceIcon: await localDeviceIcon });
       }
       if (path === "/client/v1/hosts" && request.method === "GET") {
-        const hosts = (await this.hostRelay.directory(identity.deviceId)).map(({ hostId, name, scope, principalId, connectionId, deviceIcon }) => ({
-          hostId, name, scope, principalId, deviceIcon, ...(identity.deviceId === identity.serverId ? { connectionId } : {})
+        const hosts = (await this.hostRelay.directory(identity.deviceId)).map(({ hostId, name, scope, principalId, connectionId, hostIdentity, deviceIcon }) => ({
+          hostId, name, scope, principalId, deviceIcon, ...(identity.deviceId === identity.serverId ? { connectionId, hostIdentity } : {})
         }));
         return reply(response, 200, { schemaVersion: 1, gatewayId: identity.serverId, deviceIcon: await localDeviceIcon, hosts });
       }

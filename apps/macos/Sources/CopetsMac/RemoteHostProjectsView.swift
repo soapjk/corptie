@@ -57,19 +57,36 @@ struct ProjectAccessNotice: View {
     }
 }
 
-/// A saved SSH connection and its authorized workspace use different identifiers.
-/// Keep the reported family on the saved connection when it wins deduplication.
+/// The saved connection and the authorized workspace have different IDs.
+/// A directory response can arrive after a newer report from the live stream.
 @Observable @MainActor
 final class SSHDeviceIcons {
     static let shared = SSHDeviceIcons()
-    private var icons: [String: DeviceIcon] = [:]
+    private struct Key: Hashable {
+        let connectionID: String
+        let hostIdentity: String
+    }
+    private var icons: [Key: DeviceIcon] = [:]
 
-    func update(_ icon: DeviceIcon?, connectionID: String?) {
-        guard let icon, let connectionID, icons[connectionID] != icon else { return }
-        icons[connectionID] = icon
+    func restore(_ grants: [ClientSharedHost]) {
+        var restored: [Key: DeviceIcon] = [:]
+        for grant in grants {
+            guard let id = grant.connectionId, let identity = grant.hostIdentity else { continue }
+            let key = Key(connectionID: id, hostIdentity: identity)
+            restored[key] = DeviceIcon.preferred(icons[key], over: grant.deviceIcon)
+        }
+        if restored != icons { icons = restored }
     }
 
-    func icon(for id: String) -> DeviceIcon { icons[id] ?? .computer }
+    func update(_ icon: DeviceIcon?, for host: SSHConnectionResource) {
+        guard let icon, icon != .computer else { return }
+        let key = Key(connectionID: host.id, hostIdentity: host.hostIdentity)
+        if icons[key] != icon { icons[key] = icon }
+    }
+
+    func icon(for host: SSHConnectionResource) -> DeviceIcon {
+        icons[Key(connectionID: host.id, hostIdentity: host.hostIdentity)] ?? .computer
+    }
 }
 
 enum ProjectDevice: Identifiable, Equatable {
@@ -92,7 +109,7 @@ enum ProjectDevice: Identifiable, Equatable {
         switch self {
         case .cloud(let device): device.displayIcon
         case .shared(let host): host.deviceIcon ?? .computer
-        case .configured(let host): SSHDeviceIcons.shared.icon(for: host.id)
+        case .configured(let host): SSHDeviceIcons.shared.icon(for: host)
         }
     }
 
@@ -130,13 +147,12 @@ enum ProjectDevice: Identifiable, Equatable {
         if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
         let base = try await DesktopSessionSync.authenticatedTransport()
         let shared = try await base.sharedHosts().filter(\.canOperate)
-        for host in shared {
-            SSHDeviceIcons.shared.update(host.deviceIcon, connectionID: host.connectionId)
-        }
         if enrolledOnly {
             return shared.map(Self.shared).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
         }
         let connections = try await SSHWorkspaceHTTPClient().listConnections().connections
+        try Task.checkCancellation()
+        SSHDeviceIcons.shared.restore(shared)
         let registered = Set(connections.map(\.id))
         // Prefer the saved route for enrolled devices so an expired grant can be renewed.
         return (shared.filter { !registered.contains($0.connectionId ?? "") }.map(Self.shared)
@@ -158,7 +174,9 @@ enum ProjectDevice: Identifiable, Equatable {
             guard let target = try await base.sharedHosts().first(where: { $0.id == grant.hostId && $0.canOperate }) else {
                 throw ClientConnectionError.invalidCredential
             }
-            SSHDeviceIcons.shared.update(target.deviceIcon, connectionID: host.id)
+            if target.connectionId == host.id, target.hostIdentity == host.hostIdentity {
+                SSHDeviceIcons.shared.update(target.deviceIcon, for: host)
+            }
             return try base.workspaceTransport(to: target)
         }
     }

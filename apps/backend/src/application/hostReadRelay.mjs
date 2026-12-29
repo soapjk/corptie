@@ -1,8 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile, unlink, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { deviceError, validHostGrant } from "./clientDeviceAuthority.mjs";
+import { deviceError, recordHostIcon, validHostGrant } from "./clientDeviceAuthority.mjs";
 import { deviceIcon, localDeviceIcon } from "./deviceIcon.mjs";
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { ownerEndpoint } from "../runtime/system/host.mjs";
 import { enrollmentProgram, proxyWorkspace } from "./hostWorkspaceRelay.mjs";
 import { hostname } from "node:os";
@@ -65,13 +66,12 @@ export class HostReadRelay {
     this.active = new Map();
     this.connected = new Map();
     this.opening = 0;
+    this.iconWrite = null;
     this.releaseTimer = null;
     this.closed = false;
-    this.hostIcons = new Map();
     this.authority.onHostShareRemoved = share => {
       this.drop(share.hostId, share.deviceId);
       if (share.deviceId === this.authority.state.serverId) this.connected.get(share.hostId)?.response.end();
-      if (!this.authority.state.hostShares?.some(s => s.hostId === share.hostId)) this.hostIcons.delete(share.hostId);
     };
     this.authority.onHostReleasePending = () => this.scheduleRelease();
     this.scheduleRelease();
@@ -114,6 +114,7 @@ export class HostReadRelay {
     this.authority.onHostReleasePending = null;
     this.authority.onHostShareRemoved = null;
     await this.tail;
+    await this.iconWrite;
   }
 
   async retryReleases() {
@@ -252,14 +253,15 @@ export class HostReadRelay {
     this.opening++;
     try {
       await proxyWorkspace({ req, res, path, route, head, authorize,
-        onDeviceIcon: icon => this.rememberIcon(hostId, icon),
+        onDeviceIcon: icon => {
+          if (route.deviceIcon === icon || this.closed) return;
+          // Authority writes are serialized. Never hold the response stream on disk I/O.
+          this.iconWrite = this.authority.rememberHostIcon(route, icon)
+            .catch(error => logError("host-relay.device-icon", error));
+        },
         track: (close, emitter) => this.track(hostId, deviceId, close, emitter),
         open: r => this.ssh().transport.openBackendChannel(r) });
     } finally { this.opening--; }
-  }
-
-  rememberIcon(hostId, value) {
-    if (value && this.hostIcons.get(hostId) !== value && deviceIcon(value)) this.hostIcons.set(hostId, value);
   }
 
   list(deviceId) {
@@ -268,8 +270,8 @@ export class HostReadRelay {
     const owner = deviceId ?? state.serverId;
     return (state.hostShares ?? []).filter(s => s.deviceId === owner && s.scope === "workspace" && s.principalId
       && (owner === state.serverId || this.workspaceRoute(s.hostId, owner) === s))
-      .map(({ hostId, name, deviceId, scope, principalId, connectionId }) =>
-        ({ hostId, name, deviceId, scope, principalId, connectionId, deviceIcon: this.hostIcons.get(hostId) }));
+      .map(({ hostId, name, deviceId, scope, principalId, connectionId, hostIdentity, deviceIcon }) =>
+        ({ hostId, name, deviceId, scope, principalId, connectionId, hostIdentity, deviceIcon }));
   }
 
   incoming() {
@@ -340,14 +342,16 @@ export class HostReadRelay {
         authorize(next);
         const entries = next.hostShares ??= [];
         const existing = entries.find(s => s.hostId === hostId && s.deviceId === deviceId);
-        if (existing) Object.assign(existing, route);
-        else entries.push(route);
+        if (existing) {
+          if (existing.hostIdentity !== route.hostIdentity) delete existing.deviceIcon;
+          Object.assign(existing, route);
+        } else entries.push(route);
+        recordHostIcon(entries, route, deviceIcon(grant.deviceIcon));
       });
     } catch (error) {
       await this.release(route);
       throw error;
     }
-    this.rememberIcon(hostId, grant.deviceIcon);
     this.drop(hostId, deviceId);
     return { hostId };
   }

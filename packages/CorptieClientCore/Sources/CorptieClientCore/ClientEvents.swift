@@ -63,12 +63,14 @@ public struct ClientEvents: Sendable {
                             let update: ClientRealtimeUpdate
                             switch event.name {
                             case "stream-ready":
-                                let hello = try JSONDecoder().decode(ClientRealtimeReady.self, from: data)
+                                var hello = try JSONDecoder().decode(ClientRealtimeReady.self, from: data)
                                 guard hello.schemaVersion > 0 else { throw ClientConnectionError.invalidResponse }
                                 guard hello.schemaVersion == 2 else {
                                     throw ClientUpdateRequired(target: hello.schemaVersion > 2 ? .client : .backend,
                                                                feature: "sessions.events", required: max(2, hello.schemaVersion))
                                 }
+                                hello.deviceIcon = response.value(forHTTPHeaderField: "X-Corptie-Device-Icon")
+                                    .flatMap(DeviceIcon.init(rawValue:))
                                 ready = true
                                 update = .ready(hello)
                             case "inventory-delta", "inventory-part":
@@ -114,6 +116,8 @@ public struct ClientRealtimeReady: Decodable, Sendable {
     public let backgroundTimelines: Bool?
     public let eventRecovery: String
     public let automationNotifications: Bool?
+    /// Supplied by the authenticated workspace response, once per connection.
+    public fileprivate(set) var deviceIcon: DeviceIcon?
 }
 
 public struct ClientStateSnapshot: Decodable, Sendable {

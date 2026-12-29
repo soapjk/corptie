@@ -72,7 +72,6 @@ struct ClientDeviceInventory: Decodable {
     let devices: [Device]
     struct HostShare: Decodable {
         var connectionId: String? = nil
-        var deviceIcon: DeviceIcon? = nil
         let hostId: String
         let deviceId: String
         let name: String
@@ -155,13 +154,7 @@ struct ClientDevicesSettingsView: View {
     @State private var showHostSetup = false
     @State private var selectedSSHConnection: String?
     @State private var confirmReset = false
-    @State private var inventory: ClientDeviceInventory? {
-        didSet {
-            for host in inventory?.hostShares ?? [] {
-                SSHDeviceIcons.shared.update(host.deviceIcon, connectionID: host.connectionId)
-            }
-        }
-    }
+    @State private var inventory: ClientDeviceInventory?
     @State private var invite: ClientDeviceInvite?
     @State private var busy = false
     @State private var operationRevision = 0
@@ -593,7 +586,7 @@ struct SavedSSHDeviceRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 ConnectedDeviceRow(host.label, status: stopped ? L10n("后端已停止") : status.text,
-                    badge: DeviceBadge(id: host.id, icon: SSHDeviceIcons.shared.icon(for: host.id)),
+                    badge: DeviceBadge(id: host.id, icon: SSHDeviceIcons.shared.icon(for: host)),
                     route: .ssh, state: stopped ? nil : status.state,
                     direction: mutual ? .mutual : .outgoing) {
                     Button(L10n("设备详情")) { details.toggle() }

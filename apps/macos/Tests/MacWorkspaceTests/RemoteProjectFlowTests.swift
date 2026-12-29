@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import XCTest
 import SwiftUI
 import CorptieClientCore
@@ -220,6 +221,73 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertTrue(device.hasSameAccess(as: .cloud(try entry("renamed", 1))))
         XCTAssertFalse(device.hasSameAccess(as: .cloud(try entry("PC", 2))))
         XCTAssertTrue(CloudRemoteAccessController.mobileDirectory([pc]).isEmpty)
+    }
+
+    @MainActor func testSavedSSHIconsFollowThePinAndPreferTheLiveStreamToLateDiscovery() throws {
+        let cache = SSHDeviceIcons()
+        let host = SSHConnectionResource(connectionId: "saved", label: "Build", hostIdentity: "pin", hostAlias: "build")
+        let changed = SSHConnectionResource(connectionId: host.id, label: host.label, hostIdentity: "other", hostAlias: host.hostAlias)
+        let grant = try JSONDecoder().decode(ClientSharedHost.self, from: Data("""
+        {"hostId":"\(UUID())","name":"Build","scope":"workspace","principalId":"\(UUID())",
+         "connectionId":"saved","hostIdentity":"pin","deviceIcon":"ubuntu"}
+        """.utf8))
+        cache.restore([grant])
+        XCTAssertEqual(cache.icon(for: host), .ubuntu)
+        XCTAssertEqual(cache.icon(for: changed), .computer)
+        cache.update(.debian, for: host)
+        cache.restore([grant])
+        XCTAssertEqual(cache.icon(for: host), .debian)
+        cache.restore([])
+        XCTAssertEqual(cache.icon(for: host), .computer)
+        cache.restore([grant])
+        withObservationTracking { _ = cache.icon(for: host) } onChange: {
+            XCTFail("Repeated reports should not invalidate the selector")
+        }
+        cache.update(.ubuntu, for: host)
+        cache.update(nil, for: host)
+        cache.update(.computer, for: host)
+        cache.restore([grant])
+    }
+
+    @MainActor func testSSHIconUpdatesOnFirstStreamAndReconnectWithoutDeviceSettings() async throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let host = SSHConnectionResource(connectionId: UUID().uuidString, label: "Build", hostIdentity: "pin", hostAlias: "build")
+        let selected = ProjectDevice.configured(host)
+        let grant = ClientSharedHost(hostId: UUID(), name: host.label, scope: "workspace", principalId: UUID())
+        let endpoint = try BackendEndpoint(XCTUnwrap(URL(string: "http://127.0.0.1")))
+        let base = BackendTransport(endpoint: endpoint, data: { _ in
+            XCTFail("Resolving a stream icon should not require another request")
+            throw ClientConnectionError.invalidResponse
+        }, bytes: { request in
+            let url = try XCTUnwrap(request.url)
+            let resumed = url.query?.contains("stateRevision=1") == true
+            let ready = #"{"schemaVersion":2,"pushPayloads":true,"eventRecovery":"server-snapshot"}"#
+            let delta = resumed ? inventoryFrame(2, after: 1) : inventoryFrame(1)
+            let stream = AsyncThrowingStream<Data, Error> { continuation in
+                continuation.yield(Data("event: stream-ready\ndata: \(ready)\n\nevent: inventory-delta\ndata: \(delta)\n\n".utf8))
+                if !resumed { continuation.finish(throwing: URLError(.networkConnectionLost)) }
+            }
+            return (BackendByteStream(chunks: stream), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200,
+                httpVersion: nil, headerFields: ["Content-Type": "text/event-stream",
+                                                "X-Corptie-Device-Icon": resumed ? "debian" : "ubuntu"])))
+        })
+        let route = try base.workspaceTransport(to: grant)
+        let directory = DesktopProjectDirectory()
+        let project = try directory.insert(.init(host: selected, transport: route, id: "p", name: "Demo"))
+        XCTAssertEqual(selected.deviceIcon, .computer)
+        let stream = directory.observeInventory(host.id, route: route, cache: ClientInventoryStore(directory: temp))
+        defer { stream.cancel() }
+        for expected in [DeviceIcon.ubuntu, .debian] {
+            for _ in 0..<160 {
+                if selected.deviceIcon == expected { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(selected.deviceIcon, expected)
+            XCTAssertEqual(directory.titleDevice(for: project.id)?.icon, expected)
+            XCTAssertEqual(directory.creationHosts.first { $0.id != DesktopProjectDirectory.localID }?.device.icon, expected)
+        }
+        XCTAssertTrue(directory.connection(to: selected) === route)
     }
 
     @MainActor func testManualDisconnectPersistsOnlyForTheConfiguredSSHIdentity() async throws {

@@ -504,11 +504,13 @@ public struct ClientSharedHost: Decodable, Identifiable, Equatable, Sendable {
     public let scope: String?
     public let principalId: UUID?
     public let connectionId: String?
+    /// Only the desktop that owns the SSH connection receives its pinned identity.
+    public let hostIdentity: String?
     public var canOperate: Bool { scope == "workspace" && principalId != nil }
     // A first successful proxied request can supply the icon after the grant was read.
     public func sameRoute(as other: Self) -> Bool {
         hostId == other.hostId && name == other.name && scope == other.scope &&
-            principalId == other.principalId && connectionId == other.connectionId
+            principalId == other.principalId && connectionId == other.connectionId && hostIdentity == other.hostIdentity
     }
     public init(hostId: UUID, name: String, scope: String? = nil, principalId: UUID? = nil, deviceIcon: DeviceIcon? = nil) {
         self.deviceIcon = deviceIcon
@@ -517,6 +519,7 @@ public struct ClientSharedHost: Decodable, Identifiable, Equatable, Sendable {
         self.scope = scope
         self.principalId = principalId
         self.connectionId = nil
+        self.hostIdentity = nil
     }
     public var id: UUID { hostId }
 }

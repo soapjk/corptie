@@ -195,6 +195,12 @@ final class DesktopProjectDirectory: ObservableObject {
                         sessionId: nil, stateRevision: checkpoint, backgroundTimelineLimit: 0)
                     for try await event in stream {
                         guard !Task.isCancelled, let self, self.routes[host] === route else { return }
+                        if case .ready(let ready) = event {
+                            if let icon = ready.deviceIcon, case .configured(let saved) = self.hosts.first(where: { $0.id == host }) {
+                                SSHDeviceIcons.shared.update(icon, for: saved)
+                            }
+                            continue
+                        }
                         // The authenticated stream already multiplexes operation events.
                         if case .controlPage(let page) = event {
                             self.receiveRoles(page, host: host, route: route)
