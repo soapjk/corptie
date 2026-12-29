@@ -91,12 +91,15 @@ export class SessionCleanup {
       return receipt(input, await this.store.readSessionCleanupBatch(actor.id,input));
     }
     const preview = action === "preview";
-    if ((!preview && action !== "submit") || !fields(input,preview ? ["intent","projectId","targets","verify","cursor","includeManual"] : ["intent","projectId","targets","requestId"])
+    if ((!preview && action !== "submit") || !fields(input,preview ? ["intent","projectId","targets","verify","cursor","includeManual","check"] : ["intent","projectId","targets","requestId"])
       || !validId(input.projectId) || !["single","batch","completed"].includes(input.intent)) fail("CLEANUP_INVALID_SCOPE");
-    const {projectId,targets,requestId,verify,cursor,intent,includeManual} = input;
+    const {projectId,targets,requestId,verify,cursor,intent,includeManual,check} = input;
+    const progress=check==="progress";
+    if (check!==undefined && (!includeManual || verify!==undefined || (check!=="start" && !progress)
+        || (targets!==undefined)!==progress)) fail("CLEANUP_INVALID_SCOPE");
     // Clients without explicit selection support preselect every eligible row.
     // Never offer them an unreviewed or non-recommended session.
-    if (includeManual !== undefined && (includeManual !== true || intent!=="completed" || (!!targets !== (verify===true))))
+    if (includeManual !== undefined && (includeManual !== true || intent!=="completed" || (!!targets !== (verify===true || progress))))
       fail("CLEANUP_INVALID_SCOPE");
     // Older clients used a verified batch preview to select completed rows.
     // Ordinary explicit selection uses the unverified list and verifies on submit.
@@ -106,20 +109,26 @@ export class SessionCleanup {
       fail("CLEANUP_INVALID_SCOPE");
     if (!(preview && targets === undefined)) {
       if (!Array.isArray(targets) || !targets.length || targets.length > 500
-        || targets.some(t => !fields(t, preview ? ["workerSessionId","logicalSessionId"] : ["workerSessionId","logicalSessionId","stamp"])
+        || targets.some(t => !fields(t, progress ? ["workerSessionId","logicalSessionId","checking"] :
+            preview ? ["workerSessionId","logicalSessionId"] : ["workerSessionId","logicalSessionId","stamp"])
+          || (progress && !["inspecting","reviewing"].includes(t.checking))
           || t.workerSessionId !== t.logicalSessionId || !validId(t.logicalSessionId) || !/^(logical|session):\S+$/.test(t.logicalSessionId)
           || (!preview && (typeof t.stamp !== "string" || !/^[a-f0-9]{64}$/.test(t.stamp))))
         || new Set(targets.map(t=>t.workerSessionId)).size !== targets.length
         || new Set(targets.map(t=>t.logicalSessionId)).size !== targets.length) fail("CLEANUP_INVALID_SCOPE");
     }
     if (preview) {
-      const rows = await this.store.readSessionCleanupCandidates(projectId,targets ?? null,cursor ?? "",intent,
-        includeManual ? "manual" : "recommended");
+      // Unchanged work needs no database, history or Git reads. Polling can
+      // only observe the original selection, never schedule another check.
+      const changed=progress ? targets.filter(t=>!this.automation?.checking(projectId,t.workerSessionId,t.checking)) : targets;
+      if (progress && !changed.length) return {schemaVersion:1,items:[],next:null};
+      const rows = await this.store.readSessionCleanupCandidates(projectId,changed ?? null,cursor ?? "",intent,
+        progress ? "progress" : includeManual ? "manual" : "recommended");
       const next = !targets && rows.length > 100 ? rows[99].workerSessionId : null;
       if (next) rows.length = 100;
       const byId = new Map(rows.map(row => [row.workerSessionId,row]));
       const items = [];
-      const selectedRows = targets ?? rows;
+      const selectedRows = changed ?? rows;
       let position = 0;
       const inspectNext = async () => {
         while (position < selectedRows.length) {
@@ -155,6 +164,16 @@ export class SessionCleanup {
       };
       await Promise.all([inspectNext(),inspectNext()]);
       authenticate();
+      if (check==="start") this.automation?.checkMissing(projectId,items,byId);
+      if (check) for (const item of items) {
+        const id=item.workerSessionId;
+        if (item.reason==="CLEANUP_PENDING_INSPECTION") {
+          if (this.automation?.checking(projectId,id,"inspecting")) item.checking="inspecting";
+          else item.reason="INSPECTION_FAILED";
+        } else if (!item.reason && byId.get(id)?.needsReview) {
+          item.checking=this.automation?.checking(projectId,id,"reviewing") ? "reviewing" : "unavailable";
+        }
+      }
       return {schemaVersion:1,items,next};
     }
     if (!validRequest(requestId)) fail("INVALID_REQUEST_ID");

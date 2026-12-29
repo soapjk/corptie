@@ -32,7 +32,7 @@ function decisions(text, batch) {
 
 // Run at most one background prompt at a time, independently of the timer
 // that checks active grace periods and advances unfinished work.
-export async function reviewCleanupSessions({store, backgroundAgent, providerId, cwd, projects, signal}) {
+export async function reviewCleanupSessions({store, backgroundAgent, providerId, cwd, projects, signal, onBatch}) {
   for (const [projectId,ids] of projects) {
     for (let start=0;start<ids.length;start+=64) {
       signal.throwIfAborted();
@@ -69,6 +69,7 @@ export async function reviewCleanupSessions({store, backgroundAgent, providerId,
         signal.throwIfAborted();
         if (backgroundAgent.capabilityProviderId()!==providerId) return;
         await store.saveCleanupReviews(projectId,batch.map(({context,...binding},i)=>({...binding,...reviews[i]})));
+        onBatch?.(batch.map(row=>row.workerSessionId));
       }
     }
   }

@@ -1229,6 +1229,12 @@
 "其他可选" = "Other eligible sessions";
 "可选会话" = "Eligible sessions";
 "恢复推荐" = "Reset to recommended";
+"正在检查工作区…" = "Checking worktrees…";
+"正在评估清理建议…" = "Reviewing sessions…";
+"有 %lld 个会话暂时无法评估，可手动勾选。" = "Review unavailable for %lld. You can select them manually.";
+"本次已检查 %lld 个会话" = "Sessions checked this time · %lld";
+"正在评估 · 可手动勾选" = "Review in progress · Select manually";
+"暂时无法评估 · 可手动勾选" = "Review unavailable · Select manually";
 "待后台评估 · 可手动勾选" = "Awaiting background review · Select manually";
 "建议保留 · %@" = "Suggested to keep · %@";
 "已完成并合入" = "Completed and merged";

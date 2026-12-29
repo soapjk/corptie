@@ -218,6 +218,7 @@ struct TaskSessionCleanupTests {
         let client = TaskSessionCleanupClient { input, path in
             #expect(path == nil)
             #expect(input?.includeManual == true)
+            #expect(input?.check == .start)
             #expect(input?.targets == nil)
             #expect(input?.verify == nil)
             return .init(requestId: nil, items: [prepared, local, other, blocked], next: nil, finished: nil)
@@ -236,6 +237,122 @@ struct TaskSessionCleanupTests {
         selection.set(rows.chosen, checked: false)
         selection.set(rows.other, checked: true)
         #expect(selection.selected == ["extra"])
+    }
+
+    @Test func liveChecksShowProgressPublishRecommendationsAndRespectEdits() async throws {
+        let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
+        let cleanup = TaskSessionCleanup()
+        let cached = try choice("cached", recommended: true)
+        let waiting = try JSONDecoder().decode([TaskSessionCleanupItem].self, from: Data("""
+            [{"workerSessionId":"fix","logicalSessionId":"fix","sessionId":"session:fix",
+              "state":"retained","reason":"CLEANUP_PENDING_INSPECTION","checking":"inspecting"},
+             {"workerSessionId":"note","logicalSessionId":"note","sessionId":"session:note",
+              "state":"eligible","stamp":"preview","checking":"reviewing"}]
+            """.utf8))
+        let initial = TaskSessionCleanupClient { input, _ in
+            #expect(input?.check == .start && input?.includeManual == true)
+            return .init(requestId: nil, items: [cached] + waiting, next: nil, finished: nil)
+        }
+        let page = try await cleanup.page(scope, cursor: nil, client: initial, protected: { _ in [] })
+        var preview = TaskSessionCleanupPreview()
+        preview.append(page.items, completedOnly: true)
+        #expect(preview.total == 2 && preview.completed == 0 && preview.inspecting == 1)
+        #expect(preview.selection.selected == ["cached"])
+        let fix = try choice("fix", recommended: true)
+        let partial = TaskSessionCleanupClient { body, _ in
+            #expect(body?.check == .progress && body?.verify == nil)
+            let targets = Dictionary(uniqueKeysWithValues: (body?.targets ?? []).map { ($0.workerSessionId, $0.checking?.rawValue ?? "") })
+            #expect(targets.count == 2)
+            #expect(targets["fix"] == "inspecting")
+            #expect(targets["note"] == "reviewing")
+            return .init(requestId: nil, items: [fix], next: nil, finished: nil)
+        }
+        let first = try await cleanup.updates(scope, preview: preview, client: partial, protected: { items in
+            #expect(items.map(\.id) == ["fix"])
+            return []
+        })
+        try preview.apply(first)
+        #expect(preview.completed == 1 && preview.inspecting == 0 && preview.isChecking)
+        #expect(preview.selection.selected == ["cached","fix"])
+        preview.selection.set([fix], checked: false)
+        let note = try choice("note", recommended: true)
+        let finish = TaskSessionCleanupClient { input, _ in
+            #expect(input?.targets?.map(\.workerSessionId) == ["note"])
+            return .init(requestId: nil, items: [note], next: nil, finished: nil)
+        }
+        let last = try await cleanup.updates(scope, preview: preview, client: finish, protected: { _ in [] })
+        try preview.apply(last)
+        #expect(!preview.isChecking && preview.completed == preview.total)
+        #expect(preview.items.map(\.id) == ["cached","fix","note"])
+        #expect(preview.selection.selected == ["cached"])
+        let all = preview.items
+        preview.selection.restoreRecommendations(all)
+        #expect(preview.selection.selected == ["cached","fix","note"])
+        let unused = TaskSessionCleanupClient { _,_ in throw ClientConnectionError.invalidResponse }
+        let empty = try await cleanup.updates(scope, preview: preview, client: unused, protected: { _ in [] })
+        #expect(empty.isEmpty)
+    }
+
+    @Test func progressRetainsChangedTargetsAndDraftsAndStopsWhenModelIsUnavailable() async throws {
+        let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
+        let cleanup = TaskSessionCleanup()
+        let pending = try JSONDecoder().decode([TaskSessionCleanupItem].self, from: Data("""
+            [{"workerSessionId":"a","logicalSessionId":"a","sessionId":"session:a","state":"eligible","stamp":"old","checking":"reviewing"},
+             {"workerSessionId":"b","logicalSessionId":"b","sessionId":"session:b","state":"eligible","stamp":"preview","checking":"reviewing"},
+             {"workerSessionId":"c","logicalSessionId":"c","sessionId":"session:c","state":"eligible","stamp":"preview","checking":"reviewing"}]
+            """.utf8))
+        var preview = TaskSessionCleanupPreview()
+        preview.append(pending, completedOnly: true)
+        preview.selection.set(pending, checked: true)
+        let unavailable = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+            {"workerSessionId":"c","logicalSessionId":"c","sessionId":"session:c","state":"eligible","stamp":"preview","checking":"unavailable"}
+            """.utf8))
+        let values = try [unavailable, choice("b", recommended: true), choice("a", recommended: true)]
+        let client = TaskSessionCleanupClient { _, _ in
+            .init(requestId: nil, items: values, next: nil, finished: nil)
+        }
+        let changes = try await cleanup.updates(scope, preview: preview, client: client, protected: { _ in ["b"] })
+        try preview.apply(changes)
+        #expect(preview.items.map(\.reason) == ["CLEANUP_SCOPE_CHANGED","LOCAL_DRAFT",nil])
+        #expect(preview.selection.selected == ["c"])
+        #expect(!preview.isChecking && preview.unavailable == 1)
+    }
+
+    @Test func remoteWorkspacePreservesTheCheckAndScopesProgressTargets() async throws {
+        let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+            let url = try #require(request.url)
+            #expect(url.path.hasSuffix("/api/client/v1/session-cleanups/preview"))
+            let data = try #require(request.httpBody)
+            let input = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(input["projectId"] as? String == "work:one")
+            #expect(input["includeManual"] as? Bool == true)
+            #expect(input["intent"] as? String == "completed")
+            let result: String
+            if input["check"] as? String == "start" {
+                #expect(input["targets"] == nil)
+                result = #"{"schemaVersion":1,"items":[{"logicalSessionId":"logical:row","workerSessionId":"logical:row","sessionId":"runtime:1","state":"eligible","stamp":"s","checking":"reviewing"}]}"#
+            } else {
+                #expect(input["check"] as? String == "progress")
+                let targets = try #require(input["targets"] as? [[String: String]])
+                #expect(targets == [["logicalSessionId":"logical:row","workerSessionId":"logical:row","checking":"reviewing"]])
+                result = #"{"schemaVersion":1,"items":[{"logicalSessionId":"logical:row","workerSessionId":"logical:row","sessionId":"runtime:1","state":"eligible","stamp":"s","recommendCleanup":true}]}"#
+            }
+            return (Data(result.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let route = try transport.workspaceTransport(to: device)
+        let deviceScope = try #require(route.workspaceScope)
+        let client = try TaskSessionCleanupClient(workspace: route)
+        let scope = TaskSessionCleanupScope(projectId: deviceScope.scopedID("work:one"), completedOnly: true)
+        let cleanup = TaskSessionCleanup()
+        let page = try await cleanup.page(scope, cursor: nil, client: client, protected: { _ in [] })
+        var preview = TaskSessionCleanupPreview()
+        preview.append(page.items, completedOnly: true)
+        #expect(preview.isChecking && preview.selection.selected.isEmpty)
+        let changes = try await cleanup.updates(scope, preview: preview, client: client, protected: { _ in [] })
+        try preview.apply(changes)
+        #expect(!preview.isChecking)
+        #expect(preview.selection.selected == [deviceScope.scopedID("logical:row")])
     }
 
     @Test func manuallyChosenUnreviewedTaskSubmitsWithoutModelPolling() async throws {

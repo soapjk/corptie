@@ -3387,7 +3387,7 @@ if (!developmentPreview) {
     scheduledSessionTaskService.start();
     projectSessionAutomation = new ProjectSessionAutomation({
       cleanup:taskDeletionService.quick, continuations:checklistContinuationService,
-      review:(projects,signal)=>taskSummaryService.reviewCleanup(projects,signal)
+      review:(projects,signal,onBatch)=>taskSummaryService.reviewCleanup(projects,signal,onBatch)
     });
     taskDeletionService.quick.automation=projectSessionAutomation;
     projectSessionAutomation.start();

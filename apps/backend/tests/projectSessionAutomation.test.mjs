@@ -307,7 +307,7 @@ test("a scheduled scan reads recommended sessions in bounded batches and skips t
   assert.equal(f.starts.length,0);
 });
 
-test("a missing model result stays unselected and opening the sheet never starts an evaluation",async()=>{
+test("a passive preview or verification of a previous selection never schedules a review",async()=>{
   const f=fixture(false);
   let count=0;
   f.item.reason="CLEANUP_PENDING_REVIEW";
@@ -324,6 +324,140 @@ test("a missing model result stays unselected and opening the sheet never starts
   assert.equal(r.items[0].stamp,null);
   assert.equal(count,1);
   await f.service.stop();
+});
+
+const opened={projectId,intent:"completed",includeManual:true,check:"start"};
+const progress=(checking,ids=[id])=>({...opened,check:"progress",
+  targets:ids.map(key=>({workerSessionId:key,logicalSessionId:key,checking}))});
+
+test("opening fills only missing reviews, joins scheduled work and returns only changed rows",async t=>{
+  const f=fixture(false);
+  const agent=Promise.withResolvers(), started=Promise.withResolvers();
+  t.after(()=>{agent.resolve();return f.service.stop();});
+  const existing="session:cached", second="session:second";
+  const ids=[existing,id,second],reviewed=new Set([existing]),reads=[];
+  let inspections=0, batches=0, report;
+  const inspect=f.cleanup.deletion.inspect;
+  f.cleanup.deletion.inspect=async(...args)=>{ inspections++;return inspect(...args); };
+  f.store.readProjectAutomationPage=async()=>({items:ids.map(id=>({id,projectId,action:"cleanup"}))});
+  f.store.readSessionCleanupCandidates=async(_project,targets,_cursor,_intent,purpose)=>{
+    reads.push(purpose);
+    return (targets?.map(t=>t.workerSessionId)??ids).map(key=>({...f.item,sessionId:key,workerSessionId:key,
+      logicalSessionId:key,lastActivityAt:-60*60_000,needsReview:!reviewed.has(key),recommendCleanup:reviewed.has(key)}));
+  };
+  await f.service.tick();
+  f.service.review=async(projects,signal,onBatch)=>{
+    batches++;
+    report=onBatch;
+    started.resolve([...projects]);
+    await agent.promise;
+  };
+  const page=await f.cleanup.handle("preview",opened,mac);
+  assert.deepEqual(await started.promise,[[projectId,[id,second]]]);
+  assert.deepEqual(page.items.map(item=>item.checking),[undefined,"reviewing","reviewing"]);
+  assert.ok(page.items.every(item=>item.state==="eligible" && item.stamp));
+  assert.equal(page.items[0].recommendCleanup,true);
+  assert.equal(page.items[1].recommendCleanup,false);
+  await f.cleanup.handle("preview",opened,phone);
+  const before=reads.length;
+  assert.deepEqual((await f.cleanup.handle("preview",progress("reviewing",[id,second]),phone)).items,[]);
+  assert.equal(reads.length,before);
+  reviewed.add(id);
+  report([id]);
+  const changed=await f.cleanup.handle("preview",progress("reviewing",[id,second]),mac);
+  assert.equal(reads.at(-1),"progress");
+  assert.deepEqual(changed.items.map(item=>item.workerSessionId),[id]);
+  assert.equal(changed.items[0].recommendCleanup,true);
+  assert.equal(changed.items[0].stamp,page.items[1].stamp);
+  reviewed.add(second);
+  agent.resolve();
+  await Promise.all([...f.service.pending]);
+  const final=await f.cleanup.handle("preview",opened,phone);
+  assert.ok(final.items.every(item=>item.recommendCleanup && !item.checking));
+  assert.equal(batches,1);
+  assert.equal(inspections,3);
+  assert.equal(f.starts.length,0);
+});
+
+test("a cold sheet can select after inspection, before inference, and never triggers automatic deletion",async t=>{
+  const f=fixture();
+  Object.assign(f.item,{lastActivityAt:-60*60_000,needsReview:true,recommendCleanup:false,automatic:false});
+  const gate=Promise.withResolvers(), model=Promise.withResolvers();
+  t.after(()=>{gate.resolve();model.resolve();return f.service.stop();});
+  const inspect=f.cleanup.deletion.inspect;
+  let calls=0,inspections=0;
+  f.cleanup.deletion.inspect=async(...args)=>{inspections++;await gate.promise;return inspect(...args);};
+  f.service.review=async()=>{
+    calls++;
+    await model.promise;
+    Object.assign(f.item,{needsReview:false,recommendCleanup:true,automatic:true});
+  };
+  for (const actor of [mac,phone]) {
+    const [item]=(await f.cleanup.handle("preview",opened,actor)).items;
+    assert.equal(item.checking,"inspecting");
+    assert.equal(item.stamp,null);
+  }
+  assert.deepEqual((await f.cleanup.handle("preview",progress("inspecting"),mac)).items,[]);
+  gate.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  const [ready]=(await f.cleanup.handle("preview",progress("inspecting"),phone)).items;
+  assert.equal(ready.checking,"reviewing");
+  assert.equal(ready.state,"eligible");
+  assert.ok(ready.stamp);
+  model.resolve();
+  await Promise.all([...f.service.pending]);
+  const [approved]=(await f.cleanup.handle("preview",progress("reviewing"),phone)).items;
+  assert.equal(approved.checking,undefined);
+  assert.equal(approved.recommendCleanup,true);
+  assert.equal(approved.stamp,ready.stamp);
+  assert.equal(inspections,1);
+  assert.equal(calls,1);
+  assert.equal(f.starts.length,0);
+  f.service.windows.get(id).checkedAt-=13*60_000;
+  assert.equal((await f.cleanup.handle("preview",opened,mac)).items[0].checking,"inspecting");
+  await Promise.all([...f.service.pending]);
+  assert.equal(inspections,2);
+  assert.equal(calls,1);
+  assert.equal(f.starts.length,0);
+});
+
+test("the sheet follows an in-flight timer review; unavailable reviews stop without re-enqueue",async t=>{
+  const f=fixture(false);
+  const gate=Promise.withResolvers();
+  t.after(()=>{gate.resolve();return f.service.stop();});
+  Object.assign(f.item,{lastActivityAt:-60*60_000,needsReview:true,recommendCleanup:false});
+  f.store.readProjectAutomationPage=async()=>({items:[{id,projectId,action:"cleanup",needsReview:true}]});
+  let calls=0;
+  f.service.review=async()=>{calls++;await gate.promise;};
+  await f.service.tick();
+  assert.equal((await f.cleanup.handle("preview",opened,phone)).items[0].checking,"reviewing");
+  gate.resolve();
+  await Promise.all([...f.service.pending]);
+  const [item]=(await f.cleanup.handle("preview",progress("reviewing"),mac)).items;
+  assert.equal(item.checking,"unavailable");
+  assert.equal(item.recommendCleanup,false);
+  assert.equal(item.state,"eligible");
+  assert.equal(calls,1);
+});
+
+test("checks require an authorized completed list and progress cannot expand the target or start work",async t=>{
+  const f=fixture(false);
+  t.after(()=>f.service.stop());
+  let calls=0;
+  f.service.review=async()=>{calls++;};
+  f.item.needsReview=true;
+  for (const input of [{...opened,intent:"batch"},{...opened,includeManual:false},{...opened,verify:true},
+    {...opened,check:"progress"},progress("invalid"),{...progress("reviewing"),check:"start"},
+    {...progress("inspecting"),verify:true},{...progress("reviewing"),cursor:"after"}])
+    await assert.rejects(f.cleanup.handle("preview",input,mac),{code:"CLEANUP_INVALID_SCOPE"});
+  let auth=0;
+  await assert.rejects(f.cleanup.handle("preview",opened,phone,()=>{
+    if (++auth===2) throw Object.assign(new Error("revoked"),{code:"DEVICE_AUTH_CHANGED"});
+  }),{code:"DEVICE_AUTH_CHANGED"});
+  await f.cleanup.handle("preview",progress("reviewing"),mac);
+  assert.equal(calls,0);
+  assert.equal(f.service.inspecting.size,0);
+  assert.equal(f.starts.length,0);
 });
 
 test("batch inference stays off the two-minute advance path and groups sessions by project",async()=>{
