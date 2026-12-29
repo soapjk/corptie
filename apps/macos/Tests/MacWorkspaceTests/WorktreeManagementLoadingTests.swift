@@ -478,7 +478,7 @@ struct WorktreeManagementLoadingTests {
             switch tab {
             case .console: page = AnyView(UnifiedConsoleView())
             case .automations: page = AnyView(AutomationsView())
-            case .worktrees: page = AnyView(WorktreeManagementView(client: client))
+            case .worktrees: page = AnyView(WorktreeManagementView(router: router, directory: DesktopProjectDirectory(), client: client))
             case .resources: page = AnyView(MacResourcePage(router: router))
             case .settings: page = AnyView(SettingsView(loadsSettings: false))
             }
@@ -551,7 +551,7 @@ struct WorktreeManagementLoadingTests {
         let sidebar = TabSidebarState(tab: .worktrees)
         let chrome = MainSidebar(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
         chrome.setAnimationTarget(true)
-        let view = WorktreeManagementView(client: client, sidebar: chrome).environmentObject(router).environmentObject(sidebar)
+        let view = WorktreeManagementView(router: router, directory: DesktopProjectDirectory(), client: client, sidebar: chrome).environmentObject(router).environmentObject(sidebar)
         let host = NSHostingView(rootView: view)
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 1300, height: 850), styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
@@ -644,7 +644,7 @@ struct WorktreeManagementLoadingTests {
         let view = HStack(spacing: 0) {
             MainSidebarSlot(controller: controller).frame(width: 312).background(WorkbenchStyle.sidebarColor)
             Divider()
-            WorktreeManagementView(client: client, sidebar: chrome, backendClient: backend) {
+            WorktreeManagementView(directory: DesktopProjectDirectory(), client: client, sidebar: chrome, backendClient: backend) {
                 ClientWorkerSessionHierarchyAPI(transport: transport, surface: .local)
             }
             .environmentObject(TabSidebarState(tab: .worktrees))

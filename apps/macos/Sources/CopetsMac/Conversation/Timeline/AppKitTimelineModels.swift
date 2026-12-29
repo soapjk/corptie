@@ -71,6 +71,7 @@ struct AppKitChatTimelineRow: Identifiable {
     var automationDisclosure: MacAutomationDisclosure?
     var replyIdentity: ConversationReplyIdentity? = nil
     var replyIdentityHeight: CGFloat { replyIdentity == nil ? 0 : ReplyIdentityLayout.topSpacing + ReplyIdentityLayout.headerHeight + ReplyIdentityLayout.bottomSpacing }
+    var resourceItemID: String? = nil
     var forkItemID: String? = nil
     var queuedMessageTaskID: String? = nil
     var failedSubmissionID: String? = nil

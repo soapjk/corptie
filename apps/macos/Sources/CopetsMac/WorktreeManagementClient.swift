@@ -33,6 +33,8 @@ final class WorktreeManagementClient: ObservableObject {
     @Published private(set) var inspectingGitHubPushWorktreeIds: Set<String> = []
 
     let remote: BackendTransport?
+    var accessIsCurrent: (@MainActor () -> Bool)?
+    private var listGeneration = 0
     private let baseURL: URL
     private let session: URLSession
     private let cacheLifetime: TimeInterval
@@ -93,6 +95,7 @@ final class WorktreeManagementClient: ObservableObject {
     }
 
     func activate() async {
+        guard !isLoading else { return }
         let hasVisibleContent = !repositories.isEmpty
         if hasVisibleContent,
            let lastAutomaticRefreshAt,
@@ -104,16 +107,24 @@ final class WorktreeManagementClient: ObservableObject {
 
     func loadRepositories(
         forceSelectedReload: Bool = false,
-        presentsLoadingState: Bool = true
+        presentsLoadingState: Bool = true,
+        listOnly: Bool = false
     ) async {
         guard !(isMutating && candidate != nil) else { return }
+        listGeneration += 1
+        let generation = listGeneration
         let startedAt = now()
         if presentsLoadingState { isLoading = true }
         defer { if presentsLoadingState { isLoading = false } }
         do {
             let envelope: ManagedRepositoryListEnvelope = try await get("worktree-management/repositories")
+            guard !Task.isCancelled, generation == listGeneration, accessIsCurrent?() != false else { return }
             repositoryListMilliseconds = milliseconds(since: startedAt)
             repositories = envelope.repositories
+            if listOnly {
+                errorMessage = nil
+                return
+            }
             let previousRepositoryId = selection.repositoryId
             if !repositories.contains(where: { $0.id == previousRepositoryId }) {
                 selection.reconcile(repositories: repositories)
@@ -135,6 +146,7 @@ final class WorktreeManagementClient: ObservableObject {
             if listLoadState == .loaded || repositories.isEmpty { lastAutomaticRefreshAt = now() }
             else { lastAutomaticRefreshAt = nil }
         } catch {
+            guard generation == listGeneration, !Task.isCancelled else { return }
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.loadRepositories")
             guard !Self.isCancellation(error) else { return }
             errorMessage = error.localizedDescription
@@ -143,7 +155,7 @@ final class WorktreeManagementClient: ObservableObject {
     }
 
     func selectRepository(_ id: String?) async {
-        guard !isMutating, selection.repositoryId != id else { return }
+        guard !isMutating, selection.repositoryId != id || (detail == nil && !isLoading) else { return }
         gitHubPushInspectionTask?.cancel()
         discardCandidateReview()
         selection.repositoryId = id
@@ -1526,6 +1538,7 @@ final class WorktreeManagementClient: ObservableObject {
         body: Data?,
         queryItems: [URLQueryItem] = []
     ) async throws -> Response {
+        guard accessIsCurrent?() != false else { throw ClientConnectionError.invalidCredential }
         let pathURL: URL
         if let remote {
             guard remote.workspaceScope != nil,

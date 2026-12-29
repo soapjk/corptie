@@ -7,6 +7,22 @@ import CorptieClientCore
 @testable import CorptieConversation
 
 @MainActor @Suite struct ResourceLibraryTests {
+    @Test func systemPreviewAndExternalEditorsAreLimitedToDocuments() throws {
+        for mime in ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                     "application/vnd.openxmlformats-officedocument.presentationml.presentation"] {
+            #expect(DocumentFileType.usesSystemPreview(mime))
+            #expect(!DocumentFileType.canOpen(mime, fileName: "copy.command"))
+        }
+        #expect(DocumentFileType.canOpen("application/pdf; version=1.7", fileName: "Report.PDF"))
+        #expect(!DocumentFileType.canOpen("application/pdf", fileName: "Report.pdf.app"))
+        #expect(!DocumentFileType.canOpen("text/plain", fileName: "run.sh"))
+        #expect(!DocumentFileType.canOpen("application/vnd.ms-excel.sheet.macroEnabled.12"))
+        #expect(!DocumentFileType.canOpen("text/html"))
+        #expect(!DocumentFileType.canOpen("application/octet-stream", fileName: "report.pdf"))
+        #expect(!DocumentFileType.usesSystemPreview("image/jpeg"))
+    }
+
     private static let names = [
         "macOS Worktree 管理页 · 深色实装截图.png", "macOS Worktree 管理页 · 浅色实装截图.png",
         "投轨 Mac 版 · Agent 访问页设计稿", "我的账号与设备管理修正方案.md", "Worktree 管理页设计方案.pdf",
@@ -70,6 +86,34 @@ import CorptieClientCore
         restored.forget("two")
         #expect(restored.recentIDs == ["four", "three"])
         #expect(ResourceLibraryState().recentIDs.isEmpty)
+    }
+
+    @Test func mergedCatalogSeparatesIdenticalIDsGrantsCursorsAndProjectFilters() async throws {
+        let api = try client(page: page(count: 2, more: true))
+        let a = ResourceDevice(key: "host/a", name: "同名", api: { api }, openSession: { _ in })
+        let b = ResourceDevice(key: "host/b", name: "同名", api: { api }, openSession: { _ in })
+        let offline = ResourceDevice(key: "host/c", name: "C", issue: "离线",
+                                     api: { Issue.record("offline host must not be queried"); return api }, openSession: { _ in })
+        let devices = [a, b, offline]
+        let store = ResourceBrowserStore()
+        await store.load(devices: devices, query: "", project: "", status: "all", sort: "updated")
+        #expect(Set(store.items.map(\.id)).count == 4)
+        #expect(store.counts["all"] == 2000)
+        #expect(store.error?.contains("离线") == true)
+        #expect(store.cursor == "next")
+        let first = try #require(store.items.first { $0.id == a.scoped("artifact:0") })
+        #expect(try a.original(first).id == "artifact:0")
+        #expect(throws: ClientConnectionError.outsideEndpoint) { try b.original(first) }
+        let link = ClientResourceFocus(id: "artifact:0", version: 3, hash: "fixed", projectId: "work:one", referenceId: "ref:fixed")
+        #expect(a.raw(a.scoped(link)) == link)
+        #expect(b.raw(a.scoped(link)) == nil)
+        #expect([b].device(for: a.scoped(link).id) == nil)
+        await store.load(devices: devices, query: "", project: "", status: "all", sort: "updated", more: true)
+        #expect(store.cursor == nil)
+        #expect(store.items.count == 4)
+        await store.load(devices: devices, query: "", project: b.scoped("work:one"), status: "all", sort: "updated")
+        #expect(store.items.count == 2)
+        #expect(store.items.allSatisfy { b.raw($0.id) != nil })
     }
 
     @Test func countsPinsAndPagingFollowTheAuthorizedScope() async throws {
@@ -251,8 +295,65 @@ import CorptieClientCore
         #expect(revealed == [selected, selected])
     }
 
+    @Test(arguments: ["application/pdf", "image/png", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"])
+    func remoteBinaryPreviewWaitsForOneExplicitAction(mime: String) async throws {
+        _ = NSApplication.shared
+        let catalog = try page()
+        let payload = try #require(JSONSerialization.jsonObject(with: catalog) as? [String: Any])
+        let rows = try #require(payload["items"] as? [[String: Any]])
+        var row = rows[3]
+        row["capabilities"] = ["read", "export"]
+        let record = String(decoding: try JSONSerialization.data(withJSONObject: row), as: UTF8.self)
+        let metadata = Data("""
+        {"schemaVersion":1,"resource":\(record),"versions":[
+          {"version":3,"byteLength":3145728,"mimeType":"\(mime)","approvalStatus":"draft","createdAt":"now"}],
+          "references":[],"targets":[],"versionsTruncated":false,"referencesTruncated":false}
+        """.utf8)
+        let log = LibraryReadLog()
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:47321")!), data: { request in
+            let url = try #require(request.url)
+            let data: Data
+            switch url.lastPathComponent {
+            case "projects": data = Data(#"{"schemaVersion":1,"items":[],"hasMore":false}"#.utf8)
+            case "resources": data = catalog
+            case "read", "commands":
+                await log.record([URLQueryItem(name: url.lastPathComponent, value: nil)])
+                throw URLError(.networkConnectionLost)
+            default: data = metadata
+            }
+            return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let browser = ResourceBrowser(focus: .constant(.init(id: "artifact:3", version: 3)), active: true,
+            projects: [("work:one", "Corptie")], api: { ClientResourceAPI(transport: transport, route: .pairedDevice) },
+            openSession: { _ in }, columnLayout: .init(sidebarBackground: .white, readingBackground: .white),
+            desktopColumns: { _, reader, _, _, _ in reader })
+        let host = NSHostingView(rootView: browser.environment(\.locale, Locale(identifier: "zh-Hans"))
+            .environment(\.accessibilityEnabled, true))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 960, height: 650),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        window.orderBack(nil)
+        let action = mime == "image/png" ? "加载原图" : "系统预览"
+        for _ in 0..<60 {
+            if conversationTestControls(host).contains(where: { $0.text == action }) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(await log.reads.isEmpty)
+        let controls = conversationTestControls(host).filter { $0.role == .button }
+        let button: AnyObject = try #require(controls.first { $0.text == action }?.element, "Actions: \(controls.map(\.text))")
+        try #require(button.accessibilityPerformPress?() == true)
+        for _ in 0..<40 {
+            if await !log.reads.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(await log.reads.map { $0.first?.name } == ["commands"])
+    }
+
     @Test(arguments: [false, true])
-    func desktopReaderOpensTheDisplayedDraftOrSessionPinWithoutReloadingOnResize(pinned: Bool) async throws {
+    func desktopReaderPreservesDraftOrSessionPinWithoutExposingPrivateStorageOnResize(pinned: Bool) async throws {
         _ = NSApplication.shared
         let start = "<!doctype html><meta charset=utf-8><style>button{width:123px}</style><!--"
         let first = start + String(repeating: " ", count: 65536 - start.utf8.count - 3) + "-->"
@@ -383,9 +484,12 @@ import CorptieClientCore
             try press("预览")
             _ = try await readyWeb()
         } else { #expect(findWeb(host) == nil) }
-        try press("打开")
-        try await Task.sleep(for: .milliseconds(60))
-        #expect(opened == [focus])
+        let controls = conversationTestControls(host)
+        #expect(!controls.contains { $0.role == .button && ["打开", "保存并打开…"].contains($0.text) })
+        #expect(opened.isEmpty)
+        let detail = try JSONDecoder().decode(ClientResourceDetail.self, from: metadata)
+        let selected = try detail.selection(for: focus)
+        #expect(detail.fileFocus(for: selected, original: focus) == focus)
         let requests = await log.reads
         #expect(requests.count == (pinned ? 1 : 2))
         if !pinned {

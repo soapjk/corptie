@@ -1,9 +1,10 @@
 import { coordinationExecutionPolicy } from "../domain/coordinationDelegation.mjs";
+import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { isMainThread } from "node:worker_threads";
 
 // One read transaction returns the route and its Session together. Provider
 // aliases/runtime capabilities are resolved by the caller from this data.
-export function getSessionReferenceData(store, requestedSessionId, { includeReadinessContract = false, prepareMessage = false, includeRoleName = false } = {}) {
+export function getSessionReferenceData(store, requestedSessionId, { includeReadinessContract = false, prepareMessage = false, includeRoleName = false, includeWorkspaceFiles = false } = {}) {
   if (isMainThread) throw new Error("Session route reads require a database Worker.");
   const requested = typeof requestedSessionId === "string" ? requestedSessionId.trim() : "";
   if (!requested) return null;
@@ -19,6 +20,24 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
       lifecycleState: logical.lifecycleState, parentLogicalSessionId: logical.parentLogicalSessionId };
   }
   const data = { requestedSessionId: requested, sessionId, session, logical };
+  if (includeWorkspaceFiles) {
+    const binding = logical?.activeBinding;
+    if (session.sessionKind === "worker" && session.workerSessionId && !session.archived && !session.deleting &&
+        !session.awaitingStartupBinding && !logical?.deleting && !logical?.transitionState && logical?.repositoryId &&
+        logical.activeWorkspaceId && binding?.state === "active" && binding.bindingId &&
+        binding.routingVersion === logical.routingVersion && binding.worktreeId === logical.activeWorkspaceId) {
+      const worker = store.getWorkerSession(logical.logicalSessionId);
+      const tree = store.getGitWorktree(logical.activeWorkspaceId);
+      if (worker?.id === session.workerSessionId && worker.legacy_session_id === session.id &&
+          worker.project_id === session.projectId && !worker.archived && !worker.deletion_status &&
+          worker.creation_state === "ready" && tree?.repositoryId === logical.repositoryId &&
+          tree.availability === "available" && (tree.canonicalPath || tree.path) === binding.boundCwd &&
+          projectGitHandlers.getWorktreeProjectId(store, tree.worktreeId) === worker.project_id) {
+        data.workspaceFiles = { root: binding.boundCwd, worktreeId: tree.worktreeId, projectId: session.projectId,
+          sessionId: logical.logicalSessionId, bindingId: binding.bindingId, routingVersion: logical.routingVersion };
+      }
+    }
+  }
   if (includeRoleName) {
     if (session.agentId) data.roleName = store.selectOne("SELECT name FROM agents WHERE agent_id = ?", [session.agentId])?.name ?? null;
   }

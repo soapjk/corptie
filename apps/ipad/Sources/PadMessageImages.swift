@@ -1,7 +1,6 @@
 import SwiftUI
 import Observation
 import UIKit
-import QuickLook
 import ImageIO
 import CorptieClientCore
 import CorptieConversation
@@ -13,71 +12,12 @@ struct PadMessageResourceViewer: View {
     let sessionID: String
     let itemID: String
     let resource: ConversationLocalResource
-    @Environment(\.dismiss) private var dismiss
-    @State private var localURL: URL?
-    @State private var failure = false
-    @State private var retry = 0
-
     var body: some View {
-        NavigationStack {
-            Group {
-                if let localURL {
-                    PadResourceQuickLook(url: localURL)
-                } else if failure {
-                    ContentUnavailableView {
-                        Label("附件暂时无法打开", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text("请检查连接。文件也可能已被移除、超出大小限制，或不在此会话允许访问的范围内。")
-                    } actions: {
-                        Button("重试") { retry += 1 }.buttonStyle(.corptieAction)
-                    }
-                } else { ProgressView("正在加载附件…") }
-            }
-            .navigationTitle(resource.fileName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) } }
-        }
-        .task(id: retry) {
-            failure = false
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("message-resource-\(UUID().uuidString)")
-            do {
-                let api = ClientSessionAPI(transport: try await connection.transport())
-                let bytes = try await api.resource(sessionId: sessionID, itemId: itemID, path: resource.path)
-                try Task.checkCancellation()
-                let saved = try await Task.detached(priority: .userInitiated) {
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    let url = directory.appendingPathComponent(resource.fileName)
-                    try bytes.write(to: url, options: [.atomic, .completeFileProtection])
-                    return url
-                }.value
-                if Task.isCancelled { try? FileManager.default.removeItem(at: directory); return }
-                localURL = saved
-            } catch {
-                try? FileManager.default.removeItem(at: directory)
-                if !Task.isCancelled { failure = true }
-            }
-        }
-        .onDisappear {
-            if let localURL { try? FileManager.default.removeItem(at: localURL.deletingLastPathComponent()) }
+        SessionFilePreview {
+            let api = ClientSessionAPI(transport: try await connection.transport())
+            return try await api.messageFile(sessionId: sessionID, itemId: itemID, path: resource.path)
         }
     }
-}
-
-struct PadResourceQuickLook: UIViewControllerRepresentable {
-    let url: URL
-    final class Coordinator: NSObject, QLPreviewControllerDataSource {
-        let url: URL
-        init(url: URL) { self.url = url }
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
-    func makeUIViewController(context: Context) -> QLPreviewController {
-        let controller = QLPreviewController()
-        controller.dataSource = context.coordinator
-        return controller
-    }
-    func updateUIViewController(_ controller: QLPreviewController, context: Context) { }
 }
 
 /// Only decoded, bounded thumbnails are retained. Scope follows the reliable outbox identity.

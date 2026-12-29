@@ -69,13 +69,24 @@ extension ClientResourceSummary {
 @MainActor struct ResourcePreviewSource {
     let active: Bool
     let cache: ResourceThumbnailCache
-    let api: @MainActor () async throws -> ClientResourceAPI
+    let devices: [ResourceDevice]
     let file: (@MainActor (ClientResourceFocus) async throws -> URL)?
+
+    init(active: Bool, cache: ResourceThumbnailCache, devices: [ResourceDevice],
+         file: (@MainActor (ClientResourceFocus) async throws -> URL)?) {
+        self.active = active; self.cache = cache; self.devices = devices; self.file = file
+    }
+    init(active: Bool, cache: ResourceThumbnailCache, api: @escaping @MainActor () async throws -> ClientResourceAPI,
+         file: (@MainActor (ClientResourceFocus) async throws -> URL)?) {
+        self.init(active: active, cache: cache, devices: [.init(key: "", name: "", local: true, api: api, openSession: { _ in })], file: file)
+    }
 
     func thumbnail(_ item: ClientResourceSummary, version: Int) async -> CGImage? {
         await cache.image(key: "\(item.id):\(version):\(item.revision)") {
             do {
-                let client = try await api()
+                guard let device = devices.device(for: item.id) else { return nil }
+                let item = try device.original(item)
+                let client = try await device.api()
                 let detail = try await client.detail(item.id, version: version)
                 try Task.checkCancellation()
                 let focus = ClientResourceFocus(id: item.id, version: version, hash: item.matchedHash ?? item.previewHash,
@@ -84,7 +95,7 @@ extension ClientResourceSummary {
                 guard selected.byteLength == item.previewByteLength, selected.mimeType == item.previewMime else { return nil }
                 let target = detail.fileFocus(for: selected, original: focus)
                 let pdf = selected.mimeType == "application/pdf"
-                if let file {
+                if device.local, let file {
                     let url = try await file(target)
                     try Task.checkCancellation()
                     if pdf { return await ResourceImagePreview.pdfCover(url, limit: 560) }

@@ -280,32 +280,224 @@ private struct PendingGitOperationAction: Identifiable {
     var id: String { "\(worktree.worktreeId):\(action)" }
 }
 
-struct WorktreeDevicePage: View {
-    @ObservedObject var router: AppTabRouter
-    private let directory = AppStateStore.shared.deviceProjects
-    @State private var displayedRoute: DesktopManagementRoute?
+private struct RepositoryDevice: Identifiable {
+    let source: DesktopManagementSource
+    let client: WorktreeManagementClient?
+    var id: String { source.key }
+}
+
+private struct DeviceRepositoryRows: View {
+    let source: DesktopManagementSource
+    @ObservedObject var client: WorktreeManagementClient
+    let query: String
+    let current: Bool
+    let choose: (String) -> Void
 
     var body: some View {
-        let route = displayedRoute ?? directory.managementRoute(preferred: router.worktreeScope)
+        let rows = client.repositories.filter {
+            WorktreePresentationPolicy.matches(query, values: [$0.name, $0.mainPath ?? $0.path, source.name])
+        }
         Group {
-            if route.local {
-                WorktreeManagementView()
-            } else if let transport = route.transport, route.ready {
-                WorktreeManagementView(remote: transport) {
-                    ClientWorkerSessionHierarchyAPI(transport: transport, surface: .pairedDevice)
+            if client.isLoading && rows.isEmpty { ProgressView().controlSize(.small) }
+            if let error = client.errorMessage, rows.isEmpty {
+                Text("\(source.name) · \(error)").font(.caption).foregroundStyle(.secondary)
+            } else if !client.isLoading && rows.isEmpty {
+                Text(source.name + " · " + L10n(query.isEmpty ? "No Repository Workspaces" : "No Matching Repositories"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(rows) { row in
+                let selected = current && client.selection.repositoryId == row.id
+                Button { choose(row.id) } label: {
+                    HStack(spacing: 4) {
+                        if let device = source.badge { ProjectTitleDeviceBadge(device) }
+                        WorktreeRepositoryRow(repository: row, selected: selected)
+                    }.contentShape(Rectangle())
                 }
-                .environment(\.worktreeDeviceScope, transport.workspaceScope)
-                .id(ObjectIdentifier(transport))
-            } else {
-                ContentUnavailableView(L10n("设备暂不可用"), systemImage: "wifi.slash")
+                .buttonStyle(.corptieContainer)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("worktree.repository.\(source.key).\(row.id)")
             }
         }
-        .onChange(of: router.worktreeScope) { _, scope in
-            displayedRoute = directory.managementRoute(preferred: scope)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+    }
+}
+
+struct WorktreeManagementView: View {
+    @ObservedObject private var router: AppTabRouter
+    @EnvironmentObject private var sidebarState: TabSidebarState
+    private let directory: DesktopProjectDirectory
+    private let localClient: WorktreeManagementClient
+    private let sidebar: MainSidebar
+    private let backendClient: BackendClient
+    private let localHierarchy: @MainActor () async throws -> ClientWorkerSessionHierarchyAPI
+    @State private var devices: [RepositoryDevice] = []
+    @State private var chosen: String?
+    @State private var query = ""
+    @State private var showingRepositoryPicker = false
+
+    init(router: AppTabRouter = .shared,
+         directory: DesktopProjectDirectory = AppStateStore.shared.deviceProjects,
+         client: WorktreeManagementClient = .shared, sidebar: MainSidebar = .shared,
+         backendClient: BackendClient = .shared,
+         hierarchyAPI: @escaping @MainActor () async throws -> ClientWorkerSessionHierarchyAPI = {
+             ClientWorkerSessionHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
+         }) {
+        self.router = router
+        self.directory = directory
+        self.localClient = client
+        self.sidebar = sidebar
+        self.backendClient = backendClient
+        self.localHierarchy = hierarchyAPI
+    }
+
+    static func mergeButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: "arrow.triangle.merge").foregroundStyle(CorptiePalette.primaryText)
+            }
+            .frame(maxWidth: .infinity, minHeight: 22)
         }
-        .onReceive(directory.managementUpdates(preferred: router.worktreeScope)) { next in
-            if displayedRoute != next { displayedRoute = next }
+        .buttonStyle(.corptieAction)
+    }
+
+    private var selected: RepositoryDevice? {
+        if router.pendingWorktreeNavigation != nil {
+            let target = router.worktreeScope?.key ?? "local"
+            return devices.first { $0.id == target }
         }
+        if let chosen { return devices.first { $0.id == chosen } }
+        return devices.count == 1 ? devices.first : nil
+    }
+
+    var body: some View {
+        let current = selected
+        Group {
+            if let client = current?.client {
+                WorktreeDeviceDetail(client: client, router: router, directory: directory,
+                                     sidebar: sidebar, backendClient: backendClient,
+                                     showingPicker: $showingRepositoryPicker) {
+                    if let transport = client.remote {
+                        return ClientWorkerSessionHierarchyAPI(transport: transport, surface: .pairedDevice)
+                    }
+                    return try await localHierarchy()
+                }
+                .environment(\.worktreeDeviceScope, client.remote?.workspaceScope)
+                .id(ObjectIdentifier(client))
+            } else {
+                ContentUnavailableView {
+                    Label(L10n(current == nil && !devices.isEmpty ? "请选择仓库" : "设备暂不可用"), systemImage: "folder")
+                } description: {
+                    if let issue = current?.source.issue { Text(issue) }
+                } actions: {
+                    if router.pendingWorktreeNavigation != nil, let id = directory.registration(for: router.worktreeScope),
+                       !directory.selection.includes(id) {
+                        Button(L10n("显示该设备")) { directory.include(router.worktreeScope) }.buttonStyle(.corptieAction)
+                    }
+                    Button(L10n("Repositories")) { sidebar.controller?.setProjectColumnCollapsed(false) }
+                        .buttonStyle(.corptieAction)
+                }
+            }
+        }
+        .mainSidebar(.worktrees, configuration: MainSidebarConfiguration(
+            placeholder: L10n("Search repositories"), identifier: "worktree.repository.search",
+            text: $query, primary: AnyView(refreshButton), loadsDeviceProjects: true
+        )) { repositoryColumn }
+        .sheet(isPresented: $showingRepositoryPicker) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(L10n("Repository Workspaces")).font(.headline)
+                    refreshButton
+                    Spacer()
+                    Button(L10n("Done")) { showingRepositoryPicker = false }.buttonStyle(.corptieAction)
+                        .keyboardShortcut(.cancelAction)
+                }.padding(12)
+                TextField(L10n("Search repositories"), text: $query)
+                    .corptieTextField().padding(.horizontal, 12).frame(height: 44)
+                    .accessibilityIdentifier("worktree.repository.search")
+                repositoryColumn
+                if !query.isEmpty {
+                    Button(L10n("Clear Search")) { query = "" }.buttonStyle(.corptieAction).padding(6)
+                }
+            }.frame(width: 360, height: 500).background(WorkbenchStyle.sidebarColor)
+        }
+        .onReceive(directory.managementSourceUpdates) { sources in
+            guard devices.map(\.source) != sources else { return }
+            devices = sources.map { source in
+                if let previous = devices.first(where: { $0.source == source }) { return previous }
+                guard source.route.ready else { return RepositoryDevice(source: source, client: nil) }
+                if source.route.local { return RepositoryDevice(source: source, client: localClient) }
+                let client = WorktreeManagementClient(remote: source.route.transport)
+                client.accessIsCurrent = { [directory] in directory.canUse(source) }
+                return RepositoryDevice(source: source, client: client)
+            }
+            if let chosen, !devices.contains(where: { $0.id == chosen }) { self.chosen = nil }
+        }
+        .onChange(of: router.pendingWorktreeNavigation?.id, initial: true) { _, id in
+            if id != nil { chosen = router.worktreeScope?.key ?? "local" }
+        }
+        .task(id: sidebarState.isSelected ? devices.compactMap { $0.client.map(ObjectIdentifier.init) } : []) {
+            if sidebarState.isSelected { await refresh(backgroundOnly: true) }
+        }
+        .onReceive(directory.worktreeUpdates) { event in
+            guard sidebarState.isSelected, event.repository == nil,
+                  let entry = devices.first(where: { $0.source.route.scope == event.scope }),
+                  entry.id != selected?.id, let client = entry.client, !client.isLoading else { return }
+            Task { await client.loadRepositories(presentsLoadingState: false, listOnly: true) }
+        }
+    }
+
+    private var refreshButton: some View {
+        Button { Task { await refresh(backgroundOnly: false) } } label: {
+            Image(systemName: "arrow.clockwise").frame(width: 28, height: 28)
+        }.buttonStyle(.corptieInline).help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
+    }
+
+    private func refresh(backgroundOnly: Bool) async {
+        let current = selected?.id
+        await withTaskGroup(of: Void.self) { group in
+            for entry in devices {
+                let listOnly = entry.id != current
+                guard let client = entry.client, !client.isLoading, !backgroundOnly || listOnly else { continue }
+                group.addTask { await client.loadRepositories(forceSelectedReload: !listOnly, listOnly: listOnly) }
+            }
+        }
+    }
+
+    private var repositoryColumn: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text(L10n("Repositories"))
+                Spacer()
+                Text(L10n("Worktree count"))
+            }
+            .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary)
+            .padding(.horizontal, 22).frame(height: 36)
+            repositoryList
+        }
+        .accessibilityIdentifier("worktree.repository.column")
+    }
+
+    private var repositoryList: some View {
+        List {
+            ForEach(devices) { entry in
+                if let client = entry.client {
+                    DeviceRepositoryRows(source: entry.source, client: client, query: query, current: selected?.id == entry.id) { id in
+                        guard directory.canUse(entry.source), !client.isMutating else { return }
+                        if let pending = router.pendingWorktreeNavigation { router.consumeWorktreeNavigation(pending.id) }
+                        chosen = entry.id
+                        showingRepositoryPicker = false
+                        Task { await client.selectRepository(id) }
+                    }
+                } else {
+                    Text(entry.source.name + " · " + (entry.source.issue ?? L10n("设备暂不可用")))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .listStyle(.inset).scrollContentBackground(.hidden)
     }
 }
 
@@ -326,8 +518,9 @@ extension AppTabRouter {
     }
 }
 
-struct WorktreeManagementView: View {
-    private let router = AppTabRouter.shared
+private struct WorktreeDeviceDetail: View {
+    private let router: AppTabRouter
+    private let directory: DesktopProjectDirectory
     private let sidebar: MainSidebar
     private let hierarchyAPI: @MainActor () async throws -> ClientWorkerSessionHierarchyAPI
     @Environment(\.colorScheme) private var colorScheme
@@ -335,8 +528,8 @@ struct WorktreeManagementView: View {
     @EnvironmentObject private var sidebarState: TabSidebarState
     private let backendClient: BackendClient
     @State private var isBackendOnline: Bool
-    @State private var pendingNavigationID = AppTabRouter.shared.pendingWorktreeNavigation?.id
-    @StateObject private var client: WorktreeManagementClient
+    @State private var pendingNavigationID: UUID?
+    @ObservedObject private var client: WorktreeManagementClient
     @State private var showingPlan = false
     @State private var operationChoice: IndividualWorktreeAction?
     @State private var pendingHierarchySync: ManagedWorktree?
@@ -363,9 +556,8 @@ struct WorktreeManagementView: View {
 
     @State private var layoutMode: WorktreeLayoutMode = .threeColumns
     @State private var compactShowsList = false
-    @State private var showingRepositoryPicker = false
+    @Binding private var showingRepositoryPicker: Bool
     @State private var detailTab: WorktreeDetailTab = .overview
-    @State private var repositoryQuery = ""
     @State private var worktreeQuery = ""
     @State private var statusFilter: WorktreeStatusFilter = .all
     @State private var projection = WorktreeListProjection()
@@ -377,26 +569,18 @@ struct WorktreeManagementView: View {
     @State private var selectionNotice: String?
     @AppStorage("worktrees.listHidden", store: CorptieAppEnvironment.userDefaults) private var listHidden = false
 
-    init(
-        client: WorktreeManagementClient? = nil,
-        remote: BackendTransport? = nil,
-        sidebar: MainSidebar = .shared,
-        backendClient: BackendClient = .shared,
-        hierarchyAPI: @escaping @MainActor () async throws -> ClientWorkerSessionHierarchyAPI = {
-            ClientWorkerSessionHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
-        }
-    ) {
+    init(client: WorktreeManagementClient, router: AppTabRouter, directory: DesktopProjectDirectory,
+         sidebar: MainSidebar, backendClient: BackendClient, showingPicker: Binding<Bool>,
+         hierarchyAPI: @escaping @MainActor () async throws -> ClientWorkerSessionHierarchyAPI) {
+        self.client = client
+        self.router = router
+        self.directory = directory
         self.sidebar = sidebar
         self.backendClient = backendClient
-        _isBackendOnline = State(initialValue: backendClient.isOnline)
+        _showingRepositoryPicker = showingPicker
+        _pendingNavigationID = State(initialValue: router.pendingWorktreeNavigation?.id)
+        _isBackendOnline = State(initialValue: client.remote != nil || backendClient.isOnline)
         self.hierarchyAPI = hierarchyAPI
-        _client = StateObject(wrappedValue: client ?? (remote == nil ? .shared : WorktreeManagementClient(remote: remote)))
-    }
-
-    private var refreshRepositoriesButton: some View {
-        Button { Task { await client.loadRepositories(forceSelectedReload: true) } } label: {
-            Image(systemName: "arrow.clockwise").frame(width: 28, height: 28)
-        }.buttonStyle(.corptieInline).help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
     }
 
     var body: some View {
@@ -411,11 +595,7 @@ struct WorktreeManagementView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
         .ignoresSafeArea(.container, edges: .top)
-        .mainSidebar(.worktrees, configuration: MainSidebarConfiguration(
-            placeholder: L10n("Search repositories"), identifier: "worktree.repository.search",
-            text: $repositoryQuery, primary: AnyView(refreshRepositoriesButton), loadsDeviceProjects: true
-        )) { repositoryColumn }
-        .onReceive(AppStateStore.shared.deviceProjects.worktreeUpdates
+        .onReceive(directory.worktreeUpdates
             .filter { $0.scope == client.remote?.workspaceScope && sidebarState.isSelected &&
                 ($0.repository == nil || $0.repository == client.selection.repositoryId) }
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)) { event in
@@ -428,27 +608,9 @@ struct WorktreeManagementView: View {
                     } else { await client.refreshSelected() }
                 }
             }
-        .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = $0 }
+        .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = client.remote != nil || $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
         .toolbar(removing: .sidebarToggle)
-        .sheet(isPresented: $showingRepositoryPicker) {
-            VStack(spacing: 0) {
-                HStack {
-                    Text(L10n("Repository Workspaces")).font(.headline)
-                refreshRepositoriesButton
-                    Spacer()
-                    Button(L10n("Done")) { showingRepositoryPicker = false }.buttonStyle(.corptieAction)
-                        .keyboardShortcut(.cancelAction)
-                }.padding(12)
-                TextField(L10n("Search repositories"), text: $repositoryQuery)
-                    .corptieTextField().padding(.horizontal, 12).frame(height: 44)
-                    .accessibilityIdentifier("worktree.repository.search")
-                repositoryColumn
-                if !repositoryQuery.isEmpty {
-                    Button(L10n("Clear Search")) { repositoryQuery = "" }.buttonStyle(.corptieAction).padding(6)
-                }
-            }.frame(width: 360, height: 500).background(WorkbenchStyle.sidebarColor)
-        }
         .onChange(of: client.detail?.inventory.worktrees, initial: true) { _, trees in
             rebuildProjection(trees: trees ?? [])
             let previous = selectedWorktreeIds.count
@@ -772,56 +934,6 @@ struct WorktreeManagementView: View {
         )
     }
 
-    private var repositoryColumn: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Text(L10n("Repositories"))
-                Spacer()
-                Text(L10n("Worktree count"))
-            }
-            .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary)
-            .padding(.horizontal, 22).frame(height: 36)
-            if client.repositories.isEmpty && client.isLoading {
-                ProgressView(L10n("Loading repositories…")).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if client.repositories.isEmpty && client.errorMessage != nil {
-                ContentUnavailableView {
-                    Label(L10n("Could Not Load Repositories"), systemImage: "exclamationmark.triangle")
-                } actions: {
-                    Button(L10n("Retry")) { Task { await client.loadRepositories() } }
-                        .buttonStyle(.corptieAction)
-                }
-            } else if client.repositories.isEmpty && !client.isLoading {
-                ContentUnavailableView(L10n("No Repository Workspaces"), systemImage: "folder.badge.questionmark")
-            } else {
-                let repositories = client.repositories.filter {
-                    WorktreePresentationPolicy.matches(repositoryQuery, values: [$0.name, $0.mainPath ?? $0.path])
-                }
-                List(selection: Binding(
-                    get: { client.selection.repositoryId },
-                    set: { value in Task { await client.selectRepository(value) } }
-                )) {
-                    ForEach(repositories) { repository in
-                        WorktreeRepositoryRow(repository: repository, selected: client.selection.repositoryId == repository.id)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
-                            .tag(repository.id)
-                            .accessibilityIdentifier("worktree.repository.\(repository.id)")
-                    }
-                }
-                .listStyle(.inset)
-                .tint(.secondary)
-                .scrollContentBackground(.hidden)
-                .overlay {
-                    if repositories.isEmpty {
-                        ContentUnavailableView(L10n("No Matching Repositories"), systemImage: "magnifyingglass")
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .accessibilityIdentifier("worktree.repository.column")
-    }
-
     @State private var expandedHierarchyWorktrees: Set<String> = []
     private var worktreeEntries: [ManagedWorktreeEntry] {
         client.repositories.first { $0.id == client.selection.repositoryId }?.worktreeEntries ?? []
@@ -1045,21 +1157,9 @@ struct WorktreeManagementView: View {
         }
     }
 
-    static func mergeButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: "arrow.triangle.merge").foregroundStyle(CorptiePalette.primaryText)
-            }
-            .frame(maxWidth: .infinity, minHeight: 22)
-        }
-        .buttonStyle(.corptieAction)
-    }
-
     private func batchActionBar(_ inventory: ManagedGitRepository) -> some View {
         HStack(spacing: 8) {
-            Self.mergeButton(L10n("Merge Into…")) {
+            WorktreeManagementView.mergeButton(L10n("Merge Into…")) {
                 presentBatchOperation(.merge, inventory: inventory)
             }
             .disabled(selectedWorktreeIds.isEmpty || client.isMutating)
@@ -1572,7 +1672,7 @@ struct WorktreeManagementView: View {
         let stale = inventory.worktrees.filter { $0.isStaleRegistration && ManagedWorktreeDeletionPolicy.blocker(for: $0) == nil }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Self.mergeButton(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge into Target Branch")) {
+                WorktreeManagementView.mergeButton(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge into Target Branch")) {
                     integrationSources = nil
                     selectionNotice = nil
                     scanningIntegrationSources = true

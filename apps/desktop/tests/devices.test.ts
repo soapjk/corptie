@@ -274,3 +274,31 @@ test('filtered project, session, archive and search projections never collide ac
   assert.equal(result.projectId, projects[1].id)
   assert.equal(result.resourceId, 'message:1')
 })
+
+test('management requires both the enrolled desktop route and advertised capabilities', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'corptie-management-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  class OwnerGateway extends Gateway {
+    override get local() { return true }
+    override workspace(grant: Grant) { return new OwnerGateway(this.serverID, grant) }
+  }
+  const owner = new OwnerGateway(randomUUID())
+  const grant = { hostId: randomUUID(), name: 'Studio', principalId: randomUUID() }
+  owner.available = [grant]
+  const directory = new DeviceDirectory(await Remote.create(owner), folder, source => new Hub(source, () => {}), () => {})
+  try {
+    const [direct, workspace] = (await directory.list(true)).devices
+    assert.equal(workspace.controls, true)
+    assert.equal(workspace.resources, true)
+    assert.equal(workspace.automationDetails, true)
+    assert.equal(workspace.worktrees, false)
+    await directory.select([grant.hostId])
+    assert.throws(() => directory.resolve(direct.scope), /TARGET_CHANGED/)
+    assert.equal(directory.resolve(workspace.scope).source.host.scope, workspace.scope)
+    owner.available = []
+    const revoked = await directory.list(true)
+    assert.deepEqual(revoked.selection, [grant.hostId])
+    assert.throws(() => directory.resolve(workspace.scope), /TARGET_CHANGED/)
+    assert.throws(() => directory.resolve(direct.scope), /TARGET_CHANGED/)
+  } finally { directory.close() }
+})

@@ -93,3 +93,65 @@ public struct ClientControlAPI: Sendable {
         return detail
     }
 }
+
+public struct ClientAutomationDetail: Decodable, Sendable, Equatable {
+    public enum Action: String, Decodable, Sendable, CaseIterable { case run, resume, cancel }
+    public struct Run: Decodable, Sendable, Equatable {
+        public let runId: String
+        public let status: String
+        public let scheduledFor: String?
+        public let startedAt: String?
+        public let completedAt: String?
+    }
+    public let id: String
+    public let logicalSessionId: String
+    public let resourceVersion: Int
+    public let status: String
+    public let actions: [Action]
+    public let runs: [Run]
+}
+
+extension ClientControlAPI {
+    public func automation(_ item: ClientControlItem) async throws -> ClientAutomationDetail {
+        let request = try transport.endpoint.request(path: ["client", "v1", "control", "automations", item.id])
+        let (data, _) = try await transport.data(for: request)
+        let detail = try JSONDecoder().decode(ClientAutomationDetail.self, from: data)
+        guard detail.id == item.id, !detail.logicalSessionId.isEmpty,
+              item.logicalSessionId == nil || detail.logicalSessionId == item.logicalSessionId,
+              detail.resourceVersion >= 0, detail.runs.count <= 20 else { throw ClientConnectionError.invalidResponse }
+        return detail
+    }
+
+    private struct AutomationReceipt: Decodable {
+        struct Outcome: Decodable { let id: String; let status: String }
+        let requestId: String
+        let kind: String
+        let status: String
+        let errorCode: String?
+        let commandResult: Outcome?
+    }
+
+    /// A single confirmed attempt. A lost receipt is never a reason to send the command again.
+    public func perform(_ action: ClientAutomationDetail.Action, on detail: ClientAutomationDetail) async throws -> String {
+        guard detail.actions.contains(action) else { throw ClientConnectionError.invalidCredential }
+        let requestID = UUID().uuidString
+        var request = try transport.endpoint.request(path: ["client", "v1", "control", "automations", detail.id])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "action": action.rawValue, "requestId": requestID, "logicalSessionId": detail.logicalSessionId,
+            "expectedResourceVersion": detail.resourceVersion, "confirmed": true
+        ])
+        let (data, _) = try await transport.data(for: request)
+        let receipt = try JSONDecoder().decode(AutomationReceipt.self, from: data)
+        guard receipt.requestId == requestID, receipt.kind == "automation_" + action.rawValue else {
+            throw ClientConnectionError.invalidResponse
+        }
+        if receipt.status == "rejected" {
+            throw ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "REQUEST_DENIED")
+        }
+        guard receipt.status == "completed", let result = receipt.commandResult,
+              result.id == detail.id, !result.status.isEmpty else { throw ClientConnectionError.invalidResponse }
+        return result.status
+    }
+}

@@ -5,6 +5,7 @@ import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, Copy,
 import { isStreamingStatus, type Message } from '../../../bridge/api'
 import { cn, IconButton } from '../../ui/common'
 import { CancelQueued, Decision } from './Decision'
+import { FileButton, messagePath } from './SessionFiles'
 import { Attachment } from './Attachment'
 
 const plugins = [gfm]
@@ -87,7 +88,11 @@ export const MessageRow = memo(function MessageRow({ row, id, focused, live, col
       {row.audio?.map((clip, index) => <Attachment id={id} item={row.id} key={index} index={index}
         label="语音消息" seconds={Math.ceil(clip.sampleCount / 24000)}/>)}
       {user || running || row.text.length > 16000 ? <div className="plain">{row.text}</div> :
-        <Markdown skipHtml remarkPlugins={plugins} components={markdown} disallowedElements={['img','a','input']} unwrapDisallowed>{row.text}</Markdown>}
+        <Markdown skipHtml remarkPlugins={plugins} disallowedElements={['img','input']} unwrapDisallowed
+          urlTransform={url => messagePath(url)} components={{ ...markdown,
+            a: ({ href, children }) => href && !row.withdrawn
+              ? <FileButton id={id} file={{ source: 'message', itemId: row.id, path: href }}>{children}</FileButton>
+              : <>{children}</> }}>{row.text}</Markdown>}
       {row.type === 'agentMessage' && !running && row.interaction &&
         <Suspense fallback={<small className="muted">正在加载记录…</small>}>
           <InteractionCard id={id} messageId={row.id} card={row.interaction} live={live}/>

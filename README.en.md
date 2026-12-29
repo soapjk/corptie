@@ -34,6 +34,7 @@ Corptie lets coding agents build on what your project has learned. Split work in
 - **Super Agent mode.** Split a request into subtasks, develop each in its own Git worktree, and review the changes together.
 - **Direct collaboration.** One session can ask another about an API without you relaying messages.
 - **Long-running tasks.** Resume a session when a build or test process exits.
+- **Device selection.** Choose one, several, or all devices in the window selector. The workspace, archive, resources, automations, and Worktrees show what the selected connections authorize. Each entry stays bound to its source. Pick a project or session to target a new item. Losing a connection or grant never redirects an operation to the local host. Account, appearance, and device setup remain accessible.
 - **Token usage.** In Settings → Token usage, select a device and compare providers for today or the last 7 or 30 days. Recording starts when that device upgrades. Totals use its time zone and include only visible, finished turns. Turns without reported usage count toward coverage only.
 
 ## Get started
@@ -91,6 +92,12 @@ Choose how to connect:
 - **Cloud remote access:** Sign in to the same Corptie Cloud account on both devices and enable remote access on your Mac to connect over the internet. Communication is end-to-end encrypted.
 
 Your Mac must stay running and reachable. Some settings and management actions still require the Mac. Instant notifications are not guaranteed while the mobile app is suspended. See release notes for mobile installation availability, or [install from source](#run-from-source).
+
+## Viewing files
+
+On Mac, iPhone and iPad, choose Quick Look for an exportable PDF, DOCX, XLSX or PPTX version. Select Load Original to fetch a large remote image. On desktop, Save and Open writes a separate copy to a location you choose. Edits to that copy stay on your device.
+
+Open Workspace Files from the task session menu on Mac, the conversation details on iPhone or iPad, or the inspector on Windows. Paired devices need explicit permission from the Mac host. In device settings, use the device menu to authorize the LAN or Cloud registration separately. This grants read access to files in all task sessions accessible through that registration. Only grant it to trusted devices. Each request is confined to the active Git Worktree, with 128 entries per page and a 4 MiB limit per file. Hidden paths and symbolic links are excluded. File links in messages use the original message authorization independently.
 
 ## Run from source
 

@@ -366,10 +366,15 @@ final class RemoteProjectFlowTests: XCTestCase {
         await directory.discover(refresh: false) { XCTFail("Repeated tab discovery"); return [] }
         directory.selectDevices([host.id])
         XCTAssertEqual(directory.revision, previous)
+        let original = try XCTUnwrap(directory.managementSources.first)
+        XCTAssertFalse(original.route.local)
+        XCTAssertFalse(directory.canUse(original))
         await directory.discover { [other] }
-        XCTAssertNil(directory.selection.ids)
-        XCTAssertEqual(directory.coverage, .init(local: true, remote: true))
-        XCTAssertNil(DesktopProjectDirectory(defaults: defaults).selection.ids)
+        XCTAssertEqual(directory.selection.ids, [host.id])
+        XCTAssertFalse(directory.includesLocal)
+        XCTAssertTrue(directory.managementSources.isEmpty)
+        XCTAssertFalse(directory.allowsCreation(in: nil))
+        XCTAssertEqual(DesktopProjectDirectory(defaults: defaults).selection.ids, [host.id])
         directory.selectDevices([DesktopProjectDirectory.localID])
         XCTAssertEqual(directory.coverage, .init(local: true, remote: false))
         XCTAssertTrue(directory.allowsCreation(in: nil))

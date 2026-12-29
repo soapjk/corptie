@@ -170,6 +170,7 @@ struct SessionConversationSurface: View {
     @State private var scrollTargetTurnID: String?
     @State private var scrollTargetTurnRevision = 0
     @State private var pendingFork: SessionForkSelection?
+    @State private var messageFile: RemoteMessageFile?
     @State private var withdrawingMessageIDs: Set<String> = []
     @State private var hasSubmittedMessage = false
     let sessionId: String
@@ -898,6 +899,20 @@ struct SessionConversationSurface: View {
             )
 
             .modifier(WorkbenchTimelineViewport())
+            .onReceive(NotificationCenter.default.publisher(for: RemoteMessageFile.requested).whilePresented(acceptsPresentationUpdates)) { event in
+                guard let file = event.object as? RemoteMessageFile, file.sessionID == sessionId,
+                      acceptsPresentationUpdates, messageFile == nil else { return }
+                messageFile = file
+            }
+            .sheet(item: $messageFile) { file in
+                SessionFilePreview {
+                    let route = try await DesktopSessionSync.route(file.sessionID)
+                    return try await ClientSessionAPI(transport: route.transport).messageFile(
+                        sessionId: route.owner, itemId: file.itemID, path: file.path)
+                }
+            }
+            .onChange(of: sessionId) { _, _ in messageFile = nil }
+            .onChange(of: acceptsPresentationUpdates) { _, active in if !active { messageFile = nil } }
             .sheet(item: $pendingFork) { selection in
                 SessionForkSheet(selection: selection, backendClient: backendClient)
             }

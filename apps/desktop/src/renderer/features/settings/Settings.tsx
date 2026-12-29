@@ -4,7 +4,7 @@ import { ChartColumn, Check, ChevronDown, Cpu, Laptop, Monitor, Moon, QrCode, Su
 import type { Host, Theme } from '../../../bridge/api'
 import { TokenUsage } from './TokenUsage'
 import { AccountIdentity, AccountPage, CloudDevices } from './Account'
-import { DeviceSelector, DeviceNotice, deviceDetail, useDevices } from '../console/Devices'
+import { DeviceNotice, deviceDetail, useDevices } from '../console/Devices'
 import { Access, CodexAccounts, LocalHost } from './LocalHost'
 import { EngineDefaults } from './EngineDefaults'
 import { Preferences, useWrite } from './Preferences'
@@ -49,9 +49,8 @@ function EngineDevices({ revision, retry, host, usage, active }: {
   const devices = selected.filter(item => item.kind !== 'projects')
   const [id, switchTo] = useState<string>()
   const [locked, lock] = useState(false)
-  const current = id ? devices.find(item => item.id === id) :
-    devices.find(item => item.scope === host.scope) ?? devices.find(item => !item.readOnly) ?? devices[0]
-  useEffect(() => { if (!id && current) switchTo(current.id) }, [id, current])
+  const current = devices.find(item => item.scope === id) ?? (devices.length === 1 && !locked ? devices[0] : undefined)
+  useEffect(() => { if (!current && locked) lock(false) }, [current, locked])
   const target = host.demo ? host : current
   return <>
     <div className="engine-header">
@@ -65,7 +64,7 @@ function EngineDevices({ revision, retry, host, usage, active }: {
             <div className="device-list scroller">{devices.map(d =>
               <div key={d.id} className="device-choice">
                 <Popover.Close aria-pressed={d.id === current?.id} disabled={locked || (usage && d.readOnly)}
-                  onClick={() => switchTo(d.id)}>
+                  onClick={() => switchTo(d.scope)}>
                   {d.id === current?.id && <Check size={14}/>}
                   <span className="clip">{d.name}<small>{deviceDetail(d)}</small></span>
                 </Popover.Close>
@@ -103,7 +102,7 @@ function Engines({ revision, retry, host, lock }: { revision: number; retry: () 
 }
 function Diagnostics({ revision, retry, host }: { revision: number; retry: () => void; host: Host }) {
   const { value, error } = useLoad(async () => {
-    const capabilities = await window.desktop.health()
+    const capabilities = await window.desktop.health(host.scope)
     return { capabilities, at: new Date().toLocaleTimeString('zh-CN') }
   }, String(revision))
   const rows = [['chat','新建会话'],['tasks','任务管理'],['controls','管理列表'],['automationDetails','自动化详情'],
@@ -127,7 +126,7 @@ export function Settings({ active, host, theme, change, labels, changeLabels, ac
   const section = pages[page]?.[2]
   const [revision, bump] = useState(0)
   const [q, search] = useState('')
-  const { directory } = useDevices()
+  const { directory, selected, direct } = useDevices()
   const retry = () => bump(n => n + 1)
   useEffect(() => { if (accountRequest) { choose(-1); search('') } }, [accountRequest])
   const categories = (term: string) => <>
@@ -151,7 +150,7 @@ export function Settings({ active, host, theme, change, labels, changeLabels, ac
       <div hidden={page !== 0}>
         <h1>设备接入</h1>
         {host.local ? (page === 0 && <LocalHost/>) : <Pair host={host}/>}
-        {!host.demo && <><div className="device-actions"><strong>工作台设备</strong><DeviceSelector/></div>
+        {!host.demo && <><div className="device-actions"><strong>工作台设备</strong></div>
           <DeviceNotice/>
           <div className="group">{directory?.devices.map(d => <section key={d.id}><Monitor size={18}/>
             <div><strong>{d.name}</strong><span>{deviceDetail(d)}</span></div></section>)}</div></>}
@@ -164,8 +163,16 @@ export function Settings({ active, host, theme, change, labels, changeLabels, ac
       <section><label className="navigation-labels">显示导航文字<input type="checkbox" role="switch" checked={labels}
         onChange={e => changeLabels(e.target.checked)}/></label></section></div></>}
       {(page === 2 || page === 3) && <EngineDevices key={host.scope} {...{ active, host, revision, retry }} usage={page === 3}/>}
-      {page === 4 && <Diagnostics {...{ host, revision, retry }}/>}
-      {section && <Preferences key={host.scope + section} title={pages[page][0]} {...{ host, section, revision, retry }}/>}
+      {page === 4 && <>
+        <DeviceNotice/>
+        {selected.filter(d => d.kind !== 'projects' && d.online).map(d =>
+          <Diagnostics key={d.scope} host={d} {...{ revision, retry }}/>)}
+      </>}
+      {section && <>
+        {selected.filter(d => d !== direct).map(d => <p role="status" key={d.scope} className="caption">
+          {d.name} · 当前连接未授权此项设置</p>)}
+        {direct && <Preferences key={direct.scope + section} title={pages[page][0]} host={direct} {...{ section, revision, retry }}/>}
+      </>}
     </div>
   </Panel>
 }

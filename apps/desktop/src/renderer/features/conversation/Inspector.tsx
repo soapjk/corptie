@@ -1,3 +1,4 @@
+import { WorkspaceFiles } from './SessionFiles'
 import { memo, useState } from 'react'
 import { ChevronDown, Copy, FileText, GitBranch, RefreshCw } from 'lucide-react'
 import type { Ability, Files } from '../../../bridge/api'
@@ -74,6 +75,7 @@ export const Inspector = memo(function Inspector({ id }: { id: string }) {
         {task.coordinationEnabled != null && <span>协作模式 · {task.coordinationEnabled ? '已开启' : '未开启'}</span>}
       </section>}
       {!!value.focus?.length && <section><h3>进行中的工作</h3>{value.focus.map((t,i) => <span key={i}>{t}</span>)}</section>}
+      {task && <WorkspaceFiles key={id} id={id}/>}
       {value.files && <FileList key={version} id={id} first={value.files}/>}
       {!!value.schedules?.length && <section><h3>计划</h3>{value.schedules.map((s,i) => <span key={i}>
         {s.name}{s.next && Number.isFinite(Date.parse(s.next)) && <small> · {new Date(s.next).toLocaleString()}</small>}</span>)}</section>}

@@ -25,6 +25,15 @@ struct DesktopManagementRoute: Equatable {
     }
 }
 
+struct DesktopManagementSource: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let badge: ProjectTitleDevice?
+    let route: DesktopManagementRoute
+    let issue: String?
+    var key: String { route.local ? "local" : route.scope?.key ?? "offline:" + id }
+}
+
 struct DesktopDeviceCoverage: Equatable {
     let local: Bool
     let remote: Bool
@@ -47,6 +56,7 @@ final class DesktopProjectDirectory: ObservableObject {
 
     @Published private(set) var revision: UInt64 = 0
     let hostListChanged = PassthroughSubject<Void, Never>()
+    let automationUpdates = PassthroughSubject<(scope: ClientWorkspaceScope, page: ClientControlUpdate), Never>()
     let worktreeUpdates = PassthroughSubject<(scope: ClientWorkspaceScope, repository: String?), Never>()
     private(set) var hosts: [ProjectDevice] = [] {
         didSet { if hosts != oldValue { hostListChanged.send() } }
@@ -222,6 +232,8 @@ final class DesktopProjectDirectory: ObservableObject {
                         if case .controlPage(let page) = event {
                             if page.kind == .repositories {
                                 self.worktreeUpdates.send((scope, nil))
+                            } else if page.kind == .automations {
+                                self.automationUpdates.send((scope, page))
                             } else if page.kind == .roles {
                                 self.receiveRoles(page, host: host, route: route)
                             }
@@ -552,23 +564,41 @@ final class DesktopProjectDirectory: ObservableObject {
         $revision.map { [unowned self] _ in coverage }.removeDuplicates().eraseToAnyPublisher()
     }
 
-    /// An explicit link keeps its authenticated principal even across a reconnect.
-    /// Filtering devices may change the catalog, never the owner of the link.
-    func managementRoute(preferred: ClientWorkspaceScope?) -> DesktopManagementRoute {
-        let visible = visibleHosts
-        if let preferred, let host = visible.first(where: { routes[$0.id]?.workspaceScope == preferred }) {
-            return .init(local: false, transport: routes[host.id], connected: pages[host.id]?.error == nil)
-        }
-        if includesLocal { return .init(local: true, transport: nil) }
-        guard let host = visible.first(where: { routes[$0.id] != nil }) else {
-            return .init(local: false, transport: nil)
-        }
-        return .init(local: false, transport: routes[host.id], connected: pages[host.id]?.error == nil)
+    func registration(for scope: ClientWorkspaceScope?) -> String? {
+        guard let scope else { return Self.localID }
+        return hosts.first { routes[$0.id]?.workspaceScope == scope }?.id
     }
 
-    func managementUpdates(preferred: ClientWorkspaceScope?) -> AnyPublisher<DesktopManagementRoute, Never> {
-        $revision.map { [unowned self] _ in managementRoute(preferred: preferred) }
-            .removeDuplicates().eraseToAnyPublisher()
+    func include(_ scope: ClientWorkspaceScope?) {
+        guard let id = registration(for: scope), let selected = selection.ids else { return }
+        selectDevices(selected.union([id]))
+    }
+
+    var managementSources: [DesktopManagementSource] {
+        var result: [DesktopManagementSource] = []
+        if includesLocal {
+            result.append(.init(id: Self.localID, name: L10n("本机"), badge: nil,
+                                route: .init(local: true, transport: nil), issue: nil))
+        }
+        var keys = Set<ClientWorkspaceScope>()
+        for host in visibleHosts {
+            let route = DesktopManagementRoute(local: false, transport: routes[host.id], connected: pages[host.id]?.error == nil)
+            if let scope = route.scope, !keys.insert(scope).inserted { continue }
+            result.append(.init(id: host.id, name: host.label, badge: host.titleDevice, route: route,
+                                issue: route.ready ? nil : pages[host.id]?.error ?? L10n("设备未连接")))
+        }
+        return result
+    }
+
+    var managementSourceUpdates: AnyPublisher<[DesktopManagementSource], Never> {
+        $revision.map { [unowned self] _ in managementSources }.removeDuplicates().eraseToAnyPublisher()
+    }
+
+    func canUse(_ source: DesktopManagementSource) -> Bool {
+        guard source.route.ready else { return false }
+        if source.route.local { return includesLocal }
+        return selection.includes(source.id) && routes[source.id] === source.route.transport
+            && pages[source.id]?.error == nil
     }
 
     func connection(to host: ProjectDevice) -> BackendTransport? {
@@ -707,7 +737,9 @@ final class DesktopProjectDirectory: ObservableObject {
                 for host in hosts where byID[host.id]?.hasSameAccess(as: host) != true { remove(host.id) }
                 hosts = found
                 hasDirectory = true
-                updateSelection(selection.ids)
+                // Only an explicit user choice can broaden a remote-only selection
+                // to include this Mac when its last selected grant disappears.
+                if selection.ids?.isDisjoint(with: availableIDs) != true { updateSelection(selection.ids) }
             } else {
                 // A project creation receipt can add a host during discovery.
                 // This response cannot authoritatively remove that host.

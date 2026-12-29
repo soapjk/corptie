@@ -24,6 +24,7 @@ struct ClientDeviceInventory: Decodable {
         let deviceKey: String?
         var cloudDeviceId: UUID? = nil
         var remoteAccess: Bool? = nil
+        var workspaceFiles: Bool? = nil
         let createdAt: Double?
         let authSource: String
         var connectionRoutes: [DeviceConnectionRoute] {
@@ -366,6 +367,11 @@ struct ClientDevicesSettingsView: View {
                 routes: group.routes.flatMap(\.connectionRoutes),
                 state: active ? .online : nil, direction: .incoming) {
                 ForEach(group.routes) { item in
+                    Toggle(item.authSource == "cloud_account" ? L10n("允许通过 Cloud 读取所有任务会话的工作区文件") :
+                        L10n("允许通过局域网读取所有任务会话的工作区文件"), isOn: Binding(
+                        get: { item.workspaceFiles == true },
+                        set: { enabled in Task { await setDeviceAccess(action: "workspace-files", deviceID: item.id, enabled: enabled) } }
+                    )).disabled(busy)
                     if let id = item.cloudDeviceId, let device = cloud.activeMobileDevices[id] {
                         Button(L10n("移除账号设备…"), role: .destructive) { cloudRevocation = device }
                             .disabled(cloud.busy || cloud.restoring)
@@ -379,17 +385,17 @@ struct ClientDevicesSettingsView: View {
             }
             Toggle(L10n("操作其他设备"), isOn: Binding(
                 get: { group.routes.contains { $0.remoteAccess == true } },
-                set: { enabled in Task { await setRemoteAccess(group.routes[0].id, enabled: enabled) } }
+                set: { enabled in Task { await setDeviceAccess(action: "remote-access", deviceID: group.routes[0].id, enabled: enabled) } }
             ))
             .toggleStyle(.switch).controlSize(.small).fixedSize().disabled(busy)
             .accessibilityLabel(L10nFormat("允许 %@ 操作其他设备", group.name))
         }
     }
 
-    private func setRemoteAccess(_ id: String, enabled: Bool) async {
+    private func setDeviceAccess(action: String, deviceID: String, enabled: Bool) async {
         await perform { root in
-            let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "remote-access",
-                body: ["deviceId": id, "enabled": enabled])
+            let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: action,
+                body: ["deviceId": deviceID, "enabled": enabled])
             inventory = try JSONDecoder().decode(ClientDeviceInventory.self, from: data)
         }
     }

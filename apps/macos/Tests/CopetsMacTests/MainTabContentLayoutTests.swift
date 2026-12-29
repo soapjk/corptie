@@ -178,7 +178,7 @@ struct MainTabContentLayoutTests {
             switch tab {
             case .console: root = AnyView(TabStateProbe(probe: probe))
             case .automations: root = AnyView(AutomationsView())
-            case .worktrees: root = AnyView(WorktreeManagementView(client: WorktreeManagementClient()))
+            case .worktrees: root = AnyView(WorktreeManagementView(router: offline, directory: DesktopProjectDirectory(), client: WorktreeManagementClient()))
             case .resources: root = AnyView(MacResourcePage(router: offline))
             case .settings: root = AnyView(SettingsView(loadsSettings: false))
             }

@@ -375,6 +375,14 @@ enum MessageMarkdownImageResolver {
     }
 }
 
+struct RemoteMessageFile: Identifiable {
+    let id = UUID()
+    let sessionID: String
+    let itemID: String
+    let path: String
+    static let requested = Notification.Name("Corptie.remoteMessageFile")
+}
+
 enum MessageLinkOpener {
     @MainActor
     static func open(_ url: URL, baseDirectory: String?) -> OpenURLAction.Result {
@@ -385,9 +393,16 @@ enum MessageLinkOpener {
     /// target for which an error was shown. Returning true prevents NSTextView
     /// from retrying the unsafe/raw destination through its default handler.
     @MainActor
-    static func handle(_ url: URL, baseDirectory: String?, sourceSessionID: String? = nil) -> Bool {
+    static func handle(_ url: URL, baseDirectory: String?, sourceSessionID: String? = nil,
+                       sourceItemID: String? = nil) -> Bool {
         if ClientWorkspaceScope.isScoped(sourceSessionID),
            !["artifact", "https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+            if let sourceSessionID, let sourceItemID, !sourceItemID.isEmpty,
+               let file = ConversationLocalResource(url: url) {
+                let request = RemoteMessageFile(sessionID: sourceSessionID, itemID: sourceItemID, path: file.path)
+                NotificationCenter.default.post(name: RemoteMessageFile.requested, object: request)
+                return true
+            }
             presentError(L10n("远端路径无法在本机打开"))
             return true
         }

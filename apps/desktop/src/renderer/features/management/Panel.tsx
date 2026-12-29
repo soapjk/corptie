@@ -5,7 +5,7 @@ import { ChevronDown, CircleCheck, CircleAlert, RefreshCw, X } from 'lucide-reac
 import type { Listing } from '../../../bridge/api'
 import { cn, explain, IconButton, Modal, Status, useLoad } from '../../ui/common'
 import { Boundary, useSidebar } from '../../app/Sidebar'
-import { DeviceSelector, useDevices } from '../console/Devices'
+import { scoped, type Device } from '../../../bridge/devices'
 
 const labels: Record<string,string> = { active: '启用中', ready: '就绪', available: '可用', disabled: '未启用',
   unavailable: '不可用', failed: '执行失败', running: '执行中', completed: '已完成', error: '异常', cancelled: '已取消',
@@ -20,12 +20,9 @@ export function Panel({ name, refresh, tools, navigation, children }: {
   name: string; refresh?: () => void; tools?: ReactNode; navigation: ReactNode; children: ReactNode
 }) {
   const { folded } = useSidebar()
-  const { direct, remote } = useDevices()
   const [open, show] = useState(false)
-  const scoped = name !== '设置'
   const category = name === '设置' ? '分类' : name === 'Worktree' ? '仓库' : name === '自动化' ? '计划' : '资源'
   const label = name === '设置' ? '设置分类' : '选择' + category
-  const notice = scoped && direct && remote && <p className="device-notice">{name}仅支持直连主机，未列出共享设备。</p>
   const header = <header className={folded ? 'compact-tools' : 'panel-tools'}>
     {folded ? <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger className="category-trigger" aria-label={label}>{category}<ChevronDown size={13}/></Popover.Trigger>
@@ -36,15 +33,14 @@ export function Panel({ name, refresh, tools, navigation, children }: {
         </Popover.Popup>
       </Popover.Positioner></Popover.Portal>
     </Popover.Root> : <h2>{name}</h2>}
-    {scoped && <DeviceSelector/>}
     <div className="manage-actions">{tools}
       {refresh && <IconButton label="刷新" onClick={refresh}><RefreshCw size={15}/></IconButton>}
     </div>
   </header>
   return <div className="manage">
-    {folded ? header : <aside>{header}{notice}{navigation}</aside>}
+    {folded ? header : <aside>{header}{navigation}</aside>}
     <Boundary name={name + '侧栏'}/>
-    <main>{folded && notice}{children}</main>
+    <main>{children}</main>
   </div>
 }
 export function Confirm({ title, confirm, close, children }: { title: string; confirm: () => void; close: () => void; children: ReactNode }) {
@@ -90,4 +86,52 @@ export function usePages<T extends { id: string }, P extends Listing<T> = Listin
   const footer = !value ? <Status error={error} retry={() => retry(n => n + 1)}/> :
     value.nextCursor && value.nextCursor !== cursor ? <button type="button" className="more" onClick={() => change({ key, cursor: value.nextCursor!, rows: items })}>加载更多</button> : null
   return { items, footer, value }
+}
+
+type DevicePage<T> = {
+  items: T[]; cursor?: string | null; pending?: boolean; error?: string; canCreate?: boolean
+}
+
+// Each principal owns its cursor and result. A directory change invalidates
+// removed grants immediately without blocking one device on another's reply.
+export function useDevicePages<T extends { id: string }>(hosts: Device[], query: string,
+  load: (scope: string, cursor: string | null) => Promise<Listing<T> & { canCreate?: boolean }>) {
+  const [pages, set] = useState(new Map<string, DevicePage<T>>())
+  const current = useRef(new Map<string, symbol>())
+  const key = (scope: string) => JSON.stringify([query, scope])
+  const source = hosts.map(host => key(host.scope))
+  function fetchPage(scope: string, previous?: DevicePage<T>) {
+    const id = key(scope)
+    const token = Symbol()
+    current.current.set(id, token)
+    const update = (page: DevicePage<T>) => {
+      if (current.current.get(id) === token) set(old => new Map(old).set(id, page))
+    }
+    const items = previous?.items ?? []
+    update({ ...previous, items, pending: true, error: undefined })
+    const cursor = previous?.cursor ?? null
+    void load(scope, cursor).then(value => {
+      const rows = new Map(items.map(row => [row.id, row]))
+      value.items.forEach(row => rows.set(row.id, row))
+      update({ items: [...rows.values()], cursor: value.nextCursor === cursor ? null : value.nextCursor,
+        canCreate: value.canCreate })
+    }, error => update({ items: [], error: explain(error) }))
+  }
+  useEffect(() => () => current.current.clear(), [])
+  useEffect(() => {
+    for (const id of current.current.keys()) if (!source.includes(id)) current.current.delete(id)
+    set(old => new Map([...old].filter(([id]) => source.includes(id))))
+    for (const host of hosts) if (!current.current.has(key(host.scope))) fetchPage(host.scope)
+  }, [JSON.stringify(source)])
+  const entries = hosts.map(host => ({ host, page: pages.get(key(host.scope)) }))
+  const items = entries.flatMap(({ host, page }) => (page?.items ?? []).map(row => ({
+    row, host, key: scoped(host.scope, row.id)
+  })))
+  const footer = entries.map(({ host, page }) => <div key={host.scope}>
+    {page?.error ? <Status error={host.name + ' · ' + page.error} retry={() => fetchPage(host.scope)}/> :
+      !page || page.pending ? <Status/> :
+      page.cursor && <button type="button" className="more" onClick={() => fetchPage(host.scope, page)}>加载更多 · {host.name}</button>}
+  </div>)
+  return { items, footer, value: entries.every(e => e.page && !e.page.pending) && entries.some(e => !e.page?.error),
+    creators: entries.filter(e => e.page?.canCreate && !e.host.readOnly).map(e => e.host) }
 }

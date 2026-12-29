@@ -100,7 +100,9 @@ export class DeviceDirectory {
       }
       this.complete = true
       this.error = undefined
-      this.save(normalize(this.selection, this.ids()))
+      // A lost grant cannot turn an explicit remote-only filter into "all".
+      const available = this.ids()
+      if (this.selection?.some(id => available.includes(id))) this.save(normalize(this.selection, available))
     } catch (error) {
       if (this.closed) return
       this.complete = false

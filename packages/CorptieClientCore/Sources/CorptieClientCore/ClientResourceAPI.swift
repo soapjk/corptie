@@ -3,13 +3,23 @@ import CryptoKit
 
 public struct ClientResourceSummary: Decodable, Sendable, Identifiable, Equatable {
     public struct Owner: Decodable, Sendable, Equatable { public let type: String; public let id: String? }
-    public let id: String
+    public private(set) var id: String
     public let type: String
     public let title: String
     public let summary: String
     public let owner: Owner
-    public let projectId: String?
-    public let projectName: String
+    public private(set) var projectId: String?
+    public private(set) var projectName: String
+
+    /// Only a catalog copy uses presentation IDs. Details and commands use the
+    /// original identifiers on the authenticated connection.
+    public func catalogCopy(id: String, projectId: String?, projectName: String) -> Self {
+        var copy = self
+        copy.id = id
+        copy.projectId = projectId
+        copy.projectName = projectName
+        return copy
+    }
     public let sourceSessionId: String?
     public let sourceTitle: String
     public let updatedAt: String
@@ -128,6 +138,22 @@ public final class ClientResourceExport: Sendable {
     public let fileName: String
     public let mimeType: String
     public let url: URL
+    public static func temporaryFile(_ data: Data, named name: String, mimeType: String) async throws -> ClientResourceExport {
+        guard !name.isEmpty, ![".", ".."].contains(name), !name.contains(where: { "/\\:\0".contains($0) })
+        else { throw ClientConnectionError.invalidResponse }
+        try Task.checkCancellation()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let file = ClientResourceExport(url: directory.appendingPathComponent(name, isDirectory: false), mimeType: mimeType)
+        #if os(iOS)
+        try data.write(to: file.url, options: [.withoutOverwriting, .completeFileProtection])
+        #else
+        try data.write(to: file.url, options: .withoutOverwriting)
+        #endif
+        try Task.checkCancellation()
+        return file
+    }
     fileprivate init(url: URL, mimeType: String) {
         self.url = url
         self.fileName = url.lastPathComponent

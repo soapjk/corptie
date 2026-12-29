@@ -19,6 +19,7 @@ struct PadAppShell: View {
     let connection: PadConnection
     let workspace: PadWorkspace
     @State private var controls = PadControlStore()
+    @State private var pendingNotification: [AnyHashable: Any]?
     @AppStorage("corptie.mobile.appearance") private var appearance = PadAppearance.system.rawValue
     @State private var navigation = PadMobileNavigation()
     @State private var tabPreferences = PadTabPreferences()
@@ -100,6 +101,17 @@ struct PadAppShell: View {
         }
         .environment(\.padKeyboardViewport, keyboardViewport)
         .onChange(of: scenePhase, initial: true) { _, phase in navigation.scenePhase = phase }
+        .alert("通知来源设备未选中", isPresented: Binding(get: { pendingNotification != nil },
+            set: { if !$0 { pendingNotification = nil } }), presenting: pendingNotification) { info in
+            Button("显示该设备") {
+                let id = PadWorkspaceDevice.key(connection.serverID)
+                guard !id.isEmpty, let ids = connection.deviceScope?.selection.ids else { return }
+                connection.selectWorkspaceDevices(ids.union([id]))
+                navigateFromNotification(info)
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .onChange(of: connection.automationNotificationScope) { _, _ in pendingNotification = nil }
         .onChange(of: tabPreferences.visibleTabs) { _, tabs in
             if !tabs.contains(navigation.selection) { navigation.selection = .workspace }
         }
@@ -267,6 +279,10 @@ struct PadAppShell: View {
     }
 
     private func navigateFromNotification(_ userInfo: [AnyHashable: Any]) {
+        guard connection.showsCurrentDevice else {
+            pendingNotification = userInfo
+            return
+        }
         if let id = userInfo["operationEventId"] as? String {
             let operations = PadOperationNotifications.shared
             guard userInfo["operationScope"] as? String == connection.operationScope,
@@ -405,7 +421,7 @@ struct PadMobileTabs: View {
                         .modifier(PadWorkspaceColumnFrame(layout: layout, width: navigation.workbench.columnWidth))
                 }
         }
-        .onChange(of: connection.connected) { _, connected in
+        .onChange(of: hasHost) { _, connected in
             if !connected {
                 navigation.secondaryTab = nil
                 navigation.selection = .workspace
@@ -414,10 +430,14 @@ struct PadMobileTabs: View {
         }
     }
 
+    private var hasHost: Bool {
+        connection.connected || navigation.workbench.devices.contains { $0.connection.connected && $0.directoryOnly == nil }
+    }
+
     @ViewBuilder private var pages: some View {
         if isTablet {
             ZStack {
-                ForEach(connection.connected ? PadTab.allCases : [.workspace]) { page in
+                ForEach(hasHost ? PadTab.allCases : [.workspace]) { page in
                     let visible = navigation.selection == page
                     residentPage(page)
                         .opacity(visible ? 1 : 0)
@@ -426,7 +446,7 @@ struct PadMobileTabs: View {
                 }
             }
         } else {
-            PadPhoneTabs(navigation: navigation, visibleTabs: connection.connected ? preferences.visibleTabs : [.workspace],
+            PadPhoneTabs(navigation: navigation, visibleTabs: hasHost ? preferences.visibleTabs : [.workspace],
                          selection: navigation.selection, secondaryTab: navigation.secondaryTab, page: residentPage)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: navigation.selection == .workspace ||
@@ -493,47 +513,11 @@ private struct PadResidentTabPage: View {
                 }, navigationGesturesEnabled: active)
                 .environment(controls)
         case .automations, .worktrees:
-            if isTablet, page == .worktrees, let source = managementSource, source.connection !== connection {
-                let visible = active && navigation.scenePhase == .active
-                if source.connection.supportsHostManagement {
-                    PadControlView(tab: page, connection: source.connection, store: source.controls,
-                        openSession: { id in openSession(id, on: source) }, active: visible)
-                        .id(source.id)
-                        .onChange(of: visible, initial: true) { _, value in
-                            if value { source.controls.activate(.worktrees, connection: source.connection) }
-                        }
-                } else {
-                    ContentUnavailableView("当前转接路径不支持 Worktree 管理", systemImage: "desktopcomputer",
-                                           description: Text("请直连该主机后查看。"))
-                }
-            } else {
-                PadControlView(tab: page, connection: connection, store: controls, openSession: openSession,
-                               active: active && navigation.scenePhase == .active)
-            }
+            PadControlView(tab: page, connection: connection, store: controls, openSession: openSession,
+                           active: active && navigation.scenePhase == .active, workbench: navigation.workbench,
+                           openOnDevice: { id, source in openSession(id, on: source) })
         case .resources:
-            let source = managementSource
-            let device = source?.connection ?? connection
-            let data = source?.workspace ?? workspace
-            let scope = device.resourceDeviceScope
-            ResourceBrowser(focus: Binding(get: {
-                navigation.resourceScope == scope ? navigation.resourceFocus : nil
-            }, set: { focus in
-                guard scope == device.resourceDeviceScope, active else { return }
-                navigation.resourceScope = scope
-                navigation.resourceFocus = focus
-            }), active: active,
-                connected: device.connected, projects: data.projects.map { ($0.id, $0.displayName) },
-                currentProjectId: data.selection.flatMap { data.detailSession($0)?.projectId },
-                api: {
-                    guard device.resourceDeviceScope == scope else { throw ClientConnectionError.invalidCredential }
-                    return ClientResourceAPI(transport: try await device.transport(), route: .pairedDevice)
-                },
-                openSession: { id in
-                    guard device.resourceDeviceScope == scope else { return }
-                    if let source { openSession(id, on: source) }
-                    else { openSession(id) }
-                })
-                .id(scope)
+            resourceBrowser
         case .settings:
             PadSettingsView(connection: connection, workspace: workspace, controls: controls,
                             tabPreferences: preferences, navigation: navigation, active: active && navigation.scenePhase == .active,
@@ -541,10 +525,52 @@ private struct PadResidentTabPage: View {
         }
     }
 
-    private var managementSource: PadOutlineDevice? {
+    private var resourceBrowser: some View {
         let workbench = navigation.workbench
-        if let selected = workbench.selected, workbench.contains(selected) { return selected }
-        return workbench.devices.first { $0.isPrimary } ?? workbench.devices.first { $0.directoryOnly == nil }
+        var seen = Set<String>()
+        let devices = workbench.devices.compactMap { source -> ResourceDevice? in
+            let device = source.connection
+            let scope = device.resourceDeviceScope
+            let key = source.directoryOnly == nil ? scope : "directory:" + source.device.id
+            guard seen.insert(key).inserted else { return nil }
+            let issue = source.directoryOnly != nil ? "当前授权仅可浏览目录" :
+                (!device.supportsHostManagement ? "当前连接未授权资源管理" : (!device.connected ? "设备未连接" : nil))
+            return ResourceDevice(key: key, name: source.titleDevice.name, badge: source.titleDevice, issue: issue,
+                projects: source.workspace.projects.map { ($0.id, $0.displayName) },
+                api: {
+                    guard workbench.contains(source), source.directoryOnly == nil, device.supportsHostManagement,
+                          device.resourceDeviceScope == scope,
+                          device.connected else { throw ClientConnectionError.invalidCredential }
+                    let transport = try await device.transport()
+                    guard workbench.contains(source), device.resourceDeviceScope == scope else { throw ClientConnectionError.invalidCredential }
+                    return ClientResourceAPI(transport: transport, route: .pairedDevice)
+                }, openSession: { id in
+                    guard device.resourceDeviceScope == scope else { return }
+                    openSession(id, on: source)
+                })
+        }
+        let selected = workbench.selected
+        let project = selected.flatMap { source in
+            source.workspace.selection.flatMap { source.workspace.detailSession($0)?.projectId }
+        }
+        let current = devices.first { $0.key == selected?.connection.resourceDeviceScope }
+        return ResourceBrowser(focus: Binding(get: {
+            guard let device = devices.first(where: { $0.key == navigation.resourceScope }),
+                  workbench.devices.contains(where: { $0.connection.resourceDeviceScope == device.key && $0.connection.connected })
+            else { return nil }
+            return navigation.resourceFocus.map(device.scoped)
+        }, set: { value in
+            guard active else { return }
+            guard let value else { navigation.resourceFocus = nil; navigation.resourceScope = nil; return }
+            for device in devices {
+                guard let raw = device.raw(value), workbench.devices.contains(where: {
+                    $0.directoryOnly == nil && $0.connection.resourceDeviceScope == device.key && $0.connection.connected
+                }) else { continue }
+                navigation.resourceScope = device.key
+                navigation.resourceFocus = raw
+                return
+            }
+        }), active: active, devices: devices, currentProjectId: project.flatMap { current?.scoped($0) })
     }
 
     private func openSession(_ id: String, on source: PadOutlineDevice) {
@@ -556,7 +582,7 @@ private struct PadResidentTabPage: View {
     }
 
     private func open(_ destination: PadTab) {
-        guard connection.connected else { return }
+        guard connection.connected || navigation.workbench.devices.contains(where: { $0.connection.connected && $0.directoryOnly == nil }) else { return }
         navigation.open(destination, visibleTabs: preferences.visibleTabs, isTablet: isTablet)
     }
     private func openSession(_ id: String) {
@@ -646,7 +672,7 @@ private struct PadMobileBottomBar: View {
         let hidden = isPhone && (navigation.keyboardViewport.isVisible ||
             (navigation.selection == .workspace && !navigation.workbench.compactPath.isEmpty))
         let tabs = PadBottomTabBar(selection: $navigation.selection, tabs: preferences.visibleTabs,
-                                   isPhone: isPhone, showsTabs: connection.connected)
+                                   isPhone: isPhone, showsTabs: connection.connected || navigation.workbench.devices.contains { $0.connection.connected && $0.directoryOnly == nil })
         PadBottomControls(tabs: tabs) {
             PadWorkspaceDeviceButton(connection: connection, workspace: workspace, workbench: navigation.workbench) {
                 openDevices()
@@ -872,9 +898,6 @@ private struct PadSettingsView: View {
             }
         }
         .tint(phone ? Color.primary : PadNavigationColors.accent)
-        .onChange(of: visibleSettings, initial: true) { _, tab in
-            controls.setRolesVisible(tab == .roles, connection: connection)
-        }
         .onChange(of: compact) { _, isCompact in
             if isCompact { settingsPath = [selectedTab] }
         }
@@ -898,22 +921,67 @@ private struct PadSettingsView: View {
         providerPage.install(providerDevices())
     }
 
+    private var selectedDevices: [PadOutlineDevice] { navigation.workbench.devices }
+
+    private var deviceKeys: [String] {
+        selectedDevices.map { $0.id.uuidString + $0.connection.resourceDeviceScope + String($0.connection.connected) }
+    }
+
     private func providerDevices() -> [ProviderSettingsHost] {
-        let local = ProviderSettingsHost(id: connection.serverID, name: connection.connectedCloudMacName ?? connection.address,
-                                         expectedServer: connection.serverID,
-                                         principalID: connection.deviceID.flatMap(UUID.init(uuidString:))) {
-            try await connection.transport()
-        }
-        let alternatives = PadProjectHost.alternatives(to: connection).map { host in
-            ProviderSettingsHost(id: host.id, name: host.name, expectedServer: host.id, principalID: host.principalID) {
-                let target = host.resolve()
-                await target.connectIfNeeded()
-                try Task.checkCancellation()
-                guard target.connected else { throw ClientConnectionError.invalidResponse }
-                return try await target.transport()
+        selectedDevices.compactMap { source in
+            let target = source.connection
+            guard source.directoryOnly == nil, !target.serverID.isEmpty else { return nil }
+            let scope = target.resourceDeviceScope
+            return ProviderSettingsHost(id: target.serverID, name: source.titleDevice.name, expectedServer: target.serverID,
+                                        principalID: target.deviceID.flatMap(UUID.init(uuidString:))) {
+                guard navigation.workbench.contains(source), target.resourceDeviceScope == scope, target.connected else {
+                    throw ClientConnectionError.invalidCredential
+                }
+                let transport = try await target.transport()
+                guard target.resourceDeviceScope == scope else { throw ClientConnectionError.invalidCredential }
+                return transport
             }
         }
-        return [local] + alternatives
+    }
+
+    @State private var settingsSource: UUID?
+
+    @ViewBuilder private func hostSettings(_ tab: PadSettingsTab) -> some View {
+        let available = selectedDevices.filter { $0.directoryOnly == nil && $0.connection.supportsHostManagement }
+        let target = selectedDevices.count == 1 ? available.first : available.first { $0.id == settingsSource }
+        VStack(alignment: .leading, spacing: 8) {
+            if selectedDevices.count > 1 {
+                CorptiePicker("设备", selection: $settingsSource) {
+                    Text("选择设备").tag(UUID?.none)
+                    ForEach(available) { source in
+                        Text(source.titleDevice.name).tag(Optional(source.id))
+                    }
+                }.padding(.horizontal)
+            }
+            if let target, target.connection.connected {
+                let device = target.connection
+                Group {
+                    switch tab {
+                    case .roles:
+                        PadRoleSettings(connection: device, store: target.controls, workspace: target.workspace,
+                                        active: visibleSettings == .roles, compact: compact, onChatSubmitted: {
+                            guard navigation.workbench.contains(target) else { return }
+                            navigation.workbench.selected = target
+                            navigation.selection = .workspace
+                        })
+                        .onChange(of: visibleSettings == .roles, initial: true) { _, visible in
+                            target.controls.setRolesVisible(visible, connection: device)
+                        }
+                        .onDisappear { target.controls.setRolesVisible(false, connection: device) }
+                    case .memory: PadMemorySettings(connection: device, active: visibleSettings == .memory)
+                    default: PadConnectionSettings(connection: device, section: tab, active: visibleSettings == tab)
+                    }
+                }.id([target.id.uuidString, device.resourceDeviceScope, tab.rawValue])
+            } else {
+                ContentUnavailableView(available.isEmpty ? "当前连接未授权此项设置" :
+                    target == nil ? "选择设备" : "设备未连接", systemImage: "desktopcomputer")
+            }
+        }
     }
 
     private var phoneCategories: some View {
@@ -1049,7 +1117,7 @@ private struct PadSettingsView: View {
         case .general:
             PadGeneralSettingsView(connection: connection, workspace: workspace, tabPreferences: tabPreferences)
         case .provider, .tokenUsage:
-            let online = connection.connected && connection.networkAvailable && !connection.streamInterrupted
+            let online = selectedDevices.contains { $0.connection.connected && $0.connection.networkAvailable && !$0.connection.streamInterrupted }
             ProviderSettingsPanel(model: providerPage, active: visibleSettings == tab && online,
                                   showsUsage: tab == .tokenUsage, connectionID: connection.deliveryTransportGeneration,
                                   brand: { _, name in
@@ -1065,25 +1133,13 @@ private struct PadSettingsView: View {
             .background {
                 if phone { Color(uiColor: .systemGroupedBackground).ignoresSafeArea() }
             }
-            .onAppear { installProviderDevices() }
-            .onChange(of: connection.sharedHosts) { _, _ in installProviderDevices() }
-            .onChange(of: connection.serverID) { _, _ in installProviderDevices() }
-            .onChange(of: PadPairedHosts.shared.addresses) { _, _ in installProviderDevices() }
-            .onChange(of: connection.deviceID) { _, _ in installProviderDevices() }
+            .onChange(of: deviceKeys, initial: true) { _, _ in installProviderDevices() }
         case .appearance:
             PadAppearanceSettings()
         case .notifications:
             PadNotificationSettingsView()
-        case .roles:
-            PadRoleSettings(connection: connection, store: controls, workspace: workspace, active: visibleSettings == .roles,
-                            compact: compact, onChatSubmitted: { navigation.selection = .workspace })
-                .id([connection.serverID, connection.address, connection.deviceID ?? ""])
-        case .proxy, .gateway:
-            PadConnectionSettings(connection: connection, section: tab, active: visibleSettings == tab)
-                .id([tab.rawValue, connection.serverID, connection.address, connection.deviceID ?? ""])
-        case .memory:
-            PadMemorySettings(connection: connection, active: visibleSettings == .memory)
-                .id([connection.serverID, connection.address, connection.deviceID ?? ""])
+        case .roles, .proxy, .gateway, .memory:
+            hostSettings(tab)
         case .archivedSessions:
             PadArchivedSettings(connection: connection, workspace: workspace,
                                 active: visibleSettings == .archivedSessions)
@@ -1810,7 +1866,7 @@ private struct PadOperationBanner: View {
             guard let event = operations.banner else { return false }
             return operations.matches(host) && operations.preferences.allows(event)
         }
-        if canShow(primary) { return primary }
+        if primary.showsCurrentDevice && canShow(primary) { return primary }
         return workbench.devices.first {
             !$0.isPrimary && canShow($0.connection)
         }?.connection
@@ -1818,7 +1874,7 @@ private struct PadOperationBanner: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
-            TaskSessionCleanupBatchNotices(workspace.cleanup)
+            if primary.showsCurrentDevice { TaskSessionCleanupBatchNotices(workspace.cleanup) }
             ForEach(workbench.devices) { host in
                 if !host.isPrimary { TaskSessionCleanupBatchNotices(host.workspace.cleanup) }
             }

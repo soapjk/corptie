@@ -8,7 +8,7 @@ struct MacResourcePage: View {
     @ObservedObject var router: AppTabRouter
     @ObservedObject private var selection: AppTabSelectionState
     private let directory = AppStateStore.shared.deviceProjects
-    @State private var displayedRoute: DesktopManagementRoute?
+    @State private var displayedSources: [DesktopManagementSource]?
     @ObservedObject private var entities = EntityAPIClient.shared
     init(router: AppTabRouter) { self.router = router; selection = router.selectionState }
     private static func revealFile(_ focus: ClientResourceFocus) async throws {
@@ -28,45 +28,65 @@ struct MacResourcePage: View {
     }
 
     var body: some View {
-        let route = displayedRoute ?? directory.managementRoute(preferred: router.resourceScope)
-        return GeometryReader { proxy in
-            browser(route: route, width: proxy.size.width)
+        GeometryReader { proxy in
+            browser(sources: displayedSources ?? directory.managementSources, width: proxy.size.width)
         }
-        .onChange(of: router.resourceScope) { _, scope in
-            displayedRoute = directory.managementRoute(preferred: scope)
+        .overlay(alignment: .top) {
+            let scope = router.resourceScope
+            if router.resourceFocus != nil && !directory.managementSources.contains(where: { $0.route.ready && $0.route.scope == scope }) {
+                HStack {
+                    Text(L10n("资源所属设备未选中或暂不可用"))
+                    if let id = directory.registration(for: scope), !directory.selection.includes(id) {
+                        Button(L10n("显示该设备")) { directory.include(scope) }.buttonStyle(.corptieAction)
+                    }
+                    Button { router.setResourceSelection(nil, scope: nil) } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.corptieInline).accessibilityLabel(L10n("关闭"))
+                }.padding(10).background(WorkbenchStyle.sidebarColor).padding(.top, MainWindowLayoutMetrics.titlebarHeight)
+            }
         }
-        .onReceive(directory.managementUpdates(preferred: router.resourceScope)) { value in
-            if displayedRoute != value { displayedRoute = value }
+        .onReceive(directory.managementSourceUpdates) { value in
+            if displayedSources != value { displayedSources = value }
         }
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    private func browser(route: DesktopManagementRoute, width: CGFloat) -> some View {
+    private func browser(sources: [DesktopManagementSource], width: CGFloat) -> some View {
         let metrics = MainHeaderMetrics(available: width, sidebar: sidebar)
-        let localFiles = route.local && BackendClient.shared.settings?.developmentPreview != true
-        let focus = Binding<ClientResourceFocus?>(get: {
-            router.resourceScope == route.scope && route.ready ? router.resourceFocus : nil
-        }, set: { value in
-            guard route.ready, directory.managementRoute(preferred: router.resourceScope) == route else { return }
-            router.setResourceSelection(value, scope: route.scope)
-        })
-        return ResourceBrowser(focus: focus, active: selection.selectedTab == .resources,
-            connected: route.ready, projects: route.local ? entities.projects.map { ($0.id, $0.displayName) } : [],
-            currentProjectId: route.rawID(BackendClient.shared.selectedSession?.projectId),
-            api: {
-                if route.local { return ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop) }
-                guard let transport = route.transport, directory.managementRoute(preferred: route.scope) == route
-                else { throw ClientConnectionError.invalidCredential }
-                return ClientResourceAPI(transport: transport, route: .pairedDevice)
-            },
-            openSession: { id in
-                if let scope = route.scope {
-                    if let target = directory.presentationID(id, in: scope) {
+        let localFiles = BackendClient.shared.settings?.developmentPreview != true
+        let devices = sources.map { source in
+            let route = source.route
+            return ResourceDevice(key: source.key, name: source.name, badge: source.badge, local: route.local,
+                issue: source.issue, projects: route.local ? entities.projects.map { ($0.id, $0.displayName) } : [],
+                api: {
+                    guard directory.canUse(source) else { throw ClientConnectionError.invalidCredential }
+                    if route.local { return ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop) }
+                    guard let transport = route.transport else { throw ClientConnectionError.invalidCredential }
+                    return ClientResourceAPI(transport: transport, route: .pairedDevice)
+                }, openSession: { id in
+                    guard directory.canUse(source) else { return }
+                    if let scope = route.scope, let target = directory.presentationID(id, in: scope) {
                         router.openSession(target, source: .deepLink)
-                    }
-                } else if route.local { router.openSession(id, source: .deepLink) }
-            },
-            revealFile: localFiles ? Self.revealFile : nil,
+                    } else if route.local { router.openSession(id, source: .deepLink) }
+                })
+        }
+        let focus = Binding<ClientResourceFocus?>(get: {
+            guard let raw = router.resourceFocus,
+                  let device = devices.first(where: { $0.key == (router.resourceScope?.key ?? "local") }),
+                  let source = sources.first(where: { $0.key == device.key }), directory.canUse(source) else { return nil }
+            return device.scoped(raw)
+        }, set: { value in
+            guard let value else { router.setResourceSelection(nil, scope: nil); return }
+            for device in devices {
+                guard let raw = device.raw(value), let source = sources.first(where: { $0.key == device.key }),
+                      directory.canUse(source) else { continue }
+                router.setResourceSelection(raw, scope: source.route.scope)
+                return
+            }
+        })
+        let selected = BackendClient.shared.selectedSession?.projectId
+        let project = zip(sources, devices).compactMap { source, device in source.route.rawID(selected).map(device.scoped) }.first
+        return ResourceBrowser(focus: focus, active: selection.selectedTab == .resources, devices: devices,
+            currentProjectId: project, revealFile: localFiles ? Self.revealFile : nil,
             openFile: localFiles ? Self.openFile : nil,
             previewImageFile: localFiles ? Self.previewFile : nil,
             columnLayout: ResourceBrowserColumnLayout(
@@ -85,6 +105,5 @@ struct MacResourcePage: View {
         })
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
-            .id(route.key)
     }
 }

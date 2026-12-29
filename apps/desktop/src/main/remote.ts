@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { id, page } from '../client/session'
-import type { Category, Draft, Host, Update, Usage, Session, SessionChange, Details, Files } from '../bridge/api'
+import type { FolderRequest, SessionFile, Category, Draft, Host, Update, Usage, Session, SessionChange, Details, Files } from '../bridge/api'
 import { Connection, type Grant } from './connection'
 import { sessionPath, type Source } from './host'
 import { abilityList, changeAbility, preferences, type PreferenceAction, type AbilityChange } from './preferences'
@@ -88,9 +88,9 @@ export class Remote implements Source {
   async refreshHealth() {
     if (this.grant && !this.grant.principalId) return
     const health = await readHealth(this.connection)
-    // The workspace relay exposes the remote host's capabilities endpoint
-    // but does not forward its management routes.
-    if (this.grant) Object.assign(health, { controls: false, automationDetails: false,
+    // Only a desktop authenticated to its own gateway may use the enrolled
+    // owner routes. A forwarded grant never inherits the gateway's rights.
+    if (this.grant && !this.connection.local) Object.assign(health, { controls: false, automationDetails: false,
       automationCreation: false, worktrees: false, resources: false })
     Object.assign(this.host, health, { online: true })
   }
@@ -257,6 +257,27 @@ export class Remote implements Source {
         lifecycleState: task.lifecycleState, coordinationEnabled: task.coordinationEnabled } : undefined,
       schedules: sections.schedules?.map(s => ({ name: s.name || s.title || '定时任务', next: s.nextRunAt ?? s.runAt })),
       missing }
+  }
+  async folder(key: string, input: FolderRequest) {
+    const raw = await this.connection.call(sessionPath(key) + 'workspace-files', { action: 'list', ...input })
+    const result = z.object({ schemaVersion: z.literal(1), binding: z.hash('sha256'),
+      entries: z.array(z.object({ name: z.string().regex(/^(?!\.)[^\/\\:\x00-\x1f]+$/), directory: z.boolean() })).max(128),
+      nextCursor: z.string().min(1).max(128).nullable() }).parse(raw)
+    if ((input.binding && input.binding !== result.binding) || result.nextCursor === input.cursor) throw new Error('TARGET_CHANGED')
+    return result
+  }
+  async sessionFile(key: string, input: SessionFile) {
+    if (input.source === 'message') {
+      return this.connection.messageFile(sessionPath(key) + 'resources?' +
+        new URLSearchParams({ itemId: input.itemId, path: input.path }))
+    }
+    const raw = await this.connection.call(sessionPath(key) + 'workspace-files',
+      { action: 'read', binding: input.binding, path: input.path })
+    const file = z.object({ schemaVersion: z.literal(1), binding: z.literal(input.binding),
+      mimeType: z.string().max(200), dataBase64: z.base64().max(5592408) }).parse(raw)
+    const bytes = Buffer.from(file.dataBase64, 'base64')
+    if (bytes.length > 4 * 1024 * 1024) throw new Error('INVALID_RESPONSE')
+    return { bytes, mime: file.mimeType }
   }
   async files(key: string, offset: number) {
     const raw = await this.connection.call(sessionPath(key) + 'inspector/read', { resource: 'artifacts', parameters: { offset } })

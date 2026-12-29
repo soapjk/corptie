@@ -24,6 +24,7 @@ struct PadConversationInspector: View {
     let sessionID: String
     let onOpenAutomation: (String) -> Void
     let entityCommands: PadEntityCommandState
+    @State private var showingFiles = false
     @State private var detailDocument: PadInspectorDocument?
     private struct TaskEditorDestination: Identifiable {
         let id: String
@@ -89,6 +90,14 @@ struct PadConversationInspector: View {
                 if UIDevice.current.userInterfaceIdiom == .phone {
                     phoneIdentity(session)
                 }
+                if session.workerSessionId != nil {
+                    HStack {
+                        Button("工作区文件", systemImage: "folder") { showingFiles = true }
+                            .buttonStyle(.corptieAction)
+                            .accessibilityIdentifier("conversation.workspaceFiles")
+                        Spacer()
+                    }
+                }
                 PadInspectorResources(store: inspector, connection: connection, sessionID: sessionID, workspace: workspace,
                     kind: kind, onOpenAutomation: onOpenAutomation, richPresentation: richDetailReady != false) { references in
                     ConversationServerDetail(scope: resourceScope,
@@ -122,6 +131,12 @@ struct PadConversationInspector: View {
             }
         }
         .accessibilityIdentifier("conversation-detail-inspector")
+        .sheet(isPresented: $showingFiles) {
+            WorkspaceFiles(connected: connection.connected) {
+                (try await connection.transport(), sessionID)
+            }.id(resourceScope)
+        }
+        .onChange(of: resourceScope) { _, _ in showingFiles = false }
         .sheet(item: $detailDocument) { document in
             PadInspectorDocumentView(document: document, connection: connection, sessionID: sessionID, store: inspector)
         }

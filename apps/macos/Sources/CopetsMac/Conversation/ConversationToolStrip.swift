@@ -18,7 +18,6 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     @ObservedObject private var entities = EntityAPIClient.shared
     @ObservedObject private var sessions = BackendClient.shared.sessionIndexStore
     @State private var columns = 1
-    @State private var schedule: ClientControlItem?
     private var parent: CorptieWorkerSession? { workerSessionID.flatMap(entities.task) }
     private let inbox = OperationNotificationManager.shared
 
@@ -74,8 +73,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                         ClientControlAPI(transport: try await DesktopSessionSync.transport(for: sessionID))
                     }) { task in
                         close()
-                        if ClientWorkspaceScope.isScoped(sessionID) { schedule = task }
-                        else { AppTabRouter.shared.openAutomation(task.id) }
+                        AppTabRouter.shared.openAutomation(task.id, from: sessionID, preview: task)
                     }
             case .notices:
                 ScrollView {
@@ -97,15 +95,6 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                     }
                 }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
             }
-        }
-        .sheet(item: $schedule) { task in
-            VStack(alignment: .leading, spacing: 12) {
-                Text(task.name).font(.headline)
-                if let description = task.description { Text(description).textSelection(.enabled) }
-                if let status = task.status { Text(status) }
-                if let next = task.nextRunAt { Text(next).font(.caption).foregroundStyle(.secondary) }
-                Button(L10n("关闭")) { schedule = nil }.buttonStyle(.corptieAction)
-            }.padding(20).frame(minWidth: 320)
         }
         .environment(\.locale, appLanguage.locale)
         .onGeometryChange(for: Int.self) { TaskExecutionChecklist.columns(for: $0.size.width - 28) } action: { columns = $0 }

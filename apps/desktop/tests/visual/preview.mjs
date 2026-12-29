@@ -25,7 +25,7 @@ export async function renderer() {
     files.set(file.type === 'chunk' ? '/ui.js' : '/ui.css', contents)
     hash.update(contents)
   }
-  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, archive = false, issue, login = false, tokenUsage } = {}) {
+  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, twin = false, archive = false, issue, login = false, tokenUsage } = {}) {
     const p = await browser.newPage({viewport:{width,height}, locale:'zh-CN', timezoneId:'Asia/Shanghai',
       colorScheme:dark ? 'dark' : 'light', reducedMotion:'reduce', serviceWorkers:'block'})
     p.setDefaultTimeout(3500)
@@ -55,6 +55,7 @@ export async function renderer() {
     p.on('close', () => hub.close())
     const host = tokenUsage ? { ...source.host, name:'示例设备', demo:false } : source.host
     const devices = [{ ...host, id: 'preview', kind: tokenUsage ? 'direct' : 'demo' }]
+    if (twin) devices.push({ ...host, id:'second', scope:'second', name:'另一台开发机', kind:'workspace', controls:true })
     if (multi) devices.push(
       { name:'测试共享设备', id:'shared', scope:'shared', kind:'projects', online:true, readOnly:true, search:false },
       { name:'测试离线设备', id:'offline', scope:'offline', kind:'workspace', online:false })
@@ -77,17 +78,23 @@ export async function renderer() {
       subscribe: async id => ({ ...await hub.watch(1,rawID(id)), sessionId:id }),
       unsubscribe: id => hub.unwatch(1,rawID(id)),
       composer: id => hub.channel(1,rawID(id)).composer(rawID(id),null),
-      theme: () => {}, acknowledge: () => {}
+      theme: () => {}, acknowledge: () => {}, floatingState: () => false, preferences: () => ({})
     }
-    if (tokenUsage) {
-      view.tokenUsage = tokenUsage
-      view.floatingState = () => false
-      view.preferences = () => ({})
+    if (tokenUsage) view.tokenUsage = tokenUsage
+    view.control = (scope, ...args) => {
+      if (!devices.some(d => d.scope === scope)) throw Error('TARGET_CHANGED')
+      return source.control(...args)
     }
-    for (const name of ['search','catalog','control']) view[name] = source[name].bind(source)
+    for (const name of ['search','catalog']) view[name] = source[name].bind(source)
     for (const name of ['quick','usage','inspect','history','abilities','files']) view[name] = (id,...args) => source[name](rawID(id),...args)
-    for (const name of ['automation','inventory','resources','resource','readVersion','health','engines'])
-      view[name] = source.management[name].bind(source.management)
+    view.engines = source.management.engines.bind(source.management)
+    for (const name of ['automation','inventory','resources','resource','readVersion','health'])
+      view[name] = async (scope,...args) => {
+        if (!devices.some(d => d.scope === scope)) throw Error('TARGET_CHANGED')
+        const value = await source.management[name](...args)
+        if (scope === 'second' && name === 'resource') return { ...value, resource:{ ...value.resource, title:'第二台 · ' + value.resource.title } }
+        return value
+      }
     await p.exposeFunction('previewRead', (name,args) => {
       if (!Object.hasOwn(view,name)) throw Error('NOT_SUPPORTED')
       return view[name](...args)

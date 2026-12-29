@@ -66,7 +66,7 @@
 .panel-picker>.scroller {flex:auto}
 .panel-picker>:not(.scroller) {flex-shrink:0}
 .panel-picker .nav-row {justify-content:flex-start}
-.manage aside header {justify-content:flex-start;gap:10px;height:42px;padding-left:calc(var(--controls) - 10px)}
+.manage aside header {justify-content:flex-start;gap:10px;height:42px;padding-left:calc(var(--controls) + 76px)}
 .manage aside header h2 {padding-left:0;font-size:15px;white-space:nowrap}
 .manage-actions {margin-left:auto;flex-wrap:nowrap;gap:2px}
 .manage .settings-account,.settings-account {height:50px;contain-intrinsic-size:50px}

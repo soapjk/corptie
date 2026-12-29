@@ -79,25 +79,6 @@ struct ConsoleDeviceFilter: View {
     }
 }
 
-/// The workspace relay has no management route for these inventories.
-struct DesktopLocalInventoryNotice: View {
-    let coverage: DesktopDeviceCoverage
-    let title: String
-
-    var body: some View {
-        if coverage.remote {
-            if coverage.local {
-                Label(L10nFormat("%@仅支持本机，未列出远端设备。", title), systemImage: "info.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            } else {
-                ContentUnavailableView(L10nFormat("所选设备不支持%@", title), systemImage: "desktopcomputer",
-                    description: Text(L10n("请在底部设备筛选中选择本机。")))
-            }
-        }
-    }
-}
-
 struct DesktopDeviceConnection: View {
     let host: ProjectDevice
     let directory: DesktopProjectDirectory

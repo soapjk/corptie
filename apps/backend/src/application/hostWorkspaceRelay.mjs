@@ -66,6 +66,7 @@ const ownerReads = [
   /^\/client\/v1\/sessions\/[^/]+\/(?:child-deliver(?:y|ies)|integration-acceptance|artifacts)$/
 ];
 const ownerWrites = [
+  /^\/client\/v1\/sessions\/[^/]+\/workspace-files$/,
   /^\/client\/v1\/resources(?:\/artifact(?::|%3[aA])[A-Za-z0-9:_%-]+\/commands)?$/,
   /^\/client\/v1\/projects\/[^/]+\/(?:delete|repair-local-state)$/,
   /^\/client\/v1\/session-cleanups(?:\/(?:preview|notices|protection))?$/,

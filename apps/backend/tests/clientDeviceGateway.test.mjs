@@ -38,12 +38,19 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
     return a.exchange(claim);
   }
   const first = await pair();
+  await a.setWorkspaceFiles({ deviceId: first.deviceId, enabled: true });
+  assert.equal(a.list().devices.find(d => d.id === first.deviceId).workspaceFiles, true);
   assert.equal((await pair()).deviceId, first.deviceId);
+  assert.equal(a.list().devices.find(d => d.id === first.deviceId).workspaceFiles, undefined);
   const peer = await a.registerCloudRelayPeer({ cloudDeviceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "iPhone" });
   assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), false);
   assert.throws(() => a.setRemoteAccess({ deviceId: first.deviceId, enabled: "true" }), { code: "INVALID_REMOTE_ACCESS" });
   assert.throws(() => a.setRemoteAccess({ deviceId: first.deviceId, enabled: true, code: "old" }), { code: "INVALID_REMOTE_ACCESS" });
   await a.setRemoteAccess({ deviceId: first.deviceId, enabled: true });
+  await a.setWorkspaceFiles({ deviceId: first.deviceId, enabled: true });
+  assert.equal(a.list().devices.find(d => d.id === peer.deviceId).workspaceFiles, undefined);
+  assert.throws(() => a.setWorkspaceFiles({ deviceId: first.deviceId, enabled: true, root: "/" }),
+    { code: "INVALID_WORKSPACE_FILE_GRANT" });
   assert.equal(a.list().devices.find(d => d.id === peer.deviceId).remoteAccess, false);
   const directory = [{ id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", deviceIcon: "ipad" }];
   await a.syncCloudDevices(directory);

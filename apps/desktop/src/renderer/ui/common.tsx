@@ -56,6 +56,9 @@ export function explain(error: unknown) {
   const messages: Record<string, string> = {
     SETTINGS_CHANGED: '设备上的设置已更改，请放弃修改并重新读取。', SETTINGS_TARGET_CHANGED: '所选设备已变化，请重新选择。',
     INVALID_FOUNDATION_SETTINGS: '请检查模型和 API 地址。', PERMISSIONS_UNAVAILABLE: '当前引擎不支持权限设置。',
+    WORKSPACE_FILES_DENIED: '主机未授权此设备读取工作区文件。',
+    WORKSPACE_FILE_UNAVAILABLE: '工作区或文件不可用。', WORKSPACE_FILE_CHANGED: '工作区或文件已变化，请重新打开。',
+    WORKSPACE_FILE_TOO_LARGE: '文件超过 4 MiB 查看上限。', RESOURCE_NOT_AVAILABLE: '附件不存在或当前会话无权读取。',
     MODEL_CATALOG_UNAVAILABLE: '设备上的模型目录暂不可用。',
     CODEX_LOGIN_FAILED: 'Codex 登录未完成，请确认浏览器授权结果。', CODEX_LOGIN_PENDING: '已有登录在进行中。',
     CODEX_ACCOUNT_BUSY: '请先结束此账号正在执行的任务。', INVALID_LOGIN_URL: '登录地址未通过验证。',

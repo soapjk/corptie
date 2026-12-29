@@ -59,51 +59,106 @@ final class ResourceBrowserStore {
     private var generation = UUID()
     private var loadedFilter: [String]?
     var hasLoaded: Bool { loadedFilter != nil }
+    private var cursors: [String: String] = [:]
+    private(set) var creators = Set<String>()
+
     func load(api: ClientResourceAPI, query: String, project: String, status: String, sort: String, more: Bool = false) async {
-        let filter = [query, project, status, sort]
-        if more && (loading || cursor == nil || items.count >= 1000 || loadedFilter != filter) { return }
-        let token = more ? generation : UUID()
-        if !more { generation = token }
-        loading = true; error = nil
+        await load(devices: [.init(key: "", name: "", api: { api }, openSession: { _ in })],
+                   query: query, project: project, status: status, sort: sort, more: more)
+    }
+
+    func load(devices: [ResourceDevice], query: String, project: String, status: String, sort: String, more: Bool = false) async {
+        let filter = [query, project, status, sort] + devices.map(\.key)
+        if more && (loading || cursors.isEmpty || items.count >= 1000 || loadedFilter != filter) { return }
+        let token = UUID()
+        generation = token
+        loading = true
         defer { if generation == token { loading = false } }
-        do {
-            let page = try await api.list(query: query, projectId: project.isEmpty ? nil : project, status: status, sort: sort, cursor: more ? cursor : nil)
-            try Task.checkCancellation()
-            guard generation == token else { return }
-            if more {
-                var ids = Set(items.map(\.id))
-                items += page.items.filter { ids.insert($0.id).inserted }
-                invalidItems += page.invalidItemCount
-            } else {
-                items = page.items
-                invalidItems = page.invalidItemCount
-                counts = page.counts ?? [:]
-                loadedFilter = filter
-                #if os(macOS)
-                thumbnails = ResourceThumbnailCache()
-                #endif
+        var failures: [String] = []
+        var newQuery = !more
+        let pending = cursors
+        await withTaskGroup(of: (String, Result<ClientResourcePage, Error>).self) { group in
+            for device in devices where project.isEmpty || device.raw(project) != nil {
+                if let issue = device.issue { failures.append("\(device.name) · \(issue)"); continue }
+                let cursor = more ? pending[device.key] : nil
+                if more && cursor == nil { continue }
+                let key = device.key, api = device.api, projectID = device.raw(project)
+                group.addTask {
+                    do {
+                        let page = try await api().list(query: query, projectId: projectID,
+                                                        status: status, sort: sort, cursor: cursor)
+                        return (key, .success(page))
+                    } catch { return (key, .failure(error)) }
+                }
             }
-            #if os(macOS)
-            days = ResourceCatalogDay.grouped(items, sort: sort)
-            rows = days.flatMap(\.rows)
-            #else
-            if isPhoneCatalog { days = ResourceCatalogDay.grouped(items, sort: sort) }
-            #endif
-            cursor = page.nextCursor
-            canCreate = page.capabilities.contains("create")
-            canFilterRetention = page.capabilities.contains("artifactRetention")
-        } catch is CancellationError { }
-        catch {
-            if generation == token && !Task.isCancelled {
-                if let failure = error as? ClientServiceFailure, [401, 403].contains(failure.statusCode) { reset() }
-                if case let .httpStatus(code)? = error as? ClientConnectionError, [401, 403].contains(code) { reset() }
-                if (error as? ClientConnectionError) == .invalidCredential { reset() }
-                self.error = Self.message(error)
+            for await (key, result) in group {
+                guard !Task.isCancelled, token == generation, let device = devices.first(where: { $0.key == key }) else { return }
+                switch result {
+                case .failure(let failure):
+                    failures.append([device.name, Self.message(failure)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    let statusCode = (failure as? ClientServiceFailure)?.statusCode
+                    let denied: Bool
+                    if case let .httpStatus(code)? = failure as? ClientConnectionError { denied = [401, 403].contains(code) }
+                    else { denied = statusCode == 401 || statusCode == 403 || (failure as? ClientConnectionError) == .invalidCredential }
+                    if denied {
+                        items.removeAll { device.raw($0.id) != nil }
+                        creators.remove(key)
+                        cursors[key] = nil
+                        counts = [:]
+                        if items.isEmpty {
+                            canFilterRetention = false
+                            loadedFilter = nil
+                        }
+                        #if os(macOS)
+                        thumbnails = ResourceThumbnailCache()
+                        #endif
+                        rebuild(sort: sort)
+                    }
+                case .success(let page):
+                    if newQuery {
+                        items = []; counts = [:]; cursors = [:]; creators = []
+                        invalidItems = 0; canFilterRetention = false
+                        loadedFilter = filter
+                        newQuery = false
+                        #if os(macOS)
+                        thumbnails = ResourceThumbnailCache()
+                        #endif
+                    }
+                    var ids = Set(items.map(\.id))
+                    items += page.items.map(device.display).filter { ids.insert($0.id).inserted }
+                    invalidItems += page.invalidItemCount
+                    if !more { counts.merge(page.counts ?? [:], uniquingKeysWith: +) }
+                    cursors[key] = page.nextCursor
+                    if page.capabilities.contains("create") { creators.insert(key) }
+                    else { creators.remove(key) }
+                    canFilterRetention = canFilterRetention || page.capabilities.contains("artifactRetention")
+                    if devices.count > 1 {
+                        items.sort {
+                            let lhs = sort == "created" ? $0.createdAt : $0.updatedAt
+                            let rhs = sort == "created" ? $1.createdAt : $1.updatedAt
+                            return lhs == rhs ? $0.id < $1.id : lhs > rhs
+                        }
+                    }
+                    rebuild(sort: sort)
+                }
             }
         }
+        guard !Task.isCancelled, token == generation else { return }
+        error = failures.isEmpty ? nil : failures.joined(separator: "\n")
+        cursor = cursors.values.first
+        canCreate = !creators.isEmpty
+    }
+    private func rebuild(sort: String) {
+        #if os(macOS)
+        days = ResourceCatalogDay.grouped(items, sort: sort)
+        rows = days.flatMap(\.rows)
+        #else
+        if isPhoneCatalog { days = ResourceCatalogDay.grouped(items, sort: sort) }
+        #endif
     }
     func reset() {
         generation = UUID()
+        cursors = [:]; creators = []
         items = []; days = []; counts = [:]; loadedFilter = nil
         cursor = nil; loading = false; error = nil; invalidItems = 0; canCreate = false; canFilterRetention = false
         #if os(macOS)
@@ -165,10 +220,9 @@ public struct ResourceBrowser: View {
     @Binding private var focus: ClientResourceFocus?
     let active: Bool
     let connected: Bool
-    let projects: [(id: String, name: String)]
+    let devices: [ResourceDevice]
     let currentProjectId: String?
-    let api: @MainActor () async throws -> ClientResourceAPI
-    let openSession: (String) -> Void
+    private var sourceKeys: [String] { devices.map { $0.key + ($0.issue ?? "") } }
     let revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let openFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)?
@@ -187,13 +241,17 @@ public struct ResourceBrowser: View {
     #if os(macOS)
     @State private var library = ResourceLibraryState()
     #endif
-    @State private var catalogProjects: [ClientResourceAPI.Project] = []
-    @State private var projectsCursor: String?
+    @State private var catalogProjects: [(id: String, name: String)] = []
+    @State private var projectCursors: [String: String] = [:]
+    @State private var projectGeneration = UUID()
     @State private var projectsLoading = false
     @State private var projectsError: String?
     private var availableProjects: [(id: String, name: String)] {
         var ids = Set<String>()
-        var available = (projects + catalogProjects.map { ($0.id, $0.displayName) }).filter { ids.insert($0.id).inserted }
+        let projects = devices.filter { $0.issue == nil }.flatMap { source in
+            source.projects.map { source.project($0.id, $0.name) }
+        }
+        var available = (projects + catalogProjects).filter { ids.insert($0.id).inserted }
         if desktopColumns != nil, let currentProjectId, !ids.contains(currentProjectId) {
             available.insert((currentProjectId, String(localized: "当前项目", bundle: .module)), at: 0)
         }
@@ -201,22 +259,34 @@ public struct ResourceBrowser: View {
     }
     public init(focus: Binding<ClientResourceFocus?>, active: Bool, connected: Bool = true,
                 projects: [(id: String, name: String)], currentProjectId: String? = nil,
-                api: @escaping @MainActor () async throws -> ClientResourceAPI, openSession: @escaping (String) -> Void,
+                api: @escaping @MainActor () async throws -> ClientResourceAPI, openSession: @escaping @MainActor (String) -> Void,
+                revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
+                openFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
+                previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)? = nil,
+                columnLayout: ResourceBrowserColumnLayout? = nil,
+                desktopColumns: (@MainActor (AnyView, AnyView, Binding<String>, AnyView?, AnyView) -> AnyView)? = nil) {
+        let device = ResourceDevice(key: "", name: "", local: true, projects: projects, api: api, openSession: openSession)
+        self.init(focus: focus, active: active, devices: connected ? [device] : [], currentProjectId: currentProjectId,
+                  revealFile: revealFile, openFile: openFile, previewImageFile: previewImageFile,
+                  columnLayout: columnLayout, desktopColumns: desktopColumns)
+    }
+    public init(focus: Binding<ClientResourceFocus?>, active: Bool, devices: [ResourceDevice], currentProjectId: String? = nil,
                 revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
                 openFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
                 previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)? = nil,
                 columnLayout: ResourceBrowserColumnLayout? = nil,
                 desktopColumns: (@MainActor (AnyView, AnyView, Binding<String>, AnyView?, AnyView) -> AnyView)? = nil) {
         self.desktopColumns = desktopColumns
-        _focus = focus; self.active = active; self.connected = connected; self.projects = projects
-        self.currentProjectId = currentProjectId; self.api = api; self.openSession = openSession
+        _focus = focus; self.active = active; self.devices = devices
+        connected = devices.contains { $0.issue == nil }
+        self.currentProjectId = currentProjectId
         self.revealFile = revealFile
         self.previewImageFile = previewImageFile
         self.openFile = openFile
         self.columnLayout = columnLayout
         _project = State(initialValue: focus.wrappedValue?.projectId ?? "")
     }
-    private var requestKey: String { "\(active):\(connected):\(query):\(project):\(status):\(sort):\(refreshID)" }
+    private var requestKey: [String] { [String(active), query, project, status, sort, String(refreshID)] + sourceKeys }
     public var body: some View {
         GeometryReader { geometry in
             if let desktopColumns {
@@ -264,8 +334,15 @@ public struct ResourceBrowser: View {
             do { try await Task.sleep(for: .milliseconds(250)); try Task.checkCancellation(); await load() }
             catch { }
         }
-        .task(id: active && connected) { if active && connected && catalogProjects.isEmpty { await loadProjects() } }
-        .onChange(of: connected) { _, value in if !value { store.reset(); focus = nil; catalogProjects = []; projectsCursor = nil } }
+        .onChange(of: sourceKeys) { _, _ in
+            store.reset()
+            if devices.device(for: project) == nil { project = "" }
+            projectGeneration = UUID()
+            catalogProjects = []; projectCursors = [:]; projectsLoading = false; projectsError = nil
+        }
+        .task(id: [String(active)] + sourceKeys) {
+            if active && connected && catalogProjects.isEmpty { await loadProjects() }
+        }
         .onChange(of: focus) { _, value in
             #if os(macOS)
             library.readingVersion = nil
@@ -274,8 +351,10 @@ public struct ResourceBrowser: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .corptieResourceCatalogChanged)) { _ in if active { refreshID &+= 1 } }
         .sheet(isPresented: $showCreate) {
-            ResourceCreateForm(projects: availableProjects, initialProject: project, api: api) { resource in
-                focus = .init(id: resource.id); refreshID &+= 1
+            let writable = devices.filter { store.creators.contains($0.key) }
+            ResourceCreateForm(projects: availableProjects.filter { writable.device(for: $0.id) != nil },
+                               initialProject: project, devices: writable) { resource in
+                focus = .init(id: resource.id)
             }
         }
     }
@@ -298,7 +377,7 @@ public struct ResourceBrowser: View {
     }
 
     private var previews: ResourcePreviewSource {
-        ResourcePreviewSource(active: active && connected, cache: store.thumbnails, api: api, file: previewImageFile)
+        ResourcePreviewSource(active: active && connected, cache: store.thumbnails, devices: devices, file: previewImageFile)
     }
 
     @ViewBuilder private var desktopSidebar: some View {
@@ -389,7 +468,7 @@ public struct ResourceBrowser: View {
     }
 
     @ViewBuilder private var projectPagination: some View {
-        if projectsCursor != nil {
+        if !projectCursors.isEmpty {
             if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选", bundle: .module).font(.caption).foregroundStyle(.secondary) }
             else { catalogAction("加载更多项目") { Task { await loadProjects(more: true) } }.font(.caption).disabled(projectsLoading) }
         }
@@ -400,7 +479,12 @@ public struct ResourceBrowser: View {
     }
 
     @ViewBuilder private var catalogMessages: some View {
-        if !connected { Text("请连接主机以查看资源", bundle: .module).foregroundStyle(.secondary) }
+        if !connected {
+            Text("请连接主机以查看资源", bundle: .module).foregroundStyle(.secondary)
+            ForEach(devices, id: \.key) { source in
+                if let issue = source.issue { Text("\(source.name) · \(issue)").font(.caption).foregroundStyle(.secondary) }
+            }
+        }
         if let error = store.error {
             Text(error).font(.caption).foregroundStyle(.red)
             catalogAction("重试") { refreshID &+= 1 }
@@ -497,6 +581,7 @@ public struct ResourceBrowser: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.title).font(.body.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
                     HStack(spacing: 5) {
+                        if let badge = devices.device(for: item.id)?.badge { ProjectTitleDeviceBadge(badge) }
                         Text(item.projectName.isEmpty ? strings("会话资源") : item.projectName).lineLimit(1)
                         Text("·")
                         if let version = item.matchedVersion { Text("v\(version)") }
@@ -604,7 +689,8 @@ public struct ResourceBrowser: View {
                                 Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
                                 if !item.summary.isEmpty { Text(item.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                                 HStack {
-                                    Text(item.projectName.isEmpty ? strings("会话资源") : item.projectName); Spacer()
+                                    if let badge = devices.device(for: item.id)?.badge { ProjectTitleDeviceBadge(badge) }
+                        Text(item.projectName.isEmpty ? strings("会话资源") : item.projectName); Spacer()
                                     if let version = item.matchedVersion { Text("v\(version)") }
                                     else { Text(item.previewState == "draft" ? "草稿" : "v\(item.currentVersion)") }
                                 }.font(.caption2).foregroundStyle(.secondary)
@@ -618,9 +704,10 @@ public struct ResourceBrowser: View {
         }.padding(.horizontal, columnLayout == nil ? 12 : 16).padding(.top, columnLayout == nil ? 7 : 0).padding(.bottom, 12)
     }
     @ViewBuilder private func selected(desktopHeader: ResourceBrowserColumnLayout?) -> some View {
-        if let focus, !focus.id.isEmpty, connected {
-            ResourceDetail(focus: focus, active: active, desktopHeader: desktopHeader, api: api, openSession: openSession,
-                           revealFile: revealFile, openFile: openFile, previewImageFile: previewImageFile,
+        if let focus, let device = devices.device(for: focus.id), let raw = device.raw(focus) {
+            ResourceDetail(focus: raw, active: active, desktopHeader: desktopHeader, api: device.api, openSession: device.openSession,
+                           revealFile: device.local ? revealFile : nil, openFile: device.local ? openFile : nil,
+                           previewImageFile: device.local ? previewImageFile : nil,
                            inspectorPresented: $showsInspector, back: { self.focus = nil },
                            opened: { didOpen(focus, version: $0) }, changed: { refreshID &+= 1 },
                            removed: { didRemove(focus.id) }).id(focus)
@@ -638,18 +725,33 @@ public struct ResourceBrowser: View {
         }
     }
     private func load(more: Bool = false) async {
-        do { await store.load(api: try await api(), query: query, project: project, status: status, sort: sort, more: more) }
-        catch { store.error = ResourceBrowserStore.message(error) }
+        await store.load(devices: devices, query: query, project: project, status: status, sort: sort, more: more)
     }
     private func loadProjects(more: Bool = false) async {
-        guard !projectsLoading, !more || catalogProjects.count < 1000 else { return }; projectsLoading = true; defer { projectsLoading = false }
-        do {
-            let page = try await api().projects(cursor: more ? projectsCursor : nil); try Task.checkCancellation()
-            guard connected else { return }
-            if more { var ids = Set(catalogProjects.map(\.id)); catalogProjects += page.items.filter { ids.insert($0.id).inserted } }
-            else { catalogProjects = page.items }
-            projectsCursor = page.nextCursor; projectsError = nil
-        } catch is CancellationError { } catch { projectsError = "项目列表未完整载入，可重试" }
+        guard !projectsLoading, !more || catalogProjects.count < 1000 else { return }
+        let token = UUID()
+        projectGeneration = token; projectsLoading = true
+        defer { if token == projectGeneration { projectsLoading = false } }
+        var ids = Set(more ? catalogProjects.map(\.id) : [])
+        var errors: [String] = []
+        let pending = projectCursors
+        if !more { projectCursors = [:]; catalogProjects = [] }
+        await withTaskGroup(of: (String, ClientInventoryPage<ClientResourceAPI.Project>?).self) { group in
+            for device in devices where device.issue == nil {
+                let cursor = more ? pending[device.key] : nil
+                if more && cursor == nil { continue }
+                let key = device.key, api = device.api
+                group.addTask { (key, try? await api().projects(cursor: cursor)) }
+            }
+            for await (key, page) in group {
+                guard !Task.isCancelled, token == projectGeneration, let device = devices.first(where: { $0.key == key }) else { return }
+                guard let page else { errors.append(device.name); continue }
+                catalogProjects += page.items.map { device.project($0.id, $0.displayName) }.filter { ids.insert($0.id).inserted }
+                projectCursors[key] = page.nextCursor
+            }
+        }
+        guard !Task.isCancelled, token == projectGeneration else { return }
+        projectsError = errors.isEmpty ? nil : errors.joined(separator: "、") + " 项目列表未完整载入"
     }
 }
 
@@ -704,6 +806,8 @@ private struct ResourceDetail: View {
     @State private var targetSession = ""
     @State private var removingReference: String?
     @State private var exportFile: ClientResourceExport?
+    @State private var previewDocument: ResourceExportDocument?
+    @State private var openAfterSaving = false
     @State private var exportTask: Task<Void, Never>?
     #if os(iOS)
     @State private var sharing: ResourceExportDocument?
@@ -729,7 +833,24 @@ private struct ResourceDetail: View {
                     ProviderSegment(title: strings("源码"), icon: "chevron.left.forwardslash.chevron.right", selected: mode != .preview) { htmlMode = .source }
                 }
             }
-            if openFile != nil {
+            #if os(macOS)
+            if let selectedVersion, detail.resource.capabilities.contains("export"),
+               DocumentFileType.canOpen(selectedVersion.mimeType) {
+                if canOpen, canPreviewFile(selectedVersion) {
+                    let image = DocumentFileType.normalized(selectedVersion.mimeType).hasPrefix("image/")
+                    let title = image ? strings("加载原图") : strings("系统预览")
+                    Button { startExport(.preview) } label: {
+                        Image(systemName: image ? "photo" : "eye").frame(width: 24, height: 26)
+                    }.buttonStyle(.corptieInline)
+                        .help(title).accessibilityLabel(title).disabled(busy)
+                }
+                Button { startExport(.open) } label: {
+                    Image(systemName: "arrow.up.forward.app").frame(width: 24, height: 26)
+                }.buttonStyle(.corptieInline)
+                    .help(strings("保存并打开…")).accessibilityLabel(strings("保存并打开…")).disabled(busy)
+            }
+            #endif
+            if openFile != nil, selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" {
                 Button(strings("打开"), systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
                     .buttonStyle(.corptieAction)
                     .help(canOpen ? String(localized: "使用系统 App 打开", bundle: .module) : restricted)
@@ -773,7 +894,7 @@ private struct ResourceDetail: View {
                         .disabled(selectedVersion == nil || busy)
                         .help(Text("导出当前所选版本", bundle: .module))
                     #if os(iOS)
-                    Button(strings("分享此版本…"), systemImage: "square.and.arrow.up") { startExport(share: true) }
+                    Button(strings("分享此版本…"), systemImage: "square.and.arrow.up") { startExport(.share) }
                         .disabled(selectedVersion == nil || busy)
                     #endif
                 }
@@ -1008,6 +1129,21 @@ private struct ResourceDetail: View {
 
     @ViewBuilder private func documentContents(_ detail: ClientResourceDetail) -> some View {
         documentNotices(detail)
+        if let selectedVersion, detail.resource.capabilities.contains("export"),
+           detail.resource.capabilities.contains("read"), canPreviewFile(selectedVersion) {
+            HStack {
+                #if os(macOS)
+                Text(verbatim: detail.resource.title).lineLimit(1).truncationMode(.middle)
+                #else
+                let image = ResourceImagePreview.matches(mimeType: selectedVersion.mimeType, title: detail.resource.title)
+                Button(image ? strings("加载原图") : strings("系统预览"), systemImage: image ? "photo" : "eye") {
+                    startExport(.preview)
+                }.buttonStyle(.corptieAction).disabled(busy)
+                #endif
+                Text(ByteCountFormatter.string(fromByteCount: Int64(selectedVersion.byteLength), countStyle: .file))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
         if let previewImage, loadedVersion == version {
             Image(decorative: previewImage, scale: 1)
                 .resizable().scaledToFit().frame(maxWidth: .infinity)
@@ -1017,7 +1153,8 @@ private struct ResourceDetail: View {
             }
         } else if binary && loading {
             ProgressView(strings("正在加载图片…"))
-        } else if binary && error == nil {
+        } else if binary && error == nil && !(detail.resource.capabilities.contains("export") &&
+                    selectedVersion.map(canPreviewFile) == true) {
             if detail.resource.capabilities.contains("export") {
                 Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。", bundle: .module).foregroundStyle(.secondary)
             } else { Text("此版本无法直接预览。").foregroundStyle(.secondary) }
@@ -1195,8 +1332,10 @@ private struct ResourceDetail: View {
             loading = false; loadedVersion = version; readSelection = nil
             await loadNext()
         }
-        .onChange(of: active) { _, active in if !active { exportTask?.cancel() } }
-        .onDisappear { readTask?.cancel(); readTask = nil; exportTask?.cancel() }
+        .onChange(of: active) { _, active in if !active { cancelExport() } }
+        .onChange(of: version) { _, _ in cancelExport() }
+        .onChange(of: detail?.resource.revision) { _, _ in cancelExport() }
+        .onDisappear { readTask?.cancel(); readTask = nil; cancelExport() }
         .confirmationDialog(strings("删除资源将影响现有引用，移除会话引用不会删除资源。是否继续？"), isPresented: $deleteConfirm, titleVisibility: .visible) {
             Button(strings("删除资源"), role: .destructive) { Task { await command("revoke", fields: ["confirmed": .bool(true)]) } }
         }
@@ -1206,7 +1345,8 @@ private struct ResourceDetail: View {
                 removingReference = nil
             }
         }
-        .resourceFileExporter($exportFile) { error = strings("文件导出未完成，请重试") }
+        .resourceFileExporter($exportFile, openAfterSaving: openAfterSaving) { error = $0 }
+        .sheet(item: $previewDocument) { DocumentPreview(file: $0.file) }
         #if os(iOS)
         .sheet(item: $sharing) { ResourceShareSheet(document: $0) }
         #endif
@@ -1307,6 +1447,11 @@ private struct ResourceDetail: View {
                 return
             }
             #endif
+            if DocumentFileType.usesSystemPreview(selectedVersion.mimeType) {
+                binary = true
+                offset = nil
+                return
+            }
             if detail.resource.capabilities.contains("read"),
                ResourceImagePreview.matches(mimeType: selectedVersion.mimeType, title: detail.resource.title) {
                 let resource = detail.resource
@@ -1317,14 +1462,9 @@ private struct ResourceDetail: View {
                     try Task.checkCancellation()
                     image = await ResourceImagePreview.load(.file(url), hash: selectedVersion.contentHash)
                 } else if selectedVersion.byteLength > 2 * 1024 * 1024 {
-                    guard selectedVersion.byteLength <= 16 * 1024 * 1024, resource.capabilities.contains("export") else {
-                        error = "此图片超过当前连接的预览大小上限。"
-                        return
-                    }
-                    let original = try await api().export(resource, selected: selectedVersion, referenceId: target.referenceId)
-                    try Task.checkCancellation()
-                    defer { withExtendedLifetime(original) {} }
-                    image = await ResourceImagePreview.load(.file(original.url))
+                    // Large images require a separate, explicit transfer.
+                    offset = nil
+                    return
                 } else {
                     let data = try await api().readImage(resource.id, version: selectedVersion, referenceId: target.referenceId, readId: expectedRead)
                     image = await ResourceImagePreview.load(.bytes(data))
@@ -1395,8 +1535,26 @@ private struct ResourceDetail: View {
         do { try await revealFile(requested) }
         catch { fail(error); self.error = "无法打开所在文件夹：\(error.localizedDescription)" }
     }
-    private func startExport(share: Bool = false) {
-        guard active, !busy, let resource = detail?.resource, let selectedVersion else { return }
+    private func canPreviewFile(_ pin: ClientResourceDetail.Version) -> Bool {
+        if DocumentFileType.usesSystemPreview(pin.mimeType) { return true }
+        return previewImageFile == nil && pin.byteLength > 2 * 1024 * 1024 &&
+            pin.byteLength <= 16 * 1024 * 1024 && DocumentFileType.canOpen(pin.mimeType) &&
+            DocumentFileType.normalized(pin.mimeType).hasPrefix("image/")
+    }
+
+    private func cancelExport() {
+        exportTask?.cancel()
+        exportFile = nil
+        previewDocument = nil
+        #if os(iOS)
+        sharing = nil
+        #endif
+    }
+
+    private enum ExportIntent { case save, open, preview, share }
+    private func startExport(_ intent: ExportIntent = .save) {
+        guard active, !busy, let resource = detail?.resource, resource.capabilities.contains("export"),
+              let selectedVersion else { return }
         let reference = detail?.fileFocus(for: selectedVersion, original: focus).referenceId
         busy = true
         error = nil
@@ -1408,8 +1566,13 @@ private struct ResourceDetail: View {
                 guard active, version == selectedVersion.version, detail?.resource.id == resource.id,
                       detail?.resource.revision == resource.revision else { return }
                 #if os(iOS)
-                if share { sharing = ResourceExportDocument(file: exported); return }
+                if intent == .share { sharing = ResourceExportDocument(file: exported); return }
                 #endif
+                if intent == .preview {
+                    previewDocument = ResourceExportDocument(file: exported)
+                    return
+                }
+                openAfterSaving = intent == .open
                 exportFile = exported
             } catch {
                 if !Task.isCancelled { fail(error) }
@@ -1422,11 +1585,8 @@ private struct ResourceDetail: View {
         if case let .httpStatus(code)? = connection { status = code }
         if [401, 403, 404, 410].contains(status ?? 0) || connection == .invalidResponse || connection == .invalidCredential ||
             (error as? URLError)?.code == .cannotDecodeContentData {
-            readTask?.cancel(); readTask = nil; loading = false; exportFile = nil
-            exportTask?.cancel()
-            #if os(iOS)
-            sharing = nil
-            #endif
+            readTask?.cancel(); readTask = nil; loading = false
+            cancelExport()
             detail = nil; previewImage = nil; chunks = []; offset = nil; version = 0; loadedVersion = 0
             readID = UUID().uuidString; readSelection = nil
         }
@@ -1490,10 +1650,34 @@ private struct ResourceExportDocument: Transferable, Identifiable {
 }
 
 extension View {
-    func resourceFileExporter(_ file: Binding<ClientResourceExport?>, failed: @escaping () -> Void) -> some View {
-        fileExporter(isPresented: Binding(get: { file.wrappedValue != nil }, set: { if !$0 { file.wrappedValue = nil } }),
-                     item: file.wrappedValue.map(ResourceExportDocument.init), defaultFilename: file.wrappedValue?.fileName,
-                     onCompletion: { result in if case .failure = result { failed() } })
+    public func resourceFileExporter(_ file: Binding<ClientResourceExport?>, openAfterSaving: Bool = false,
+                                     failed: @escaping (String) -> Void) -> some View {
+        // SwiftUI dismisses the dialog before reporting the destination. Retain
+        // the verified source until the completion or cancellation callback.
+        let current = file.wrappedValue
+        return fileExporter(isPresented: Binding(get: { file.wrappedValue != nil }, set: { _ in }),
+                     item: current.map(ResourceExportDocument.init), defaultFilename: current?.fileName,
+                     onCompletion: { result in
+            guard let current, file.wrappedValue === current else { return }
+            file.wrappedValue = nil
+            guard case let .success(url) = result else {
+                failed(String(localized: "文件导出未完成，请重试", bundle: .module))
+                return
+            }
+            #if os(macOS)
+            guard openAfterSaving else { return }
+            guard DocumentFileType.canOpen(current.mimeType, fileName: current.fileName), url.isFileURL,
+                  DocumentFileType.canOpen(current.mimeType, fileName: url.lastPathComponent),
+                  let attrs = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  attrs.isRegularFile == true, attrs.isSymbolicLink != true,
+                  NSWorkspace.shared.open(url) else {
+                failed(String(localized: "副本已保存，未能使用系统 App 打开。", bundle: .module))
+                return
+            }
+            #endif
+        }, onCancellation: {
+            if file.wrappedValue === current { file.wrappedValue = nil }
+        })
     }
 }
 
@@ -1501,7 +1685,7 @@ private struct ResourceCreateForm: View {
     @Environment(\.conversationStrings) private var strings
     let projects: [(id: String, name: String)]
     let initialProject: String
-    let api: @MainActor () async throws -> ClientResourceAPI
+    let devices: [ResourceDevice]
     let saved: (ClientResourceSummary) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var project = ""
@@ -1518,7 +1702,10 @@ private struct ResourceCreateForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("创建 Artifact", bundle: .module).font(.headline)
-            CorptiePicker(strings("所属项目"), selection: $project) { ForEach(projects, id: \.id) { Text($0.name).tag($0.id) } }
+            CorptiePicker(strings("所属项目"), selection: $project) {
+                Text("所属项目", bundle: .module).tag("")
+                ForEach(projects, id: \.id) { Text($0.name).tag($0.id) }
+            }.disabled(busy)
             TextField(strings("标题"), text: $title)
             TextField(strings("摘要"), text: $summary)
             if let importedBytes {
@@ -1530,19 +1717,20 @@ private struct ResourceCreateForm: View {
             Text("保存为草稿，上限 128 KiB。导入会复制内容，原文件不变；普通文件引用不需要导入。", bundle: .module).font(.caption).foregroundStyle(.secondary)
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             HStack { Button(strings("取消")) { dismiss() }.buttonStyle(.corptieInline); Spacer(); Button(busy ? strings("保存中…") : strings("保存")) { Task { await save() } }.buttonStyle(.corptieAction)
-                    .disabled(busy || project.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.utf8.count > 128 * 1024) }
+                    .disabled(busy || devices.device(for: project) == nil || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.utf8.count > 128 * 1024) }
         }.padding(24).frame(minWidth: 280, idealWidth: 520)
         .fileImporter(isPresented: $fileImporter, allowedContentTypes: [.data]) { result in
             if case .success(let url) = result { Task { await importFile(url) } }
             else if case .failure = result { error = "文件选择未完成" }
         }
-        .onAppear { project = projects.contains(where: { $0.id == initialProject }) ? initialProject : projects.first?.id ?? "" }
+        .onAppear { project = projects.contains(where: { $0.id == initialProject }) ? initialProject : (devices.count == 1 ? projects.first?.id ?? "" : "") }
     }
     private func save() async {
         guard !busy else { return }; busy = true; error = nil; defer { busy = false }
         do {
-            let value = try await api().create(projectId: project, title: title, summary: summary, content: content, requestId: requestID, importedBytes: importedBytes, mimeType: importedType)
-            try Task.checkCancellation(); saved(value.resource); dismiss()
+            guard let device = devices.device(for: project), let raw = device.raw(project) else { throw ClientConnectionError.invalidCredential }
+            let value = try await device.api().create(projectId: raw, title: title, summary: summary, content: content, requestId: requestID, importedBytes: importedBytes, mimeType: importedType)
+            try Task.checkCancellation(); saved(device.display(value.resource)); dismiss()
             NotificationCenter.default.post(name: .corptieResourceCatalogChanged, object: nil)
         } catch is CancellationError { } catch { self.error = ResourceBrowserStore.message(error) }
     }

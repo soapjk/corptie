@@ -302,6 +302,8 @@ private struct ArtifactDetailView: View {
     @State private var showExportConfirm = false
     @State private var showRepositoryExportConfirm = false
     @State private var isOpeningInSystemApplication = false
+    @State private var savedCopy: ClientResourceExport?
+    @State private var openTask: Task<Void, Never>?
     @State private var openError: String?
     @State private var readTurnExecutionId = UUID().uuidString
 
@@ -328,9 +330,13 @@ private struct ArtifactDetailView: View {
                     ForEach(artifact.versions, id: \.version) { Text("v\($0.version) \($0.approvalStatus)").tag($0.version) }
                 }.frame(width: 130)
                 Menu {
-                    Button(L10n("Open with System Application")) { openWithSystemApplication() }
-                        .disabled(isOpeningInSystemApplication || detail?.version != selectedVersion)
-                    Divider()
+                    if let detail, detail.mimeType == "application/vnd.corptie.repository-reference" ||
+                        DocumentFileType.canOpen(detail.mimeType) {
+                        Button(L10n(DocumentFileType.canOpen(detail.mimeType) ? "保存并打开…" : "Open with System Application")) {
+                            openWithSystemApplication()
+                        }.disabled(isOpeningInSystemApplication || detail.version != selectedVersion)
+                        Divider()
+                    }
                     if can("publish_and_repin") || can("publish") {
                         Button(L10n("Publish New Version")) { showPublish = true }
                             .disabled(detail?.version != selectedVersion || (workerSessionId != nil && can("publish_and_repin") && detail?.referenceId == nil))
@@ -393,6 +399,9 @@ private struct ArtifactDetailView: View {
         } message: {
             Text(L10n("The exported document may be staged, committed, or uploaded by later Git operations. Corptie will not perform those operations now."))
         }
+        .onDisappear { openTask?.cancel(); savedCopy = nil }
+        .onChange(of: selectedVersion) { _, _ in openTask?.cancel(); savedCopy = nil }
+        .resourceFileExporter($savedCopy, openAfterSaving: true) { openError = $0 }
         .alert(
             L10n("Unable to Open Artifact"),
             isPresented: Binding(
@@ -504,13 +513,27 @@ private struct ArtifactDetailView: View {
     private func openWithSystemApplication() {
         guard !isOpeningInSystemApplication, let detail, detail.version == selectedVersion else { return }
         isOpeningInSystemApplication = true
-        Task {
-            defer { isOpeningInSystemApplication = false }
+        openTask = Task {
+            defer { isOpeningInSystemApplication = false; openTask = nil }
             do {
-                let receipt = try await client.localFile(.init(id: detail.artifactId, version: detail.version,
-                    hash: detail.contentHash, referenceId: detail.referenceId))
-                openError = await ArtifactSystemApplicationOpener.open(receipt)
-            } catch let error as EntityLaunchError {
+                let focus = ClientResourceFocus(id: detail.artifactId, version: detail.version,
+                    hash: detail.contentHash, referenceId: detail.referenceId)
+                if detail.mimeType == "application/vnd.corptie.repository-reference" {
+                    let receipt = try await client.localFile(focus)
+                    try Task.checkCancellation()
+                    openError = await ArtifactSystemApplicationOpener.open(receipt)
+                    return
+                }
+                let api = ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop)
+                let current = try await api.detail(focus.id, version: focus.version, referenceId: focus.referenceId)
+                let pin = try current.selection(for: focus)
+                guard current.resource.capabilities.contains("export"), DocumentFileType.canOpen(pin.mimeType)
+                else { throw ClientConnectionError.invalidCredential }
+                let copy = try await api.export(current.resource, selected: pin, referenceId: focus.referenceId)
+                try Task.checkCancellation()
+                guard selectedVersion == detail.version, self.detail?.referenceId == focus.referenceId else { return }
+                savedCopy = copy
+            } catch is CancellationError { } catch let error as EntityLaunchError {
                 openError = localizedOpenError(error)
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "ArtifactViews." + #function)

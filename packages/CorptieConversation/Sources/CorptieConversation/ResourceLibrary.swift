@@ -262,6 +262,7 @@ struct ResourceReadingList<Footer: View>: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
                     HStack(spacing: 5) {
+                        if let badge = source.devices.device(for: item.id)?.badge { ProjectTitleDeviceBadge(badge) }
                         Text(item.catalogProjectName).lineLimit(1)
                         Text(verbatim: "·")
                         if let reading { Text(verbatim: "v\(reading)").monospacedDigit().fixedSize() }
@@ -340,12 +341,14 @@ struct ResourceLibrary<Messages: View, Footer: View>: View {
             defer { self.request = nil }
             guard source.active else { return }
             do {
-                export = try await request.perform(api: source.api(), reveal: reveal)
+                guard let device = source.devices.device(for: request.item.id) else { throw ClientConnectionError.invalidCredential }
+                let command = ResourceLibraryCommand(item: try device.original(request.item), kind: request.kind)
+                export = try await command.perform(api: device.api(), reveal: device.local ? reveal : nil)
             } catch is CancellationError { }
             catch let failure as ResourceLibraryCommand.Failure { actionError = failure.message }
             catch { actionError = ResourceBrowserStore.message(error) }
         }
-        .resourceFileExporter($export) { actionError = "文件导出未完成，请重试" }
+        .resourceFileExporter($export) { actionError = $0 }
         .alert("资源操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("好") { actionError = nil }
         } message: { Text(actionError ?? "") }
@@ -361,10 +364,11 @@ struct ResourceLibrary<Messages: View, Footer: View>: View {
             } else if store.cursor != nil {
                 // A recent document can fall outside the first page. Never
                 // resurrect its title or preview from a previous access grant.
-                guard !Task.isCancelled, let detail = try? await source.api().detail(id), !Task.isCancelled,
-                      (try? detail.selection(for: .init(id: id))) != nil,
-                      project.isEmpty || detail.resource.projectId == project else { continue }
-                result.append(detail.resource)
+                guard !Task.isCancelled, let device = source.devices.device(for: id), let raw = device.raw(id),
+                      let detail = try? await device.api().detail(raw), !Task.isCancelled,
+                      (try? detail.selection(for: .init(id: raw))) != nil,
+                      project.isEmpty || detail.resource.projectId.map(device.scoped) == project else { continue }
+                result.append(device.display(detail.resource))
             }
         }
         if !Task.isCancelled { recent = result }
@@ -431,7 +435,8 @@ struct ResourceLibrary<Messages: View, Footer: View>: View {
                         Text(item.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                             .truncationMode(.middle).padding(.top, 10)
                         HStack(spacing: 5) {
-                            Text(item.catalogProjectName).lineLimit(1)
+                            if let badge = source.devices.device(for: item.id)?.badge { ProjectTitleDeviceBadge(badge) }
+                        Text(item.catalogProjectName).lineLimit(1)
                             if !item.catalogTypeName.isEmpty {
                                 Text(verbatim: "· " + item.catalogTypeName).lineLimit(1)
                             }
@@ -472,6 +477,7 @@ struct ResourceLibrary<Messages: View, Footer: View>: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 11) {
                         ResourceLibraryPreview(item: item, source: source)
+                        if let badge = source.devices.device(for: item.id)?.badge { ProjectTitleDeviceBadge(badge) }
                         Text(item.title).font(.system(size: 13, weight: .medium))
                             .lineLimit(1).truncationMode(.middle)
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -501,7 +507,7 @@ struct ResourceLibrary<Messages: View, Footer: View>: View {
                     }
                 }
                 Divider()
-                if reveal != nil, item.capabilities.contains("read") {
+                if reveal != nil, source.devices.device(for: item.id)?.local == true, item.capabilities.contains("read") {
                     Button("打开所在文件夹", systemImage: "folder") { request = .init(item: item, kind: .reveal) }
                 }
                 if item.capabilities.contains("export") {

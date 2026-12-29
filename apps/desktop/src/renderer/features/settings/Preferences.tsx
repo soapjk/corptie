@@ -52,7 +52,7 @@ function Servers({ rows, role, busy, save }: { rows: Server[]; role?: RoleSettin
 }
 
 function Skills({ scope, selected, change }: { scope: string; selected: string[]; change: (next: string[]) => void }) {
-  const list = usePages<Control>(cursor => window.desktop.control('skills', cursor), scope)
+  const list = usePages<Control>(cursor => window.desktop.control(scope, 'skills', cursor), scope)
   return <><h3 className="subheading">关联技能 · {selected.length}</h3><div className="group">
     {list.items.map(row => <section key={row.id}><div>{row.name}</div>
       <Switch label={row.name} enabled={selected.includes(row.id)} disabled={false}
@@ -112,7 +112,7 @@ function RoleEditor({ ctx, selected, choose, ...props }: { ctx: Context; selecte
 function Roles({ ctx, ...editor }: { ctx: Context } & Editor) {
   const [selected, choose] = useState('')
   const [q, search] = useState('')
-  const list = usePages<Control>(cursor => window.desktop.control('agents', cursor), ctx.host.scope + ctx.revision)
+  const list = usePages<Control>(cursor => window.desktop.control(ctx.host.scope, 'agents', cursor), ctx.host.scope + ctx.revision)
   if (selected) return <RoleEditor ctx={ctx} selected={selected} choose={choose} {...editor}/>
   const rows = list.items.filter(item => item.name.toLowerCase().includes(q.trim().toLowerCase()))
   return <><div className="device-actions">

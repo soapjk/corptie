@@ -272,6 +272,7 @@ final class PadWorkspaceDeviceScope {
     func reconcile(available: Set<String>, gateway: String) {
         guard let ids = selection.ids, !ids.isSubset(of: available),
               defaults.string(forKey: Self.ownerKey) == gateway else { return }
+        guard !ids.isDisjoint(with: available) else { return }
         select(ids.intersection(available), available: available, gateway: gateway)
     }
 
