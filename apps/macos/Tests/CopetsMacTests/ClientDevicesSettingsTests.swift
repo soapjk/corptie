@@ -265,6 +265,97 @@ struct ClientDevicesSettingsTests {
         }
     }
 
+    @MainActor @Test(arguments: [ColorScheme.light, .dark], ["iPad", "iPhone 16 Pro"])
+    func pairedDeviceNameKeepsItsWidthInGroupedForm(scheme: ColorScheme, name: String) async throws {
+        _ = NSApplication.shared
+        let group = ClientDeviceInventory.DeviceGroup(id: "paired", routes: [
+            .init(id: "lan", name: name, revoked: false, activeRoute: nil, deviceKey: "paired",
+                  createdAt: nil, authSource: "local_pairing"),
+            .init(id: "cloud", name: name, revoked: false, activeRoute: nil, deviceKey: "paired",
+                  remoteAccess: true, createdAt: nil, authSource: "cloud_account")
+        ])
+        var changes: [Bool] = []
+        var textFrames: [CGRect] = []
+        let row = PairedDeviceRow(group: group, sameName: false, icon: name == "iPad" ? .ipad : .iphone,
+                                  busy: false, setRemoteAccess: { changes.append($0) }) {
+            Button("Remove") { Issue.record("Resizing must not invoke menu actions") }
+        }
+        .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+            GeometryReader { proxy in
+                let frames = layouts.compactMap { text -> CGRect? in
+                    let origin = proxy[text.origin]
+                    return text.layout.first?.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
+                }
+                Color.clear.onChange(of: frames, initial: true) { _, value in textFrames = value }
+            }
+        }
+        let content = NSHostingView(rootView: Form { Section { row } }
+            .formStyle(.grouped).environment(\.colorScheme, scheme)
+            .transaction { $0.disablesAnimations = true })
+        content.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 640, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        func switches(in view: NSView) -> [NSSwitch] {
+            if let toggle = view as? NSSwitch { return [toggle] }
+            return view.subviews.flatMap { switches(in: $0) }
+        }
+        let fullWidth = NSHostingController(rootView: Text(name).fixedSize())
+            .sizeThatFits(in: NSSize(width: 640, height: 200)).width
+        for width: CGFloat in [640, 328, 640] {
+            window.setContentSize(NSSize(width: width, height: 200))
+            content.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(60))
+            content.layoutSubtreeIfNeeded()
+            let controls = switches(in: content)
+            try #require(controls.count == 1)
+            let toggle = controls[0]
+            let control = toggle.convert(toggle.bounds, to: content)
+            let title = try #require(textFrames.first)
+            let permission = try #require(textFrames.last)
+            #expect(abs(title.width - fullWidth) <= 1, "Form at \(width): \(textFrames)")
+            #expect(control.width > 0 && control.maxX <= width && toggle.isEnabled && toggle.state == .on)
+            if width == 640 {
+                #expect(abs(title.midY - permission.midY) < 2 && permission.minX > width / 2)
+            } else {
+                #expect(title.maxY < permission.minY)
+            }
+        }
+        #expect(changes.isEmpty)
+        let toggle = try #require(switches(in: content).first)
+        let point = toggle.convert(NSPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+            window.sendEvent(event)
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(changes == [false])
+    }
+
+    @MainActor @Test func longPairedDeviceNameFitsDuringResize() {
+        let group = ClientDeviceInventory.DeviceGroup(id: "paired-1234", routes: [
+            .init(id: "lan", name: String(repeating: "办公室的 iPad Pro ", count: 10), revoked: false,
+                  activeRoute: "lan", deviceKey: nil, createdAt: nil, authSource: "local_pairing")
+        ])
+        let row = PairedDeviceRow(group: group, sameName: true, icon: .ipad, busy: true,
+                                  setRemoteAccess: { _ in Issue.record("Unexpected permission change") }) {
+            Button("Remove") {}
+        }
+        let host = NSHostingController(rootView: row)
+        let start = ContinuousClock.now
+        for width in stride(from: 660, through: 268, by: -8) {
+            let size = host.sizeThatFits(in: NSSize(width: width, height: 300))
+            #expect(size.width <= CGFloat(width) + 1 && size.height > 0 && size.height < 150)
+        }
+        print("Long paired device row, 50 layout proposals:", start.duration(to: .now))
+    }
+
     @Test func deviceInventoryDecodesPendingAndRevokedWithoutCredentials() throws {
         let data = Data(#"{"devices":[{"id":"d","name":"iPad","revoked":true,"authSource":"local_pairing"}],"pending":[{"pairingId":"p","name":"New iPad","expiresAt":1}]}"#.utf8)
         let result = try JSONDecoder().decode(ClientDeviceInventory.self, from: data)
