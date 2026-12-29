@@ -155,10 +155,19 @@ public struct ClientProviderSettingsAPI: Sendable {
 
     public func draftUsage(provider: String, model: String?) async throws -> ClientHostSessionUsage? {
         let overview = try await readQuotaOverview()
-        guard let group = overview.groups.first(where: { $0.id == provider }),
-              let usage = group.accounts.first(where: { $0.current })?.usage,
-              usage.provider == provider, usage.model == nil || usage.model == model else { return nil }
-        return .init(account: usage, context: nil, accountFresh: false)
+        guard let group = overview.groups.first(where: { $0.id == provider }) else { return nil }
+        let current = group.accounts.first(where: \.current)
+        let usage = current?.usage
+        let failed = group.state == "failed" || current?.state == "failed"
+        // Account-wide snapshots are scoped by the host, provider group and current row.
+        // Reject any conflicting scope before selecting a window for this draft's model.
+        guard usage != nil || failed,
+              usage?.provider == nil || usage?.provider == provider,
+              usage?.model == nil || usage?.model == model else { return nil }
+        let account = ClientHostAccountUsage(available: usage?.available, provider: provider, model: model,
+            rateLimits: usage?.rateLimits, rateLimitsByLimitId: usage?.rateLimitsByLimitId,
+            rateLimitResetCredits: usage?.rateLimitResetCredits)
+        return .init(account: account, context: nil, accountFresh: false, accountLoadFailed: failed)
     }
 
     public func readTokenUsage(_ period: TokenUsagePeriod) async throws -> TokenUsageReport {

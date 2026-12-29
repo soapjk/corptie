@@ -50,7 +50,7 @@ public enum SessionUsagePolicy {
     /// Other providers: every bucket. The longest window wins, then the latest reset.
     public static func preferredRateLimitWindow(_ account: Account) -> Window? {
         let snapshots: [Snapshot]
-        if account.provider == "codex" {
+        if account.provider == "codex-app-server" || account.provider == "codex" {
             let scoped = account.rateLimitsByLimitId?.values.first { snapshot in
                 guard let model = normalizedModelIdentifier(account.model),
                       let limitName = normalizedModelIdentifier(snapshot.limitName),
