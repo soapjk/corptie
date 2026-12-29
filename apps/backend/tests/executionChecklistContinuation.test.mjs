@@ -309,7 +309,48 @@ test("retiring a successful integration job preserves eligibility but incomplete
   assert.equal(operation.input.cleanupIntent,"completed");
 });
 
-test("a fresh host can preselect and claim an old merged task from the open sheet after job retirement",async t=>{
+test("only an explicit user selection can claim a safe task while the model recommends keeping it",async t=>{
+  const f=await fixture(t);
+  const {namedStore:store,sessionId:id,project}=f;
+  await store.projectTaskUpdateProject(project.id,{},automationSettings);
+  cleanupWorkspace(f,"merge");
+  automationTurn(f,"complete");
+  const key={workerSessionId:id,logicalSessionId:id};
+  const read=async purpose=>(await store.readSessionCleanupCandidates(project.id,[key],"","completed",purpose))[0];
+  assert.equal((await read("recommended")).reason,"CLEANUP_PENDING_REVIEW");
+  const [page]=await store.readSessionCleanupCandidates(project.id,null,"","completed","manual");
+  assert.equal(page.recommendCleanup,false);
+  assert.equal(page.stamp,undefined);
+  const pending=await read("manual");
+  assert.equal(pending.automatic,false);
+  assert.ok(pending.stamp);
+  const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
+    branchName:"feature",headOid:"abc",artifactIds:[],projectGitBinding:pending.projectGitBinding};
+  const stamp=completedCleanupStamp(pending,target);
+  const actor={type:"user",id:"user:local-macos"};
+  await store.enqueueSessionCleanup(actor,"manual-selection",project.id,[{...key,stamp}],"completed");
+  const [input]=await store.readCleanupReviewInputs(project.id,[id]);
+  await store.saveCleanupReviews(project.id,[{...input,recommendCleanup:false,reason:"Keep this reference"}]);
+  assert.equal((await read("recommended")).reason,"CLEANUP_RETAIN");
+  const kept=await read("manual");
+  assert.equal(kept.reason,null);
+  assert.equal(kept.automatic,false);
+  assert.equal(kept.recommendCleanup,false);
+  assert.equal(kept.reviewReason,"Keep this reference");
+  assert.equal(completedCleanupStamp(kept,target),stamp);
+  const auto={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:stamp};
+  await assert.rejects(store.claimSessionCleanupItem(auto,"auto-selection",kept,target),{code:"CLEANUP_SCOPE_CHANGED"});
+  f.store.db.run("UPDATE logical_sessions SET pinned=1 WHERE logical_session_id=?",[id]);
+  assert.equal((await read("manual")).reason,"SESSION_PINNED");
+  await assert.rejects(store.claimSessionCleanupItem(actor,"manual-selection",kept,target),{code:"CLEANUP_SCOPE_CHANGED"});
+  f.store.db.run("UPDATE logical_sessions SET pinned=0 WHERE logical_session_id=?",[id]);
+  const operation=await store.claimSessionCleanupItem(actor,"manual-selection",kept,target);
+  assert.equal(operation.input.mode,"safe");
+  assert.equal(operation.input.cleanupIntent,"completed");
+  assert.equal(operation.input.actor.id,actor.id);
+});
+
+test("a restarted host preselects a merged task in the background and rechecks Git only on submit",async t=>{
   const f=await fixture(t);
   const {namedStore:store,sessionId:id,project}=f;
   cleanupWorkspace(f,"merge");
@@ -319,10 +360,13 @@ test("a fresh host can preselect and claim an old merged task from the open shee
   const target={workerSessionId:id,logicalSessionId:id};
   const tree={worktreeId:"feature",path:"/feature",branchName:"feature",headOid:"abc",dirty:false,mergedIntoMain:true,
     projectGitBinding:await store.getProjectGitBinding(project.id)};
-  let calls=0, claimed;
+  let calls=0, claimed, inspections=0;
   const cleanup=new SessionCleanup({store,canEraseSelection:async()=>true,
-    inspect:async()=>({status:"safe",blockers:[],risks:[],associatedSessionCount:1,artifacts:[],
-      inspection:{status:"available",repositoryId:"repo",worktree:tree}}),
+    async inspect() {
+      inspections++;
+      return {status:"safe",blockers:[],risks:[],associatedSessionCount:1,artifacts:[],
+        inspection:{status:"available",repositoryId:"repo",worktree:tree}};
+    },
     async startCleanSession(user,requestId,item,plan,authorize) {
       await authorize();
       claimed=await store.claimSessionCleanupItem(user,requestId,item,{...plan.inspection.worktree,repositoryId:"repo",
@@ -338,20 +382,34 @@ test("a fresh host can preselect and claim an old merged task from the open shee
     review:(projects,signal)=>reviewCleanupSessions({store,backgroundAgent,providerId:"provider",cwd:f.store.dataRoot,projects,signal})});
   t.after(()=>cleanup.automation.stop());
   const page=await cleanup.handle("preview",scope,actor);
-  assert.equal(page.items[0].reviewing,true);
+  assert.equal(page.items[0].reason,"CLEANUP_PENDING_REVIEW");
+  assert.equal(page.items[0].reviewing,undefined);
+  assert.equal(calls,0);
+  const open=async()=>(await cleanup.handle("preview",{...scope,includeManual:true},actor)).items[0];
+  assert.equal((await open()).recommendCleanup,false);
+  assert.equal(calls,0);
+  await cleanup.automation.tick();
   await Promise.all([...cleanup.automation.pending]);
   assert.equal(calls,1);
-  const preview=await cleanup.handle("preview",{...scope,verify:true,targets:[target]},actor);
-  assert.equal(preview.items[0].reason,"CLEANUP_DEVICE_PROTECTION");
+  assert.equal(inspections,1);
+  const manual=await open();
+  assert.equal(manual.reason,"CLEANUP_DEVICE_PROTECTION");
+  assert.equal(manual.recommendCleanup,true);
+  assert.equal(manual.protectionStamp,cleanup.automation.windows.get(id).stamp);
   now+=10_000;
   await cleanup.automation.tick();
-  const [grant]=(await cleanup.handle("protection",{...scope,targets:[{...target,stamp:preview.items[0].protectionStamp}]},actor)).items;
+  const [grant]=(await cleanup.handle("protection",{...scope,targets:[{...target,stamp:manual.protectionStamp}]},actor)).items;
   assert.equal(grant.state,"eligible");
+  assert.equal((await open()).stamp,grant.stamp);
+  assert.equal((await open()).reviewReason,"Delivered");
+  assert.equal(calls,1);
+  assert.equal(inspections,1);
   assert.equal(claimed,undefined);
   await cleanup.handle("submit",{...scope,requestId:"post-restart",targets:[{...target,stamp:grant.stamp}]},actor);
   while (cleanup.pending.size) await tick();
   assert.equal(claimed?.input.cleanupIntent,"completed");
   assert.equal(claimed?.input.actor.id,actor.id);
+  assert.equal(inspections,2);
 });
 
 test("only settled internal wakeups can be ignored, and they never authorize automatic advance",async t=>{
@@ -409,7 +467,10 @@ test("cleanup review without checklist or automatic opt-in follows the exact sum
   await namedStore.saveCleanupReviews(project.id,[approve]);
   assert.equal((await read()).reason,"CLEANUP_PENDING_REVIEW");
   await namedStore.saveCleanupReviews(project.id,[{...approve,generation:2}]);
-  assert.deepEqual(await page(),[],"a reviewed task needs no timer-driven Git inspection with automatic cleanup off");
+  const prepared=await page();
+  assert.equal(prepared.length,1,"a recommendation is prepared for manual use even with automatic deletion off");
+  assert.equal(prepared[0].id,id);
+  assert.equal(prepared[0].needsReview,0);
   const item=await read();
   assert.equal(item.automatic,false);
   assert.equal(item.lastActivityAt,Date.parse("2026-03-12"));

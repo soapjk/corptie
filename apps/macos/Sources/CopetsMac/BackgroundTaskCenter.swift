@@ -229,6 +229,7 @@ private struct WindowTaskCardStack: View {
         let visible = notifications.entries.filter { $0.display.isVisible }
         let deadline = notifications.nextDeadline
         VStack(alignment: .trailing, spacing: 10) {
+            TaskSessionCleanupBatchNotices(center.taskSessionCleanup)
             ForEach(visible) { entry in
                 WindowTaskCard(notice: entry.notice, center: center)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -4)))

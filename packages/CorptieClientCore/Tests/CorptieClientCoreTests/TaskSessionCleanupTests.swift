@@ -17,14 +17,18 @@ private actor CleanupHost {
     }
 
     func handle(_ body: CleanupRequest?, _ requestID: String?) async throws -> CleanupResponse {
-        if let body { intents.append(body.intent.rawValue) }
+        if let body {
+            intents.append(body.intent.rawValue)
+            if body.intent == .completed && body.requestId == nil && requestID == nil { #expect(body.includeManual == true) }
+            else { #expect(body.includeManual == nil) }
+        }
         if let body, body.requestId == nil {
             if body.intent == .single { #expect(body.verify == false) }
             previews += 1
             if body.intent == .completed && body.targets == nil {
                 let page = try JSONDecoder().decode([TaskSessionCleanupItem].self, from: Data("""
                     [{"workerSessionId":"one","logicalSessionId":"one","sessionId":"session:one",
-                      "stamp":"preview","state":"eligible","reviewReason":"Small fix delivered"},
+                      "stamp":"preview","state":"eligible","recommendCleanup":true,"reviewReason":"Small fix delivered"},
                      {"workerSessionId":"two","logicalSessionId":"two","sessionId":"session:two",
                       "state":"retained","reason":"CLEANUP_RETAIN","reviewReason":"Still discussing"}]
                     """.utf8))
@@ -85,7 +89,8 @@ struct TaskSessionCleanupTests {
         #expect(ordinary.canSelect(rows[1], verified: [], failure: nil))
     }
 
-    @Test func workspaceCleanupPreservesStampAndRejectsForeignTargets() async throws {
+    @Test(arguments: [false, true])
+    func workspaceCleanupPreservesStampAndRejectsForeignTargets(completed: Bool) async throws {
         let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
             let url = try #require(request.url)
@@ -94,11 +99,12 @@ struct TaskSessionCleanupTests {
             let data = try #require(request.httpBody)
             let input = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(input["projectId"] as? String == "work:one")
-            #expect(input["intent"] as? String == "single")
+            #expect(input["intent"] as? String == (completed ? "completed" : "single"))
+            #expect(input["includeManual"] as? Bool == (completed ? true : nil))
             #expect(input["verify"] as? Bool == true)
             let targets = try #require(input["targets"] as? [[String: String]])
             #expect(targets == [["logicalSessionId": "logical:target", "workerSessionId": "logical:target"]])
-            let result = #"{"schemaVersion":1,"items":[{"logicalSessionId":"logical:target","workerSessionId":"logical:target","sessionId":"runtime:1","state":"eligible","stamp":"exact"}]}"#
+            let result = #"{"schemaVersion":1,"items":[{"logicalSessionId":"logical:target","workerSessionId":"logical:target","sessionId":"runtime:1","state":"eligible","stamp":"exact","recommendCleanup":true}]}"#
             return (Data(result.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }, bytes: { _ in throw ClientConnectionError.invalidResponse })
         let route = try transport.workspaceTransport(to: device)
@@ -106,10 +112,12 @@ struct TaskSessionCleanupTests {
         let api = try TaskSessionCleanupClient(workspace: route)
         let id = scope.scopedID("logical:target")
         let preview = try await api.request(.init(projectId: scope.scopedID("work:one"),
-            targets: [.init(workerSessionId: id, logicalSessionId: id, stamp: nil)], intent: .single, verify: true), nil)
+            targets: [.init(workerSessionId: id, logicalSessionId: id, stamp: nil)],
+            intent: completed ? .completed : .single, verify: true, includeManual: completed ? true : nil), nil)
         #expect(preview.items.first?.id == id)
         #expect(preview.items.first?.sessionId == id)
         #expect(preview.items.first?.stamp == "exact")
+        #expect(preview.items.first?.recommended == true)
         await #expect(throws: ClientConnectionError.self) {
             _ = try await api.request(.init(projectId: scope.scopedID("work:one"),
                 targets: [.init(workerSessionId: "logical:target", logicalSessionId: id, stamp: nil)]), nil)
@@ -120,7 +128,140 @@ struct TaskSessionCleanupTests {
         .init(workerSessionId: id, logicalSessionId: "logical:" + id, sessionId: "session:" + id, title: id)
     }
 
-    @Test func completedSelectionKeepsItsIntentThroughPreviewDraftCheckAndSingleRemainingRow() async throws {
+    private func choice(_ id: String, recommended: Bool) throws -> TaskSessionCleanupItem {
+        try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+            {"workerSessionId":"\(id)","logicalSessionId":"\(id)","sessionId":"session:\(id)","title":"\(id)",
+             "state":"eligible","stamp":"preview","recommendCleanup":\(recommended)}
+            """.utf8))
+    }
+
+    @Test func completedChoicesKeepManualEditsAcrossFilteringAndLateReviews() throws {
+        let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
+        let fix = try choice("fix", recommended: true)
+        let note = try choice("note", recommended: false)
+        let late = try choice("late", recommended: false)
+        let draft = try choice("draft", recommended: true).retained("LOCAL_DRAFT")
+        var items = [fix, note, late, draft, item("unverified")]
+        var selection = TaskSessionCleanupSelection()
+        for row in items { selection.acceptPreview(row) }
+        let initial = selection.rows(items, scope: scope, query: "", onlySelected: false, failure: nil)
+        #expect(initial.recommended.map(\.id) == ["fix"])
+        #expect(initial.other.map(\.id) == ["note", "late"])
+        #expect(initial.protected.map(\.id) == ["draft", "unverified"])
+        #expect(initial.chosen.map(\.id) == ["fix"])
+        let search = selection.rows(items, scope: scope, query: "NO", onlySelected: false, failure: nil)
+        #expect(search.hiddenSelected == 1)
+        selection.set(search.recommended + search.other, checked: true)
+        #expect(selection.selected == ["fix", "note"])
+        selection.set(search.other, checked: false)
+        #expect(selection.selected == ["fix"])
+        selection.set([fix], checked: false)
+        selection.set([note], checked: true)
+        items[2] = try choice("late", recommended: true)
+        selection.acceptPreview(items[2])
+        selection.acceptPreview(fix)
+        let selected = selection.rows(items, scope: scope, query: "", onlySelected: true, failure: nil)
+        #expect(selected.other.map(\.id) == ["note"])
+        #expect(selected.chosen.map(\.id) == ["note"])
+        #expect(selected.protected.isEmpty)
+        selection.restoreRecommendations(items)
+        #expect(selection.selected == ["fix", "late"])
+        #expect(!selection.edited)
+        items[0] = fix.retained("WORKSPACE_CHANGED")
+        selection.acceptPreview(items[0])
+        #expect(selection.selected == ["late"])
+        let denied = selection.rows(items, scope: scope, query: "", onlySelected: false, failure: .denied)
+        #expect(denied.chosen.isEmpty)
+        #expect(denied.totalSelectable == 0)
+    }
+
+    @Test func completedRecommendationCapAppliesToInitialAndRestoredSelection() throws {
+        let items = try (0...TaskSessionCleanupSelection.limit).map { try choice("row-\($0)", recommended: true) }
+        var selection = TaskSessionCleanupSelection()
+        for row in items { selection.acceptPreview(row) }
+        #expect(selection.selected.count == 500)
+        selection.set(items, checked: false)
+        #expect(selection.selected.isEmpty)
+        selection.restoreRecommendations(items)
+        #expect(selection.selected.count == 500)
+        #expect(!selection.selected.contains("row-500"))
+    }
+
+    @Test func completedNoticeUndoesOnlyItsOwnRemainingItems() async throws {
+        let cleanup = TaskSessionCleanup()
+        let host = CleanupHost()
+        let selected = try [choice("one", recommended: true), choice("two", recommended: false)]
+        let started = cleanup.begin(projectId: "p", selected: selected, completedOnly: true,
+            open: { host.client }, protected: { _ in [] }, completed: { _ in Issue.record("Undone") })
+        #expect(started)
+        let notice = try #require(cleanup.notices.first)
+        let first = try #require(cleanup.batchUndoWindow(for: notice))
+        cleanup.undo(first)
+        #expect(!cleanup.isPending("one"))
+        #expect(cleanup.isPending("two"))
+        let updated = try #require(cleanup.notices.first)
+        let second = try #require(cleanup.batchUndoWindow(for: updated))
+        #expect(second.workerSessionID == "two")
+        #expect(second.deadline == first.deadline)
+        cleanup.undo(second, entireBatch: true)
+        #expect(cleanup.notices.isEmpty)
+        #expect(!cleanup.isPending("two"))
+        #expect(cleanup.batchUndoWindow(for: updated) == nil)
+        #expect(await host.submits.isEmpty)
+    }
+
+    @Test func preparedPageSelectsImmediatelyAndChecksOnlyDraftGrants() async throws {
+        let prepared = try choice("cached", recommended: true)
+        let local = try choice("draft", recommended: true)
+        let waiting = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+            {"workerSessionId":"one","logicalSessionId":"one","sessionId":"session:one","state":"retained",
+             "reason":"CLEANUP_DEVICE_PROTECTION","recommendCleanup":true,"protectionStamp":"token"}
+            """.utf8))
+        let grant = try choice("one", recommended: false)
+        let client = TaskSessionCleanupClient { input, path in
+            if path == "protection" {
+                #expect(input?.targets?.map(\.workerSessionId) == ["one"])
+                #expect(input?.targets?.first?.stamp == "token")
+                return .init(requestId: nil, items: [grant], next: nil, finished: nil)
+            }
+            #expect(path == nil)
+            #expect(input?.includeManual == true)
+            #expect(input?.targets == nil)
+            #expect(input?.verify == nil)
+            return .init(requestId: nil, items: [prepared, local, waiting], next: nil, finished: nil)
+        }
+        let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
+        let page = try await TaskSessionCleanup().page(scope, cursor: nil, client: client, protected: { _ in ["draft"] })
+        var selection = TaskSessionCleanupSelection()
+        for item in page.items { selection.acceptPreview(item) }
+        let outstanding = page.items.filter(\.needsWorkspaceCheck)
+        #expect(outstanding.isEmpty)
+        let rows = selection.rows(page.items, scope: scope, query: "", onlySelected: false, failure: nil)
+        #expect(rows.chosen.map(\.id) == ["cached", "one"])
+        #expect(rows.protected.map(\.reason) == ["LOCAL_DRAFT"])
+    }
+
+    @Test func manuallyChosenUnreviewedTaskSubmitsWithoutModelPolling() async throws {
+        let waiting = try choice("one", recommended: false)
+        let cleanup = TaskSessionCleanup(grace: .milliseconds(2))
+        let host = CleanupHost()
+        var manual = TaskSessionCleanupSelection()
+        manual.acceptPreview(waiting)
+        #expect(manual.selected.isEmpty)
+        manual.set([waiting], checked: true)
+        let rows = manual.rows([waiting], scope: .init(projectId: "p", completedOnly: true),
+                               query: "", onlySelected: false, failure: nil)
+        let started = cleanup.begin(projectId: "p", selected: rows.chosen, completedOnly: true,
+            open: { host.client }, protected: { _ in [] }, completed: { _ in })
+        #expect(started)
+        for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await host.submittedTargets == [["one"]])
+        #expect(await host.previews == 0)
+        #expect(cleanup.notices.first?.completedOnly == true)
+        #expect(cleanup.notices.first?.deleted == 1)
+    }
+
+    @Test func completedSelectionKeepsItsIntentWithoutRepeatingPreparedWorkspaceChecks() async throws {
         let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
         for draft in [false, true] {
             let cleanup = TaskSessionCleanup(grace: .milliseconds(2))
@@ -135,13 +276,13 @@ struct TaskSessionCleanupTests {
                 completed: { _ in })
             #expect(started)
             for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
-            #expect(await host.intents == (draft ? ["completed", "completed"] : ["completed", "completed", "completed"]))
+            #expect(await host.intents == (draft ? ["completed"] : ["completed", "completed"]))
             #expect(await host.submits.count == (draft ? 0 : 1))
             #expect(cleanup.notices.first?.items.first?.reason == (draft ? "LOCAL_DRAFT" : nil))
         }
     }
 
-    @Test func waitingRowsUseTargetedReviewsAndDraftGrantsWithoutRepeatingGitOrDroppingLocalDrafts() async throws {
+    @Test func onlyUnpreparedRowsNeedTargetedWorkspaceChecksAndDraftGrants() async throws {
         let cleanup = TaskSessionCleanup()
         let client = TaskSessionCleanupClient { input, path in
             let body = try #require(input)
@@ -163,10 +304,12 @@ struct TaskSessionCleanupTests {
                     """
             } else {
                 json = """
-                    [{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"retained",
-                      "reason":"CLEANUP_PENDING_REVIEW","reviewing":true,"title":"Small change"},
-                     {"workerSessionId":"two","logicalSessionId":"two","sessionId":"s2","state":"retained",
-                      "reason":"CLEANUP_PENDING_REVIEW","reviewing":true}]
+                    [{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"eligible",
+                      "recommendCleanup":true,"title":"Small change"},
+                     {"workerSessionId":"two","logicalSessionId":"two","sessionId":"s2","state":"eligible",
+                      "recommendCleanup":false},
+                     {"workerSessionId":"three","logicalSessionId":"three","sessionId":"s3","state":"eligible",
+                      "recommendCleanup":true,"stamp":"already-checked"}]
                     """
             }
             return .init(requestId: nil, items: try JSONDecoder().decode([TaskSessionCleanupItem].self, from: Data(json.utf8)),
@@ -174,9 +317,11 @@ struct TaskSessionCleanupTests {
         }
         let page = try await cleanup.page(.init(projectId: "p", completedOnly: true), cursor: nil, client: client,
                                           protected: { _ in [] })
-        try #require(page.items.count == 2)
-        for item in page.items { #expect(item.waitingForReview) }
+        try #require(page.items.count == 3)
+        let outstanding = page.items.filter(\.needsWorkspaceCheck)
+        #expect(outstanding.map(\.id) == ["one", "two"])
         let ready = try await cleanup.previewCompleted("p", items: page.items, client: client, protected: { _ in ["two"] })
+        #expect(ready[2].stamp == "already-checked")
         #expect(ready[0].state == .eligible)
         #expect(ready[0].title == "Small change")
         #expect(ready[0].reviewReason == "Delivered")

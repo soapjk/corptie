@@ -123,7 +123,7 @@ function singleScope(store, projectId, row) {
 }
 
 // Reused in the writer transaction that freezes the exact inspected selection.
-function candidates(store, projectId, targets, cursor = "", intent = "batch", forReview = false) {
+function candidates(store, projectId, targets, cursor = "", intent = "batch", purpose = "recommended") {
   const single = intent === "single";
   const completed = intent === "completed";
   if (single && targets?.length !== 1) reject("CLEANUP_INVALID_SCOPE");
@@ -165,24 +165,31 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", fo
     const summary = JSON.parse(row.summary ?? "null");
     if (summary?.state !== "ready" || summary.content?.disposition !== "complete")
       return {...item, reason:"CLEANUP_NOT_COMPLETE"};
-    if (summary.cleanup && summary.cleanup.recommendCleanup !== true)
+    const manual = purpose === "manual";
+    const recommendCleanup = summary.cleanup?.recommendCleanup === true;
+    if (!manual && summary.cleanup && !recommendCleanup)
       return {...item, reason:"CLEANUP_RETAIN", reviewReason:summary.cleanup.reason};
     if (binding?.status!=="ready" || binding.repositoryId!==row.repositoryId || binding.worktreeId===item.workspace)
       return {...item,reason:"WORKTREE_UNAVAILABLE"};
-    // Like the timer, the first page only queues unreviewed IDs. The queue
-    // checks the full scope before reading model inputs. No clearance or
-    // selection stamp is issued until the review and targeted checks pass.
+    // Recommendations can reuse a prepared checkout only after re-binding
+    // the current summary, conversation and workspace. Other rows don't
+    // need this work until the targeted manual safety check.
+    if (manual) {
+      item.recommendCleanup = recommendCleanup;
+      item.reviewReason = summary.cleanup?.reason;
+      if (!targets && !recommendCleanup) return {...item,reason:null};
+    }
     if (!targets && !summary.cleanup) return {...item,reason:"CLEANUP_PENDING_REVIEW"};
     const evidence=automationEvidence(store,logicalSessionId,"complete",summary);
     if (!evidence || evidence.projectId!==projectId || item.workspace!==evidence.workspace)
       return {...item,reason:"CLEANUP_SCOPE_CHANGED"};
-    if (!summary.cleanup) return {...item,reason:"CLEANUP_PENDING_REVIEW",...(forReview && {reviewContent:summary.content})};
-    // The eligibility query already selected the latest user message. Bind
-    // exactly that message without a second lookup in the history.
+    if (!manual && !summary.cleanup) return {...item,reason:"CLEANUP_PENDING_REVIEW",
+      ...(purpose === "review" && {reviewContent:summary.content})};
+    // Reuse the current scope's last user message without a second lookup.
     const batchStamp=automationKey([sessionId,item.workspace,evidence.userId]);
     return {...item,reason,projectId,repositoryId:binding.repositoryId,projectGitBinding:binding,
-      revision:evidence.revision,automatic:evidence.autoCleanupSessions===1,lastActivityAt:evidence.lastActivityAt,
-      stamp:automationKey([evidence.stamp,binding,batchStamp,summary.content.generation]),reviewReason:summary.cleanup.reason};
+      revision:evidence.revision,automatic:recommendCleanup && evidence.autoCleanupSessions===1,lastActivityAt:evidence.lastActivityAt,
+      stamp:automationKey([evidence.stamp,binding,batchStamp,summary.content.generation]),reviewReason:summary.cleanup?.reason};
   });
 }
 
@@ -204,7 +211,7 @@ export const sessionCleanupHandlers = {
     const result=[];
     // Re-read on dequeue. Both the timer and the open sheet use this path,
     // and a previous batch may already have annotated all of these sessions.
-    const items=candidates(store,projectId,ids.map(workerSessionId=>({workerSessionId})),"","completed",true);
+    const items=candidates(store,projectId,ids.map(workerSessionId=>({workerSessionId})),"","completed","review");
     for (const item of items) {
       if (item.reason!=="CLEANUP_PENDING_REVIEW") continue;
       const {basis,generation,focus,progress,messageSummary,reason}=item.reviewContent;
@@ -275,7 +282,9 @@ export const sessionCleanupHandlers = {
       WHERE actor_id=? AND request_id=? AND worker_session_id=? AND reason IS NULL AND operation_id IS NULL`,
       [actor.id,requestId,item.workerSessionId]);
     if (!row) reject("CLEANUP_ALREADY_CLAIMED");
-    current ??= candidates(store,row.projectId,[item],"",row.intent)[0];
+    // An automatic claim always passed the recommendation gate above. Only
+    // the authenticated user's exact, stamped selection may add other rows.
+    current ??= candidates(store,row.projectId,[item],"",row.intent,"manual")[0];
     const sessionIds = current && [current.sessionId,...(current.shadows ?? []).map(s=>s.sessionId)].sort();
     if (!current || current.reason || current.logicalSessionId !== row.logicalSessionId
         || (row.intent==="completed" ? completedCleanupStamp(current,target) : current.stamp)!==row.stamp
