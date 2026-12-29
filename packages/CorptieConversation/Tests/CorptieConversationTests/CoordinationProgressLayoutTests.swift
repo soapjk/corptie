@@ -8,9 +8,9 @@ import CorptieClientCore
 @MainActor @Suite(.serialized)
 struct CoordinationProgressLayoutTests {
     @Test func shadowHistoryReadsOnlyWhenVisibleAndConnected() throws {
-        let rows = try JSONDecoder().decode([ClientCoordinationTurn].self, from: Data("""
-            [{"turnId":"coordination:two","bindingId":"shadow","status":"completed"},
-             {"turnId":"coordination:one","bindingId":"shadow","status":"failed","reason":"120s"}]
+        let rows = try JSONDecoder().decode(ClientCoordinationHistory.self, from: Data("""
+            {"shadowRole":"summary","turns":[{"turnId":"coordination:two","bindingId":"shadow","status":"completed"},
+             {"turnId":"coordination:one","bindingId":"shadow","status":"failed","reason":"120s"}]}
             """.utf8))
         var reads = 0
         func history(active: Bool = true, online: Bool = true, compact: Bool = false) -> some View {
@@ -35,6 +35,38 @@ struct CoordinationProgressLayoutTests {
             #expect(reads == expected)
         }
         #expect(host.fittingSize.width == 360)
+    }
+
+    @Test func requestHistoryRefreshesAtTurnStartWithoutPolling() throws {
+        let preparing = try JSONDecoder().decode(ClientCoordinationHistory.self,
+            from: Data(#"{"shadowRole":"request","requestStatus":"preparing","turns":[]}"#.utf8))
+        let turn = #"{"turnId":"native","bindingId":"shadow","status":"running"}"#
+        let running = try JSONDecoder().decode(ClientCoordinationHistory.self,
+            from: Data("{\"shadowRole\":\"request\",\"requestStatus\":\"running\",\"turns\":[\(turn)]}".utf8))
+        let current = try JSONDecoder().decode(ConversationExecutionTurn.self, from: Data(turn.utf8))
+        var reads = 0
+        func history(_ current: ConversationExecutionTurn?, width: CGFloat) -> some View {
+            ShadowCoordinationHistory<ClientMessage>(compact: false, diagnostics: [],
+                online: true, active: true, current: current) {
+                reads += 1
+                return current == nil ? preparing : running
+            }.frame(width: width, height: 280)
+        }
+        let host = NSHostingView(rootView: history(nil, width: 280))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 280),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        let states: [(ConversationExecutionTurn?, CGFloat, Int)] = [(nil, 280, 1), (current, 280, 2), (current, 820, 2)]
+        for (turn, width, expected) in states {
+            host.rootView = history(turn, width: width)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            #expect(reads == expected)
+            #expect(host.fittingSize.width == width)
+        }
     }
 
     private func progress(count: Int = 3, summary: String = "", title: String = "恢复测试", state: String = "running", reason: String = "", sessionID: String? = nil, report: String? = nil, batch: String = "batch:test", revision: Int = 1) throws -> ClientCoordinationProgress {

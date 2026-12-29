@@ -32,7 +32,7 @@ export const coordinationDomainServices = Object.freeze({
   }),
   progress: Object.freeze({
     prefix: "CoordinationProgress",
-    read: Object.freeze(['batch', 'latest', 'facts', 'reportDispatches', 'resolveHostBatch', 'reportBatch', 'page', 'recentTurns']),
+    read: Object.freeze(['batch', 'latest', 'facts', 'reportDispatches', 'resolveHostBatch', 'reportBatch', 'page', 'history']),
     write: Object.freeze(['ensure', 'attach', 'scheduleDispatch', 'schedule', 'removeBatchCard', 'refresh', 'refreshGroup', 'milestone', 'annotate', 'correlateReports', 'scheduleWorkerSession', 'adoptManualWorkerSession', 'annotateHostReports', 'report'])
   }),
   budget: Object.freeze({

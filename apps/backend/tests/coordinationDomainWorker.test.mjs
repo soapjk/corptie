@@ -7,7 +7,18 @@ import {join} from 'node:path';
 import {CollaborationCore} from '../src/collaboration/collaborationCore.mjs';
 import {CorptieStore} from '../src/store/corptieStore.mjs';
 import {AsyncCorptieStore} from '../src/store/asyncCorptieStore.mjs';
-import {AsyncSessionMailboxService} from '../src/application/asyncCoordinationServices.mjs';
+import {AsyncCoordinationProgressService, AsyncSessionMailboxService} from '../src/application/asyncCoordinationServices.mjs';
+import {AGENT_PROVIDER_CAPABILITIES as C} from '../src/agent-provider/contracts.mjs';
+import {AgentContextService} from '../src/application/agentContextService.mjs';
+import {AsyncHubService} from '../src/application/asyncHubService.mjs';
+import {AsyncMemoryOperationService} from '../src/application/asyncMemoryOperationService.mjs';
+import {AsyncMemoryRecallService} from '../src/application/asyncMemoryRecallService.mjs';
+import {AsyncMemoryTopicService} from '../src/application/asyncMemoryTopicService.mjs';
+import {CoordinationRequestService} from '../src/application/coordinationRequestService.mjs';
+import {CoordinationTurnService} from '../src/application/coordinationTurnService.mjs';
+import {createSessionApplicationComposition} from '../src/application/sessionApplicationComposition.mjs';
+import {createProviderSessionRouteBootstrap} from '../src/application/providerSessionRouteBootstrap.mjs';
+import {createPublishedSessionContexts} from '../src/application/publishedSessionContexts.mjs';
 import {CoordinationEffectDispatcher} from '../src/application/coordinationEffectDispatcher.mjs';
 import {createCoordinationDatabaseDomain} from '../src/store/coordinationDomainCommands.mjs';
 
@@ -256,6 +267,217 @@ test("startup mailbox discovery consumes recovery and dispatch pages without ano
   await service.syncQueuedOperations((_session, id) => ids.push(id));
   assert.deepEqual(cursors, [[0,0],[0,100],[101,0]]);
   assert.deepEqual(ids, ["first","last"]);
+});
+
+test("four Super Mode requests reach native dispatch together with their main Session's memory", async t => {
+  const { port: store, seed, task, agent, work } = await fixture(t);
+  const binding = seed.getLogicalSession(task.id).activeBinding;
+  const resolve = id => store.readCoordinationRequestReference(id);
+  const parent = await resolve(task.id);
+  const preference = { kind: "preference", appliesTo: ["all"], deliveryMode: "applicable_preference" };
+  seed.createMemory({ ...preference, ownerType: "project", ownerId: work.id, content: "project preference" });
+  const parentPreference = seed.createMemory({ ...preference, ownerType: "workerSession", ownerId: task.id,
+    content: "main Session preference", sourceSessionId: parent.sessionId });
+  const profile = { topics: ["finance"], contexts: ["finance"], keywords: ["earnings"] };
+  seed.upsertSessionMemoryTopics(parent.sessionId, profile);
+  seed.createMemory({ ...preference, appliesTo: ["finance"], ownerType: "workerSession", ownerId: task.id,
+    content: "use the finance profile", sourceSessionId: parent.sessionId });
+  const hubService = new AsyncHubService({ store });
+  const memoryRecallService = new AsyncMemoryRecallService({ store, hubService });
+  const memoryTools = new AsyncMemoryOperationService({ store, hubService, recallService: memoryRecallService });
+  const memoryTopicService = new AsyncMemoryTopicService({ store });
+  t.after(() => memoryTopicService.close());
+  const identity = new AgentContextService({ store, hubService, recallService: memoryRecallService });
+  const toolHostService = {
+    usesFixedGateway: () => true, discoveryContext: () => null, prepareSession: () => null,
+    publishedAttachment: (_, scope) => identity.buildAgentContext(scope.actorId, { scope, includeMemories: false })
+  };
+  const sent = [], entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const registry = {
+    get: () => ({ descriptor: { metadata: {} } }), supports: () => true,
+    decorateSession: (_, session) => session,
+    async invoke(provider, capability, input, message, context) {
+      if (capability === C.SESSION_CREATE) {
+        const id = "thread:" + input.title;
+        return { id, title: input.title, status: "idle", sessionKind: "worker",
+          external: { provider, threadId: id, cwd: input.cwd } };
+      }
+      assert.equal(capability, C.CONVERSATION_SEND);
+      assert.match(context.publishedToolOptions.instructions, /Worker/);
+      sent.push({ ref: input, message, key: context.idempotencyKey, prompt: context.sessionContext.prompt });
+      if (sent.length === 4) entered.resolve();
+      await release.promise;
+      return { delivery: "accepted", turnId: "native:" + input.sessionId };
+    }
+  };
+  const publishedContexts = createPublishedSessionContexts({
+    store, catalogService: { listeners: new Set() }, toolHostService, resolveReference: resolve,
+    sessionToolMetadata: session => ({ sessionId: session.id, workerSessionId: session.workerSessionId }),
+    prepareMessage: ref => application.resolveMessageContext(ref, { preparingOrdinary: true, directUserIntentContext: null }),
+    report(error) { if (error.code !== "SESSION_BUSY") entered.reject(error); }
+  });
+  const application = createSessionApplicationComposition({
+    store, agentProviderRegistry: registry, sessionBindingRepository: { resolve }, publishedContexts,
+    memoryRecallService, toolHostService, requiredToolDomainsForSession: () => [],
+    memoryTopicService,
+    resolveContextReferences: () => null, mcpAssignmentRevisionForAgent: () => null,
+    ...createProviderSessionRouteBootstrap({ store, codexPermissionsForSession: () => ({}) })
+  });
+  application.coordinationTurns = new CoordinationTurnService({ store, dispatch: {}, registry });
+  const requests = new CoordinationRequestService({ store, nativeSession: application,
+    turns: application.coordinationTurns, createSession: application.createSession.bind(application) });
+  const progress = new AsyncCoordinationProgressService({ store });
+  const dispatcher = new CoordinationEffectDispatcher({ store, handlers: {
+    "coordination.request": input => requests.executeRequestEffect(input)
+  }, onCapacity: () => setImmediate(() => dispatcher.drain().catch(entered.reject)),
+  onError: error => entered.reject(error) });
+  const rows = [];
+  for (const text of ["first", "second", "third", "fourth"]) {
+    const messageId = "operation:" + text, source = { type: "desktop", messageId };
+    const message = { text, images: [] };
+    const admitted = await store.admitUserMessage({ sessionId: parent.sessionId, agentId: agent.agentId,
+      binding, messageId, deliveryId: "delivery:" + text, text, source, content: message, createdAt: new Date().toISOString() });
+    rows.push(await requests.admit(parent, message, source, admitted.delivery, admitted.task));
+  }
+  const deadline = Promise.withResolvers();
+  const timer = setTimeout(() => {
+    const states = seed.selectAll("SELECT message_id,status,phase,attempt FROM coordination_requests ORDER BY created_at");
+    deadline.reject(new Error("Incomplete parallel dispatch " + JSON.stringify({
+      sent: sent.length, states, waiting: publishedContexts.waiters.size, active: requests.running.size
+    })));
+  }, 10_000);
+  try {
+    publishedContexts.start();
+    await dispatcher.start();
+    await Promise.race([entered.promise, deadline.promise]);
+    assert.equal(new Set(sent.map(item => item.ref.sessionId)).size, 4);
+    assert.deepEqual(sent.map(item => item.key).sort(), rows.map(row => row.request_id + ":1").sort());
+    assert.equal((await store.readMessageQueue(parent.sessionId)).count, 0);
+    assert.equal((await store.getSession(parent.sessionId)).runningRequestShadowCount, 0);
+    // A repeated queue wake must finish without waiting for the first receipt.
+    await Promise.race([requests.executeRequestEffect({ requestId: rows[0].request_id }), deadline.promise]);
+    assert.equal(sent.length, 4);
+    for (const { ref, prompt } of sent) {
+      assert.match(prompt, /project preference/);
+      assert.match(prompt, /main Session preference/);
+      assert.match(prompt, /use the finance profile/);
+      assert.match(prompt, /request shadow/);
+      assert.deepEqual(await progress.history(ref.logicalSessionId),
+        { shadowRole: "request", requestStatus: "preparing", turns: [] });
+      const { session, profile: inherited } = await store.readMemoryTopicSnapshot(ref.sessionId);
+      assert.equal(session.id, ref.sessionId);
+      assert.deepEqual(inherited, profile);
+      assert.equal(memoryTopicService.cachedProfile(ref.sessionId), undefined);
+      const read = await memoryTools.execute({ tool: "corptie_memory_get", actorId: agent.agentId,
+        metadata: { sessionId: ref.sessionId, logicalSessionId: ref.logicalSessionId, workerSessionId: task.id },
+        arguments: { memory_id: parentPreference.id } });
+      assert.equal(read.memory.content, parentPreference.content);
+      assert.equal(read.scopes.sessionId, ref.sessionId);
+      assert.equal(read.scopes.workerSessionId, task.id);
+    }
+    assert.deepEqual(memoryTopicService.cachedProfile(parent.sessionId), profile);
+    assert.equal(memoryTopicService.changedSessions.size, 0);
+  } finally {
+    clearTimeout(timer);
+    release.resolve();
+    publishedContexts.close();
+    await dispatcher.close();
+  }
+  assert.equal((await store.getSession(parent.sessionId)).runningRequestShadowCount, 4);
+  for (const { ref } of sent) {
+    const turnId = "native:" + ref.sessionId;
+    seed.upsertSessionTurn({ ...ref, turnId, executionStatus: "running", startedAt: new Date().toISOString() });
+    const history = await progress.history(ref.sessionId);
+    assert.equal(history.requestStatus, "running");
+    assert.deepEqual(history.turns.map(turn => turn.turnId), [turnId]);
+    assert.equal(history.turns[0].bindingId, ref.bindingId);
+  }
+  assert.deepEqual(await progress.history(parent.sessionId), { turns: [] });
+  for (const row of rows) await requests.executeRequestEffect({ requestId: row.request_id });
+  assert.equal(sent.length, 4);
+  for (const row of rows.reverse()) {
+    const { ref, message } = sent.find(entry => entry.key === row.request_id + ":1");
+    const input = JSON.parse(row.message_json).text;
+    assert.ok(message.text.endsWith(input));
+    const turnId = "native:" + ref.sessionId, finalItemId = "answer:" + row.message_id;
+    const receipt = { sessionId: ref.sessionId, bindingId: ref.bindingId, turnId };
+    const endedAt = new Date().toISOString();
+    seed.upsertTimelineItemProjection(ref.sessionId, { id: finalItemId, turnId, bindingId: ref.bindingId,
+      type: "agentMessage", status: "completed", text: "answer to " + input, createdAt: endedAt });
+    seed.upsertSessionTurn({ ...receipt, routingVersion: ref.routingVersion, executionStatus: "completed", finalItemId, endedAt });
+    await requests.settleNativeTurn(ref.logicalSessionId, receipt);
+    const answer = seed.getSessionItem(parent.sessionId, row.request_id + ":reply");
+    assert.equal(answer.text, "answer to " + input);
+    assert.equal(JSON.parse(answer.rawMetadataJSON).replyToMessageId, row.message_id);
+    await assert.rejects(store.readOrdinaryRecallInputs({ sessionId: ref.sessionId, workerSessionId: task.id }),
+      { code: "MEMORY_SCOPE_MISMATCH" });
+  }
+  assert.equal((await store.getSession(parent.sessionId)).runningRequestShadowCount, 0);
+});
+
+test("a live summary shadow shares memory tools with its owner, keeps provenance and cannot access another worker", async t => {
+  const { port: store, seed, task, agent, work } = await fixture(t);
+  const summary = "session:summary", sibling = "session:sibling";
+  const core = new CollaborationCore(seed);
+  for (const id of [summary, sibling]) {
+    seed.createOwnedSession({ logicalSessionId: id, projectId: work.id, title: id, agentId: agent.agentId,
+      sessionKind: "worker", providerId: "codex-app-server" });
+    seed.createLogicalSessionRoute({ logicalSessionId: id, legacySessionId: id, projectId: work.id,
+      sessionKind: "worker", providerId: "codex-app-server", providerSessionId: id, providerThreadId: id,
+      boundCwd: seed.getLogicalSession(task.id).activeBinding.boundCwd });
+    core.bindSession({ agentId: agent.agentId, sessionId: id });
+  }
+  seed.db.run(`INSERT INTO coordination_shadow_sessions
+    (main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
+    VALUES (?,?,?,'ready','[]','now','now')`, [task.id, task.id, summary]);
+  const fact = id => seed.createMemory({ ownerType: "workerSession", ownerId: id, sourceSessionId: id,
+    kind: "fact", content: "Earnings convention for " + id });
+  const mainFact = fact(task.id), unrelated = fact(sibling);
+  const preference = seed.createMemory({ ownerType: "workerSession", ownerId: task.id, sourceSessionId: task.id,
+    kind: "preference", appliesTo: ["all"], deliveryMode: "applicable_preference", content: "Report units" });
+  const hubService = new AsyncHubService({ store });
+  const recallService = new AsyncMemoryRecallService({ store, hubService });
+  const tools = new AsyncMemoryOperationService({ store, hubService, recallService });
+  const call = (sessionId, name, args, claimed = {}) => tools.execute({ actorId: agent.agentId,
+    metadata: { sessionId, logicalSessionId: sessionId, workerSessionId: task.id, projectId: work.id, ...claimed },
+    tool: "corptie_memory_" + name, arguments: args });
+  const scope = { sessionId: summary, workerSessionId: task.id, projectId: work.id, agentId: agent.agentId };
+  assert.deepEqual((await store.readDispatchPreferences(scope, {}, "")).selected.map(m => m.id), [preference.id]);
+  const identity = new AgentContextService({ store, hubService, recallService });
+  const context = await identity.buildAgentContext(agent.agentId, { scope, intent: mainFact.content });
+  assert.match(context.instructions, /Report units/);
+  assert.ok(context.memories.some(m => m.id === mainFact.id));
+  assert.ok(!context.memories.some(m => m.id === unrelated.id));
+  const list = async id => (await call(id, "list", { scope: "workerSession" })).memories.map(m => m.id).sort();
+  assert.deepEqual(await list(summary), await list(task.id));
+  const search = await call(summary, "search", { intent: mainFact.content });
+  assert.ok(search.memories.some(m => m.id === mainFact.id));
+  assert.ok(!search.memories.some(m => m.id === unrelated.id));
+  assert.deepEqual(search.scopes, scope);
+  const audit = await store.readMemoryRecallAuditPage({ sessionId: summary });
+  assert.deepEqual(audit.find(row => row.id === search.recall.id)?.scope, scope);
+  assert.deepEqual(await store.readMemoryRecallAuditPage({ sessionId: task.id }), []);
+  await assert.rejects(call(summary, "get", { memory_id: unrelated.id }), { code: "MEMORY_SCOPE_FORBIDDEN" });
+  await assert.rejects(call(summary, "list", {}, { workerSessionId: sibling }), { code: "MEMORY_SESSION_SCOPE_REQUIRED" });
+  await assert.rejects(call(summary, "list", {}, { logicalSessionId: task.id }), { code: "MEMORY_SESSION_SCOPE_REQUIRED" });
+  await assert.rejects(store.readOrdinaryRecallInputs({ ...scope, workerSessionId: sibling }), { code: "MEMORY_SCOPE_MISMATCH" });
+  await assert.rejects(store.readMemoryExecutionScope(summary), { code: "INVALID_TASK_SESSION" });
+  assert.throws(() => seed.createMemory({ ownerType: "workerSession", ownerId: task.id, sourceSessionId: summary,
+    sourceType: "user", kind: "fact", content: "No remember event" }), { code: "INVALID_MEMORY_SOURCE_SESSION" });
+  const args = { kind: "fact", content: "Use local units", idempotency_key: "remember-once" };
+  const { memory } = await call(summary, "remember", args);
+  assert.equal(memory.ownerId, task.id);
+  assert.equal(memory.sourceSessionId, summary);
+  assert.equal((await call(summary, "remember", args)).idempotentReplay, true);
+  await call(summary, "update", { memory_id: memory.id, content: "Use metric units" });
+  assert.equal((await call(task.id, "get", { memory_id: memory.id })).memory.content, "Use metric units");
+  await call(summary, "revoke", { memory_id: memory.id });
+  assert.ok(!(await list(task.id)).includes(memory.id));
+  seed.db.run("UPDATE coordination_shadow_sessions SET state='failed' WHERE shadow_session_id=?", [summary]);
+  await assert.rejects(call(summary, "get", { memory_id: mainFact.id }), { code: "MEMORY_SESSION_SCOPE_REQUIRED" });
+  await assert.rejects(store.readMemoryTopicSnapshot(summary), { code: "MEMORY_SCOPE_MISMATCH" });
+  await assert.rejects(store.readOrdinaryRecallInputs(scope), { code: "MEMORY_SCOPE_MISMATCH" });
+  assert.equal((await call(task.id, "get", { memory_id: mainFact.id })).memory.content, mainFact.content);
 });
 
 test("paused task requests survive restart, respect budget and start in order without affecting mailbox work",async t=>{

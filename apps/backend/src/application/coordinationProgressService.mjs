@@ -20,11 +20,16 @@ export function coordinationProgressFor(store){
 }
 export class CoordinationProgressService {
   constructor(store){this.store=store;this.pending=new Set();}
-  recentTurns(sessionId) {
-    return this.store.records.coordinationProgress.recentTurns(sessionId).map(row => ({
+  history(sessionId) {
+    const records = this.store.records.coordinationProgress;
+    const scope = records.historyScope(sessionId);
+    if (!scope) return { turns: [] };
+    const turns = records.recentTurns(scope).map(row => ({
       ...row, failureCode: typeof row.failureCode === "string" ? row.failureCode : null,
       reason: typeof row.reason === "string" ? redactInlineSecrets(row.reason) : null
     }));
+    return scope.requestStatus == null ? { shadowRole: "summary", turns }
+      : { shadowRole: "request", requestStatus: scope.requestStatus, turns };
   }
   batch(id){return this.store.records.coordinationProgress.batch(id);}
   latest(parentWorkerSessionId){

@@ -9,7 +9,9 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
     super(options);Object.assign(this,{turns:options.turns,nativeSession:options.nativeSession,createSession:options.createSession,deleteSession:options.deleteSession,
       buildContext:options.buildContext??(async()=>null),resolveMessage:options.resolveMessage??(async(_reference,message)=>message)});
     const concurrency=options.concurrency??4;
-    this.queue=new BackgroundOperationQueue({concurrency,maxPending:64,perOwnerLimit:Math.max(2,concurrency-1)});
+    // A native slot covers startup through the receipt, never the model's
+    // whole turn. A single conversation can use all four startup slots.
+    this.queue=new BackgroundOperationQueue({concurrency,maxPending:64});
     this.running=new Map();this.preparing=new Map();
   }
   accepts(reference, source = {}, selectedMode) {
@@ -22,8 +24,14 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
       && !["mailbox_event", "session_channel", "automation", "background"].includes(source.type);
   }
   async executeRequestEffect({requestId}) {
-    if(this.running.has(requestId)) {
-      const current = await this.running.get(requestId);
+    const existing = this.running.get(requestId);
+    if (existing) {
+      // The queue head and the original admission can both wake this request.
+      // Once claimed, a duplicate must not hold another dispatcher slot while
+      // the original is waiting for its Provider receipt.
+      const row = await this.get(requestId);
+      if (row?.status !== "accepted") return row;
+      const current = await existing;
       // A resume can race a parked effect's final microtask.
       if (current || (await this.get(requestId))?.status !== "accepted") return current;
       if (this.running.has(requestId)) return this.running.get(requestId);
@@ -31,7 +39,7 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
     const controller=new AbortController();this.preparing.set(requestId,controller);
     const flight=(async()=>{
       const row=await this.get(requestId);if(!row||terminal.has(row.status))return row;
-      return this.queue.run(()=>this.run(requestId,controller.signal),{priority:1,signal:controller.signal,owner:row.main_session_id});
+      return this.queue.run(()=>this.run(requestId,controller.signal),{priority:1,signal:controller.signal});
     })().catch(async error=>{
       // An unknown database or Provider outcome is not proof of a rejected
       // request. Preserve the durable phase for explicit recovery.
@@ -56,7 +64,7 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
       signal?.throwIfAborted();await this.createSession(creation.providerId,creation.input,{...creation.context,signal});
     }
     if (this.nativeSession) {
-      const execution = await this.beginExecution(id, { includeConcurrent: true });
+      const execution = await this.beginExecution(id, { native: true });
       if (!execution) return null;
       signal?.throwIfAborted();
       const { row, main, reference } = execution;

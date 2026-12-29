@@ -609,7 +609,7 @@ export class ClientDeviceGateway {
       if (history && request.method === "GET" && this.sessionAPI?.inspector) {
         const scope = await this.sessionAPI.inspector.readScope(decode(history[1], "INVALID_SESSION_ID"), identity);
         const service = new AsyncCoordinationProgressService({ store: this.sessionAPI.messageStore ?? this.sessionAPI.inspector.store });
-        return reply(response, 200, { turns: await service.recentTurns(scope.sessionId) });
+        return reply(response, 200, await service.history(scope.sessionId));
       }
       const progress=/^\/client\/v1\/sessions\/([^/]+)\/coordination-progress\/([^/]+)$/.exec(path);
       if(progress&&request.method==='GET'&&this.sessionAPI?.inspector){

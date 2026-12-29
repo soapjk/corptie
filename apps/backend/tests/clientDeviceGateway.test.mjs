@@ -401,9 +401,9 @@ test("real TLS route boundary and authenticated local approval", async () => {
       store: {
         command: () => assert.fail("history is read-only"),
         query(method, args) {
-          assert.equal(method, "coordinationProgressRecentTurns");
+          assert.equal(method, "coordinationProgressHistory");
           assert.deepEqual(args, ["session:test"]);
-          return [{ turnId: "coordination:one", status: "completed" }];
+          return { shadowRole: "request", requestStatus: "running", turns: [{ turnId: "native:one", status: "running" }] };
         }
       },
       scope: (id, identity) => ({ sessionId: id, deviceId: identity.deviceId }),
@@ -698,7 +698,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const historyPath = "/client/v1/sessions/logical%3Atest/coordination-history";
     assert.equal((await call(historyPath)).status, 401);
     assert.deepEqual((await call(historyPath, { token: creds.accessToken })).body,
-      { turns: [{ turnId: "coordination:one", status: "completed" }] });
+      { shadowRole: "request", requestStatus: "running", turns: [{ turnId: "native:one", status: "running" }] });
     assert.equal((await call(historyPath + "?owner=other", { token: creds.accessToken })).status, 403);
     assert.equal((await call(inspectorPath)).status, 401);
     const inspector = await call(inspectorPath, { token: creds.accessToken });

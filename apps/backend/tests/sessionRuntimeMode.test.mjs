@@ -18,7 +18,7 @@ test("native request shadow keeps prior instructions and excludes only the curre
     prepareRun() { return { row }; }
     prepareSessionCreation() { return { exists: true }; }
     beginExecution(id, options) {
-      assert.equal(options.includeConcurrent, true);
+      assert.equal(options.native, true);
       return { row, reference: { sessionId: "shadow" }, concurrentRequests };
     }
     recordNativeReceipt() {}

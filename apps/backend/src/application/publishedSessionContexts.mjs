@@ -1,5 +1,7 @@
 import { indexMentionTargets } from "./messageMentionContext.mjs";
 
+const SHADOW_CONTEXT_TIMEOUT_MS = 30_000;
+
 // Only the producer loads sources. A reader can subscribe to the first
 // publication without starting I/O or extending a provider thread's lifetime.
 export class PublishedSessionContexts {
@@ -34,14 +36,33 @@ export class PublishedSessionContexts {
     return entry && entry.bindingId === ref.bindingId && entry.routingVersion === ref.routingVersion ? entry : null;
   }
 
-  read(ref) {
+  read(ref, { signal } = {}) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const entry = this.current(ref);
     if (entry) return Promise.resolve(entry);
     if (this.entries.get(ref.sessionId)?.routingVersion > ref.routingVersion) return Promise.reject(bindingChanged());
-    return new Promise((resolve, reject) => {
-      const waiting = this.waiters.get(ref.sessionId) ?? new Set();
-      waiting.add({ ref, resolve, reject });
-      this.waiters.set(ref.sessionId, waiting);
+    const waiting = this.waiters.get(ref.sessionId) ?? new Set();
+    const waiter = { ref, ...Promise.withResolvers() };
+    waiting.add(waiter);
+    this.waiters.set(ref.sessionId, waiting);
+    const abort = () => waiter.reject(signal.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    // A cold shadow owns a dispatch slot. Bound only the wait for local
+    // preparation, before any Provider send or ambiguous acknowledgement.
+    let timer;
+    if (ref.metadata?.session?.sessionPurpose === "coordinationShadow") {
+      timer = setTimeout(() => waiter.reject(Object.assign(
+        new Error("影子会话准备上下文超时，请求尚未发送。"),
+        { code: "SHADOW_CONTEXT_TIMEOUT", dispatchState: "not_sent" }
+      )), SHADOW_CONTEXT_TIMEOUT_MS);
+      timer.unref();
+      this.changed(0);
+    }
+    return waiter.promise.finally(() => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      waiting.delete(waiter);
+      if (!waiting.size && this.waiters.get(ref.sessionId) === waiting) this.waiters.delete(ref.sessionId);
     });
   }
 
@@ -52,12 +73,14 @@ export class PublishedSessionContexts {
     let retry = false;
     try {
       const ids = new Set(await this.inventory());
-      for (const id of ids) {
+      const order = this.waiters.size ? new Set([...this.waiters.keys(), ...ids]) : ids;
+      for (const id of order) {
         if (!this.started) break;
+        if (!ids.has(id)) continue;
         try {
           const previous = this.entries.get(id);
           const dirty = this.dirty.delete(id);
-          if (!dirty && previous && this.revision(previous) === previous.version) continue;
+          if (!dirty && previous && !this.waiters.has(id) && this.revision(previous) === previous.version) continue;
           const entry = await this.build(id, previous);
           if (!this.started) break;
           entry.version = entry.ordinaryScopeEpoch ?? this.revision(entry);

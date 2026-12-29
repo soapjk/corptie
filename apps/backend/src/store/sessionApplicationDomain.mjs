@@ -7,6 +7,7 @@ import { isMainThread } from "node:worker_threads";
 import { coordinationCreationPolicy, coordinationExecutionPolicy, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
 import { persistProviderSessionProjection, persistSessionModelSelection } from "../application/providerSessionProjection.mjs";
 import { buildProjectSessionContext } from "../application/projectSessionContext.mjs";
+import { isWorkerMemorySource } from "../application/memorySourceSession.mjs";
 import { resolveMessageMentionContext } from "../application/messageMentionContext.mjs";
 import { buildDirectUserMessageEvidence } from "../application/directUserMessageEvidence.mjs";
 import { appliedToolDomainIds } from "../application/sessionToolBindingProjection.mjs";
@@ -162,7 +163,8 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         startupReceipt: startupReceiptRow ? JSON.parse(startupReceiptRow.receipt_json) : null,
         toolDomains });
       if (delegation) {
-        const owner = store.getSession(task.legacy_session_id);
+        const owner = store.getSession(delegation.ownerSessionId);
+        if (!isWorkerMemorySource(task, owner) || session.agentId !== owner.agentId) fail("MEMORY_SCOPE_MISMATCH");
         baseContext.delegatedPermissions = {
           sandbox: owner.external?.sandbox ?? owner.sandbox,
           approvalPolicy: owner.external?.approvalPolicy ?? owner.approvalPolicy
@@ -176,7 +178,8 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       && isFirstRunGreeting(session.id, store.getSessionItem(session.id, firstRunGreetingId(session.id)));
     return { session, baseContext, mentionContext, hasEnabledReferences, taskTitle, projectProfile,
       ...(firstRunAssistant && { firstRunAssistant }),
-      ...(includeTopicProfile ? { topicProfile: store.getSessionMemoryTopics(session.id)?.profile ?? null } : {}),
+      ...(delegation && { topicSessionId: delegation.ownerSessionId }),
+      ...(includeTopicProfile ? { topicProfile: store.getSessionMemoryTopics(delegation?.ownerSessionId ?? session.id)?.profile ?? null } : {}),
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: messageContext.hasReservedEvidence ? null : buildDirectUserMessageEvidence(store, reference, messageContext) };
   }

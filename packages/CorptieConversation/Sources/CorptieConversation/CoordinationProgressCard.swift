@@ -457,8 +457,8 @@ public struct ShadowCoordinationHistory<Item: ConversationTimelineItem>: View {
     private let online: Bool
     private let active: Bool
     private let current: ConversationExecutionTurn?
-    private let load: @MainActor () async throws -> [ClientCoordinationTurn]
-    @State private var turns: [ClientCoordinationTurn]?
+    private let load: @MainActor () async throws -> ClientCoordinationHistory
+    @State private var records: ClientCoordinationHistory?
     @State private var presented = false
     @State private var expanded = false
     @State private var failed = false
@@ -466,7 +466,7 @@ public struct ShadowCoordinationHistory<Item: ConversationTimelineItem>: View {
 
     public init(compact: Bool, diagnostics: [Item], online: Bool, active: Bool,
                 current: ConversationExecutionTurn?,
-                load: @escaping @MainActor () async throws -> [ClientCoordinationTurn]) {
+                load: @escaping @MainActor () async throws -> ClientCoordinationHistory) {
         self.compact = compact
         self.diagnostics = diagnostics
         self.online = online
@@ -496,7 +496,13 @@ public struct ShadowCoordinationHistory<Item: ConversationTimelineItem>: View {
     private var history: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("最近的后台协调", bundle: .module).font(.headline)
+                Group {
+                    if records?.shadowRole == "request" {
+                        Text("请求进度", bundle: .module)
+                    } else {
+                        Text("最近的后台协调", bundle: .module)
+                    }
+                }.font(.headline)
                 if !online {
                     Text("离线，重新连接后更新记录", bundle: .module).foregroundStyle(.secondary)
                 } else if failed {
@@ -504,12 +510,13 @@ public struct ShadowCoordinationHistory<Item: ConversationTimelineItem>: View {
                         Text("协调记录加载失败", bundle: .module)
                         Button { retry += 1 } label: { Text("重试", bundle: .module) }.buttonStyle(.corptieAction)
                     }
-                } else if turns == nil {
+                } else if records == nil {
                     ProgressView().controlSize(.small)
-                } else if turns?.isEmpty == true && diagnostics.isEmpty {
-                    Text("暂无协调记录", bundle: .module).foregroundStyle(.secondary)
+                } else if let records, records.turns.isEmpty && diagnostics.isEmpty {
+                    emptyLabel(records).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                ForEach(turns ?? []) { turn in
+                ForEach(records?.turns ?? []) { turn in
                     Divider()
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
@@ -525,7 +532,7 @@ public struct ShadowCoordinationHistory<Item: ConversationTimelineItem>: View {
                 }
             }
             .font(.callout).coordinationCardSurface()
-            if !diagnostics.isEmpty && (turns?.isEmpty == true || (turns == nil && (!online || failed))) {
+            if !diagnostics.isEmpty && (records?.turns.isEmpty == true || (records == nil && (!online || failed))) {
                 CoordinationFailureCard(records: diagnostics, expanded: expanded) { expanded.toggle() }
             }
         }
@@ -534,15 +541,39 @@ public struct ShadowCoordinationHistory<Item: ConversationTimelineItem>: View {
             guard active && online else { return }
             failed = false
             do {
-                let records = try await load()
+                let loaded = try await load()
                 try Task.checkCancellation()
-                turns = records
+                records = loaded
             } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+
+    private func emptyLabel(_ history: ClientCoordinationHistory) -> Text {
+        switch history.shadowRole {
+        case "summary":
+            return Text("这里汇总子任务的协调记录。单条请求的进度可在主会话查看。", bundle: .module)
+        case "request":
+            return requestLabel(history.requestStatus)
+        default:
+            return Text("暂无协调记录", bundle: .module)
+        }
+    }
+
+    private func requestLabel(_ status: String?) -> Text {
+        switch status {
+        case "accepted", "preparing": return Text("正在准备请求", bundle: .module)
+        case "running": return Text("正在处理请求", bundle: .module)
+        case "waiting", "blocked": return Text("请求等待中", bundle: .module)
+        case "completed": return Text("请求已完成", bundle: .module)
+        case "cancelled": return Text("已取消", bundle: .module)
+        case "failed": return Text("请求失败", bundle: .module).foregroundColor(.orange)
+        default: return Text("暂无协调记录", bundle: .module)
         }
     }
 
     private func label(_ turn: ClientCoordinationTurn) -> Text {
         if turn.retired { return Text("清单已停止", bundle: .module) }
+        if records?.shadowRole == "request" { return requestLabel(turn.status) }
         switch SessionExecutionState(executionStatus: turn.status) {
         case .complete: return Text("协调已完成", bundle: .module)
         case .running: return Text("协调中", bundle: .module)

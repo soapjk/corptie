@@ -27,7 +27,7 @@ export class AgentContextService {
     if (!agent) return null;
 
     const recallScope = { ...scope, agentId };
-    const profile = scope.sessionId ? (await this.store.readMemoryTopicSnapshot(scope.sessionId)).profile : null;
+    const profile = includeMemories && scope.sessionId ? (await this.store.readMemoryTopicSnapshot(scope.sessionId)).profile : null;
     const pinned = includeMemories && this.recallService?.applicablePreferences
       ? await this.recallService?.applicablePreferences?.(recallScope, profile ?? {}, intent) : null;
     const recall = includeMemories && this.recallService

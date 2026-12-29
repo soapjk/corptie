@@ -31,8 +31,8 @@ export function handleSessionTimelineHttpRequest({
   const historyMatch = url.pathname.match(/^\/sessions\/([^/]+)\/coordination-history$/);
   if (request.method === "GET" && historyMatch) {
     const service = coordinationProgress ?? new AsyncCoordinationProgressService({ store });
-    Promise.resolve().then(() => service.recentTurns(decodeURIComponent(historyMatch[1])))
-      .then(turns => sendJson(response, 200, { turns }))
+    Promise.resolve().then(() => service.history(decodeURIComponent(historyMatch[1])))
+      .then(history => sendJson(response, 200, history))
       .catch(error => sendJson(response, unifiedErrorStatus(error), { code: error.code }));
     return true;
   }

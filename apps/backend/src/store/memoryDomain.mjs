@@ -1,4 +1,4 @@
-import { isWorkerMemorySource } from "../application/memorySourceSession.mjs";
+import { canAccessWorkerMemory, sessionMemoryScope } from "../application/memorySourceSession.mjs";
 import { hasDispatchAuditWork, projectDispatchAudit, stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryExtractor } from "../application/memoryExtractor.mjs";
@@ -150,7 +150,7 @@ export function createMemoryDomain(store) {
     },
     reserveMemoryTopicRequest: input => {
       const snapshot = topicSnapshot(store, input.sessionId);
-      if (snapshot.scopeProof !== input.scopeProof) return null;
+      if (snapshot.session.sessionPurpose === "coordinationShadow" || snapshot.scopeProof !== input.scopeProof) return null;
       store.setRuntimeState(`memory-topic-request:${input.sessionId}`, { requestId: input.requestId });
       return snapshot;
     }
@@ -181,10 +181,11 @@ function assertScope(store, scope = {}) {
     if (scope[key] != null && scope[key] !== session[key]) fail("MEMORY_SCOPE_MISMATCH");
   }
   const task = scope.workerSessionId ? store.getWorkerSession(scope.workerSessionId) : null;
+  if (session?.sessionPurpose === "coordinationShadow" && !task) fail("MEMORY_SCOPE_MISMATCH");
   if (scope.workerSessionId && (!task || task.deleted_at || task.deletion_status || !task.legacy_session_id
       || scope.projectId && task.project_id !== scope.projectId
       || scope.agentId && task.role_id !== scope.agentId
-      || session && !isWorkerMemorySource(task, session))) fail("MEMORY_SCOPE_MISMATCH");
+      || session && !canAccessWorkerMemory(store, task, session))) fail("MEMORY_SCOPE_MISMATCH");
   if (scope.projectId && !store.getProject(scope.projectId)) fail("PROJECT_NOT_FOUND");
   return { session, task };
 }
@@ -233,12 +234,14 @@ function resolveSelected(store, visibleNow, stamps) {
 }
 function topicSnapshot(store, sessionId) {
   const session = requireSession(store, sessionId);
-  const profile = store.getSessionMemoryTopics(sessionId)?.profile ?? null;
-  const scope = { sessionId, projectId: session.projectId ?? null, workerSessionId: session.workerSessionId ?? null, agentId: session.agentId ?? null };
-  return { session, profile, profileHash: hash(profile), scopeProof: scopeProofFor(store, scope),
-    taskTitle: session.workerSessionId ? store.getWorkerSession(session.workerSessionId)?.title ?? "" : "",
+  const scopeProof = scopeProofFor(store, sessionMemoryScope(session));
+  const task = session.workerSessionId ? store.getWorkerSession(session.workerSessionId) : null;
+  const topicSessionId = task?.legacy_session_id ?? sessionId;
+  const profile = store.getSessionMemoryTopics(topicSessionId)?.profile ?? null;
+  return { session, profile, profileHash: hash(profile), scopeProof,
+    taskTitle: task?.title ?? "",
     project: session.projectId ? store.getProject(session.projectId) : null,
-    idle: !session.archived && session.status !== "running" && !store.getRunningAgentTaskForSession(sessionId)
+    idle: topicSessionId === sessionId && !session.archived && session.status !== "running" && !store.getRunningAgentTaskForSession(sessionId)
       && store.listQueuedAgentTasksForSession(sessionId, 1).length === 0 };
 }
 function active(memory) { return memory.promotion_status === "active" && !memory.revoked_at && isTrustedMemory(memory)

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isTrustedMemory } from "../application/memoryRecallService.mjs";
+import { sessionMemoryScope } from "../application/memorySourceSession.mjs";
 
 // Only immutable version references cross the dispatch-claim boundary.
 export function captureDispatchDecision(input) {
@@ -29,9 +30,10 @@ export function installDispatchMemoryAudit(db) {
 }
 
 export function assertDispatchAuditScope(records, session) {
+  const expected = sessionMemoryScope(session);
   for (const r of records ?? []) {
-    if (r.scope.sessionId !== session.id || ["agentId","projectId","workerSessionId"].some(k =>
-      (r.scope[k] ?? null) !== (session[k] ?? null))) throw new Error("Memory dispatch scope changed");
+    if (r.scope.sessionId !== expected.sessionId || ["agentId","projectId","workerSessionId"].some(k =>
+      (r.scope[k] ?? null) !== expected[k])) throw new Error("Memory dispatch scope changed");
   }
 }
 
