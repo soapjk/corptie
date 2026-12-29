@@ -4,7 +4,29 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildVendoredNative, linuxCacheArgs, vendorLinuxCrates } from "../package-backend-release.mjs";
+import { buildLinuxDependencies, buildVendoredNative, linuxCacheArgs, vendorLinuxCrates } from "../package-backend-release.mjs";
+
+test("Linux pins node-gyp and Cargo to the first CPU allowed by the container", () => {
+  const source = join("apps", "backend");
+  for (const [mask, cpu] of [["0-3", "0"], ["1,3", "1"], ["12-15", "12"]]) {
+    const calls = [];
+    buildLinuxDependencies(source, `Name:\tnode\nCpus_allowed_list:\t${mask}\n`, (bin, args, { cwd }) => {
+      calls.push([bin, ...args.slice(0, 4), cwd]);
+    });
+    assert.deepEqual(calls, [
+      ["taskset", "-c", cpu, "npm", "ci", source],
+      ["taskset", "-c", cpu, "cargo", "build", join(source, "native")]
+    ]);
+  }
+});
+
+test("Linux stops before Cargo on missing CPU affinity or a failed npm install", () => {
+  const calls = [];
+  const fail = (bin, args) => { calls.push(args[2]); throw new Error("npm ci failed"); };
+  assert.throws(() => buildLinuxDependencies("backend", "Name:\tnode\n", fail), /CPU affinity/);
+  assert.throws(() => buildLinuxDependencies("backend", "Cpus_allowed_list: 1", fail), /npm ci failed/);
+  assert.deepEqual(calls, ["npm"]);
+});
 
 test("Linux reuses npm downloads and isolates compiled output by builder and native inputs", () => {
   const image = "sha256:" + "a".repeat(64);

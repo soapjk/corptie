@@ -72,18 +72,21 @@ export function vendorLinuxCrates(sources) {
     { env: { ...process.env, COPYFILE_DISABLE: "1" } });
 }
 
-export function buildVendoredNative(native) {
-  const command = ["cargo", "build", "--release", "--frozen",
+export function buildVendoredNative(native, run = execFileSync) {
+  run("cargo", ["build", "--release", "--frozen",
     "--config", 'source.crates-io.replace-with="vendored-sources"',
-    "--config", 'source.vendored-sources.directory="vendor"'];
-  // Under Colima's x64 emulation even a single Cargo job can stall during
-  // fork. Pin just this process tree to the first CPU allowed by Docker.
-  if (process.platform === "linux") {
-    const cpu = readFileSync("/proc/self/status", "utf8").match(/^Cpus_allowed_list:\s*(\d+)/m)?.[1];
-    if (!cpu) throw new Error("Cannot determine Linux builder CPU affinity");
-    command.unshift("taskset", "-c", cpu);
-  }
-  execFileSync(command[0], command.slice(1), { cwd: native, stdio: "inherit" });
+    "--config", 'source.vendored-sources.directory="vendor"'], { cwd: native, stdio: "inherit" });
+}
+
+export function buildLinuxDependencies(source, status = readFileSync("/proc/self/status", "utf8"), run = execFileSync) {
+  // Under Colima's x64 emulation, npm also forks a native toolchain for
+  // node-pty. Keep both builds on the first CPU in Docker's allowed set.
+  const cpu = status.match(/^Cpus_allowed_list:[ \t]*(\d+)/m)?.[1];
+  if (!cpu) throw new Error("Cannot determine Linux builder CPU affinity");
+  const pinned = (bin, args, options) => run("taskset", ["-c", cpu, bin, ...args], options);
+  pinned("npm", ["ci", "--prefer-offline", "--include=optional", "--no-audit", "--no-fund", "--no-update-notifier"],
+    { cwd: source, stdio: "inherit" });
+  buildVendoredNative(join(source, "native"), pinned);
 }
 
 async function buildLinuxArchive(output, build) {
@@ -95,9 +98,8 @@ async function buildLinuxArchive(output, build) {
   try {
     await mkdir(dest, { recursive: true });
     const source = join(root, "apps/backend");
-    run("npm", ["ci", "--prefer-offline", "--include=optional", "--no-audit", "--no-fund", "--no-update-notifier"], source);
+    buildLinuxDependencies(source);
     const native = join(source, "native");
-    buildVendoredNative(native);
     await copyFile(join(process.env.CARGO_TARGET_DIR, "release/libcorptie_native.so"), join(native, "corptie_native.node"));
     await verifyNativeDatabaseDependencies(native);
     await copyBackendPayload(source, dest);
