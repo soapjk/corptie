@@ -14,6 +14,13 @@ test('Windows and client roles authenticate the pinned keys and exchange sequenc
   const b = handshake(id, restoreKey(serializeKey(target)), publicBytes(client))
   const outbound = a.complete(b.hello), inbound = b.complete(a.hello)
   const frame = outbound.seal(Buffer.from('request'))
+  assert.equal(frame.length, 25 + Buffer.byteLength('request') + 16)
+  // A rejected first frame must not advance the receive sequence.
+  for (const offset of [24, 25, frame.length - 1]) {
+    const damaged = Buffer.from(frame)
+    damaged[offset] ^= 2
+    assert.throws(() => inbound.open(damaged))
+  }
   assert.equal(inbound.open(frame).toString(), 'request')
   assert.throws(() => inbound.open(frame))
   assert.equal(outbound.open(inbound.seal(Buffer.from('response'))).toString(), 'response')

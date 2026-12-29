@@ -10,6 +10,10 @@ export async function buildInstaller(app, stage, arch) {
   const { version } = JSON.parse(await readFile('package.json', 'utf8'))
   if (version !== JSON.parse(await readFile('../backend/package.json', 'utf8')).version)
     throw Error('The desktop and backend release versions must match.')
+  // The packaged host and standalone Node expose different crypto providers.
+  execFileSync(join(app, 'Corptie Desktop.exe'), ['--import', 'tsx', 'tests/windowsCloud.test.ts'], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: 'inherit', timeout: 30000
+  })
   const file = output || join(stage, 'Corptie-Setup-' + version + '-x64.exe')
   if (!isAbsolute(file) || !file.endsWith('.exe')) throw Error('Specify an absolute .exe output path.')
   const backend = join(stage, 'host')
