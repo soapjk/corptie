@@ -88,9 +88,13 @@ export class SessionCleanup {
       return receipt(input, await this.store.readSessionCleanupBatch(actor.id,input));
     }
     const preview = action === "preview";
-    if ((!preview && action !== "submit") || !fields(input,preview ? ["intent","projectId","targets","verify","cursor"] : ["intent","projectId","targets","requestId"])
+    if ((!preview && action !== "submit") || !fields(input,preview ? ["intent","projectId","targets","verify","cursor","includeManual"] : ["intent","projectId","targets","requestId"])
       || !validId(input.projectId) || !["single","batch","completed"].includes(input.intent)) fail("CLEANUP_INVALID_SCOPE");
-    const {projectId,targets,requestId,verify,cursor,intent} = input;
+    const {projectId,targets,requestId,verify,cursor,intent,includeManual} = input;
+    // Clients without explicit selection support preselect every eligible row.
+    // Never offer them an unreviewed or non-recommended session.
+    if (includeManual !== undefined && (includeManual !== true || intent!=="completed" || (!!targets !== (verify===true))))
+      fail("CLEANUP_INVALID_SCOPE");
     // Older clients used a verified batch preview to select completed rows.
     // Ordinary explicit selection uses the unverified list and verifies on submit.
     if (preview && intent==="batch" && verify===true) {
@@ -110,17 +114,10 @@ export class SessionCleanup {
         || new Set(targets.map(t=>t.logicalSessionId)).size !== targets.length) fail("CLEANUP_INVALID_SCOPE");
     }
     if (preview) {
-      // A review can commit while this read is in flight. A pending row
-      // from that snapshot still needs one refresh to pick up the result.
-      const reviewing = intent==="completed" && targets
-        ? new Set(targets.filter(t=>this.automation?.reviewing.has(t.workerSessionId)).map(t=>t.workerSessionId)) : null;
-      const rows = await this.store.readSessionCleanupCandidates(projectId,targets ?? null,cursor ?? "",intent);
+      const rows = await this.store.readSessionCleanupCandidates(projectId,targets ?? null,cursor ?? "",intent,
+        includeManual ? "manual" : "recommended");
       const next = !targets && rows.length > 100 ? rows[99].workerSessionId : null;
       if (next) rows.length = 100;
-      if (intent==="completed" && !targets) {
-        const ids=rows.filter(row=>row.reason==="CLEANUP_PENDING_REVIEW").map(row=>row.workerSessionId);
-        if (ids.length) this.automation?.requestReviews([[projectId,ids]]);
-      }
       const byId = new Map(rows.map(row => [row.workerSessionId,row]));
       const items = [];
       const selectedRows = targets ?? rows;
@@ -137,30 +134,29 @@ export class SessionCleanup {
           }
           let reason = row.reason;
           let stamp = intent==="completed" ? null : row.stamp;
-          let protectionStamp;
-          if (reason==="CLEANUP_PENDING_REVIEW" && !reviewing?.has(workerSessionId) && !this.automation?.reviewing.has(workerSessionId))
-            reason="CLEANUP_REVIEW_UNAVAILABLE";
-          // Manual selection does not have to wait for Git. The Work-wide
-          // suggestion list does, since it preselects only verified candidates.
+          // Only an exact, current background result can skip interactive
+          // inspection. Never use a cached checkout for the submit path.
+          let window = includeManual && !targets && !reason && row.recommendCleanup
+            ? this.automation?.preparedWindow(row) : null;
           if (verify && !reason) {
             authenticate();
             try {
               const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,{item:row});
               reason = this.planReason(plan,row);
               if (!reason && !await this.deletion.canEraseSelection(row)) reason = "PROVIDER_UNAVAILABLE";
-              if (!reason && intent==="completed") {
-                const window=this.automation?.observe(row,plan);
-                stamp=window?.selection;
-                reason=this.retentionReason(row,stamp);
-                if (reason==="CLEANUP_DEVICE_PROTECTION") protectionStamp=window.stamp;
-              }
+              if (!reason && intent==="completed") window=this.automation?.observe(row,plan);
             } catch (error) {
               if (intent==="completed" && ["UPDATE_REQUIRED","DEVICE_AUTH_CHANGED","TASK_DELETE_FORBIDDEN"].includes(error.code)) throw error;
               reason = error.code === "STORE_READ_TIMEOUT" ? error.code : "INSPECTION_FAILED";
             }
           }
+          if (intent==="completed" && !reason && (window || verify)) {
+            stamp=window?.selection;
+            reason=this.retentionReason(row,stamp);
+          }
+          const protectionStamp=reason==="CLEANUP_DEVICE_PROTECTION" ? window?.stamp : undefined;
           items[index] = {workerSessionId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
-            ...(reason==="CLEANUP_PENDING_REVIEW" && {reviewing:true}),
+            ...(includeManual && {recommendCleanup:row.recommendCleanup===true}),
             ...(row.reviewReason && {reviewReason:row.reviewReason}),
             reason,protectionStamp,stamp:reason ? null : stamp,state:reason ? "retained" : "eligible"};
         }
@@ -228,7 +224,7 @@ export class SessionCleanup {
     try {
       await this.store.waitForSessionCleanupWindow?.();
       authenticate();
-      const [item] = await this.store.readSessionCleanupCandidates(row.projectId,[row],"",row.intent);
+      const [item] = await this.store.readSessionCleanupCandidates(row.projectId,[row],"",row.intent,"manual");
       if (!item || item.logicalSessionId !== row.logicalSessionId || item.intent !== row.intent
           || item.intent!=="completed" && item.stamp !== row.stamp)
         fail(item?.reason ?? "CLEANUP_SCOPE_CHANGED",409);

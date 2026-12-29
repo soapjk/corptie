@@ -29,8 +29,7 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     switch code {
     case "SESSION_PINNED": "已固定，保留此会话"
     case "CLEANUP_NOT_COMPLETE": "当前摘要未确认需求已完成"
-    case "CLEANUP_PENDING_REVIEW": "正在批量评估是否需要保留"
-    case "CLEANUP_REVIEW_UNAVAILABLE": "后台评估未完成，已保留会话"
+    case "CLEANUP_PENDING_REVIEW": "等待后台批量评估"
     case "CLEANUP_RETAIN": "模型建议保留"
     case "CLEANUP_MERGE_REQUIRED": "缺少合入项目维护分支的成功记录"
     case "CLEANUP_GRACE": "距上次任务活动不足 30 分钟"
@@ -164,6 +163,62 @@ public struct TaskSessionCleanupUndo: View {
     }
 }
 
+/// Presented by the window's notification stack even when the project is collapsed.
+public struct TaskSessionCleanupBatchNotices: View {
+    private let cleanup: TaskSessionCleanup
+    @Environment(\.colorScheme) private var scheme
+
+    public init(_ cleanup: TaskSessionCleanup) { self.cleanup = cleanup }
+
+    public var body: some View {
+        ForEach(cleanup.notices) { notice in
+            if let window = cleanup.batchUndoWindow(for: notice) {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let seconds = window.remaining().seconds
+                    if seconds > 0 {
+                        banner {
+                            Image(systemName: "trash").accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("即将删除 \(notice.items.count) 个会话", bundle: .module).fontWeight(.medium)
+                                Text("\(seconds) 秒后删除", bundle: .module)
+                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Button { cleanup.undo(window, entireBatch: true) } label: {
+                                Text("撤销本批", bundle: .module)
+                                    .frame(minHeight: 38)
+                            }
+                            .buttonStyle(.corptiePrimary)
+                            .accessibilityIdentifier("session.cleanup.undoBatch")
+                        }
+                    } else {
+                        banner { Text("正在清理任务会话…", bundle: .module) }
+                    }
+                }
+            } else if notice.completedOnly && (notice.phase == .processing || notice.phase == .reconciling) {
+                #if os(iOS)
+                banner {
+                    ProgressView().controlSize(.small)
+                    Text("正在清理任务会话…", bundle: .module)
+                }
+                #endif
+            }
+        }
+    }
+
+    private func banner(@ViewBuilder content: () -> some View) -> some View {
+        HStack(spacing: 10, content: content)
+            .font(.callout)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .frame(maxWidth: 340, alignment: .leading)
+            .background(Color(white: scheme == .dark ? 0.17 : 1), in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.1)).allowsHitTesting(false) }
+            #if os(iOS)
+            .padding(.horizontal, 12).padding(.top, 12)
+            #endif
+    }
+}
+
 public struct TaskSessionCleanupSheet: View {
     private let scope: TaskSessionCleanupScope
     private let cleanup: TaskSessionCleanup
@@ -172,13 +227,16 @@ public struct TaskSessionCleanupSheet: View {
     private let submit: @MainActor ([TaskSessionCleanupItem]) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var items: [TaskSessionCleanupItem] = []
-    @State private var selected = Set<String>()
-    @State private var verified = Set<String>()
-    @State private var edited = false
+    @State private var selection = TaskSessionCleanupSelection()
     @State private var query = ""
+    @State private var onlySelected = false
+    @State private var expanded = false
     @State private var loading = true
     @State private var failure: TaskSessionCleanup.PreviewFailure?
+    private typealias Rows = TaskSessionCleanupSelection.ListRows
+    private let limit = TaskSessionCleanupSelection.limit
 
     public init(scope: TaskSessionCleanupScope, cleanup: TaskSessionCleanup, open: @escaping TaskSessionCleanup.OpenClient,
                 protected: @escaping TaskSessionCleanup.Protected, submit: @escaping @MainActor ([TaskSessionCleanupItem]) -> Void) {
@@ -189,90 +247,283 @@ public struct TaskSessionCleanupSheet: View {
         self.submit = submit
     }
 
+    private var card: Color { Color(white: scheme == .dark ? 0.15 : 1) }
+    private var field: Color { Color.primary.opacity(scheme == .dark ? 0.075 : 0.055) }
+
     public var body: some View {
-        let visible = items.filter { query.isEmpty || ($0.title ?? $0.id).localizedCaseInsensitiveContains(query) }
-        let available = visible.filter { scope.canSelect($0, verified: verified, failure: failure) }
-        let chosen = available.filter { selected.contains($0.id) }
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(scope.completedOnly ? "清理已完成会话" : "批量删除任务会话").font(.headline)
-                Spacer()
-                if loading { ProgressView().controlSize(.small) }
-            }
-            TextField("按名称筛选", text: $query)
-                .onChange(of: query) { _, _ in edited = true; selected.removeAll() }
-            HStack {
-                Group {
-                    if !available.isEmpty {
-                        Text("已选 \(chosen.count) / \(available.count)")
-                    } else if loading {
-                        Text("正在检查会话…", bundle: .module)
-                    } else if failure == nil && scope.completedOnly && query.isEmpty {
+        let rows = selection.rows(items, scope: scope, query: query, onlySelected: onlySelected, failure: failure)
+        VStack(spacing: 0) {
+            header(rows).padding(.horizontal, 18)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !loading && failure == nil && items.isEmpty {
                         Text("当前没有符合清理条件的会话", bundle: .module)
+                            .foregroundStyle(.secondary).padding(.top, 24)
+                    } else if rows.selectableCount == 0 && rows.protected.isEmpty && !query.isEmpty {
+                        Text("没有匹配的任务会话", bundle: .module)
+                            .foregroundStyle(.secondary).padding(.top, 24)
                     }
-                }
-                .font(.callout)
-                Spacer()
-                Button("全选当前结果") { edited = true; selected = Set(available.prefix(500).map(\.id)) }
-                    .buttonStyle(.corptieAction).disabled(available.isEmpty || available.count > 500)
-                Button("清空") { edited = true; selected.removeAll() }
-                    .buttonStyle(.corptieAction).disabled(selected.isEmpty && !loading)
-            }
-            List(selection: Binding(get: { selected }, set: { edited = true; selected = $0 })) {
-                ForEach(visible) { item in
-                    let selectable = scope.canSelect(item, verified: verified, failure: failure)
-                    let waiting = item.state == .eligible && !selectable
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.title ?? item.id).lineLimit(2)
-                            if failure != nil && (waiting || item.waitingForReview || item.waitingForDevices) {
-                                Text("未完成检查，已保留会话", bundle: .module).font(.caption).foregroundStyle(.secondary)
-                            } else if let reason = item.reviewReason, item.state == .eligible && !waiting || item.reason == "CLEANUP_RETAIN" {
-                                Text(verbatim: reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                            } else if item.state == .retained {
-                                Text(taskSessionCleanupReason(item.reason)).font(.caption).foregroundStyle(.secondary)
-                            } else if waiting {
-                                Text("正在核对工作区…").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if item.pinned == true { Image(systemName: "pin").accessibilityLabel("已固定") }
+                    if scope.completedOnly && !loading && query.isEmpty && !onlySelected
+                        && rows.recommended.isEmpty && !rows.other.isEmpty {
+                        Text("暂无推荐清理的会话，可手动勾选下方项目。", bundle: .module)
+                            .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 8)
                     }
-                    .tag(item.id)
-                    .selectionDisabled(!selectable)
+                    choices(rows.recommended, recommended: true)
+                    choices(rows.other, recommended: false)
+                    if !rows.protected.isEmpty { protectedRows(rows) }
                 }
+                .padding(.horizontal, 18).padding(.bottom, 16)
             }
             #if os(iOS)
-            .environment(\.editMode, .constant(.active))
+            .scrollDismissesKeyboard(.interactively)
             #endif
-            .listStyle(.plain)
-            .overlay {
-                if !loading && visible.isEmpty && failure == nil && (!scope.completedOnly || !query.isEmpty) {
-                    Text("没有匹配的任务会话").foregroundStyle(.secondary)
-                }
-            }
-            if let failure { failureMessage(failure).font(.callout) }
-            if available.count > 500 {
-                Text("每次最多选择 500 个，请缩小选择范围。").font(.callout)
-            }
-            Text("将永久删除所选会话的历史及已合并的专属工作区和本地分支。有风险的会话会保留。5 秒内可在会话行撤销，打开撤销按钮的菜单可撤销本批。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("取消") { dismiss() }.buttonStyle(.corptieAction).keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("仅删除符合条件的会话", role: .destructive) {
-                    dismiss()
-                    submit(chosen)
-                }
-                .buttonStyle(.corptieAction)
-                .disabled(chosen.isEmpty || chosen.count > 500)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            footer(rows)
         }
-        .padding(18)
+        .background(Color(white: scheme == .dark ? 0.09 : 0.96))
+        .onChange(of: selection.selected.isEmpty) { _, empty in if empty { onlySelected = false } }
         #if os(macOS)
-        .frame(minWidth: 480, idealWidth: 540, minHeight: 410, idealHeight: 540)
+        .frame(minWidth: 480, idealWidth: 540, minHeight: 480, idealHeight: 630)
+        #else
+        .presentationDragIndicator(.visible)
         #endif
         .task { await load() }
+    }
+
+    private func header(_ rows: Rows) -> some View {
+        VStack(spacing: 5) {
+            HStack {
+                Group {
+                    if scope.completedOnly { Text("清理已完成会话", bundle: .module) }
+                    else { Text("批量删除任务会话", bundle: .module) }
+                }.font(.title3.bold())
+                Spacer()
+                if loading { ProgressView().controlSize(.small) }
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.callout.bold())
+                        .frame(width: 31, height: 31).background(field, in: Circle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieShaped).keyboardShortcut(.cancelAction)
+                .accessibilityLabel(Text("取消", bundle: .module)).padding(.trailing, -6)
+            }
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(text: $query) { Text("搜索会话", bundle: .module) }
+                    .textFieldStyle(.plain).autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            .frame(width: 40, height: 40).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieInline).padding(.trailing, -10)
+                    .accessibilityLabel(Text("清除搜索", bundle: .module))
+                }
+            }
+            .padding(.horizontal, 12).frame(minHeight: 40)
+            .background(field, in: RoundedRectangle(cornerRadius: 11))
+            HStack(spacing: 8) {
+                if rows.totalSelectable == 0 {
+                    if loading { Text("正在检查会话…", bundle: .module) }
+                    else if failure == nil && !items.isEmpty { Text("暂无可选会话", bundle: .module) }
+                } else {
+                    Button {
+                        onlySelected.toggle()
+                        if onlySelected { query = "" }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if onlySelected { Text("仅看已选 · \(rows.chosen.count)", bundle: .module) }
+                            else { Text("已选 \(rows.chosen.count) 个", bundle: .module) }
+                            if !rows.chosen.isEmpty {
+                                Image(systemName: onlySelected ? "chevron.up" : "chevron.down").font(.caption)
+                            }
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieInline).disabled(rows.chosen.isEmpty)
+                    .accessibilityIdentifier("session.cleanup.selected")
+                    Spacer(minLength: 2)
+                    if !onlySelected {
+                        Button {
+                            selection.set(rows.recommended + rows.other, checked: true)
+                        } label: {
+                            if query.isEmpty { Text("全选 \(rows.selectableCount) 个", bundle: .module) }
+                            else { Text("全选结果", bundle: .module) }
+                        }
+                        .buttonStyle(.corptieAttribute(minimumHitSize: 44))
+                        .disabled(rows.visibleSelected == rows.selectableCount || rows.hiddenSelected + rows.selectableCount > limit)
+                        .accessibilityIdentifier("session.cleanup.all")
+                    }
+                    Button {
+                        selection.set(rows.recommended + rows.other, checked: false)
+                    } label: {
+                        if query.isEmpty { Text("清空", bundle: .module) }
+                        else { Text("取消勾选", bundle: .module) }
+                    }
+                    .buttonStyle(.corptieAttribute(minimumHitSize: 44))
+                    .disabled(rows.visibleSelected == 0)
+                    .accessibilityIdentifier("session.cleanup.clear")
+                }
+            }.font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+        }
+        .padding(.top, 14)
+    }
+
+    private func badge(_ count: Int) -> some View {
+        Text(verbatim: String(count)).font(.caption.weight(.medium)).monospacedDigit()
+            .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 1)
+            .background(field, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder private func choices(_ rows: [TaskSessionCleanupItem], recommended: Bool) -> some View {
+        if !rows.isEmpty {
+            HStack(spacing: 7) {
+                if recommended { Text("推荐清理", bundle: .module) }
+                else if scope.completedOnly { Text("其他可选", bundle: .module) }
+                else { Text("可选会话", bundle: .module) }
+                badge(rows.count)
+                Spacer()
+                if recommended && selection.edited && !onlySelected && query.isEmpty {
+                    Button { selection.restoreRecommendations(items) } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.counterclockwise")
+                            Text("恢复推荐", bundle: .module)
+                        }.font(.footnote).foregroundStyle(.secondary).frame(minHeight: 40).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieInline).accessibilityIdentifier("session.cleanup.restore")
+                }
+            }
+            .font(.subheadline.weight(.semibold)).frame(minHeight: 40)
+            ForEach(rows) { item in
+                let checked = selection.selected.contains(item.id)
+                let first = item.id == rows.first?.id
+                let last = item.id == rows.last?.id
+                Button { selection.set([item], checked: !checked) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 23, weight: .medium))
+                            .foregroundStyle(checked ? Color.primary : Color.secondary)
+                            .frame(width: 23).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: item.title ?? item.id).font(.callout.weight(.medium)).lineLimit(3)
+                            if scope.completedOnly {
+                                detail(item).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                        if item.pinned == true { Image(systemName: "pin").accessibilityLabel("已固定") }
+                    }
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .frame(minHeight: scope.completedOnly ? 68 : 48)
+                }
+                .buttonStyle(.corptieRow(selected: checked))
+                .disabled(!checked && selection.selected.count >= limit)
+                .background(card, in: UnevenRoundedRectangle(topLeadingRadius: first ? 15 : 0,
+                    bottomLeadingRadius: last ? 15 : 0, bottomTrailingRadius: last ? 15 : 0, topTrailingRadius: first ? 15 : 0))
+                .overlay(alignment: .top) {
+                    if !first { Divider().padding(.leading, 49).padding(.trailing, 14) }
+                }
+                .accessibilityAddTraits(checked ? .isSelected : [])
+                .accessibilityIdentifier("session.cleanup.choice.\(item.id)")
+            }
+            Color.clear.frame(height: 8).accessibilityHidden(true)
+        }
+    }
+
+    private func detail(_ item: TaskSessionCleanupItem) -> Text {
+        if let reason = item.reviewReason, !reason.isEmpty {
+            if item.recommended { return Text(verbatim: reason) }
+            return Text("建议保留 · \(reason)", bundle: .module)
+        }
+        return item.recommended ? Text("已完成并合入", bundle: .module) : Text("待后台评估 · 可手动勾选", bundle: .module)
+    }
+
+    @ViewBuilder private func protectedRows(_ rows: Rows) -> some View {
+        let forced = !query.isEmpty || (rows.totalSelectable == 0 && !loading)
+        let open = forced || expanded
+        let heading =
+            HStack(spacing: 8) {
+                Image(systemName: "lock").foregroundStyle(.secondary)
+                Text("暂不可选", bundle: .module).fontWeight(.medium)
+                badge(rows.protected.count)
+                Spacer()
+                if !forced {
+                    Group {
+                        if open { Text("收起", bundle: .module) }
+                        else { Text("查看原因", bundle: .module) }
+                        Image(systemName: open ? "chevron.up" : "chevron.right")
+                    }.font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline).padding(.horizontal, 14).frame(minHeight: 52)
+        Group {
+            if forced { heading.accessibilityElement(children: .combine) }
+            else { Button { expanded.toggle() } label: { heading }.buttonStyle(.corptieRow) }
+        }
+        .background(field, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.top, 8)
+        .accessibilityIdentifier("session.cleanup.protected")
+        if open {
+            ForEach(rows.protected) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: item.title ?? item.id).font(.subheadline).lineLimit(2)
+                    Group {
+                        if failure != nil && (item.state == .eligible || item.waitingForDevices) {
+                            Text("未完成检查，已保留会话", bundle: .module)
+                        } else if item.state == .eligible {
+                            Text("正在核对工作区…", bundle: .module)
+                        } else {
+                            Text(verbatim: taskSessionCleanupReason(item.reason))
+                        }
+                    }.font(.footnote).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 12).padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .bottom) { Divider() }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func footer(_ rows: Rows) -> some View {
+        let count = rows.chosen.count
+        let disabled = count == 0 || count > limit
+        let dark = scheme == .dark
+        let destructive = dark ? Color(red: 1, green: 0.44, blue: 0.41) : Color(red: 0.77, green: 0.13, blue: 0.14)
+        return VStack(alignment: .leading, spacing: 9) {
+            if let failure { failureMessage(failure).font(.callout) }
+            if rows.selectableCount + rows.hiddenSelected > limit {
+                Text("每次最多选择 500 个，请缩小选择范围。", bundle: .module).font(.footnote)
+            }
+            if rows.hiddenSelected > 0 {
+                Text("含 \(rows.hiddenSelected) 个当前搜索结果以外的已选会话。", bundle: .module).font(.footnote)
+            }
+            if rows.totalSelectable == 0 && !loading {
+                Button { dismiss() } label: {
+                    Text("关闭", bundle: .module).frame(maxWidth: .infinity, minHeight: 38)
+                }.buttonStyle(.corptieAction)
+            } else {
+                Text("将永久删除会话历史、已合并的专属工作区及本地分支。提交后 5 秒内可撤销整批删除。", bundle: .module)
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button(role: .destructive) {
+                    dismiss()
+                    submit(rows.chosen)
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "trash")
+                        if count == 0 { Text("请先选择会话", bundle: .module) }
+                        else { Text("删除 \(count) 个会话", bundle: .module) }
+                    }
+                    .font(.headline)
+                    .foregroundStyle(disabled ? Color.secondary : (dark ? Color.black : Color.white))
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(disabled ? field : destructive, in: RoundedRectangle(cornerRadius: 13))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieShaped).disabled(disabled)
+                .accessibilityIdentifier("session.cleanup.delete")
+            }
+        }.padding(.horizontal, 18).padding(.vertical, 12)
     }
 
     private func failureMessage(_ failure: TaskSessionCleanup.PreviewFailure) -> Text {
@@ -285,19 +536,16 @@ public struct TaskSessionCleanupSheet: View {
         }
     }
 
-    private func refresh(_ indices: [Int], client: TaskSessionCleanupClient) async throws {
-        for start in stride(from: 0, to: indices.count, by: 6) {
+    private func refresh(_ indices: [Int], client: TaskSessionCleanupClient, batchSize: Int) async throws {
+        for start in stride(from: 0, to: indices.count, by: batchSize) {
             try Task.checkCancellation()
-            let batch = indices[start..<min(start + 6, indices.count)]
+            let batch = indices[start..<min(start + batchSize, indices.count)]
             let results = try await cleanup.previewCompleted(scope.projectId, items: batch.map { items[$0] },
                                                              client: client, protected: protected)
             try Task.checkCancellation()
             for (index, item) in zip(batch, results) {
                 items[index] = item
-                if item.state == .eligible {
-                    verified.insert(item.id)
-                    if !edited && item.pinned == false && selected.count < 500 { selected.insert(item.id) }
-                }
+                selection.acceptPreview(item)
             }
         }
     }
@@ -310,27 +558,25 @@ public struct TaskSessionCleanupSheet: View {
             repeat {
                 try Task.checkCancellation()
                 let page = try await cleanup.page(scope, cursor: cursor, client: client, protected: protected)
-                let offset = items.count
                 items += page.items
                 cursor = page.next
-                guard scope.completedOnly else { continue }
-                try await refresh((offset..<items.count).filter { items[$0].state == .eligible }, client: client)
+                if scope.completedOnly {
+                    for item in page.items { selection.acceptPreview(item) }
+                }
             } while cursor != nil
             guard scope.completedOnly else { return }
-            // Join the host's in-flight reviews and allow one background
-            // draft-monitor cycle for the other devices. Never reopen a page.
-            var pending = items.indices.filter { items[$0].waitingForReview || items[$0].waitingForDevices }
+            // Show all prepared recommendations before inspecting the remaining
+            // manual choices. A slow checkout cannot hold up the next page.
+            try await refresh(items.indices.filter { items[$0].needsWorkspaceCheck }, client: client, batchSize: 6)
+            // Only outstanding draft grants can require a follow-up. The
+            // recommendation snapshot never starts or waits on a model call.
+            var pending = items.indices.filter { items[$0].waitingForDevices }
             var delay = 2
-            var deviceDeadline = ContinuousClock.now.advanced(by: .seconds(40))
-            while !pending.isEmpty {
+            let deviceDeadline = ContinuousClock.now.advanced(by: .seconds(40))
+            while !pending.isEmpty && ContinuousClock.now < deviceDeadline {
                 try await Task.sleep(for: .seconds(delay))
-                try await refresh(pending, client: client)
-                if pending.contains(where: { items[$0].waitingForReview }) {
-                    deviceDeadline = ContinuousClock.now.advanced(by: .seconds(40))
-                }
-                pending = pending.filter {
-                    items[$0].waitingForReview || (items[$0].waitingForDevices && ContinuousClock.now < deviceDeadline)
-                }
+                try await refresh(pending, client: client, batchSize: limit)
+                pending.removeAll { !items[$0].waitingForDevices }
                 delay = min(delay * 2, 8)
             }
         } catch {
@@ -338,8 +584,7 @@ public struct TaskSessionCleanupSheet: View {
             let issue = TaskSessionCleanup.PreviewFailure(error)
             failure = issue
             if issue.blocksSubmission {
-                selected.removeAll()
-                verified.removeAll()
+                selection = TaskSessionCleanupSelection()
             }
         }
     }

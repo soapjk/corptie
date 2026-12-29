@@ -1342,9 +1342,12 @@ final class PadWorkspace {
             guard let self else { return }
             self.cleanup.dismiss(notice.id)
             guard scope == connection.automationNotificationScope else { return }
-            if review != nil, notice.retained + notice.attention > 0 || notice.keptOccupiedWorktree {
+            let needsAttention = notice.retained + notice.attention > 0 || notice.keptOccupiedWorktree
+            if notice.completedOnly || (review != nil && needsAttention) {
+                let outcome: OperationNotificationOutcome = !needsAttention ? .succeeded
+                    : (notice.deleted > 0 ? .partial : .attention)
                 connection.operationNotifications.complete(.init(id: notice.id, category: .worktree,
-                    outcome: notice.keptOccupiedWorktree ? .partial : .attention, name: PadL10n("清理任务会话"),
+                    outcome: outcome, name: PadL10n("清理任务会话"),
                     summary: notice.completionMessage), expectedScope: operationScope)
             }
             var issues = self.deletionIssues

@@ -63,7 +63,7 @@ struct PadAppShell: View {
             }
             .overlay(alignment: .topTrailing) {
                 if connection.connected {
-                    PadOperationBanner(primary: connection, workbench: navigation.workbench) { event in
+                    PadOperationBanner(primary: connection, workspace: workspace, workbench: navigation.workbench) { event in
                         navigateFromNotification(event.navigationInfo(scope: connection.operationScope))
                     }
                 }
@@ -1737,6 +1737,7 @@ private struct PadNotificationSettingsView: View {
 
 private struct PadOperationBanner: View {
     let primary: PadConnection
+    let workspace: PadWorkspace
     let workbench: PadWorkbench
     let open: (OperationNotificationEvent) -> Void
     @State private var localResult: OperationNotificationEvent?
@@ -1754,7 +1755,11 @@ private struct PadOperationBanner: View {
     }
 
     var body: some View {
-        ZStack {
+        VStack(alignment: .trailing, spacing: 0) {
+            TaskSessionCleanupBatchNotices(workspace.cleanup)
+            ForEach(workbench.devices) { host in
+                if !host.isPrimary { TaskSessionCleanupBatchNotices(host.workspace.cleanup) }
+            }
             if let connection = activeHost, let event = connection.operationNotifications.banner {
                 banner(event, on: connection)
             }

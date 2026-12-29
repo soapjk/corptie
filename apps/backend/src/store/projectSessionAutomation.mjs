@@ -41,9 +41,8 @@ const scope = `FROM logical_sessions t
   CROSS JOIN provider_thread_bindings b ON b.provider_thread_id=t.active_thread_id AND b.logical_session_id=t.logical_session_id AND b.state='active'`;
 
 export function readProjectAutomationPage(store, { advance, cleanup, cursor = "" }) {
-  // Reviewing a completed session is independent of permission to delete it.
-  // Once tagged, only automatic deletion needs recurring Git inspection.
-  // Manual cleanup checks the current checkout when the sheet is opened.
+  // The switch controls deletion only. Every project prepares its recommended
+  // sessions for the sheet. Retained sessions need no recurring Git checks.
   if (!cleanup && (!advance || !store.selectOne("SELECT 1 FROM projects WHERE status='active' AND auto_advance_sessions=1 LIMIT 1")))
     return { items: [], next: null };
   const rows = store.selectAll(`SELECT t.logical_session_id AS id, p.id AS projectId,
@@ -56,7 +55,7 @@ export function readProjectAutomationPage(store, { advance, cleanup, cursor = ""
       AND json_valid(t.user_summary_json) AND json_extract(t.user_summary_json,'$.state')='ready'
       AND ((? AND p.auto_advance_sessions=1 AND disposition='advance' AND t.lifecycle_state<>'done')
         OR (? AND disposition='complete' AND t.pinned=0 AND t.active_workspace_id IS NOT NULL
-          AND (needsReview OR (p.auto_cleanup_sessions=1 AND json_type(t.user_summary_json,'$.cleanup.recommendCleanup')='true'))))
+          AND (needsReview OR json_type(t.user_summary_json,'$.cleanup.recommendCleanup')='true')))
     ORDER BY t.logical_session_id LIMIT 64`, [cursor,+advance,+cleanup]);
   return { items: rows, next: rows.length === 64 ? rows.at(-1).id : null };
 }

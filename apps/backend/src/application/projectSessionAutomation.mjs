@@ -21,9 +21,13 @@ export class ProjectSessionAutomation {
   }
 
   start() {
-    if (this.timer) return;
-    this.timer=setInterval(()=>this.tick().catch(error=>console.warn("[project-automation]",error.code??error.message)),2*minute);
+    if (this.timer || this.stopped) return;
+    const run=advance=>this.tick(advance).catch(error=>console.warn("[project-automation]",error.code??error.message));
+    this.timer=setInterval(()=>run(true),2*minute);
     this.timer.unref();
+    // Populate the shared cleanup results after startup without advancing
+    // unrelated sessions before their normal two-minute interval.
+    run(false);
   }
 
   async stop() {
@@ -39,21 +43,20 @@ export class ProjectSessionAutomation {
     return promise.finally(()=>this.pending.delete(promise));
   }
 
-  async tick() {
+  async tick(advance=true) {
     if (this.scanning || this.stopped) return;
     this.scanning=true;
-    try { await this.track(this.scan()); }
+    try { await this.track(this.scan(advance)); }
     finally { this.scanning=false; }
   }
 
-  async scan() {
+  async scan(advance) {
     const started=this.now();
     const cleanup=started>=this.nextCleanup;
-    const seen=new Set();
-    const projects=new Map();
+    const unreviewed=new Map(), recommended=new Map();
     let cursor="";
     do {
-      const page=await this.store.readProjectAutomationPage({cursor,advance:true,cleanup});
+      const page=await this.store.readProjectAutomationPage({cursor,advance,cleanup});
       for (const candidate of page.items) {
         if (this.stopped) return;
         const {id,projectId,disposition}=candidate;
@@ -64,36 +67,29 @@ export class ProjectSessionAutomation {
             if (result.state==="queued") this.notice(projectId,"advance");
             continue;
           }
-          if (candidate.needsReview) {
-            if (!projects.has(projectId)) projects.set(projectId,[]);
-            projects.get(projectId).push(id);
-            continue;
-          }
-          await this.store.waitForSessionCleanupWindow?.();
-          const item=await this.candidate(projectId,id);
-          if (!item) continue;
-          const plan=await this.inspect(item);
-          if (!plan || this.stopped) continue;
-          this.observe(item,plan);
-          seen.add(id);
+          if (this.reviewing.has(id)) continue;
+          const group=candidate.needsReview ? unreviewed : recommended;
+          if (!group.has(projectId)) group.set(projectId,[]);
+          group.get(projectId).push(id);
         } catch (error) {
           console.warn("[project-automation]",disposition,id,error.code??error.message);
         }
       }
       cursor=page.next;
     } while (cursor && !this.stopped);
-    if (cleanup) {
+    if (cleanup && !this.stopped) {
+      this.nextCleanup=started+10*minute;
+      this.requestReviews(unreviewed);
+      await this.prepareRecommendations(recommended);
       for (const [id,w] of this.windows) {
-        if (w.deleting || seen.has(id) || w.checkedAt>=started) continue;
+        if (w.deleting || w.checkedAt>=started) continue;
         if (w.automatic || started-w.checkedAt>inspectionLifetime) this.windows.delete(id);
       }
-      this.nextCleanup=started+10*minute;
-      this.requestReviews(projects);
     }
   }
 
-  // Joining an existing evaluation never starts a second Provider request.
-  // Re-read the exact summary on dequeue and again before accepting a grant.
+  // Only scheduled scans enqueue model work. A slow previous scan may still
+  // own some IDs. The store checks the exact summary again when dequeued.
   requestReviews(projects) {
     if (this.stopped || !this.review) return;
     for (const [projectId,ids] of projects) {
@@ -117,28 +113,41 @@ export class ProjectSessionAutomation {
       this.reviewQueue=new Map();
       try {
         await this.review(projects,signal);
-        // No extra ten-minute cycle for the first review after startup.
-        for (const [projectId,ids] of projects) {
-          if (signal.aborted) return;
-          if (!(await this.store.getProject(projectId))?.sessionAutomation?.autoCleanupSessions) continue;
-          for (let start=0;start<ids.length && !signal.aborted;start+=64) {
-            const targets=ids.slice(start,start+64).map(workerSessionId=>({workerSessionId}));
-            const rows=await this.store.readSessionCleanupCandidates(projectId,targets,"","completed");
-            for (const item of rows) {
-              if (signal.aborted) return;
-              if (item.reason || !item.automatic || this.windows.get(item.workerSessionId)?.proof===item.stamp) continue;
-              try {
-                await this.store.waitForSessionCleanupWindow?.();
-                const plan=await this.inspect(item);
-                if (plan) this.observe(item,plan);
-              } catch (error) { console.warn("[project-automation]",item.workerSessionId,error.code ?? "INSPECTION_FAILED"); }
-            }
-          }
-        }
+        // A newly tagged session need not wait for the next ten-minute scan.
+        await this.prepareRecommendations(projects);
       } catch (error) {
         if (!signal.aborted) console.warn("[session-cleanup-review]",error.code ?? "REVIEW_FAILED");
       } finally {
         for (const ids of projects.values()) for (const id of ids) this.reviewing.delete(id);
+      }
+    }
+  }
+
+  async prepareRecommendations(projects) {
+    for (const [projectId,ids] of projects) {
+      for (let start=0;start<ids.length && !this.stopped;start+=64) {
+        const targets=ids.slice(start,start+64).map(workerSessionId=>({workerSessionId}));
+        let rows;
+        try {
+          await this.store.waitForSessionCleanupWindow?.();
+          rows=await this.store.readSessionCleanupCandidates(projectId,targets,"","completed");
+        } catch (error) {
+          console.warn("[project-automation]",projectId,error.code ?? "CLEANUP_READ_FAILED");
+          continue;
+        }
+        for (const item of rows) {
+          if (this.stopped) return;
+          if (item.reason || this.windows.get(item.workerSessionId)?.deleting) continue;
+          try {
+            const plan=await this.inspect(item);
+            if (!plan) continue;
+            if (await this.cleanup.deletion.canEraseSelection(item)) this.observe(item,plan);
+            else this.invalidate(item);
+          } catch (error) {
+            this.invalidate(item);
+            console.warn("[project-automation]",item.workerSessionId,error.code ?? "INSPECTION_FAILED");
+          }
+        }
       }
     }
   }
@@ -166,6 +175,9 @@ export class ProjectSessionAutomation {
     if (this.stopped || old?.deleting || !selection || !Number.isFinite(item.lastActivityAt)) return null;
     if (old?.selection===selection && now-old.checkedAt<=inspectionLifetime) {
       old.checkedAt=now;
+      // A manual preview may have checked this checkout before the model
+      // finished. Only the current positive recommendation can enable auto.
+      old.automatic=item.automatic;
       return old;
     }
     const w={projectId:item.projectId,id,sessionId:item.sessionId,proof:item.stamp,automatic:item.automatic,
@@ -177,6 +189,12 @@ export class ProjectSessionAutomation {
   invalidate(item) {
     const w=this.windows.get(item.workerSessionId);
     if (w?.proof===item.stamp) this.windows.delete(item.workerSessionId);
+  }
+
+  preparedWindow(item) {
+    const w=this.windows.get(item.workerSessionId);
+    return w && w.projectId===item.projectId && w.sessionId===item.sessionId && w.proof===item.stamp
+      && this.now()-w.checkedAt<=inspectionLifetime ? w : null;
   }
 
   retentionReason(item,selection) {
