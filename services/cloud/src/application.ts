@@ -317,15 +317,19 @@ async function toWebRequest(incoming: IncomingMessage, config: CloudConfig): Pro
     }
     chunks.push(buffer);
   }
-  const host = incoming.headers.host ?? `${config.host}:${config.port}`;
-  const url = new URL(incoming.url ?? "/", `http://${host}`);
+  // TLS terminates at the proxy. OAuth verifies the signed URI against
+  // Request.url, so use the configured public origin, never proxy headers.
+  const target = incoming.url ?? "/";
+  if (!target.startsWith("/")) {
+    throw Object.assign(new Error("Expected a request path"), { status: 400, code: "INVALID_REQUEST" });
+  }
   const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
   const init: RequestInit = {
     method: incoming.method ?? "GET",
     headers: incoming.headers as HeadersInit
   };
   if (body) init.body = body;
-  return new Request(url, init);
+  return new Request(config.publicBaseUrl + target, init);
 }
 
 async function sendWebResponse(outgoing: ServerResponse, response: Response): Promise<void> {

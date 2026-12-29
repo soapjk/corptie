@@ -143,6 +143,62 @@ test("unverified sign-in uses a dedicated verification resend callback", async (
   }
 });
 
+test("Windows login behind a TLS proxy accepts only the configured public token URL", async () => {
+  const origin = "https://login.example.test";
+  const database = openCloudDatabase(":memory:");
+  const settings = { ...config, port: 0, publicBaseUrl: origin, trustedOrigins: [origin] };
+  const auth = createCloudAuth(settings, database);
+  const app = createCloudApplication({ config: settings, database, ...auth });
+  try {
+    const { port } = await app.listen();
+    const upstream = `http://127.0.0.1:${port}`;
+    const email = "windows@example.test", password = "test-proxy-login-only";
+    const user = await auth.provisionInvitedUser({ name: "Windows", email, password });
+    database.prepare('UPDATE "user" SET emailVerified = 1 WHERE id = ?').run(user.id);
+    const client = "corptie-windows", redirect = "corptie://oauth/callback";
+    const resource = origin + "/v1", tokenPath = "/api/auth/oauth2/token";
+    const sign = sender();
+    const headers = { accept: "application/json", "x-forwarded-host": "other.example.test", "x-forwarded-proto": "http" };
+    async function exchange(signedOrigin: string) {
+      const verifier = "p".repeat(43);
+      const query = new URLSearchParams({
+        client_id: client, redirect_uri: redirect, response_type: "code", scope: CLOUD_NATIVE_SCOPES.join(" "),
+        resource, code_challenge: digest(verifier), code_challenge_method: "S256", state: "s".repeat(43)
+      });
+      const start = await fetch(upstream + "/api/auth/oauth2/authorize?" + query, { headers, redirect: "error" });
+      assert.equal(start.status, 200);
+      const page = new URL((await start.json() as { url: string }).url, origin);
+      const login = await fetch(upstream + "/api/auth/sign-in/email", {
+        method: "POST", redirect: "error", headers: { ...headers, origin, "content-type": "application/json" },
+        body: JSON.stringify({ email, password, oauth_query: page.search.slice(1) })
+      });
+      assert.equal(login.status, 200);
+      const code = new URL((await login.json() as { url: string }).url).searchParams.get("code");
+      assert.ok(code);
+      return fetch(upstream + tokenPath, {
+        method: "POST", redirect: "error", headers: { ...headers, dpop: await sign(signedOrigin + tokenPath) },
+        body: new URLSearchParams({ client_id: client, resource, grant_type: "authorization_code",
+          code, code_verifier: verifier, redirect_uri: redirect })
+      });
+    }
+    const rejected = await exchange(upstream);
+    assert.equal(rejected.status, 400);
+    assert.equal((await rejected.json() as { error: string }).error, "invalid_dpop_proof");
+    const issued = await exchange(origin);
+    assert.equal(issued.status, 200);
+    const pair = await issued.json() as { token_type: string; access_token: string };
+    assert.equal(pair.token_type, "DPoP");
+    const profile = await fetch(upstream + "/v1/account", { headers: {
+      authorization: "DPoP " + pair.access_token, dpop: await sign(origin + "/v1/account", "GET", pair.access_token)
+    } });
+    assert.equal(profile.status, 200);
+    assert.equal((await profile.json() as { sub: string }).sub, user.id);
+  } finally {
+    await app.close();
+    database.close();
+  }
+});
+
 test("native OAuth preserves profile scopes and separates account edits from device access", async (t) => {
   const reservation = createServer();
   await new Promise<void>((resolve) => reservation.listen(0, "127.0.0.1", resolve));
