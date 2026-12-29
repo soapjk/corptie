@@ -350,7 +350,7 @@ private struct MainTabPageHost: NSViewRepresentable {
             case .automations:
                 root = AnyView(AutomationsView())
             case .worktrees:
-                root = AnyView(WorktreeDevicePage(router: router))
+                root = AnyView(WorktreeManagementView(router: router))
             case .resources:
                 root = AnyView(MacResourcePage(router: router))
             case .settings:
@@ -690,9 +690,13 @@ final class AppTabRouter: ObservableObject {
         pendingSessionNavigationSource = nil
     }
 
-    func openAutomation(_ automationId: String) {
+    private(set) var automationPreview: ClientControlItem?
+    func openAutomation(_ automationId: String, from sessionID: String? = nil, preview: ClientControlItem? = nil) {
         navigationError = nil
-        pendingAutomationId = automationId
+        let scope = sessionID.flatMap { ClientWorkspaceScope.parse($0)?.scope }
+        guard !ClientWorkspaceScope.isScoped(sessionID) || scope != nil else { return }
+        automationPreview = preview?.id == automationId ? preview : nil
+        pendingAutomationId = scope?.scopedID(automationId) ?? automationId
         selectTab(.automations)
     }
 
@@ -709,7 +713,7 @@ final class AppTabRouter: ObservableObject {
     }
 
     func consumeAutomation(_ automationId: String) {
-        if pendingAutomationId == automationId { pendingAutomationId = nil }
+        if pendingAutomationId == automationId { pendingAutomationId = nil; automationPreview = nil }
     }
 
     func openRemoteWorktrees(from sessionID: String) {

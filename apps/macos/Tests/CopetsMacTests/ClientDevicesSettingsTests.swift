@@ -285,6 +285,8 @@ struct ClientDevicesSettingsTests {
         #expect(view.contains("关闭局域网接入"))
         #expect(view.contains("操作其他设备"))
         #expect(view.contains("action: \"remote-access\""))
+        #expect(view.contains("action: \"workspace-files\", deviceID: item.id"))
+        #expect(view.contains("item.workspaceFiles == true"))
         #expect(view.contains("selectedSSHConnection = nil"))
         #expect(view.contains("guard endpoint.isLoopback"))
         #expect(view.contains("BackendTransport(endpoint: endpoint, bearerToken: secret)"))

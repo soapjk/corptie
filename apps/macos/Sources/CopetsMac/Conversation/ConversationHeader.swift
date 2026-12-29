@@ -63,6 +63,7 @@ struct SessionConversationHeaderSurface: View {
     @State private var didCopySessionTitle = false
     @State private var sessionTitleCopyFeedbackTask: Task<Void, Never>?
     @State private var didCopyWorkspacePath = false
+    @State private var showingFiles = false
     @State private var workspacePathCopyFeedbackTask: Task<Void, Never>?
     struct RepositoryStatusSnapshot {
         let serverID: String
@@ -107,6 +108,11 @@ struct SessionConversationHeaderSurface: View {
     var body: some View {
         let _ = SessionSwitchTrace.shared.mark(.headerBody, sessionID: session?.id ?? "")
         headerControls
+            .sheet(isPresented: $showingFiles) {
+                if let id = session?.id {
+                    WorkspaceFiles { try await DesktopSessionSync.route(id) }.id(id)
+                }
+            }
             .onChange(of: incomingRepositoryStatus, initial: true) { _, status in
                 guard let status else { return }
                 lastRepositoryStatus = RepositoryStatusSnapshot(serverID: backendClient.baseURL.absoluteString, sessionID: session?.id, workspacePath: workspacePath, status: status)
@@ -123,6 +129,7 @@ struct SessionConversationHeaderSurface: View {
                 }
             }
             .onChange(of: session?.id) { _, _ in
+                showingFiles = false
                 sessionTitleCopyFeedbackTask?.cancel()
                 sessionTitleCopyFeedbackTask = nil
                 didCopySessionTitle = false
@@ -131,6 +138,7 @@ struct SessionConversationHeaderSurface: View {
             }
             .onChange(of: isPresentationActive) { _, active in
                 guard !active else { return }
+                showingFiles = false
                 sessionTitleCopyFeedbackTask?.cancel(); sessionTitleCopyFeedbackTask = nil
                 workspacePathCopyFeedbackTask?.cancel(); workspacePathCopyFeedbackTask = nil
                 didCopySessionTitle = false; didCopyWorkspacePath = false
@@ -245,8 +253,16 @@ struct SessionConversationHeaderSurface: View {
                             }
                         }
                         headerActionMenu
+                        if session?.workerSessionId != nil, !showsHistoricalThread {
+                            Button(L10n("工作区文件"), systemImage: "folder") {
+                                if canAct { showingFiles = true }
+                            }
+                        }
                         Button(L10n("Resources and audit"), systemImage: "doc.text.magnifyingglass") {
-                            AppTabRouter.shared.selectTab(.resources)
+                            if let session {
+                                let project = session.projectId.map { ClientWorkspaceScope.parse($0)?.resource ?? $0 }
+                                AppTabRouter.shared.openResource(.init(id: "", projectId: project), from: session.id)
+                            } else { AppTabRouter.shared.selectTab(.resources) }
                         }
                     } label: {
                         Image(systemName: "ellipsis")

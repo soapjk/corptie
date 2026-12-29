@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import CorptieClientCore
 import CorptieConversation
 import SwiftUI
 
@@ -91,6 +93,9 @@ struct RoleManagementView: View {
     /// A standalone page reserves the title-bar band itself; the settings
     /// host already pads that band and passes 0 so the page does not double it.
     var topInset: CGFloat = MainWindowLayoutMetrics.titlebarHeight
+    var sources: [DesktopManagementSource]? = nil
+    private var editable: Bool { sources?.contains { $0.route.local } ?? true }
+    private var remote: [DesktopManagementSource] { sources?.filter { !$0.route.local } ?? [] }
 
     private var hasModal: Bool {
         isCreatingRole || isShowingSkillsSheet || isShowingMcpSheet || isRegisteringSkill
@@ -100,7 +105,7 @@ struct RoleManagementView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let inlineSkills = RolesSkillsLayoutMetrics.showsInlineSkills(
+            let inlineSkills = editable && RolesSkillsLayoutMetrics.showsInlineSkills(
                 width: geometry.size.width, sidebarVisible: sidebarState.isVisible,
                 preference: showsSkillsColumn, sheetPresented: isShowingSkillsSheet
             )
@@ -176,14 +181,25 @@ struct RoleManagementView: View {
                 .disabled(!sidebarState.isSelected || hasModal)
                 .hidden().frame(width: 0, height: 0).accessibilityHidden(true)
         }
-        .task { await registry.refresh() }
+        .task(id: editable) { if editable { await registry.refresh() } }
+        .onChange(of: editable) { _, available in
+            if !available {
+                isCreatingRole = false; isRegisteringSkill = false
+                isShowingMcpSheet = false; isShowingSkillsSheet = false
+                pendingSkillDeletion = nil; roleForSessionCreation = nil
+            }
+        }
     }
 
     private func rolesColumn(width: CGFloat, inlineSkills: Bool, canInlineSkills: Bool) -> some View
     {
-        let matches = registry.matchingRoles(roleQuery)
+        let matches = editable ? registry.matchingRoles(roleQuery) : []
         return VStack(alignment: .leading, spacing: 0) {
-            rolesHeader(width: width, inlineSkills: inlineSkills, canInlineSkills: canInlineSkills)
+            if editable {
+                rolesHeader(width: width, inlineSkills: inlineSkills, canInlineSkills: canInlineSkills)
+            } else {
+                Text(L10n("BOTs")).font(.headline).padding(16)
+            }
             Text(
                 L10n(
                     "BOTs define reusable instructions and skills. Sessions run through execution engines."
@@ -199,9 +215,10 @@ struct RoleManagementView: View {
                     identifier: "roles-search", focusRequest: roleSearchFocusRequest
                 )
                 .frame(height: 32)
-                if registry.isRefreshing {
+                if editable && registry.isRefreshing {
                     ProgressView().controlSize(.small).accessibilityLabel(L10n("Loading BOTs"))
                 }
+                if editable {
                 Text("\(matches.count) / \(registry.roles.count)")
                     .font(WorkbenchTypography.font(for: .metadata)).monospacedDigit()
                     .foregroundStyle(
@@ -209,10 +226,21 @@ struct RoleManagementView: View {
                     )
                     .fixedSize().accessibilityLabel(
                         L10nFormat("%d of %d BOTs", matches.count, registry.roles.count))
+                }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
             Divider()
-            registryError
+            if editable { registryError }
+            if !editable || !remote.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(matches) { role in roleCard(role) }
+                        ForEach(remote) { source in
+                            RemoteRoleSummaries(source: source, query: roleQuery)
+                        }
+                    }.padding(16)
+                }
+            } else {
             switch registry.phase(itemCount: registry.roles.count) {
             case .loading:
                 loadingView("Loading BOTs")
@@ -242,6 +270,7 @@ struct RoleManagementView: View {
                     .background { WorkbenchStyle.canvas.onTapGesture { expandedRoleID = nil } }
                     .accessibilityIdentifier("roles-grid")
                 }
+            }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -964,5 +993,33 @@ enum CappedFlowLayoutEngine {
         }
 
         return (frames, frames.compactMap { $0 }.count, rowHeight)
+    }
+}
+
+/// Workspace grants expose the public role directory, never private prompts
+/// or the host's MCP configuration.
+private struct RemoteRoleSummaries: View {
+    let source: DesktopManagementSource
+    let query: String
+    private let directory = AppStateStore.shared.deviceProjects
+    @State private var roles: [ClientControlItem] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                if let device = source.badge { ProjectTitleDeviceBadge(device) }
+                Text(source.name).font(.headline)
+                Text(source.issue ?? L10n("当前连接仅提供 BOT 目录")).font(.caption).foregroundStyle(.secondary)
+            }
+            if source.route.ready {
+                ForEach(roles.filter { query.isEmpty || "\($0.name) \($0.description ?? "")".localizedCaseInsensitiveContains(query) }) { role in
+                    Text(role.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .onReceive(directory.$revision.map { _ in directory.roleRevision(on: source.key) }.removeDuplicates()) { _ in
+            guard let scope = source.route.scope, directory.canUse(source) else { roles = []; return }
+            roles = directory.roles(on: scope)
+        }
     }
 }

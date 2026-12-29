@@ -216,7 +216,7 @@ async function pairedFork(t, f) {
   const credentials = await authority.exchange(claim);
   const actor = { actorId: pairedDeviceActor(credentials).id };
   const sessionAPI = new ClientSessionAPI({ store: f.store, messageStore: f.store, fork: f.service,
-    readSession: id => f.store.getSessionReferenceData(id) });
+    readSession: (id, options) => f.store.getSessionReferenceData(id, options) });
   const gateway = new ClientDeviceGateway(authority, { sessionAPI });
   const server = createServer((req, res) => gateway.handle(req, res));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -606,4 +606,26 @@ test("cross-project targets, stale sources and workspace substitution fail befor
   await assert.rejects(f.startup.start(forkCommand), { code: "FORK_SOURCE_CHANGED" });
   assert.equal(f.seed.selectOne("SELECT count(*) AS n FROM project_session_startup_operations").n, 0);
   assert.equal(f.calls.forks, 0);
+});
+
+test("workspace file access resolves a real worker binding and never falls back to another checkout", async t => {
+  const f = await fixture(t);
+  const { authority, credentials, endpoint, headers } = await pairedFork(t, f);
+  const post = input => fetch(endpoint.replace(/fork$/, "workspace-files"), {
+    method: "POST", headers, body: JSON.stringify(input)
+  });
+  const list = { action: "list", path: "" };
+  assert.equal((await post(list)).status, 403);
+  await authority.setWorkspaceFiles({ deviceId: credentials.deviceId, enabled: true });
+  const response = await post(list);
+  assert.equal(response.status, 200);
+  const page = await response.json();
+  assert.ok(page.entries.some(entry => entry.name === "untracked.txt"));
+  assert.ok(!JSON.stringify(page).includes(f.cwd));
+  const input = { action: "read", binding: page.binding, path: "tracked.txt" };
+  const file = await (await post(input)).json();
+  assert.equal(Buffer.from(file.dataBase64, "base64").toString(), "unstaged\n");
+  assert.equal((await post({ ...input, path: "../main/tracked.txt" })).status, 400);
+  await authority.setWorkspaceFiles({ deviceId: credentials.deviceId, enabled: false });
+  assert.equal((await post(input)).status, 403);
 });

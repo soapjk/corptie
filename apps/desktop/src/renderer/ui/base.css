@@ -70,7 +70,7 @@ button.more {display:flex;margin:6px auto;color:var(--soft);font-size:12px}
 .tab-trigger,.category-trigger {height:28px;border-radius:7px;
   background:var(--hover);border:1px solid var(--line);font-weight:500;gap:5px;padding:0 7px}
 .tab-trigger svg:first-child {width:15px}
-.compact-tools {position:absolute;z-index:5;top:4px;left:calc(var(--controls) + 118px);height:28px;display:flex;align-items:center;gap:4px;-webkit-app-region:no-drag}
+.compact-tools {position:absolute;z-index:5;top:4px;left:calc(var(--controls) + 206px);height:28px;display:flex;align-items:center;gap:4px;-webkit-app-region:no-drag}
 .compact-tools .create-session {background:var(--selection)}
 :root[data-platform=win32] .thread:not(.docked) .thread-top {padding-right:max(150px,calc(100vw - env(titlebar-area-width,100vw) + 8px))}
 :root[data-platform=win32] .floating .thread-top {display:flex;justify-content:space-between;gap:8px;padding-left:10px}
@@ -83,6 +83,9 @@ button.more {display:flex;margin:6px auto;color:var(--soft);font-size:12px}
   content:"";position:absolute;z-index:2;inset:0 146px auto calc(var(--sidebar) + 8px);height:32px;-webkit-app-region:drag}
 :root[data-platform=win32] .collapsed .manage::before {left:220px}
 :root[data-platform=win32] .detail-edge {top:32px}
+.window-device {position:absolute;top:4px;left:var(--controls);z-index:6;-webkit-app-region:no-drag}
+.window-device .device-trigger {width:82px}
+.collapsed .window-device {left:calc(var(--controls) + 118px)}
 .pages {flex:1;min-width:0}
 .page:not([hidden]) {animation:appear 120ms ease-out}
 @keyframes appear {from {opacity:0} to {opacity:1}}

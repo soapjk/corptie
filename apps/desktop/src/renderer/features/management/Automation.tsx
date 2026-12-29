@@ -3,7 +3,7 @@ import { CalendarClock, History, Play, RotateCcw, X } from 'lucide-react'
 import type { Control, Host, Session } from '../../../bridge/api'
 import type { Automation as Detail, AutomationAction, Schedule } from '../../../bridge/management'
 import { Modal, Status, useLoad } from '../../ui/common'
-import { Confirm, date, label, usePages, type Operation } from './Panel'
+import { Confirm, date, label, useDevicePages, type Operation } from './Panel'
 
 const actions = { run: ['立即运行', Play], resume: ['恢复自动化', RotateCcw], cancel: ['取消自动化', X] } as const
 const info = { run: '将向关联会话提交一次运行请求，保留原有计划。', resume: '恢复后将按计划继续运行，已到期的任务可能立即触发。',
@@ -30,7 +30,7 @@ export function Automation({ item, host, open, operation, refresh }: {
   item: Control; host: Host; open: (id: string) => void; operation: Operation; refresh: () => void
 }) {
   const [action, select] = useState<AutomationAction>()
-  const { value: detail, error } = useLoad(() => host.automationDetails ? window.desktop.automation(item.id) : Promise.resolve(null), item.id)
+  const { value: detail, error } = useLoad(() => host.automationDetails ? window.desktop.automation(host.scope, item.id) : Promise.resolve(null), item.id)
   const data = detail ?? item
   const session = data.sessionId ?? data.logicalSessionId
   function submit(detail: Detail, action: AutomationAction) {
@@ -75,10 +75,11 @@ function localInput(iso?: string) {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
 
-export function CreateAutomation({ draft, close, submit }: {
+export function CreateAutomation({ hosts, draft, close, submit }: {
+  hosts: import('../../../bridge/devices').Device[]
   draft?: Schedule; close: () => void; submit: (input: Schedule) => void
 }) {
-  const page = usePages<Session>(cursor => window.desktop.sessions(cursor), 'schedule-targets')
+  const page = useDevicePages<Session>(hosts, 'schedule-targets', (scope, cursor) => window.desktop.sessions(cursor, false, scope))
   const [target, choose] = useState(draft?.sessionId || '')
   const [text, change] = useState(draft?.text || '')
   const [start, first] = useState(() => localInput(draft?.runAt))
@@ -99,7 +100,7 @@ export function CreateAutomation({ draft, close, submit }: {
     <form onSubmit={e => { e.preventDefault(); save() }}><fieldset>
       <label>目标会话<select required value={target} onChange={e => choose(e.target.value)}>
         <option value="">选择会话</option>
-        {page.items.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
+        {page.items.map(s => <option key={s.key} value={s.key}>{s.host.name} · {s.row.title}</option>)}
       </select></label>{page.footer}
       <label>首次运行<input required type="datetime-local" value={start} onChange={e => first(e.target.value)}/></label>
       <div className="segmented">{[[0,'仅一次'],[60,'每小时'],[1440,'每天'],[10080,'每周']].map(([n,title]) =>
@@ -110,7 +111,7 @@ export function CreateAutomation({ draft, close, submit }: {
       <p className="caption">按本地时间设置首次运行，消息开头会用作名称。{interval > 0 && '按固定间隔重复，到期时间留空表示长期运行。'}</p>
       {error && <p role="alert" className="warning">{error}</p>}
       <footer><button type="button" onClick={close}>取消</button><button className="primary" type="submit"
-        disabled={!page.items.some(s => s.id === target) || !text.trim()}>创建</button></footer>
+        disabled={!page.items.some(s => s.key === target) || !text.trim()}>创建</button></footer>
     </fieldset></form>
   </Modal>
 }

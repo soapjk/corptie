@@ -410,15 +410,15 @@ private final class MarkdownTableDocument: NSView, NSTextViewDelegate {
     override var isFlipped: Bool { true }
     var openLink: (URL) -> Void = { _ in }
     private var geometry: ConversationMarkdownTableLayout?
-    private var selectable = false
+    private var appliedSelectionEnabled = false
     private var views: [[NSTextView]] = []
     private var separators: [CGFloat] = []
 
     func apply(_ table: ConversationMarkdownTable, geometry next: ConversationMarkdownTableLayout, selectable: Bool) {
-        guard geometry !== next || selectable != self.selectable else { return }
+        guard geometry !== next || selectable != appliedSelectionEnabled else { return }
         let old = geometry
         geometry = next
-        self.selectable = selectable
+        appliedSelectionEnabled = selectable
         let size = CGSize(width: next.contentWidth, height: next.height)
         if frame.size != size { setFrameSize(size) }
         let changedShape = views.count != next.cells.count ||

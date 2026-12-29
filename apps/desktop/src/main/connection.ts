@@ -99,6 +99,10 @@ export class Connection {
         return { bytes, mime }
       }, true)
   }
+  async messageFile(path: string) {
+    return this.read(path, undefined, await this.access(), (bytes, type) =>
+      ({ bytes, mime: type.split(';')[0].trim().toLowerCase() }), 'document')
+  }
   async media(path: string, audio: boolean) {
     return this.read(path, undefined, await this.access(), (bytes, type) => {
       const mime = type.split(';')[0].trim().toLowerCase()
@@ -114,7 +118,7 @@ export class Connection {
     return this.read(path, body, await this.access(), bytes => JSON.parse(bytes.toString('utf8')) as unknown, false, 'PUT')
   }
   private read<T>(path: string, body: unknown, access: string | undefined,
-    decode: (bytes: Buffer, type: string) => T, format: boolean | 'image' | 'audio' = false, method?: 'PUT'): Promise<T> {
+    decode: (bytes: Buffer, type: string) => T, format: boolean | 'image' | 'audio' | 'document' = false, method?: 'PUT'): Promise<T> {
     if (this.relay && !this.relay.grant.principalId && (body !== undefined || !path.startsWith('projects?')))
       throw new Error('CAPABILITY_UNSUPPORTED')
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
@@ -123,7 +127,7 @@ export class Connection {
         ...this.tls, agent: false,
         signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(20000)]),
         method: method ?? (payload ? 'POST' : 'GET'),
-        headers: { ...this.principalHeader, Accept: format === 'audio' ? 'audio/wav' : format ? 'image/png,image/jpeg,image/webp,image/gif' : 'application/json',
+        headers: { ...this.principalHeader, Accept: format === 'document' ? '*/*' : format === 'audio' ? 'audio/wav' : format ? 'image/png,image/jpeg,image/webp,image/gif' : 'application/json',
           ...(payload && { 'Content-Type': 'application/json', 'Content-Length': payload.length }),
           ...(access && { Authorization: 'Bearer ' + access }) }
       }, res => {
@@ -131,7 +135,7 @@ export class Connection {
         let size = 0
         res.on('data', (buf: Buffer) => {
           size += buf.length
-          if (size > (format === 'audio' ? 2 : format === 'image' ? 20 : format ? 8 : 10) * 1024 * 1024) res.destroy(new Error('RESPONSE_TOO_LARGE'))
+          if (size > (format === 'audio' ? 2 : format === 'image' || format === 'document' ? 20 : format ? 8 : 10) * 1024 * 1024) res.destroy(new Error('RESPONSE_TOO_LARGE'))
           else parts.push(buf)
         })
         res.on('error', reject)

@@ -1,9 +1,39 @@
+import Combine
 import Foundation
 import Testing
 import CorptieClientCore
 @testable import CorptieMac
 
 @MainActor @Suite struct ResourceNavigationTests {
+    @Test func scopedDocumentClickDispatchesTheOriginalMessageWithoutOpeningALocalPath() throws {
+        let session = ClientWorkspaceScope(hostID: UUID(), principalID: UUID()).scopedID("session:source")
+        let url = try #require(URL(string: "file:///remote/report%202.pdf"))
+        var received: RemoteMessageFile?
+        let subscription = NotificationCenter.default.publisher(for: RemoteMessageFile.requested).sink { event in
+            received = event.object as? RemoteMessageFile
+        }
+        defer { subscription.cancel() }
+        #expect(MessageLinkOpener.handle(url, baseDirectory: nil, sourceSessionID: session, sourceItemID: "original:item"))
+        #expect(received?.path == "/remote/report 2.pdf")
+        #expect(received?.sessionID == session)
+        #expect(received?.itemID == "original:item")
+    }
+
+    @Test func managementLinksRetainThePrincipalEvenWhenRawIDsMatch() {
+        let router = AppTabRouter()
+        let scope = ClientWorkspaceScope(hostID: UUID(), principalID: UUID())
+        let session = scope.scopedID("session:source")
+        router.openAutomation("automation:one", from: session)
+        #expect(router.pendingAutomationId == scope.scopedID("automation:one"))
+        router.consumeAutomation("automation:one")
+        #expect(router.pendingAutomationId != nil)
+        router.openRemoteWorktrees(from: session)
+        #expect(router.worktreeScope == scope)
+        #expect(router.pendingWorktreeNavigation?.target.sourceSessionID == session)
+        router.openAutomation("automation:one")
+        #expect(router.pendingAutomationId == "automation:one")
+    }
+
     @Test func identicalPinsAreBoundToTheOriginatingDevice() {
         let router = AppTabRouter()
         let pin = ClientResourceFocus(id: "artifact:one", version: 2, referenceId: "ref:one")

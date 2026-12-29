@@ -195,8 +195,11 @@ struct SettingsView: View {
     @ObservedObject private var appSelection = AppTabRouter.shared.selectionState
     @State private var providerPage = ProviderSettingsState()
     @State private var providerOnline = BackendClient.shared.isOnline
-    @State private var providerDirectoryFailed = false
-    @State private var providerDirectoryRevision = 0
+    @State private var sources = AppStateStore.shared.deviceProjects.managementSources
+    private var includesLocal: Bool { sources.contains { $0.route.local } }
+    private var localUnavailable: Bool {
+        !includesLocal && [.memory, .proxy, .gateway].contains(selectedTab)
+    }
     @State private var managedEngine: String?
     @State private var archivedSessionPendingDeletion: TaskSession?
     @State private var draft = SettingsDraftState()
@@ -245,9 +248,15 @@ struct SettingsView: View {
         }
         .mainSidebar(.settings, configuration: MainSidebarConfiguration(
             placeholder: L10n("搜索设置"), identifier: "settings.search", text: $categoryQuery,
-            loadsDeviceProjects: selectedTab == .archivedSessions
+            loadsDeviceProjects: [.archivedSessions, .roles, .provider, .tokenUsage].contains(selectedTab)
         )) { settingsCategories }
         .accessibilityIdentifier("settings.page")
+        .onReceive(backendClient.appState.deviceProjects.managementSourceUpdates) { next in
+            guard sources != next else { return }
+            sources = next
+            if !includesLocal { managedEngine = nil }
+            if selectedTab == .provider || selectedTab == .tokenUsage { installProviderDevices() }
+        }
         .environmentObject(backendClient)
         .task { if loadsSettings { await loadSettings() } }
         .onChange(of: router.pendingSettingsTab, initial: true) { _, pending in
@@ -441,12 +450,16 @@ struct SettingsView: View {
 
     private func settingsDetail(compact: Bool, inset: CGFloat) -> some View {
         Group {
+            if localUnavailable {
+                ContentUnavailableView(L10n("当前连接未授权此项设置"), systemImage: "lock")
+            } else {
             switch selectedTab {
             case .account, .roles, .memory:
                 embeddedManagementPage
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             default:
                 settingsForm(compact: compact, inset: inset)
+            }
             }
         }
     }
@@ -456,7 +469,7 @@ struct SettingsView: View {
         case .account:
             DesktopAccountPage { selectedTab = .devices }
         case .roles:
-            RoleManagementView(topInset: 0)
+            RoleManagementView(topInset: 0, sources: sources)
         case .memory:
             MemoryCenterView(focus: memoryNavigation.focus)
         default:
@@ -466,7 +479,7 @@ struct SettingsView: View {
 
     private func settingsForm(compact: Bool, inset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !draft.isLoaded && selectedTab.hasSharedSettings && selectedTab != .general {
+            if !draft.isLoaded && selectedTab.hasSharedSettings && selectedTab != .general && selectedTab != .provider {
                 settingsLoadingState
                 Spacer(minLength: 0)
             } else {
@@ -562,7 +575,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.corptiePrimary)
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(!draft.canSave)
+            .disabled(!draft.canSave || !includesLocal)
             .accessibilityIdentifier("settings.save")
         }
     }
@@ -797,16 +810,11 @@ struct SettingsView: View {
                 }
             }
             .onReceive(backendClient.$isOnline.removeDuplicates()) { providerOnline = $0 }
-            .onReceive(backendClient.appState.deviceProjects.hostListChanged) { _ in
-                if active { providerDirectoryRevision += 1 }
-            }
-            .task(id: active ? providerDirectoryRevision : nil) {
-                if active { await loadProviderDevices() }
+            .onChange(of: active, initial: true) { _, visible in
+                if visible { installProviderDevices() }
             }
             .onChange(of: router.pendingQuota, initial: true) { _, _ in openPendingQuota() }
-            if providerDirectoryFailed {
-                Text(L10n("未能读取远端设备列表")).foregroundStyle(.secondary)
-            }
+            if providerPage.hosts.isEmpty { Text(L10n("设备暂不可用")).foregroundStyle(.secondary) }
         }
     }
 
@@ -818,35 +826,22 @@ struct SettingsView: View {
 
     private var localProviderHost: ProviderSettingsHost {
         ProviderSettingsHost(id: "local", name: ProcessInfo.processInfo.hostName.split(separator: ".").first.map(String.init) ?? "本机", isLocal: true) {
-            try await DesktopSessionSync.authenticatedTransport()
+            guard AppStateStore.shared.deviceProjects.includesLocal else { throw ClientConnectionError.invalidCredential }
+            return try await DesktopSessionSync.authenticatedTransport()
         }
     }
 
-    private func remoteProviderHosts() async throws -> [ProviderSettingsHost] {
-        try await ProjectDevice.available(enrolledOnly: true).map { device in
-            let principal: UUID? = if case .shared(let host) = device { host.principalId } else { nil }
-            return ProviderSettingsHost(id: device.id, name: device.label, expectedServer: device.id, principalID: principal) {
-                try await device.connect()
+    private func installProviderDevices() {
+        let remote = sources.compactMap { source -> ProviderSettingsHost? in
+            guard let scope = source.route.scope, let transport = source.route.transport else { return nil }
+            let id = scope.hostID.uuidString
+            return ProviderSettingsHost(id: id, name: source.name, expectedServer: id, principalID: scope.principalID) {
+                guard AppStateStore.shared.deviceProjects.canUse(source) else { throw ClientConnectionError.invalidCredential }
+                return transport
             }
         }
-    }
-
-    private func loadProviderDevices() async {
-        let local = localProviderHost
-        providerDirectoryFailed = false
-        if providerPage.hosts.isEmpty {
-            providerPage.install([local])
-            openPendingQuota()
-        }
-        do {
-            let remote = try await remoteProviderHosts()
-            guard !Task.isCancelled else { return }
-            providerPage.install([local] + remote)
-            openPendingQuota()
-        } catch {
-            guard !Task.isCancelled else { return }
-            providerDirectoryFailed = true
-        }
+        providerPage.install((includesLocal ? [localProviderHost] : []) + remote)
+        openPendingQuota()
     }
 
     private func addProviderProgram(_ engine: ProviderEngine) {
@@ -915,6 +910,10 @@ struct SettingsView: View {
     }
 
     private func saveAllSettings() async {
+        guard backendClient.appState.deviceProjects.includesLocal else {
+            draft.saveError = L10n("请先选择本机再保存本机设置")
+            return
+        }
         draft.showValidation = true
         guard draft.canSave else {
             if draft.dataRootError != nil { selectedTab = .general; dataRootFocused = true }

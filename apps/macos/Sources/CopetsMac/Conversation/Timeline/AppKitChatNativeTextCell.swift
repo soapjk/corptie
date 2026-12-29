@@ -714,6 +714,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     func updateLinkContext(baseDirectory: String?) {
         label.linkBaseDirectory = baseDirectory
         label.linkSessionID = renderedRow?.sessionID
+        label.linkItemID = renderedRow?.resourceItemID
     }
 
     private func ensureCollaborationSummaryView() -> NativeCollaborationRouteSummaryView {

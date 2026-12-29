@@ -90,8 +90,9 @@ struct PadPhoneControlSource: Identifiable, Sendable {
     let device: PadWorkspaceDevice
     let connection: PadConnection
     let store: PadControlStore
-    var id: String { device.id }
-    var hostID: String? { device.route == .current ? nil : device.id }
+    var principal: String? = nil
+    var id: String { principal ?? device.id }
+    var hostID: String? { device.route == .current ? nil : id }
 
     @MainActor func refresh(_ kind: ClientControlKind, more: Bool = false) async {
         if hostID != nil {
@@ -110,6 +111,27 @@ struct PadPhoneControlSource: Identifiable, Sendable {
 struct PadPhoneControlScope {
     let sources: [PadPhoneControlSource]
     let restricted: [PadWorkspaceDevice]
+
+    #if os(iOS)
+    init(devices: [PadOutlineDevice], kind: ClientControlKind) {
+        var limited: [PadWorkspaceDevice] = []
+        var seen = Set<String>()
+        sources = devices.compactMap { source in
+            let connection = source.connection
+            let supported = kind == .automations ? connection.supportsAutomationList : connection.supportsHostManagement
+            guard supported && source.directoryOnly == nil else {
+                limited.append(source.device)
+                return nil
+            }
+            let key = connection.inventoryScope ?? source.id.uuidString
+            guard seen.insert(key).inserted else { return nil }
+            return PadPhoneControlSource(device: source.device, connection: connection,
+                                         store: source.controls, principal: key)
+        }
+        restricted = limited
+    }
+
+    #endif
 
     init(connection: PadConnection, store: PadControlStore) {
         let devices = connection.visibleWorkspaceDevices

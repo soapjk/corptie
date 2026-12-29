@@ -69,37 +69,188 @@ private struct AutomationTarget: Equatable {
     let title: String?
 }
 
+private struct DevicePlans {
+    var items: [ClientControlItem] = []
+    var cursor: String?
+    var error: String?
+    var request: UUID?
+}
+
+private enum AutomationRow: Identifiable {
+    case local(ScheduledSessionTask)
+    case device(DesktopManagementSource, ClientControlItem)
+
+    var id: String {
+        switch self {
+        case .local(let task): task.id
+        case .device(let source, let item): source.key + ":" + item.id
+        }
+    }
+    var order: (Int, String, String) {
+        switch self {
+        case .local(let task): (task.status == .error ? 0 : task.lastRunStatus == .running ? 1 : 2, task.nextRunAt ?? "~", id)
+        case .device(_, let item): (item.status == "error" ? 0 : item.lastRunStatus == "running" ? 1 : 2, item.nextRunAt ?? "~", id)
+        }
+    }
+}
+
+private struct DeviceAutomationCard: View {
+    let source: DesktopManagementSource
+    let item: ClientControlItem
+    let changed: () async -> Void
+    @State private var expanded = false
+    private let directory = AppStateStore.shared.deviceProjects
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                if let device = source.badge { ProjectTitleDeviceBadge(device) }
+                Text(item.name).font(.headline).lineLimit(2)
+                Spacer()
+                if let id = item.sessionId ?? item.logicalSessionId {
+                    Button {
+                        guard directory.canUse(source), let scope = source.route.scope,
+                              let target = directory.presentationID(id, in: scope) else { return }
+                        AppTabRouter.shared.openSession(target, source: .userSelection)
+                    } label: { Image(systemName: "bubble.left") }
+                    .buttonStyle(.corptieInline).accessibilityLabel(L10n("进入目标会话"))
+                }
+                Button { expanded.toggle() } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                }.buttonStyle(.corptieInline).accessibilityLabel(L10n("执行记录"))
+            }
+            HStack {
+                if let status = item.status { Text(status) }
+                if let next = item.nextRunAt, let date = ConversationTimestampText.date(from: next) {
+                    Text(date, format: .dateTime.month().day().hour().minute())
+                }
+                if let last = item.lastRunStatus { Text(last) }
+            }.font(.caption).foregroundStyle(.secondary)
+            if expanded {
+                DeviceAutomationActions(item: item, api: {
+                    guard directory.canUse(source), let transport = source.route.transport else {
+                        throw ClientConnectionError.invalidCredential
+                    }
+                    return ClientControlAPI(transport: transport)
+                }, changed: changed)
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
 struct AutomationsView: View {
     private let router = AppTabRouter.shared
     private let directory = AppStateStore.shared.deviceProjects
-    @State private var coverage = AppStateStore.shared.deviceProjects.coverage
+    @State private var devices = AppStateStore.shared.deviceProjects.managementSources
+    @State private var pages: [String: DevicePlans] = [:]
+    private var local: Bool { devices.contains { $0.route.local } }
+    private var remotes: [DesktopManagementSource] { devices.filter { !$0.route.local } }
     @ObservedObject private var sharedSidebar = MainSidebar.shared
     @EnvironmentObject private var sidebarState: TabSidebarState
     private let backendClient = BackendClient.shared
     @ObservedObject private var scheduling = BackendClient.shared.scheduledTaskController
     @State private var category: AutomationCategory? = .all
     @State private var editingAutomation: ScheduledSessionTask?
+    @State private var pendingTarget: String?
     @State private var focusedAutomationID: String?
     @State private var searchText = ""
     @State private var showsCreationHelp = false
     @State private var focusRevision = 0
-    @State private var visibleAutomations: [ScheduledSessionTask] = []
+    @State private var visibleAutomations: [AutomationRow] = []
     @State private var targets: [String: AutomationTarget] = [:]
     @AppStorage("ui.automations.cards", store: CorptieAppEnvironment.userDefaults) private var showsCards = false
 
     private func tasks(in category: AutomationCategory) -> [ScheduledSessionTask] {
-        coverage.local ? (scheduling.categoryItems[category] ?? []) : []
+        local ? (scheduling.categoryItems[category] ?? []) : []
+    }
+
+    private func matches(_ item: ClientControlItem, category: AutomationCategory) -> Bool {
+        let running = ["claimed", "queued", "running"].contains(item.lastRunStatus ?? "")
+        let current = item.status == "active" || item.status == "error"
+        switch category {
+        case .all: return current || running
+        case .failed: return item.status == "error" || item.lastRunStatus == "failed"
+        case .running: return running
+        case .history: return !current || item.lastRunStatus != nil
+        }
+    }
+
+    private func remoteCount(_ category: AutomationCategory) -> Int {
+        pages.values.reduce(0) { count, page in count + page.items.filter { matches($0, category: category) }.count }
     }
 
     private func updateVisibleAutomations() {
-        let items = tasks(in: category ?? .all)
-        visibleAutomations = searchText.isEmpty ? items : items.filter {
+        let selected = category ?? .all
+        let items = tasks(in: selected)
+        let filtered = searchText.isEmpty ? items : items.filter {
             "\($0.name) \($0.message) \(targetName(for: $0))".localizedCaseInsensitiveContains(searchText)
+        }
+        var rows = filtered.map(AutomationRow.local)
+        for source in remotes where source.route.ready {
+            for item in pages[source.key]?.items ?? [] where matches(item, category: selected) {
+                if searchText.isEmpty || "\(source.name) \(item.name) \(item.description ?? "")".localizedCaseInsensitiveContains(searchText) {
+                    rows.append(.device(source, item))
+                }
+            }
+        }
+        if rows.count > filtered.count && selected != .history { rows.sort { $0.order < $1.order } }
+        visibleAutomations = rows
+    }
+
+    private func load(_ source: DesktopManagementSource, more: Bool = false) async {
+        guard directory.canUse(source), let transport = source.route.transport else { return }
+        let key = source.key
+        var state = pages[key] ?? DevicePlans()
+        guard !more || (state.cursor != nil && state.request == nil) else { return }
+        let request = UUID()
+        state.request = request
+        pages[key] = state
+        do {
+            let cursor = more ? state.cursor : nil
+            let page = try await ClientControlAPI(transport: transport).list(.automations, cursor: cursor)
+            guard pages[key]?.request == request, directory.canUse(source) else { return }
+            var ids = Set(more ? state.items.map(\.id) : [])
+            state.items = (more ? state.items : []) + page.items.filter { ids.insert($0.id).inserted }
+            state.cursor = page.nextCursor == cursor ? nil : page.nextCursor
+            state.error = nil
+        } catch {
+            guard pages[key]?.request == request, directory.canUse(source) else { return }
+            if !more { state = DevicePlans() }
+            state.error = ProjectAccessIssue(error)?.message ?? error.localizedDescription
+        }
+        state.request = nil
+        pages[key] = state
+        updateVisibleAutomations()
+        focusPendingAutomation()
+    }
+
+    private func refresh() async {
+        let controller = scheduling
+        let reload: @MainActor (DesktopManagementSource) async -> Void = { source in await load(source) }
+        await withTaskGroup(of: Void.self) { group in
+            if local { group.addTask { await controller.loadAutomations() } }
+            for source in remotes where source.route.ready {
+                group.addTask { await reload(source) }
+            }
+        }
+    }
+
+    @ViewBuilder private var deviceStatus: some View {
+        ForEach(remotes) { source in
+            let state = pages[source.key]
+            if let message = source.issue ?? state?.error {
+                Text("\(source.name) · \(message)").font(.caption).foregroundStyle(.secondary).padding(6)
+            } else if state?.cursor != nil {
+                Button(L10n("加载更多") + " · " + source.name) { Task { await load(source, more: true) } }
+                    .buttonStyle(.corptieInline).disabled(state?.request != nil)
+            }
         }
     }
 
     private func updateTargets() {
-        guard coverage.local else { return }
+        guard local else { return }
         var next: [String: AutomationTarget] = [:]
         // AppStateStore already caches its stable Session order. Preserve the
         // existing first matching active Session when aliases overlap.
@@ -133,8 +284,13 @@ struct AutomationsView: View {
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 120)
                     }.padding(.horizontal, 16).padding(.bottom, 12)
                     Divider()
-                    DesktopLocalInventoryNotice(coverage: coverage, title: L10n("自动化任务"))
-                    if coverage.local { content }
+                    deviceStatus
+                    if let id = pendingTarget, let registration = directory.registration(for: ClientWorkspaceScope.parse(id)?.scope),
+                       !directory.selection.includes(registration) {
+                        Button(L10n("显示该设备")) { directory.include(ClientWorkspaceScope.parse(id)?.scope) }
+                            .buttonStyle(.corptieAction)
+                    }
+                    content
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(WorkbenchStyle.canvas)
@@ -143,10 +299,10 @@ struct AutomationsView: View {
         .mainWindowPageHeader { pageHeader }
         .mainSidebar(.automations, configuration: MainSidebarConfiguration(
             placeholder: L10n("搜索自动化名称、消息或会话"), identifier: "automations.search", text: $searchText,
-            primary: AnyView(createButton), tools: AnyView(refreshButton)
+            primary: AnyView(createButton), tools: AnyView(refreshButton), loadsDeviceProjects: true
         )) { categoryList }
         .safeAreaInset(edge: .bottom) {
-            if coverage.local, let error = scheduling.automationsError {
+            if local, let error = scheduling.automationsError {
                 HStack {
                     Label(error, systemImage: "exclamationmark.triangle").textSelection(.enabled)
                     Spacer()
@@ -155,22 +311,40 @@ struct AutomationsView: View {
                 }.font(WorkbenchTypography.font(for: .help)).padding(12).background(WorkbenchStyle.canvas)
             }
         }
-        .onReceive(directory.coverageUpdates) { next in
-            guard coverage != next else { return }
-            let returningToLocal = !coverage.local && next.local
-            coverage = next
-            if returningToLocal { updateTargets() }
+        .onReceive(directory.managementSourceUpdates) { next in
+            guard devices != next else { return }
+            let previous = devices
+            devices = next
+            pages = pages.filter { key, _ in next.contains { $0.key == key && $0.route.ready && previous.contains($0) } }
+            if !local { editingAutomation = nil }
+            updateTargets()
+            updateVisibleAutomations()
+            focusPendingAutomation()
+            if sidebarState.isSelected {
+                for source in remotes where source.route.ready && !previous.contains(source) {
+                    Task { await load(source) }
+                }
+                if local && !previous.contains(where: { $0.route.local }) { Task { await scheduling.loadAutomations() } }
+            }
+        }
+        .onReceive(directory.automationUpdates) { update in
+            guard let source = remotes.first(where: { $0.route.scope == update.scope }), directory.canUse(source) else { return }
+            let page = update.page
+            pages[source.key] = DevicePlans(items: page.items, cursor: page.nextCursor)
             updateVisibleAutomations()
             focusPendingAutomation()
         }
-        .task(id: sidebarState.isSelected && coverage.local) {
-            if sidebarState.isSelected && coverage.local { await scheduling.loadAutomations() }
+        .task(id: sidebarState.isSelected) {
+            if sidebarState.isSelected { await refresh() }
         }
         .onChange(of: scheduling.overviewRevision, initial: true) { _, _ in
             updateVisibleAutomations()
             focusPendingAutomation()
         }
-        .onReceive(router.$pendingAutomationId.removeDuplicates().receive(on: DispatchQueue.main)) { _ in focusPendingAutomation() }
+        .onReceive(router.$pendingAutomationId.removeDuplicates().receive(on: DispatchQueue.main)) { value in
+            pendingTarget = value
+            focusPendingAutomation()
+        }
         .onReceive(backendClient.appState.$commitToken.map(\.sessions).removeDuplicates().receive(on: DispatchQueue.main)) { _ in updateTargets() }
         .onChange(of: category) { _, _ in updateVisibleAutomations() }
         .onChange(of: searchText) { _, _ in updateVisibleAutomations() }
@@ -192,7 +366,7 @@ struct AutomationsView: View {
                 Button {
                     category = item
                 } label: {
-                    ManagementCategoryRow(title: "\(item.title) · \(tasks(in: item).count)", systemImage: item.symbol,
+                    ManagementCategoryRow(title: "\(item.title) · \(tasks(in: item).count + remoteCount(item))", systemImage: item.symbol,
                                           isSelected: category == item)
                         .padding(.vertical, 2)
                         .contentShape(Rectangle())
@@ -217,7 +391,7 @@ struct AutomationsView: View {
             systemImage: AutomationCategory.all.symbol
         ) {
             if sharedSidebar.collapsed { createButton }
-            if coverage.local && scheduling.isLoadingAutomations { ProgressView().controlSize(.small) }
+            if local && scheduling.isLoadingAutomations { ProgressView().controlSize(.small) }
             if sharedSidebar.collapsed { refreshButton }
         }
     }
@@ -227,7 +401,7 @@ struct AutomationsView: View {
             Label(L10n("创建自动化"), systemImage: "plus").labelStyle(.iconOnly)
         }
             .buttonStyle(.corptieAction)
-            .disabled(!coverage.local)
+            .disabled(!devices.contains { $0.route.ready })
             .conversationCard(isPresented: $showsCreationHelp) {
                 creationHelpPopover
             }
@@ -236,14 +410,14 @@ struct AutomationsView: View {
 
     private var refreshButton: some View {
         Button {
-            Task { await scheduling.loadAutomations() }
+            Task { await refresh() }
         } label: {
             Label(L10n("Refresh"), systemImage: "arrow.clockwise")
                 .labelStyle(.iconOnly)
                 .frame(width: 28, height: 28)
         }
         .buttonStyle(.corptieInline)
-        .disabled(!coverage.local)
+        .disabled(!devices.contains { $0.route.ready })
         .help(L10n("Refresh"))
         .accessibilityIdentifier("automations.refresh")
     }
@@ -262,7 +436,7 @@ struct AutomationsView: View {
 
     @ViewBuilder
     private var content: some View {
-        if scheduling.isLoadingAutomations && scheduling.automations.isEmpty {
+        if visibleAutomations.isEmpty && ((local && scheduling.isLoadingAutomations) || pages.values.contains { $0.request != nil }) {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if visibleAutomations.isEmpty {
             ContentUnavailableView {
@@ -291,8 +465,13 @@ struct AutomationsView: View {
                         alignment: .leading,
                         spacing: 12
                     ) {
-                        ForEach(visibleAutomations) { automation in
-                            AutomationMutationCard(
+                        ForEach(visibleAutomations) { row in
+                            Group {
+                            switch row {
+                            case .device(let source, let item):
+                                DeviceAutomationCard(source: source, item: item) { await load(source) }
+                            case .local(let automation):
+                                AutomationMutationCard(
                                 automation: automation,
                                 targetName: targetName(for: automation),
                                 openTarget: { openTarget(automation) },
@@ -301,9 +480,11 @@ struct AutomationsView: View {
                                     Task { await scheduling.performAutomationAction(action, task: automation) }
                                 }, isList: !showsCards
                             )
-                            .id(automation.id)
+                            }
+                            }
+                            .id(row.id)
                             .overlay {
-                                if focusedAutomationID == automation.id {
+                                if focusedAutomationID == row.id {
                                     RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.12))
                                         .allowsHitTesting(false)
                                 }
@@ -322,9 +503,22 @@ struct AutomationsView: View {
     }
 
     private func focusPendingAutomation() {
-        guard coverage.local, let id = router.pendingAutomationId,
-              scheduling.automations.contains(where: { $0.id == id }) else { return }
-        category = tasks(in: .history).contains(where: { $0.id == id }) ? .history : .all
+        guard let id = router.pendingAutomationId else { return }
+        if let link = ClientWorkspaceScope.parse(id) {
+            guard let source = remotes.first(where: { $0.route.scope == link.scope }), directory.canUse(source),
+                  var state = pages[link.scope.key], state.request == nil, state.error == nil else { return }
+            if state.cursor != nil, let preview = router.automationPreview,
+               preview.id == link.resource, !state.items.contains(where: { $0.id == preview.id }) {
+                state.items.insert(preview, at: 0)
+                pages[link.scope.key] = state
+                updateVisibleAutomations()
+            }
+            guard let item = state.items.first(where: { $0.id == link.resource }) else { return }
+            category = matches(item, category: .all) ? .all : .history
+        } else {
+            guard local, scheduling.automations.contains(where: { $0.id == id }) else { return }
+            category = tasks(in: .history).contains(where: { $0.id == id }) ? .history : .all
+        }
         searchText = ""
         focusedAutomationID = id
         focusRevision += 1

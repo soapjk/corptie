@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Lights } from '../ui/common'
 import { SidebarLayout, pages, type Tab } from './Sidebar'
-import { DeviceProvider } from '../features/console/Devices'
+import { DeviceProvider, DeviceSelector } from '../features/console/Devices'
 import { AccountProvider } from '../features/settings/Account'
 import type { Boot, Theme } from '../../bridge/api'
 import { Workbench, type Navigation } from '../features/console/Workbench'
@@ -73,6 +73,7 @@ export function App({ initial }: { initial: Boot }) {
   </div>
   return <AccountProvider><SidebarLayout {...{ current, show, labels }} platform={initial.platform}>
     <DeviceProvider key={host.scope} scope={host.scope}>
+    <div className="window-device"><DeviceSelector/></div>
     <div className="manage-notices"/>
     <div className="pages" key={host.scope}>
       {pages.map(([key]) => mounted.has(key) && <div className="page" key={key} hidden={current !== key}>

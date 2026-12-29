@@ -1,6 +1,7 @@
-import { app, dialog, BrowserWindow, clipboard, ipcMain, nativeTheme, protocol, session, screen } from 'electron'
+import { app, dialog, shell, BrowserWindow, clipboard, ipcMain, nativeTheme, protocol, session, screen } from 'electron'
 import { readFile } from 'node:fs/promises'
-import { saveResource } from './saveResource'
+import { saveResource, canOpenDocument, saveAtomically } from './saveResource'
+import { documentSuffixes } from '../bridge/management'
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -175,9 +176,9 @@ const create = z.strictObject({ projectId: id.nullable(), title: key.trim().min(
 type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
 type Operation = Exclude<keyof Desktop, 'onEvent'>
 const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command','recordInteraction',
-  'changeSession','changeAbility','inspect','files','usage','abilities','prepareVoice','media','receipt','float','floatingState'])
+  'changeSession','changeAbility','inspect','folder','sessionFile','files','usage','abilities','prepareVoice','media','receipt','float','floatingState'])
 const targeted = new Set<Operation>(['projects','sessions','search','catalog','create','engines','tokenUsage'])
-const management = new Set<Operation>(['preferences','control','schedule','automation','automationAction','inventory','syncTree',
+const management = new Set<Operation>(['preferences','health','control','schedule','automation','automationAction','inventory','syncTree',
   'resources','resource','readVersion','exportVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
   run: (ctx: Context, ...args: Parameters<Desktop[K]>) => ReturnType<Desktop[K]> | Awaited<ReturnType<Desktop[K]>>) {
@@ -186,7 +187,7 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     const target = windows.get(reader)
     const frame = event.senderFrame
     if (!target || !frame || frame !== event.sender.mainFrame || frame.url !== home) throw new Error('DENIED')
-    if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'command', 'recordInteraction', 'media', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
+    if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'command', 'recordInteraction', 'media', 'sessionFile', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
       throw new Error('DENIED')
     if (target.key && threads.has(op) && raw[0] !== target.key) throw new Error('DENIED')
     const original = directory
@@ -204,12 +205,18 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     if (!args.success) throw new Error('INVALID_INPUT')
     const bound = targeted.has(op) || management.has(op) || threads.has(op)
     if (targeted.has(op) || management.has(op)) {
-      const requested = targeted.has(op) ? raw.at(-1) : op === 'preferences' ? first : undefined
+      const requested = targeted.has(op) ? raw.at(-1) : first
       hub = original.resolve(requested ?? original.primary.source.host.scope)
     }
     const host = hub.source.host
+    if (management.has(op)) {
+      const library = ['resources','resource','readVersion','exportVersion','editResource','addResource'].includes(op)
+      if (library && !host.resources) throw new Error('CAPABILITY_UNSUPPORTED')
+      if (!library && op !== 'preferences' && op !== 'health' && host.controls === false && !(op === 'control' && raw[1] === 'agents'))
+        throw new Error('CAPABILITY_UNSUPPORTED')
+    }
     const settingsRead = op === 'preferences' && ['creation','budget','foundation'].includes(raw[1].op)
-    if (bound && host.readOnly && !settingsRead && !['engines','projects','sessions','search','control','inventory','automation','resource','resources','readVersion'].includes(op))
+    if (bound && host.readOnly && !settingsRead && !['health','engines','projects','sessions','search','control','inventory','automation','resource','resources','readVersion'].includes(op))
       throw new Error('CAPABILITY_UNSUPPORTED')
     try {
       const result = await run({ reader, hub, ...target }, ...args.data)
@@ -306,11 +313,9 @@ register('selectDevices', z.tuple([z.uuid(), z.array(id).max(2000).nullable()]),
 register('projects', z.tuple([cursor, z.uuid().optional()]), ({ hub }, c) => hub.source.projects(c))
 register('sessions', z.tuple([cursor, z.boolean(), z.uuid().optional()]), ({ hub }, c, archived) => hub.source.sessions(c, archived))
 register('search', z.tuple([key.max(200), cursor, z.uuid()]), ({ hub }, q, c) => hub.source.search(q, c))
-register('control', z.tuple([z.enum(['automations','repositories','agents','skills']), cursor]), ({ hub }, kind, c) => hub.source.control(kind, c))
+register('control', z.tuple([z.uuid(), z.enum(['automations','repositories','agents','skills']), cursor]), ({ hub }, _scope, kind, c) => hub.source.control(kind, c))
 function manager(scope: string) {
-  const hub = directory.primary
-  if (hub.source.host.scope !== scope) throw new Error('TARGET_CHANGED')
-  return hub.source.management
+  return directory.resolve(scope).source.management
 }
 const version = z.int().positive()
 const revision = z.int().nonnegative()
@@ -324,21 +329,21 @@ const change = z.discriminatedUnion('action', [
   pin.extend({ action: z.enum(['keep','unkeep']), expectedRevision: revision }),
   pin.extend({ action: z.literal('publish'), expectedRevision: revision, content })
 ])
-register('schedule', z.tuple([id, z.strictObject({ sessionId: id, text: z.string().trim().min(1).max(16000),
+register('schedule', z.tuple([z.uuid(), z.strictObject({ sessionId: id, text: z.string().trim().min(1).max(16000),
   requestId: request, runAt: z.iso.datetime(), intervalSeconds: z.int().min(60).max(31536000).optional(),
   expiresAt: z.iso.datetime().optional() }).refine(d => Date.parse(d.runAt) > Date.now() &&
     (!d.expiresAt || Date.parse(d.expiresAt) > Date.parse(d.runAt)))]),
   (_, scope, input) => manager(scope).schedule(scope, input))
-register('automation', z.tuple([id]), ({ hub }, k) => hub.source.management.automation(k))
-register('automationAction', z.tuple([id, z.strictObject({ id, logicalSessionId: id, expectedResourceVersion: revision,
+register('automation', z.tuple([z.uuid(), id]), ({ hub }, _scope, k) => hub.source.management.automation(k))
+register('automationAction', z.tuple([z.uuid(), z.strictObject({ id, logicalSessionId: id, expectedResourceVersion: revision,
   action: z.enum(['run','resume','cancel']), confirmed: z.literal(true) })]), (_, scope, input) => manager(scope).automationAction(scope, input))
-register('inventory', z.tuple([id]), ({ hub }, k) => hub.source.management.inventory(k))
-register('syncTree', z.tuple([id, z.strictObject({ repository: id, tree: id, branch: key, head: key, confirmed: z.literal(true) })]),
+register('inventory', z.tuple([z.uuid(), id]), ({ hub }, _scope, k) => hub.source.management.inventory(k))
+register('syncTree', z.tuple([z.uuid(), z.strictObject({ repository: id, tree: id, branch: key, head: key, confirmed: z.literal(true) })]),
   (_, scope, input) => manager(scope).syncTree(scope, input))
-register('resources', z.tuple([z.string().max(256), z.enum(['all','draft','approved','delivered','kept']), cursor]),
-  ({ hub }, q, filter, c) => hub.source.management.resources(q, filter, c))
-register('resource', z.tuple([id]), ({ hub }, k) => hub.source.management.resource(k))
-register('exportVersion', z.tuple([id, id, version, revision]), async ({ hub, win }, scope, key, number, expected) => {
+register('resources', z.tuple([z.uuid(), z.string().max(256), z.enum(['all','draft','approved','delivered','kept']), cursor]),
+  ({ hub }, _scope, q, filter, c) => hub.source.management.resources(q, filter, c))
+register('resource', z.tuple([z.uuid(), id]), ({ hub }, _scope, k) => hub.source.management.resource(k))
+register('exportVersion', z.tuple([z.uuid(), id, version, revision, z.enum(['save', 'open'])]), async ({ hub, win }, scope, key, number, expected, intent) => {
   if (!(hub.source instanceof Remote)) throw new Error('CAPABILITY_UNSUPPORTED')
   const current = hub.source.management
   const assertCurrent = () => {
@@ -349,15 +354,25 @@ register('exportVersion', z.tuple([id, id, version, revision]), async ({ hub, wi
   const selected = versions.find(entry => entry.version === number)
   if (resource.revision !== expected || !selected || !resource.capabilities.includes('export')) throw new Error('TARGET_CHANGED')
   assertCurrent()
-  const choice = await dialog.showSaveDialog(win, { title: '导出此版本', defaultPath: resource.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') })
-  if (choice.canceled || !choice.filePath) return false
+  const opening = intent === 'open'
+  const suffixes = documentSuffixes(selected.mimeType)
+  if (opening && !suffixes) throw new Error('CAPABILITY_UNSUPPORTED')
+  const title = resource.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[ .]+$/, '') || 'Artifact'
+  const defaultPath = suffixes && !canOpenDocument(title, selected.mimeType) ? title + '.' + suffixes[0] : title
+  const choice = await dialog.showSaveDialog(win, { title: opening ? '保存并打开' : '导出此版本', defaultPath })
+  if (choice.canceled || !choice.filePath) return 'canceled' as const
   assertCurrent()
   await saveResource(choice.filePath, selected, (offset, hash) => current.exportChunk(key, expected, number, offset, hash), assertCurrent)
-  return true
+  if (!opening) return 'saved' as const
+  try {
+    assertCurrent()
+    if (canOpenDocument(choice.filePath, selected.mimeType) && !await shell.openPath(choice.filePath)) return 'opened' as const
+  } catch { /* The user still owns the successfully saved copy. */ }
+  return 'openFailed' as const
 })
-register('readVersion', z.tuple([pin, revision, request]), ({ hub }, p, offset, req) => hub.source.management.readVersion(p, offset, req))
-register('editResource', z.tuple([id, change]), (_, scope, input) => manager(scope).editResource(scope, input))
-register('addResource', z.tuple([id, z.strictObject({ projectId: id, title, summary, content, requestId: request })]),
+register('readVersion', z.tuple([z.uuid(), pin, revision, request]), ({ hub }, _scope, p, offset, req) => hub.source.management.readVersion(p, offset, req))
+register('editResource', z.tuple([z.uuid(), change]), (_, scope, input) => manager(scope).editResource(scope, input))
+register('addResource', z.tuple([z.uuid(), z.strictObject({ projectId: id, title, summary, content, requestId: request })]),
   (_, scope, draft) => manager(scope).addResource(scope, draft))
 register('preferences', z.tuple([z.uuid(), preferenceAction]), ({ hub }, scope, action) => {
   if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
@@ -371,7 +386,17 @@ register('changeAbility', z.tuple([id, abilityChange]), ({ hub, reader }, key, i
 register('engines', z.tuple([id]), ({ hub }, scope) => hub.source.management.engines(scope))
 register('tokenUsage', z.tuple([z.literal([1, 7, 30]), z.uuid()]),
   ({ hub }, days, scope) => hub.source.management.tokenUsage(days, scope))
-register('health', z.tuple([]), ({ hub }) => hub.source.management.health())
+register('health', z.tuple([z.uuid()]), async ({ hub }) => {
+  const source = hub.source
+  if (source instanceof Remote && source.grant) {
+    if (!source.grant.principalId) throw Error('CAPABILITY_UNSUPPORTED')
+    await source.refreshHealth()
+    const h = source.host
+    return { controls: !!h.controls, automationDetails: !!h.automationDetails, automationCreation: !!h.automationCreation,
+      worktrees: !!h.worktrees, resources: !!h.resources, chat: h.chat, tasks: h.tasks }
+  }
+  return source.management.health()
+})
 register('cancelPair', z.tuple([]), () => {
   pending?.connection.close()
   pending = undefined
@@ -425,6 +450,41 @@ register('changeSession', z.tuple([id, z.discriminatedUnion('action', [
   }
 })
 register('inspect', z.tuple([id]), (ctx, k) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.inspect(k) })
+const fileBinding = z.hash('sha256')
+const filePath = z.string().min(1).max(4096)
+register('folder', z.tuple([id, z.strictObject({ path: z.string().max(4096), binding: fileBinding.optional(),
+  cursor: z.string().max(128).optional() })]), (ctx, k, input) => {
+  ctx.hub.channel(ctx.reader, k)
+  if (!(ctx.hub.source instanceof Remote)) throw new Error('CAPABILITY_UNSUPPORTED')
+  return ctx.hub.source.folder(k, input)
+})
+register('sessionFile', z.tuple([id, z.discriminatedUnion('source', [
+  z.strictObject({ source: z.literal('message'), itemId: id, path: filePath }),
+  z.strictObject({ source: z.literal('workspace'), binding: fileBinding, path: filePath })
+])]), async ({ hub, reader, win, key }, k, input) => {
+  if (!(hub.source instanceof Remote)) throw new Error('CAPABILITY_UNSUPPORTED')
+  const channel = hub.channel(reader, k)
+  const assertCurrent = () => {
+    if (win.isDestroyed() || directory.resolve(hub.source.host.scope, !!key) !== hub || hub.channel(reader, k) !== channel)
+      throw new Error('TARGET_CHANGED')
+  }
+  const name = input.path.split(/[\\/]/).at(-1) ?? ''
+  if (!name || /[<>:"|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|[. ]$/u.test(name)) throw new Error('INVALID_INPUT')
+  const { bytes, mime } = await hub.source.sessionFile(k, input)
+  assertCurrent()
+  const opening = canOpenDocument(name, mime)
+  if (!opening && mime === 'text/plain' && bytes.length <= 512 * 1024)
+    return { status: 'text' as const, content: bytes.toString('utf8') }
+  const choice = await dialog.showSaveDialog(win, { title: opening ? '保存并打开' : '保存副本', defaultPath: name })
+  if (choice.canceled || !choice.filePath) return { status: 'canceled' as const }
+  assertCurrent()
+  await saveAtomically(choice.filePath, assertCurrent, file => file.writeFile(bytes))
+  if (!opening) return { status: 'saved' as const }
+  assertCurrent()
+  if (!canOpenDocument(choice.filePath, mime) || await shell.openPath(choice.filePath).catch(() => 'failed'))
+    return { status: 'openFailed' as const }
+  return { status: 'opened' as const }
+})
 register('files', z.tuple([id, z.int().nonnegative()]), (ctx, k, n) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.files(k, n) })
 register('usage', z.tuple([id]), (ctx, k) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.usage(k) })
 register('abilities', z.tuple([id]), (ctx, k) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.abilities(k) })

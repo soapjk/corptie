@@ -143,6 +143,7 @@ export class ClientDeviceAuthority {
       if (result === unchanged) return;
       for (const device of next.devices) if (device.revoked) {
         delete device.remoteAccess;
+        delete device.workspaceFiles;
         delete device.deviceIcon;
       }
       if (next.hostShares) {
@@ -225,6 +226,7 @@ export class ClientDeviceAuthority {
           device = { id: randomUUID(), createdAt: this.now(), revoked: false };
           state.devices.push(device);
         }
+        delete device.workspaceFiles;
         device.name = item.name;
         this.linkDevice(state, device, item.deviceKey, item.deviceIcon);
         device.refreshExpiresAt = this.now() + 30 * 86400_000;
@@ -270,6 +272,18 @@ export class ClientDeviceAuthority {
       const current = state.hostShares?.find(s => s.key === route.key);
       if (!current || current.deviceIcon === icon) return unchanged;
       recordHostIcon(state.hostShares, current, icon);
+    });
+  }
+
+  setWorkspaceFiles(input) {
+    if (!input || typeof input.deviceId !== "string" || typeof input.enabled !== "boolean" ||
+        Object.keys(input).length !== 2) throw deviceError("INVALID_WORKSPACE_FILE_GRANT", 400);
+    return this.change(state => {
+      const device = state.devices.find(d => d.id === input.deviceId && !d.revoked);
+      if (!device) throw deviceError("DEVICE_REVOKED", 403);
+      // Grant one authenticated registration, never all routes reporting the same device key.
+      if (input.enabled) device.workspaceFiles = true;
+      else delete device.workspaceFiles;
     });
   }
 
@@ -504,8 +518,8 @@ export class ClientDeviceAuthority {
   }
 
   list() {
-    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, deviceIcon, remoteAccess = false, authSource = "local_pairing" }) =>
-      ({ id, name, createdAt, revoked, authSource, remoteAccess, ...(deviceKey && { deviceKey }),
+    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, deviceIcon, workspaceFiles, remoteAccess = false, authSource = "local_pairing" }) =>
+      ({ id, name, createdAt, revoked, authSource, remoteAccess, ...(workspaceFiles === true && !revoked && { workspaceFiles }), ...(deviceKey && { deviceKey }),
         ...(cloudDeviceId && { cloudDeviceId }),
         ...(deviceIcon && !revoked && { deviceIcon }) })),
       pending: [...this.pending].filter(([, p]) => p.expiresAt > this.now() && p.status === "pending")

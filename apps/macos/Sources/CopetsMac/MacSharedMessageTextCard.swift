@@ -175,7 +175,7 @@ final class ReplyActionBar: NSStackView {
     }
 
     func configure(_ row: AppKitChatTimelineRow, fork: @escaping () -> Void) {
-        let identity = MessageTextSelectionIdentity(sessionID: row.sessionID, rowID: row.id)
+        let identity = MessageTextSelectionIdentity(sessionID: row.sessionID, rowID: row.id, itemID: row.resourceItemID)
         if copyIdentity != identity || !row.showsReplyActions {
             copyIdentity = row.showsReplyActions ? identity : nil
             if let reset = copyReset {
@@ -269,8 +269,7 @@ private struct ReplyActions: NSViewRepresentable {
 private struct MessageTextSelectionIdentity: Equatable {
     let sessionID: String?
     let rowID: String
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.sessionID == rhs.sessionID && lhs.rowID == rhs.rowID }
+    let itemID: String?
 }
 private struct MessageTextSelectionKey: EnvironmentKey {
     static let defaultValue: MessageTextSelectionIdentity? = nil
@@ -465,7 +464,7 @@ struct MacSharedMessageTextCard: View {
         .frame(height: layout.awaitingBody && layout.cardHeight > 0 ? layout.cardHeight : nil, alignment: .top)
         .environment(\.conversationSkin, skin)
         .environment(\.messageTextSelectionIdentity, MessageTextSelectionIdentity(
-            sessionID: row.sessionID, rowID: row.id))
+            sessionID: row.sessionID, rowID: row.id, itemID: row.resourceItemID))
         .environment(\.messageTextContextMenu, contextMenu)
     }
 
@@ -845,7 +844,7 @@ private struct MacMessageProseRegion: View {
                         let viewport = max(20, floor(width))
                         ConversationMarkdownTableView(table: table, layout: tableLayout,
                             viewportWidth: heldTableWidth ?? viewport,
-                            openLink: { _ = MessageLinkOpener.handle($0, baseDirectory: baseDirectory, sourceSessionID: selectionIdentity?.sessionID) })
+                            openLink: { _ = MessageLinkOpener.handle($0, baseDirectory: baseDirectory, sourceSessionID: selectionIdentity?.sessionID, sourceItemID: selectionIdentity?.itemID) })
                             .frame(width: viewport, height: tableLayout.height, alignment: .topLeading)
                             .clipped()
                             .contentShape(Rectangle())
@@ -1733,6 +1732,7 @@ struct MeasuredMessageText: NSViewRepresentable {
         view.identifier = identifier
         view.linkBaseDirectory = baseDirectory
         view.linkSessionID = selectionIdentity?.sessionID
+        view.linkItemID = selectionIdentity?.itemID
         view.cardContextMenu = contextMenu ?? inheritedMenu
         if view.textContainer?.maximumNumberOfLines != maximumLines { view.textContainer?.maximumNumberOfLines = maximumLines }
         let mode: NSLineBreakMode = maximumLines > 0 ? .byTruncatingTail : .byWordWrapping

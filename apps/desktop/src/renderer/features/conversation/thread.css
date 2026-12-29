@@ -171,3 +171,8 @@ audio {max-width:100%;height:34px}
 .details section {grid-template-columns:minmax(0,1fr);font-size:12px;user-select:text}
 .details h3 {font-size:13px}
 .details .warning {margin-top:12px;font-size:12px}
+
+.file-link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.message .file-link { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.file-link:hover, .file-link:focus-visible { background: color-mix(in srgb, currentColor 10%, transparent); }
+.file-link + pre { overflow: auto; max-height: 26rem; user-select: text; }

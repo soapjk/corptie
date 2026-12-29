@@ -11,7 +11,7 @@
 .separator:hover::after,.separator:focus-visible::after,.detail-edge:hover::after,.detail-edge:focus-visible::after {background:var(--soft)}
 .resizing,.resizing * {cursor:col-resize!important;transition:none!important;animation:none!important;user-select:none!important}
 
-.outline-toolbar {height:36px;padding:0 6px 0 var(--controls);gap:3px;justify-content:flex-start}
+.outline-toolbar {height:36px;padding:0 6px 0 calc(var(--controls) + 86px);gap:3px;justify-content:flex-start}
 .outline-toolbar .spacer {flex:1}
 .outline-toolbar .account-link {min-width:26px;flex:0 1 auto;height:28px;padding:0 2px;gap:4px}
 .outline-toolbar .icon {color:var(--ink)}

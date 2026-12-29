@@ -114,7 +114,7 @@ try {
     assert.equal(await sessionButton(p, '项目讨论').count(), 1)
     const geometry = await p.evaluate(() => {
       const box = s => document.querySelector(s).getBoundingClientRect()
-      const centers = ['.account-link','.device-trigger','.outline-toolbar button[aria-label="搜索项目和会话记录"]',
+      const centers = ['.window-device .device-trigger','.account-link','.outline-toolbar button[aria-label="搜索项目和会话记录"]',
         '.outline-toolbar button[aria-label="侧栏选项"]','.create-session'].map(s => box(s))
       const nav = box('.rail')
       const work = box('.session-sidebar')

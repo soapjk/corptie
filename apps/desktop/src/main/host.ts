@@ -1,5 +1,5 @@
 import type { Management } from '../bridge/management'
-import type { Catalog, Desktop, Draft, Feed, Hit, Host, Listing, Project, Session, Update } from '../bridge/api'
+import type { Catalog, Category, Control, Desktop, Draft, Feed, Hit, Host, Listing, Project, Session, Update } from '../bridge/api'
 
 export type Channel = {
   start(): Promise<Feed>
@@ -10,8 +10,9 @@ export type Channel = {
   media: Desktop['media']
   close(): void
 }
-export interface Source extends Pick<Desktop, 'control' | 'history' | 'quick' | 'receipt' | 'changeSession' | 'inspect' | 'files' | 'usage' | 'abilities'> {
+export interface Source extends Pick<Desktop, 'history' | 'quick' | 'receipt' | 'changeSession' | 'inspect' | 'files' | 'usage' | 'abilities'> {
   // The IPC layer resolves the device before calling its source.
+  control(category: Category, cursor: string | null): Promise<Listing<Control>>
   projects(cursor: string | null): Promise<Listing<Project>>
   sessions(cursor: string | null, archived?: boolean): Promise<Listing<Session>>
   search(q: string, cursor: string | null): Promise<Listing<Hit>>

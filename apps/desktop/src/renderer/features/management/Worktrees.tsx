@@ -19,7 +19,7 @@ export function Worktrees({ item, host, operation, refresh }: {
   const [target, choose] = useState<Tree>()
   const [query, search] = useState('')
   const [pending, filter] = useState(false)
-  const { value, error } = useLoad(() => window.desktop.inventory(item.id), item.id)
+  const { value, error } = useLoad(() => window.desktop.inventory(host.scope, item.id), item.id)
   const main = value?.trees.find(t => t.isMain)?.branchName || '主分支'
   const rows = value?.trees.filter(t => (!pending || (t.pendingIntegration || t.dirty || t.behindMain || t.aheadOfMain)) &&
     (t.branchName || '独立工作树').toLowerCase().includes(query.trim().toLowerCase()))

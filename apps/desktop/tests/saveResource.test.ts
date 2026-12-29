@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { saveResource } from '../src/main/saveResource'
+import { canOpenDocument, saveAtomically, saveResource } from '../src/main/saveResource'
 import { RemoteManagement } from '../src/main/management'
 import type { Host } from '../src/bridge/api'
 
@@ -32,4 +32,18 @@ test('authorized download writes only an intact pinned version and cleans up int
     if (fault) { await assert.rejects(write); assert.deepEqual(await readdir(dir), []) }
     else { await write; assert.ok((await readFile(path)).equals(bytes)) }
   }
+})
+
+test('open only a completed copy whose chosen extension matches an approved MIME type', async t => {
+  assert.equal(canOpenDocument('Report.PDF', 'application/pdf; charset=utf-8'), true)
+  assert.equal(canOpenDocument('Book.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), true)
+  for (const name of ['report.pdf.exe', 'report.pdf ', 'report.html', 'report.xlsm', 'report:other.pdf', 'con.pdf', 'report\u202epdf.pdf'])
+    assert.equal(canOpenDocument(name, 'application/pdf'), false)
+  assert.equal(canOpenDocument('report.pdf', 'text/html'), false)
+  assert.equal(canOpenDocument('notebook.cmd', 'text/plain'), false)
+  const dir = await mkdtemp(join(tmpdir(), 'corptie-cancel-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await assert.rejects(saveAtomically(join(dir, 'file.txt'), () => { throw new Error('TARGET_CHANGED') },
+    file => file.writeFile('content')), /TARGET_CHANGED/)
+  assert.deepEqual(await readdir(dir), [])
 })

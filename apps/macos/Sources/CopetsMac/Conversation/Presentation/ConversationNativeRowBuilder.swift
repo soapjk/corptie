@@ -374,6 +374,7 @@ struct ConversationNativeRowBuilder {
             row.coordinationEvent = event
         }
         if case .message(let item) = entry.kind {
+            row.resourceItemID = item.timelineIsWithdrawn ? nil : item.id
             row.interaction = item.interaction
             row.interactionSourceID = item.interaction == nil ? nil : item.id
             row.failedSubmissionID = item.sourceType == "local_delivery_failed" ? item.id : item.localRetryMessageID

@@ -87,6 +87,20 @@ export function isText(mime: string) {
 
 export const previewURL = 'corptie-ui://preview/'
 export const previewByteLimit = 2 * 1024 * 1024
+const openableFiles = new Map<string, string[]>([
+  ['application/pdf', ['pdf']],
+  ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['docx']],
+  ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ['xlsx']],
+  ['application/vnd.openxmlformats-officedocument.presentationml.presentation', ['pptx']],
+  ['text/plain', ['txt', 'md']], ['text/markdown', ['md', 'markdown']], ['text/csv', ['csv']],
+  ['application/json', ['json']], ['image/png', ['png']], ['image/jpeg', ['jpg', 'jpeg']],
+  ['image/gif', ['gif']], ['image/webp', ['webp']], ['image/heic', ['heic']]
+])
+
+export function documentSuffixes(mime: string) {
+  return openableFiles.get(mime.split(';', 1)[0]!.trim().toLowerCase())
+}
+
 export function isHTML(mime: string) {
   return mime.split(';', 1)[0].trim().toLowerCase() === 'text/html'
 }

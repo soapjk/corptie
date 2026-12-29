@@ -4,6 +4,57 @@ import Testing
 @testable import CorptieClientCore
 
 @Suite struct ClientResourceTests {
+    @Test func remoteFileRequestPinsTheMessageAndReleasesTheCopy() async throws {
+        let endpoint = try BackendEndpoint(#require(URL(string: "http://127.0.0.1")))
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/sessions/session:one/resources")
+            let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(items.contains(.init(name: "itemId", value: "original:42")))
+            #expect(items.contains(.init(name: "path", value: "/work/A B.md")))
+            return (Data("content".utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "text/plain; charset=utf-8"])))
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let url: URL
+        do {
+            let file = try await ClientSessionAPI(transport: transport).messageFile(
+                sessionId: "session:one", itemId: "original:42", path: "/work/A B.md")
+            url = file.url
+            #expect(file.fileName == "A B.md")
+            #expect(try Data(contentsOf: url) == Data("content".utf8))
+            withExtendedLifetime(file) {}
+        }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        await #expect(throws: ClientConnectionError.invalidResponse) {
+            try await ClientResourceExport.temporaryFile(Data(), named: "../unsafe", mimeType: "text/plain")
+        }
+    }
+
+    @Test func workspaceRequestsUseTheOriginalSessionAndRejectChangedBindings() async throws {
+        let endpoint = try BackendEndpoint(#require(URL(string: "http://127.0.0.1")))
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/sessions/worker/workspace-files")
+            #expect(request.httpMethod == "POST")
+            let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+            let response: String
+            if body["action"] == "list" {
+                #expect(body == ["action": "list", "path": ""])
+                response = #"{"schemaVersion":1,"binding":"one","entries":[{"name":"Report.pdf","directory":false}]}"#
+            } else {
+                #expect(body == ["action":"read","path":"Report.pdf","binding":"one"])
+                response = #"{"schemaVersion":1,"binding":"two","mimeType":"application/pdf","dataBase64":"eA=="}"#
+            }
+            return (Data(response.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let api = ClientSessionAPI(transport: transport)
+        let directory = try await api.workspaceDirectory(sessionId: "worker", path: "", binding: nil)
+        #expect(directory.entries.first?.name == "Report.pdf")
+        await #expect(throws: ClientConnectionError.invalidResponse) {
+            try await api.workspaceFile(sessionId: "worker", path: "Report.pdf", binding: directory.binding)
+        }
+    }
+
     @Test func workspaceLinksPreserveThePinAndAreReadFromTheIssuingDevice() async throws {
         let hash = String(repeating: "a", count: 64)
         let url = try #require(URL(string: "artifact:shared%3Adoc?version=2&hash=\(hash)&referenceId=pin%3Aone"))

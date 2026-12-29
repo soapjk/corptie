@@ -1272,9 +1272,20 @@ public struct ClientSessionAPI: Sendable {
     }
     /// Raw bytes of one managed attachment (`nil` when the host no longer has it). Callers decode off-main.
     public func resource(sessionId: String, itemId: String, path: String) async throws -> Data {
-        let request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "resources"],
+        try await resourceResponse(sessionId: sessionId, itemId: itemId, path: path).0
+    }
+
+    public func messageFile(sessionId: String, itemId: String, path: String) async throws -> ClientResourceExport {
+        let (bytes, response) = try await resourceResponse(sessionId: sessionId, itemId: itemId, path: path)
+        guard let mimeType = response.mimeType, bytes.count <= 20 * 1024 * 1024 else { throw ClientConnectionError.invalidResponse }
+        return try await .temporaryFile(bytes, named: (path as NSString).lastPathComponent, mimeType: mimeType)
+    }
+
+    private func resourceResponse(sessionId: String, itemId: String, path: String) async throws -> (Data, HTTPURLResponse) {
+        var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "resources"],
             query: [URLQueryItem(name: "itemId", value: itemId), URLQueryItem(name: "path", value: path)])
-        return try await transport.data(for: request).0
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return try await transport.data(for: request)
     }
 
     public func voice(sessionId: String, itemId: String, index: Int, attachment: ClientVoiceAttachment) async throws -> Data {
@@ -1528,5 +1539,53 @@ public struct ClientSessionAPI: Sendable {
             throw ClientConnectionError.invalidResponse
         }
         return try ClientDecodingDiagnostics.decode(Value.self, from: data, context: request.url?.path ?? "client-api")
+    }
+}
+
+public struct ClientWorkspaceDirectory: Decodable, Sendable {
+    public struct Entry: Decodable, Identifiable, Sendable {
+        public var id: String { name }
+        public let name: String
+        public let directory: Bool
+    }
+    public let binding: String
+    public let entries: [Entry]
+    public let nextCursor: String?
+}
+
+extension ClientSessionAPI {
+    private struct FileRequest: Encodable {
+        let action: String
+        let path: String
+        let binding: String?
+        var cursor: String?
+    }
+
+    public func workspaceDirectory(sessionId: String, path: String, binding: String?, cursor: String? = nil) async throws -> ClientWorkspaceDirectory {
+        let request = try postRequest(path: ["client", "v1", "sessions", sessionId, "workspace-files"],
+            body: FileRequest(action: "list", path: path, binding: binding, cursor: cursor))
+        let page: ClientWorkspaceDirectory = try await read(request)
+        guard !page.binding.isEmpty, binding == nil || page.binding == binding, page.entries.count <= 128,
+              page.nextCursor == nil || (page.nextCursor != cursor && !page.entries.isEmpty),
+              Set(page.entries.map(\.name)).count == page.entries.count,
+              page.entries.allSatisfy({ !$0.name.isEmpty && !$0.name.hasPrefix(".") &&
+                  !$0.name.contains(where: { "/\\:\0".contains($0) }) })
+        else { throw ClientConnectionError.invalidResponse }
+        return page
+    }
+
+    public func workspaceFile(sessionId: String, path: String, binding: String) async throws -> ClientResourceExport {
+        struct Contents: Decodable {
+            let binding: String
+            let mimeType: String
+            let dataBase64: Data
+        }
+        let request = try postRequest(path: ["client", "v1", "sessions", sessionId, "workspace-files"],
+            body: FileRequest(action: "read", path: path, binding: binding))
+        let contents: Contents = try await read(request)
+        guard contents.binding == binding, !binding.isEmpty, contents.dataBase64.count <= 4 * 1024 * 1024 else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return try await .temporaryFile(contents.dataBase64, named: (path as NSString).lastPathComponent, mimeType: contents.mimeType)
     }
 }

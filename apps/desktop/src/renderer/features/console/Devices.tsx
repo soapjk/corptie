@@ -83,16 +83,9 @@ function usePickerState() {
   const [open, show] = useState(false)
   return { query, search, open, show }
 }
-// Keep a management page's picker alive across transitions between its
-// capability notice and live inventory. Never retain the old inventory.
-const Picker = createContext<ReturnType<typeof usePickerState> | null>(null)
-export function DevicePickerScope({ children }: { children: ReactNode }) {
-  return <Picker.Provider value={usePickerState()}>{children}</Picker.Provider>
-}
 export function DeviceSelector() {
   const { directory, load, issue, busy, refresh, selected } = useDevices()
-  const local = usePickerState()
-  const { query, search, open, show } = useContext(Picker) ?? local
+  const { query, search, open, show } = usePickerState()
   const devices = directory?.devices ?? []
   const selection = directory?.selection ?? null
   const all = devices.map(row => row.id)

@@ -8,7 +8,7 @@ import { seedDraft } from '../conversation/Composer'
 import type { Creation } from '../../../client/creation'
 import { Create, Find, NewProject } from './Dialogs'
 import { Boundary, useSidebar } from '../../app/Sidebar'
-import { DeviceNotice, DeviceSelector, useDevices } from './Devices'
+import { DeviceNotice, useDevices } from './Devices'
 import { rawID, scoped, scopeOf } from '../../../bridge/devices'
 import { useInventory, readChatBots, readProjects, readArchive, readSessions } from './useInventory'
 import { sessionRow, titleDevice } from './inventory'
@@ -136,7 +136,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       searching(true)
     } else if (navigation.id) {
       searching(false)
-      setTarget({ session: scoped(host.scope, navigation.id) })
+      setTarget({ session: navigation.id })
     }
   }, [navigation, host.scope, restore])
   useEffect(() => {
@@ -275,14 +275,13 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) searching(false) }}>
       <header className="outline-toolbar">
         <button className="account-link" aria-label="我的账号" title="我的账号" onClick={account}><AccountIdentity/></button>
-        <DeviceSelector/>
         <span className="spacer"/>
         <IconButton label={search ? '关闭搜索' : '搜索项目和会话记录'} aria-pressed={search} onClick={() => searching(!search)}>
           {search ? <X size={15}/> : <Search size={16}/>}
         </IconButton>
         <OutlineOptions mode={mode} order={order} archive={archive} view={setMode} sort={sort} refresh={refresh}
           toggleArchive={() => { searching(false); inspect(undefined); setArchive(!archive) }}/>
-        {host.local && <IconButton label="新建本机项目" onClick={() => showProject(true)}><FolderPlus size={15}/></IconButton>}
+        {host.local && routes.has(host.scope) && <IconButton label="新建本机项目" onClick={() => showProject(true)}><FolderPlus size={15}/></IconButton>}
         <IconButton className="create-session" label="新建会话" disabled={!start} onClick={start}><SquarePen size={15}/></IconButton>
       </header>
       {search && <Field autoFocus value={query} onChange={setQuery} label="搜索项目和会话记录"/>}
@@ -306,7 +305,6 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       </div>
     </aside>
     {folded && <div className="compact-tools">
-      <DeviceSelector/>
       <IconButton label="搜索项目和会话记录" onClick={() => { restore(); searching(true) }}><Search size={16}/></IconButton>
       <IconButton className="create-session" label="新建会话" disabled={!start} onClick={start}><SquarePen size={15}/></IconButton>
     </div>}

@@ -15,6 +15,10 @@ export type Session = {
   logicalSessionId?: string; parentLogicalSessionId?: string
 }
 export type SessionChange = { action: 'rename'; title: string } | { action: 'archive'; archived: boolean }
+export type FolderRequest = { path: string; binding?: string; cursor?: string }
+export type FolderPage = { binding: string; entries: { name: string; directory: boolean }[]; nextCursor: string | null }
+export type SessionFile = { source: 'workspace'; binding: string; path: string } | { source: 'message'; itemId: string; path: string }
+export type FileResult = { status: 'opened' | 'saved' | 'openFailed' | 'canceled' } | { status: 'text'; content: string }
 export type Files = { items: { title: string; version?: number }[]; next?: number }
 export type Details = {
   summary?: string; directory?: string; branch?: string; role?: string; projectDescription?: string
@@ -104,14 +108,21 @@ export type LoginState = { enabled: boolean; pending: boolean; accounts: {
 export type ShareScope = 'workspace' | 'directory'
 export type Sharing = { update?: 'client' | 'cloud'; connected?: boolean; trusted?: {id: string; displayName: string}[]; enabled: boolean; roots: string[]; unavailable?: boolean }
 
-export interface Desktop extends Management {
+// Client calls must supply the grant before raw identifiers. The resolved
+// management client already belongs to a single authenticated transport.
+type ManagementRead = 'automation' | 'inventory' | 'resources' | 'resource' | 'readVersion' | 'health'
+type ScopedManagement = Omit<Management, ManagementRead> & {
+  [K in ManagementRead]: (scope: string, ...args: Parameters<Management[K]>) => ReturnType<Management[K]>
+}
+export interface Desktop extends ScopedManagement {
   codex(action: 'account' | 'login' | 'select' | 'cancelLogin', accountId?: string): Promise<LoginState>
   sharing(scope: ShareScope | 'cloud', action: 'status' | 'enable' | 'disable', peerIDs?: string[]): Promise<Sharing | null>
   invitation(scope: ShareScope): Promise<{ code: string; expires: number }>
   preferences(scope: string, input: PreferenceAction): Promise<PreferenceReply>
   changeAbility(key: string, input: AbilityChange): Promise<{ resourceVersion: number; abilities: Ability[] }>
   localProject(name: string): Promise<{ id: string; name: string } | null>
-  exportVersion(scope: string, id: string, version: number, revision: number): Promise<boolean>
+  exportVersion(scope: string, id: string, version: number, revision: number, intent: 'save' | 'open'):
+    Promise<'canceled' | 'saved' | 'opened' | 'openFailed'>
   copy(text: string): Promise<void>
   boot(): Promise<Boot>
   accountPicture(revision: string): Promise<string>
@@ -121,7 +132,7 @@ export interface Desktop extends Management {
   projects(cursor: string | null, scope?: string): Promise<Listing<Project>>
   sessions(cursor: string | null, archived?: boolean, scope?: string): Promise<Listing<Session>>
   search(q: string, cursor: string | null, scope: string): Promise<Listing<Hit>>
-  control(category: Category, cursor: string | null): Promise<Listing<Control>>
+  control(scope: string, category: Category, cursor: string | null): Promise<Listing<Control>>
   cancelPair(): Promise<void>
   catalog(project: string | null, provider: string | undefined, scope: string): Promise<Catalog>
   create(input: Draft, scope: string): Promise<string>
@@ -134,6 +145,8 @@ export interface Desktop extends Management {
   command(id: string, command: Command): Promise<void>
   changeSession(id: string, change: SessionChange): Promise<void>
   inspect(id: string): Promise<Details>
+  folder(id: string, input: FolderRequest): Promise<FolderPage>
+  sessionFile(id: string, input: SessionFile): Promise<FileResult>
   files(id: string, offset: number): Promise<Files>
   usage(id: string): Promise<Usage>
   abilities(id: string): Promise<Ability[]>

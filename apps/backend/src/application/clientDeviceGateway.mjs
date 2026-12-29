@@ -1,3 +1,4 @@
+import { canReadWorkspaceFiles, workspaceFiles } from "./clientWorkspaceFiles.mjs";
 import { sessionOwnerRoute, workspacePath } from "./hostWorkspaceRelay.mjs";
 import { localDeviceIcon } from "./deviceIcon.mjs";
 import { currentBuild } from "./backendBuildInfo.mjs";
@@ -309,7 +310,7 @@ export class ClientDeviceGateway {
       const worktreeRepositoryJobs = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/integration-jobs$/.exec(path);
       const worktreeJob = /^\/client\/v1\/worktrees\/jobs\/([^/]+)$/.exec(path);
       const worktreeJobAction = /^\/client\/v1\/worktrees\/jobs\/([^/]+)\/actions\/([^/]+)$/.exec(path);
-      const conversation = /^\/client\/v1\/sessions\/([^/]+)\/(fork|messages|message-deliveries|quick-messages|stop|capabilities|composer|conversation-commands|worker-sessions|session-startup|read-receipt|images|audio|resources|usage|approval|user-input|collaboration-confirmation)$/.exec(path);
+      const conversation = /^\/client\/v1\/sessions\/([^/]+)\/(fork|messages|message-deliveries|quick-messages|stop|capabilities|composer|conversation-commands|worker-sessions|session-startup|read-receipt|images|audio|resources|workspace-files|usage|approval|user-input|collaboration-confirmation)$/.exec(path);
       const commandReceipt = /^\/client\/v1\/commands\/([A-Za-z0-9_-]{8,128})$/.exec(path);
       const checklistRead=/^\/client\/v1\/worker-sessions\/[^/]+\/execution-checklist$/.test(path)&&request.method==='GET';
       if(checklistRead&&[...url.searchParams.keys()].some(key=>key!=='planId'))throw deviceError('REQUEST_NOT_ALLOWED',403);
@@ -1109,6 +1110,20 @@ export class ClientDeviceGateway {
             "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
           return response.end(data);
         }
+        if (conversation[2] === "workspace-files") {
+          if (request.method !== "POST" || !this.sessionAPI.readSession) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
+          const authorize = () => {
+            const actor = this.authenticateRequest(request);
+            if (!this.resourceWritesAllowed || actor.deviceId !== identity.deviceId ||
+                !canReadWorkspaceFiles(actor, this.authority.state.devices)) throw deviceError("WORKSPACE_FILES_DENIED", 403);
+          };
+          authorize();
+          const input = await body(request, 16 * 1024);
+          const result = await workspaceFiles(input, async () =>
+            (await this.sessionAPI.readSession(sessionId, { includeWorkspaceFiles: true }))?.workspaceFiles);
+          authorize();
+          return reply(response, 200, result);
+        }
         if (conversation[2] === "resources") {
           if (request.method !== "GET") throw deviceError("ROUTE_NOT_AVAILABLE", 404);
           const resource = await this.sessionAPI.resource(identity, sessionId, url.searchParams);
@@ -1385,7 +1400,7 @@ export class ClientDeviceGateway {
         if (!this.hostRelay.ssh) throw deviceError("SSH_CONNECTION_UNAVAILABLE", 503);
         return await handleBackendUpgrade(request.url, input, response, this.hostRelay, this.authority.state.serverId, reply);
       }
-      if (request.method === "POST" && ["/internal/client-devices/remote-access",
+      if (request.method === "POST" && ["/internal/client-devices/remote-access", "/internal/client-devices/workspace-files",
           "/internal/client-devices/connected-host", "/internal/client-devices/open-desktop-host"].includes(request.url)) {
         if (!this.resourceWritesAllowed || !isDesktopRequest(request) || !isLocalAdmin(request, this.authority, bearer(request))
             || request.headers["x-corptie-host-key"] !== undefined) throw deviceError("ADMIN_AUTH_REQUIRED", 403);
@@ -1396,7 +1411,10 @@ export class ClientDeviceGateway {
           return reply(response, 200, await this.hostRelay.open({ connectionId: input.connectionId, deviceId: this.authority.state.serverId }));
         }
         if (request.url.endsWith("/connected-host")) return this.hostRelay.connectedHost(input, response);
-        await this.authority.setRemoteAccess(input);
+        if (request.url.endsWith("/workspace-files")) {
+          if (request.headers["x-corptie-relay-cloud-device-id"] !== undefined) throw deviceError("ADMIN_AUTH_REQUIRED", 403);
+          await this.authority.setWorkspaceFiles(input);
+        } else await this.authority.setRemoteAccess(input);
         return reply(response, 200, this.status?.() ?? this.deviceInventory());
       }
       if (request.method === "POST" && request.url === "/internal/client-devices/revoke-incoming-host") {
