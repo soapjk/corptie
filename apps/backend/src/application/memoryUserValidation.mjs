@@ -1,4 +1,4 @@
-import { isWorkerMemorySource } from "./memorySourceSession.mjs";
+import { canAccessWorkerMemory, isWorkerMemorySource } from "./memorySourceSession.mjs";
 import { MEMORY_OWNER_TYPES, validateMemoryClassification } from "./memoryTaxonomy.mjs";
 
 // 记忆字段校验：ownerType/ownerId/kind/content 必填，缺失即 400（防 owner_id=null 撞 NOT NULL）。
@@ -83,7 +83,7 @@ export function validateMemoryRecallScope(store, scope) {
     const session = store.getSession(scope.sessionId);
     if (!session || session.deletedAt) throw apiError("SESSION_NOT_FOUND", `Session not found: ${scope.sessionId}`, 404);
     if (session.agentId !== scope.agentId || (scope.projectId && session.projectId !== scope.projectId)
-      || (task && !isWorkerMemorySource(task, session))) {
+      || (task && !canAccessWorkerMemory(store, task, session))) {
       throw apiError("MEMORY_SCOPE_MISMATCH", "Session does not match the requested Memory scope.", 400);
     }
   }

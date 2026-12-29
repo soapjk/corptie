@@ -1,7 +1,22 @@
 import { ordinaryWorker } from "../../coordinationWorkerSession.mjs";
+import { sessionOwnershipJoinsSQL } from "../../storedSessionProjection.mjs";
 export function createCoordinationProgressRecords(store) {
   return {
-    recentTurns(sessionId) {
+    historyScope(sessionId) {
+      // Resolve both kinds of shadow through the same unambiguous, same-project
+      // ownership projection as the sidebar. Never follow a caller-supplied owner.
+      return store.selectOne(`SELECT sessions.id AS sessionId, projection_request.status AS requestStatus
+        FROM sessions ${sessionOwnershipJoinsSQL}
+        WHERE sessions.id=(SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=COALESCE(
+          (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id=?),
+          (SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)))
+          AND projection_main.logical_session_id IS NOT NULL
+          AND projection_logical.session_kind='worker' AND projection_logical.deleted_at IS NULL
+          AND projection_logical.archived=0 AND sessions.archived=0 AND sessions.deleted_at IS NULL`,
+      [sessionId,sessionId]);
+    },
+
+    recentTurns({sessionId, requestStatus}) {
       // Read only the selected shadow's recent Turns. Never walk session_events
       // or synthesize chat items, timeline cursors or unread messages. GLOB
       // would favor the turn ID index and sort every match before LIMIT.
@@ -9,16 +24,9 @@ export function createCoordinationProgressRecords(store) {
           started_at AS startedAt, ended_at AS endedAt,
           CASE WHEN json_valid(failure_json) THEN json_extract(failure_json,'$.code') END AS failureCode,
           CASE WHEN json_valid(failure_json) THEN substr(json_extract(failure_json,'$.message'),1,512) END AS reason
-        FROM session_turns WHERE session_id=(
-          SELECT l.legacy_session_id FROM logical_sessions l
-          JOIN coordination_shadow_sessions sh ON sh.shadow_session_id=l.logical_session_id
-          JOIN sessions s ON s.id=l.legacy_session_id
-          WHERE l.logical_session_id=COALESCE((SELECT logical_session_id FROM logical_sessions WHERE logical_session_id=?),
-            (SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?))
-            AND sh.parent_worker_session_id=sh.main_session_id AND l.session_kind='worker'
-            AND l.deleted_at IS NULL AND s.deleted_at IS NULL AND l.archived=0 AND s.archived=0
-        ) AND instr(turn_id,'coordination:')=1
-        ORDER BY COALESCE(ended_at,started_at,updated_at) DESC,rowid DESC LIMIT 20`, [sessionId,sessionId]);
+        FROM session_turns WHERE session_id=?
+          ${requestStatus == null ? "AND instr(turn_id,'coordination:')=1" : ""}
+        ORDER BY COALESCE(ended_at,started_at,updated_at) DESC,rowid DESC LIMIT 20`, [sessionId]);
     },
 
     batch(id) {

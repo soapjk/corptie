@@ -409,6 +409,13 @@
 "离线，重新连接后更新记录" = "Offline. History will refresh on reconnection.";
 "协调记录加载失败" = "Could not load coordination history";
 "暂无协调记录" = "No coordination history yet";
+"请求进度" = "Request progress";
+"这里汇总子任务的协调记录。单条请求的进度可在主会话查看。" = "This session summarizes child tasks. Check the main session for individual requests.";
+"正在准备请求" = "Preparing request";
+"正在处理请求" = "Processing request";
+"请求等待中" = "Request waiting";
+"请求已完成" = "Request completed";
+"请求失败" = "Request failed";
 "清单已停止" = "Checklist stopped";
 "协调已完成" = "Coordination completed";
 "协调中" = "Coordinating";

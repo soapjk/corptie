@@ -1,4 +1,4 @@
-import { isWorkerMemorySource } from "./memorySourceSession.mjs";
+import { canAccessWorkerMemory, sessionMemoryScope } from "./memorySourceSession.mjs";
 import { validatedPreferenceScope } from "./preferenceSelection.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { MEMORY_OWNER_TYPES, validateMemoryClassification, parseMemoryClassification } from "./memoryTaxonomy.mjs";
@@ -324,7 +324,7 @@ export class MemoryOperationService {
     if (!agent) throw operationError("AGENT_NOT_FOUND", `Agent not found: ${actorId}`);
     const sessionId = optionalText(metadata?.sessionId);
     const session = sessionId ? this.store.getSession(sessionId) : null;
-    if (!session || session.deletedAt || session.archived || session.shadowOwnerSessionId || session.sessionPurpose === "coordinationShadow"
+    if (!session || session.deletedAt || session.archived
         || (metadata.logicalSessionId != null && metadata.logicalSessionId !== (session.logicalSessionId
           ?? session.workerSessionId ?? this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId)))
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Memory tools require an authenticated active Session.");
@@ -348,7 +348,9 @@ export class MemoryOperationService {
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The current Session references a missing Project.");
     }
     const task = session.workerSessionId ? this.store.getWorkerSession(session.workerSessionId) : null;
-    if ((session.sessionKind === "worker" || session.workerSessionId) && (!isWorkerMemorySource(task, session) || task.archived)) {
+    const workerBound = session.sessionKind === "worker" || session.workerSessionId
+      || session.shadowOwnerSessionId || session.sessionPurpose === "coordinationShadow";
+    if (workerBound && (!canAccessWorkerMemory(this.store, task, session) || task.archived || task.role_id !== actorId)) {
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The current Session references an invalid Worker Session binding.");
     }
     const owners = new Map([
@@ -362,12 +364,7 @@ export class MemoryOperationService {
       agent,
       session,
       owners,
-      scopes: {
-        sessionId: session.id,
-        agentId: actorId,
-        projectId: session.projectId ?? null,
-        workerSessionId: session.workerSessionId ?? null
-      }
+      scopes: sessionMemoryScope(session, actorId)
     };
   }
 

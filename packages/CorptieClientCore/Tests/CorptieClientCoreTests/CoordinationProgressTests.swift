@@ -4,6 +4,21 @@ import Testing
 
 @Suite("Coordination progress contract")
 struct CoordinationProgressTests {
+    @Test func requestPreparationAndNativeTurnsRemainDistinct() throws {
+        func history(_ json: String) throws -> ClientCoordinationHistory {
+            try JSONDecoder().decode(ClientCoordinationHistory.self, from: Data(json.utf8))
+        }
+        let preparing = try history(#"{"shadowRole":"request","requestStatus":"preparing","turns":[]}"#)
+        #expect(preparing.requestStatus == "preparing")
+        #expect(preparing.turns.isEmpty)
+        let running = try history(#"{"shadowRole":"request","requestStatus":"running","turns":[{"bindingId":"a","turnId":"native","status":"running"}]}"#)
+        #expect(running.shadowRole == "request")
+        #expect(running.turns.first?.turnId == "native")
+        let previous = try history(#"{"turns":[]}"#)
+        #expect(previous.shadowRole == nil)
+        #expect(previous.requestStatus == nil)
+    }
+
     @Test func shadowHistoryPreservesDiagnosticsAndSeparatesBindings() throws {
         let turns = try JSONDecoder().decode([ClientCoordinationTurn].self, from: Data("""
         [{"bindingId":"one","turnId":"coordination:a","status":"failed","failureCode":"CHECKLIST_CONTINUATION_RETIRED"},

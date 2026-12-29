@@ -163,21 +163,22 @@ test("recent history uses the per-session time index, retains failures, and leav
   });
   const store = await f.worker();
   const progress = new AsyncCoordinationProgressService({ store });
-  const turns = await progress.recentTurns("logical:shadow");
+  const { turns, shadowRole } = await progress.history("logical:shadow");
+  assert.equal(shadowRole, "summary");
   assert.equal(turns.length, 20);
   assert.equal(turns[0].turnId, "coordination:23");
   assert.equal(turns[1].reason, "diagnostic 22");
   assert.equal(turns[2].failureCode, "CHECKLIST_CONTINUATION_RETIRED");
-  assert.deepEqual(await progress.recentTurns("logical:main"), []);
+  assert.deepEqual(await progress.history("logical:main"), { turns: [] });
   const response = await new Promise(resolve => handleSessionTimelineHttpRequest({
     request: { method: "GET" }, url: new URL("http://localhost/sessions/logical%3Ashadow/coordination-history"), store,
     sendJson: (_, status, body) => resolve({ status, body }), unifiedErrorStatus: () => 500
   }));
-  assert.deepEqual(response, { status: 200, body: { turns } });
+  assert.deepEqual(response, { status: 200, body: { turns, shadowRole } });
   assert.equal(f.db.prepare("SELECT count(*) n FROM session_items").get().n, 0);
   const explain = createCoordinationProgressRecords({
     selectAll: (sql, params) => f.db.prepare("EXPLAIN QUERY PLAN " + sql).all(...params)
-  }).recentTurns("logical:shadow").map(row => row.detail).join("\n");
+  }).recentTurns({ sessionId: "logical:shadow" }).map(row => row.detail).join("\n");
   assert.match(explain, /idx_session_latest_settled_time/);
   assert.doesNotMatch(explain, /SCAN session_turns|TEMP B-TREE/);
 });

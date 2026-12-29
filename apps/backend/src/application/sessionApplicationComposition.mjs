@@ -1,5 +1,6 @@
 import { preferencePrompt } from "./preferenceSelection.mjs";
 import { memoryMessageProfile } from "./memoryMessageProfile.mjs";
+import { sessionMemoryScope } from "./memorySourceSession.mjs";
 import { isDirectUserMessageSource } from "./directUserTaskCreationAuthorization.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
@@ -152,16 +153,12 @@ export function createSessionApplicationComposition({
         : null;
       const directUserIntentContext = reference.providerId === "codex-app-server" && toolHostService?.readCurrentEvidence
         ? null : messageContext.directUserIntentContext ?? snapshot.directUserIntentContext;
-      const recallScope = session ? {
-        sessionId: session.id,
-        agentId: session.agentId ?? null,
-        projectId: session.projectId ?? null,
-        workerSessionId: session.workerSessionId ?? null
-      } : null;
+      const recallScope = session ? sessionMemoryScope(session) : null;
+      const topicSessionId = snapshot.topicSessionId ?? reference.sessionId;
       const needsReferences = (snapshot.hasEnabledReferences !== false || messageContext.preparingOrdinary && publishedContexts) && (session?.sessionKind === "worker"
         || session?.sessionKind === "assistantChat" || (session?.sessionKind === "projectChat" && session.projectId));
-      const initialProfile = memoryTopicService?.cachedProfile?.(reference.sessionId)
-        ?? memoryTopicService?.rememberProfile?.(reference.sessionId, snapshot.topicProfile)
+      const initialProfile = memoryTopicService?.cachedProfile?.(topicSessionId)
+        ?? memoryTopicService?.rememberProfile?.(topicSessionId, snapshot.topicProfile)
         ?? { topics: [], contexts: [], keywords: [] };
       const toolContext = {
         actorId: session?.agentId,
@@ -223,13 +220,14 @@ export function createSessionApplicationComposition({
         // Published contexts can serve many sends between rebuilds. Read the
         // latest completed profile and resolve the current intent at send time.
         const topicProfile = memoryMessageProfile(currentMessage,
-          memoryTopicService?.cachedProfile?.(reference.sessionId) ?? initialProfile,
+          memoryTopicService?.cachedProfile?.(topicSessionId) ?? initialProfile,
           { projectProfile: snapshot.projectProfile, personalChat });
         const discoveryContext = personalChat && session.agentId && toolDiscovery?.prompt
           && agentProviderRegistry.supports?.(reference.providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)
           && toolHostService.catalog?.canExecute("corptie_memory_search", toolContext)
           ? { ...toolDiscovery, prompt: toolDiscovery.prompt + "\n" + MEMORY_LOOKUP_GUIDANCE } : toolDiscovery;
-        memoryTopicService?.noteMessage?.(session, currentMessage);
+        // Only the original conversation supplies messages for topic classification.
+        if (topicSessionId === reference.sessionId) memoryTopicService?.noteMessage?.(session, currentMessage);
         let memoryContext = null, recallDecision = null, globalPreferenceContext = null;
         const globalPreferences = recallScope
           ? await measure("preferences", () => recallService?.applicablePreferences?.(recallScope,

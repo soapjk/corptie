@@ -1,5 +1,6 @@
 import { MEMORY_OWNER_TYPES } from "../../application/memoryTaxonomy.mjs";
-import { isWorkerMemorySource } from "../../application/memorySourceSession.mjs";
+import { canAccessWorkerMemory, isWorkerMemorySource } from "../../application/memorySourceSession.mjs";
+import { createCoordinationDelegationRecords } from "./business/coordinationDelegation.mjs";
 import { writePreferenceIndex, readPreferenceCandidates } from "../preferenceIndex.mjs";
 import { memorySequenceSource } from "../historyReadSources.mjs";
 import { readSnapshotEntries, snapshotFields } from "../memoryRecallVersions.mjs";
@@ -13,7 +14,7 @@ const validMemoryOwner = "(owner_type <> 'workerSession' OR worker_session_id = 
 // Session readers enforce existing association rules on the same Store snapshot.
 // Transactions and connection ownership stay with the caller.
 export class MemorySkillRepository {
-  constructor({ getDatabase, selectAll, selectOne, scheduleSave, getWorkerSession, getSession, afterCommit, runInTransaction }) {
+  constructor({ getDatabase, selectAll, selectOne, scheduleSave, getWorkerSession, getSession, getLogicalSession, afterCommit, runInTransaction }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
@@ -22,6 +23,8 @@ export class MemorySkillRepository {
     this.runInTransaction = runInTransaction;
     this.getWorkerSession = getWorkerSession;
     this.getSession = getSession;
+    this.getLogicalSession = getLogicalSession;
+    this.records = { coordinationDelegation: createCoordinationDelegationRecords(this) };
   }
 
   get db() {
@@ -415,11 +418,19 @@ export class MemorySkillRepository {
         "Worker Session memories cannot be created before execution starts."
       );
     }
-    const sourceSession = input.sourceSessionId === task.legacy_session_id ? this.getSession(task.legacy_session_id) : null;
-    if (!isWorkerMemorySource(task, sourceSession)) {
+    const sourceSession = input.sourceSessionId ? this.getSession(input.sourceSessionId) : null;
+    // An explicit remember event belongs to the calling shadow. Extraction
+    // and manual source claims still require the owner's own transcript.
+    const delegatedRemember = sourceSession?.sessionPurpose === "coordinationShadow" && input.sourceType === "user"
+      && canAccessWorkerMemory(this, task, sourceSession)
+      && this.selectOne(`SELECT 1 FROM session_events WHERE session_id=? AND sequence=?
+        AND type='memory/remember' AND producer='host-tool'
+        AND json_extract(payload_json,'$.memoryId')=? AND json_extract(payload_json,'$.workerSessionId')=?`,
+        [sourceSession.id, input.sourceEventSeqs?.[0] ?? null, input.id ?? null, task.id]);
+    if (!delegatedRemember && !isWorkerMemorySource(task, sourceSession)) {
       throw memoryAssociationError(
         "INVALID_MEMORY_SOURCE_SESSION",
-        "Memory requires the owning Worker’s exact Session projection as its source."
+        "Worker memory requires an owner transcript or an authorized remember event."
       );
     }
     return { workerSessionId };

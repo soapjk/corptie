@@ -859,7 +859,7 @@ export class SessionApplicationService {
     try {
       const assemblyStartedAt = Date.now();
       logSessionMessageLatency(context.latencyTrace, "context_assembly_started");
-      published = await this.publishedContexts?.read(reference);
+      published = await this.publishedContexts?.read(reference, { signal: context.signal });
       const assemble = published?.assemble ?? (ordinary && this.ordinaryContexts.get(ordinary.sessionContext));
       sessionContext = assemble ? await assemble({ ...context, message, dispatchAuditRecords })
         : ordinary ? ordinary.sessionContext : this.resolveMessageContext

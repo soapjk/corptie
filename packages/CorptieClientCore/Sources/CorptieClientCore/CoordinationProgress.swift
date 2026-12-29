@@ -1,5 +1,12 @@
 import Foundation
 
+/// Request preparation can precede the first actual Provider turn.
+public struct ClientCoordinationHistory: Decodable, Sendable, Equatable {
+    public let shadowRole: String?
+    public let requestStatus: String?
+    public let turns: [ClientCoordinationTurn]
+}
+
 /// A read-only record of coordination, independent of chat items and their cursors.
 public struct ClientCoordinationTurn: Decodable, Sendable, Equatable, Identifiable {
     public let turnId: String

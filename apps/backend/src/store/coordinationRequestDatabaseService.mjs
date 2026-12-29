@@ -124,10 +124,10 @@ export class CoordinationRequestDatabaseService {
   }
   prepareRun(id) {
     const row=this.get(id);
-    if(!row || terminal.has(row.status) || row.status === "running" || row.status === "waiting")return null;
+    if(row?.status !== "accepted")return null;
     const main=this.owner(row),session=this.store.getSession(main.sessionId);
     const operation = row.operation_id && this.store.getAgentTask(row.operation_id);
-    if (operation && row.status === "accepted" && this.store.selectOne(
+    if (operation && this.store.selectOne(
       "SELECT 1 FROM pending_user_messages WHERE session_id=? AND operation_id=?", [main.sessionId,operation.operationId])) {
       if (queueBlock(this.store, operation, row.main_session_id)) return null;
       const hold = manualChildHold(this.store,session.workerSessionId);
@@ -163,12 +163,16 @@ export class CoordinationRequestDatabaseService {
       runtimeWorkspaceRoots:delegatedWorktreePaths(this.store,this.store.getWorkerSession(row.parent_worker_session_id),cwd),
       model, reasoningLevel, ...(sandbox && { sandbox, approvalPolicy }), ...(serviceTier && { serviceTier })},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,workerSessionId:session.workerSessionId}};
   }
-  beginExecution(id, { includeConcurrent = false } = {}) {
-    const row=this.get(id);if(!row||terminal.has(row.status))return null;
+  beginExecution(id, { native = false } = {}) {
+    const row=this.get(id);if(row?.status!=="preparing" || row.phase==="native_dispatch")return null;
     const main=this.owner(row);if(!row.shadow_session_id)throw fault('REQUEST_BINDING_UNAVAILABLE');
     const reference=this.resolveReference(row.shadow_session_id);this.assertDelegate(row.shadow_session_id);
-    this.update(id,{status:'running',phase:'reading',attempt:row.attempt+1});this.publishStatus(id);
-    const concurrentRequests = includeConcurrent ? this.store.selectAll(`
+    // Creating a Session does not mean a Provider has accepted a turn.
+    // Mark this attempt before dispatch so duplicate wakes cannot resend it.
+    this.update(id, { status: native ? "preparing" : "running",
+      phase: native ? "native_dispatch" : "reading", attempt: row.attempt + 1 });
+    if (!native) this.publishStatus(id);
+    const concurrentRequests = native ? this.store.selectAll(`
       SELECT request_id AS requestId, message_id AS messageId, status, phase,
         relation, related_request_id AS relatedRequestId
       FROM coordination_requests
@@ -179,9 +183,10 @@ export class CoordinationRequestDatabaseService {
   }
   recordNativeReceipt(id, attempt, sessionId, bindingId, turnId) {
     const row = this.get(id);
-    if (!row || row.status !== "running" || row.attempt !== attempt) return;
+    if (row?.status !== "preparing" || row.phase !== "native_dispatch" || row.attempt !== attempt) return;
     const receipt = { sessionId, bindingId, turnId };
-    this.update(id, {phase:"native_turn", context_json:JSON.stringify({...JSON.parse(row.context_json), nativeReceipt:receipt})});
+    this.update(id, {status:"running", phase:"native_turn", context_json:JSON.stringify({...JSON.parse(row.context_json), nativeReceipt:receipt})});
+    this.publishStatus(id);
     this.settleNativeTurn(row.shadow_session_id, receipt);
   }
   settleNativeTurn(logicalId, receipt) {
