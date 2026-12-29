@@ -2100,18 +2100,22 @@ final class PadConnection {
     }
 
     func refreshAccountProfile() async {
-        guard !additionalHost, !busy, cloudSignedIn else { return }
+        let store = AccountProfileStore.shared
+        guard !additionalHost, !busy, !cloudSignInPreparing, cloudSignedIn,
+              !cloudAccountNeedsRecovery, !store.requiresProfileLogin else { return }
         let generation = cloudAuthGeneration
         do {
             let config = try Self.cloudConfiguration()
             let credential = try await validCloudCredential(config)
-            guard generation == cloudAuthGeneration else { return }
+            guard generation == cloudAuthGeneration, !Task.isCancelled else { return }
             if profileDeviceID != credential.identity.id {
                 let client = try cloudAPI(config, credential.tokens.accessToken)
                 connectProfile(client, deviceID: credential.identity.id)
-            } else {
-                AccountProfileStore.shared.refresh()
             }
+            // Joining the in-flight read also covers the one started by connectProfile.
+            await store.refresh()?.value
+        } catch is CancellationError {
+            return
         } catch {
             if !cloudAccountNeedsRecovery && !cloudNeedsLogin {
                 handleCloudFailure(error, stage: .authentication, generation: generation)

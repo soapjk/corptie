@@ -121,27 +121,51 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testAccountDirectoryAndSecurityRows() throws {
+    private func launchAccount(accessibilityText: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_NATIVE_LAYOUT_TESTS"] = "1"
         app.launchEnvironment["CORPTIE_ACCOUNT_UI_TEST"] = "1"
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        if accessibilityText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityLarge.rawValue]
+        }
+        app.launch()
+        XCTAssertTrue(app.buttons["account.cloud.scope"].waitForExistence(timeout: 30))
+        return app
+    }
+
+    @MainActor
+    func testAccountDirectoryAndSecurityRows() throws {
+        let app = launchAccount()
         func capture(_ name: String) {
             let attachment = XCTAttachment(screenshot: app.screenshot())
             attachment.name = name
             attachment.lifetime = .keepAlways
             add(attachment)
         }
-        app.launch()
         let scope = app.buttons["account.cloud.scope"]
         let password = app.buttons["account.password.recover"]
-        XCTAssertTrue(scope.waitForExistence(timeout: 30))
-        XCTAssertTrue(password.exists)
-        XCTAssertGreaterThanOrEqual(scope.frame.height, 44)
-        XCTAssertLessThan(scope.frame.height, 80)
-        XCTAssertLessThan(password.frame.minY - scope.frame.maxY, 12)
-        XCTAssertLessThan(password.frame.height, 80)
-        XCTAssertTrue(app.staticTexts["当前连接 · 局域网"].exists)
+        XCTAssertEqual(scope.label, "云端资料保管范围")
+        XCTAssertEqual(password.label, "重置登录密码")
+        XCTAssertEqual(scope.frame.height, 52, accuracy: 1)
+        XCTAssertEqual(password.frame.height, 52, accuracy: 1)
+        XCTAssertEqual(password.frame.minY, scope.frame.maxY, accuracy: 1)
+        let registered = app.descendants(matching: .any)["account.registered"].firstMatch
+        XCTAssertTrue(registered.label.contains("注册时间"))
+        XCTAssertFalse(app.staticTexts["当前连接 · 局域网"].exists)
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "account.device."))
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertTrue(rows.element(boundBy: 0).label.contains("本机"))
+        let screen = app.windows.firstMatch.frame
+        for (index, suffix) in [(1, "3F2A91C8"), (2, "7D05BE46")] {
+            let row = rows.element(boundBy: index)
+            XCTAssertTrue(row.label.contains(suffix))
+            XCTAssertFalse(row.label.contains("Cloud"))
+            if screen.height >= 852 {
+                XCTAssertLessThanOrEqual(row.frame.maxY, screen.maxY - 80, "Reserve space for the shared bottom bar")
+            }
+        }
         capture("account")
         scope.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         let done = app.buttons["知道了"]
@@ -166,6 +190,67 @@ final class ConversationNavigationTests: XCTestCase {
         app.swipeUp()
         app.swipeDown()
         capture("devices-scroll")
+    }
+
+    @MainActor
+    func testAccountPullRefreshUpdatesProfileInPlace() {
+        let app = launchAccount()
+        XCTAssertTrue(app.staticTexts["林知夏"].exists)
+        app.swipeDown()
+        XCTAssertTrue(app.staticTexts["林知夏（已更新）"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["我的账号"].buttons["account.profile.edit"].isEnabled)
+        XCTAssertTrue(app.buttons["account.cloud.scope"].isHittable)
+    }
+
+    @MainActor
+    func testAccountToolbarEditPasswordAndSignOutCancellation() {
+        let app = launchAccount()
+        let edit = app.navigationBars["我的账号"].buttons["account.profile.edit"]
+        XCTAssertTrue(edit.isHittable)
+        XCTAssertEqual(app.buttons.matching(identifier: "account.profile.edit").count, 1)
+        XCTAssertFalse(app.buttons["刷新资料"].exists)
+        edit.tap()
+        let name = app.textFields["account.profile.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "林知夏")
+        app.buttons["取消"].tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        app.buttons["account.password.recover"].tap()
+        let email = app.textFields["邮箱"]
+        XCTAssertTrue(email.waitForExistence(timeout: 5))
+        XCTAssertEqual(email.value as? String, "zhixia.lin@example.test")
+        XCTAssertFalse(app.secureTextFields["密码"].exists)
+        app.buttons["返回"].tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        let exit = app.buttons["account.signOut"]
+        if !exit.isHittable { app.swipeUp() }
+        XCTAssertTrue(exit.isHittable)
+        exit.tap()
+        let confirm = app.staticTexts["退出当前 Corptie 账号？"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        if app.buttons["取消"].exists {
+            app.buttons["取消"].tap()
+        } else {
+            // A popover on iPad dismisses when tapping outside it.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.15)).tap()
+        }
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(edit.isHittable)
+    }
+
+    @MainActor
+    func testAccountAccessibilityTextKeepsActionsReachable() {
+        let app = launchAccount(accessibilityText: true)
+        let scope = app.buttons["account.cloud.scope"]
+        let password = app.buttons["account.password.recover"]
+        XCTAssertGreaterThan(scope.frame.height, 52)
+        XCTAssertGreaterThanOrEqual(password.frame.minY, scope.frame.maxY - 1)
+        let manage = app.buttons["account.devices.manage"]
+        for _ in 0..<3 where !manage.isHittable { app.swipeUp() }
+        XCTAssertTrue(manage.isHittable)
+        XCTAssertGreaterThanOrEqual(manage.frame.height, 44)
+        manage.tap()
+        XCTAssertTrue(app.navigationBars["设备管理"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -343,6 +428,20 @@ final class ConversationNavigationTests: XCTestCase {
             XCTAssertEqual(devices.frame, original, id)
             XCTAssertTrue(devices.isHittable, id)
             XCTAssertEqual(app.buttons.matching(identifier: selectorID).count, 1, id)
+            if id == "tab-5" {
+                let account = app.descendants(matching: .any)["settings.account"].firstMatch
+                XCTAssertTrue(account.waitForExistence(timeout: 3))
+                account.tap()
+                let title = app.navigationBars["我的账号"]
+                XCTAssertTrue(title.waitForExistence(timeout: 3))
+                XCTAssertFalse(title.buttons["account.profile.edit"].exists)
+                XCTAssertEqual(bar.frame, tabs)
+                XCTAssertEqual(devices.frame, original)
+                title.buttons.firstMatch.tap()
+                XCTAssertTrue(account.waitForExistence(timeout: 3))
+                XCTAssertEqual(bar.frame, tabs)
+                XCTAssertEqual(devices.frame, original)
+            }
         }
         XCTAssertTrue(first.waitForExistence(timeout: 3))
         if phone {

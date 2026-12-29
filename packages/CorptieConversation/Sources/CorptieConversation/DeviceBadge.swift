@@ -37,8 +37,8 @@ public struct DeviceBadge: View {
         self.side = side
     }
 
-    public init(device: CloudDevice, current: Bool) {
-        self.init(id: device.id.uuidString.lowercased(), icon: current ? .local : device.displayIcon)
+    public init(device: CloudDevice, current: Bool, side: CGFloat = 24) {
+        self.init(id: device.id.uuidString.lowercased(), icon: current ? .local : device.displayIcon, side: side)
     }
 
     public var body: some View {

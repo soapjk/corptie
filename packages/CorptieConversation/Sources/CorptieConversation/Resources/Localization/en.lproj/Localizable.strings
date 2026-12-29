@@ -556,6 +556,7 @@
 "事项进度" = "Item progress";
 "云端保管范围" = "What the cloud stores";
 "云端资料" = "Cloud data";
+"云端资料保管范围" = "What the cloud stores";
 "仅展示最近 100 条引用" = "Showing the 100 most recent references";
 "仅提供 Mac 文件路径，由 BOT 按需读取" = "Share only the Mac path so the BOT can read the file when needed.";
 "仅显示前 3 台设备。可在“管理设备”中查看全部设备或撤销授权。" = "Showing the first three devices. Open Manage Devices to see all devices or revoke access.";
@@ -655,6 +656,7 @@
 "复制路径" = "Copy path";
 "外部网站" = "External site";
 "如果设备丢失，可在“管理设备”中撤销授权。" = "If a device goes missing, revoke access in Manage Devices.";
+"设备丢失时，可在「管理设备」中撤销授权。" = "If you lose a device, revoke its access in Manage devices.";
 "子任务交付记录" = "Subtask delivery history";
 "子任务回收" = "Subtask cleanup";
 "子会话" = "Child session";
@@ -985,6 +987,7 @@
 "重新载入" = "Reload";
 "重新选择文件…" = "Choose another file…";
 "重置密码" = "Reset password";
+"重置登录密码" = "Reset sign-in password";
 "重试交付" = "Retry delivery";
 "重试创建" = "Retry creation";
 "重试加载" = "Retry loading";
@@ -1028,6 +1031,7 @@
 "已连接" = "Connected";
 "连接已离线" = "Offline";
 "正在连接" = "Connecting";
+"正在重连" = "Reconnecting";
 "刷新失败，当前显示上次读取的资料。请刷新后再编辑。" = "Refresh failed. The last saved profile is shown. Refresh before editing.";
 "请检查网络后重试。" = "Check your network connection and try again.";
 "请稍后重试。" = "Try again later.";
@@ -1102,6 +1106,7 @@
 "默认次数" = "Default limit";
 "%lld 次" = "%lld attempts";
 "%lld 台设备" = "Devices — %lld";
+"%lld 台" = "(%lld)";
 "分享此版本…" = "Share this version…";
 "正在准备文件…" = "Preparing file…";
 "文件导出未完成，请重试" = "Couldn’t export the file. Try again.";

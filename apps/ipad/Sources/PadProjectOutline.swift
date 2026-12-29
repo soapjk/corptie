@@ -1234,7 +1234,7 @@ struct PadProjectOutline: View {
             NavigationStack {
                 PadPhoneAccountPage(connection: connection, workspace: workspace)
                     .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
+                        ToolbarItem(placement: .topBarLeading) {
                             Button("完成") { showingAccount = false }.buttonStyle(.corptieInline)
                         }
                     }
