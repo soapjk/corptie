@@ -33,10 +33,10 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertNil(empty.historyLabel(phases: [], languageCode: "en"))
         XCTAssertEqual(empty.activityLabel(phases: [], languageCode: "zh"), "处理中")
         let done = ConversationProcessPresentation(state: .completed, count: 16, duration: "1m 18s")
-        XCTAssertEqual(done.historyLabel(phases: [], languageCode: "zh"), "用时 1 分 18 秒 · 16 步")
-        XCTAssertEqual(done.historyLabel(phases: [], languageCode: "en"), "Worked for 1m 18s · 16 steps")
+        XCTAssertEqual(done.historyLabel(phases: [], languageCode: "zh"), "用时 1 分 18 秒")
+        XCTAssertEqual(done.historyLabel(phases: [], languageCode: "en"), "Worked for 1m 18s")
         let failed = ConversationProcessPresentation(state: .failed, count: 2, duration: "1m 8s")
-        XCTAssertEqual(failed.historyLabel(phases: [], languageCode: "zh"), "处理失败 · 1 分 8 秒 · 2 步")
+        XCTAssertEqual(failed.historyLabel(phases: [], languageCode: "zh"), "处理失败 · 1 分 8 秒")
         let mixed = ConversationProcessPresentation(state: .running, count: 4,
             currentStepTitle: "Checking receipt", subagentCount: 1)
         XCTAssertEqual(mixed.activityLabel(phases: [], languageCode: "en"), "Checking receipt")
@@ -56,23 +56,105 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertTrue(ExecutionPhase.project([]).isEmpty)
     }
 
-    func testSharedSectionsExposeOnlyOpenedStepsAndKeepEarlierHeadingsReachable() {
+    private func tool(_ id: String, name: String, input: String? = nil,
+                      state: ConversationExecutionStep.State = .completed, result: String? = nil) -> ConversationExecutionStep {
+        .init(id: id, kind: .action, state: state, title: name, detail: nil,
+              tool: .init(schemaVersion: 1, toolId: id, name: name, status: "completed", input: input, result: result))
+    }
+
+    func testClockAndHistoryCountOnlyActualCallsAndNeverReplayActivity() throws {
+        let note = ConversationExecutionStep(id: "note", kind: .context, state: .completed,
+            title: "Assistant", detail: "Looking at the export.", sourceType: "agentMessage", isCommentary: true)
+        let read = [tool("s", name: "grep"), tool("r", name: "Read", input: #"{"file_path":"/work/export.swift"}"#),
+                    tool("r2", name: "read_file")]
+        XCTAssertEqual(ExecutionToolLabel(read[...], live: true, language: "zh")?.title, "已搜索 1 次，读取 2 个文件")
+        XCTAssertEqual(ExecutionToolLabel(read[1...1], live: true, language: "en")?.preview, "export.swift")
+        let cmd = [tool("run", name: "Bash"), tool("cmd", name: "exec_command", input: "swift test --filter CSVExportTests", state: .running)]
+        let label = try XCTUnwrap(ExecutionToolLabel(cmd[...], live: true, language: "zh"))
+        XCTAssertEqual(label.title, "正在运行第 2 条命令")
+        XCTAssertEqual(label.preview, "swift test --filter CSVExportTests")
+        XCTAssertFalse(try XCTUnwrap(ExecutionToolLabel(cmd[...], live: false, language: "zh")).running)
+        let steps = [note] + read + [ConversationExecutionStep(id: "summary", kind: .context, state: .completed,
+            title: "Assistant", detail: "Running tests.", sourceType: "agentMessage", isCommentary: true)] + cmd
+        let done = ConversationProcessPresentation(state: .completed, count: steps.count, duration: "1m 18s")
+        let phases = ExecutionPhase.project(steps)
+        XCTAssertEqual(done.historyLabel(phases: phases, languageCode: "zh"), "用时 1 分 18 秒 · 5 次调用")
+        XCTAssertEqual(done.historyLabel(phases: phases, languageCode: "en"), "Worked for 1m 18s · 5 calls")
+        let failed = ConversationProcessPresentation(state: .failed, count: steps.count, duration: "1m 18s")
+        XCTAssertEqual(failed.historyLabel(phases: phases, languageCode: "zh"), "处理失败 · 1 分 18 秒 · 5 次调用")
+        let stopped = ConversationProcessPresentation(state: .cancelled, count: steps.count)
+        XCTAssertEqual(stopped.historyLabel(phases: phases, languageCode: "en"), "Execution stopped · 5 calls")
+        let log = ExecutionPhaseSections(steps: steps, phases: phases, layout: .turn,
+            disclosure: .init(phases: phases), live: false, language: "zh")
+        XCTAssertEqual(log.map(\.id), ["body/note", "group/s", "body/summary", "group/run"])
+        XCTAssertEqual(log.flatMap(\.visibleSteps), [0, 4])
+    }
+
+    func testStillRunningParallelCommandWinsAndPreviewNeverForwardsBootstrapOrOutput() throws {
+        let commands = [
+            tool("a", name: "Bash", input: "export PATH=/private/bin; git status", state: .running),
+            tool("b", name: "Bash", input: "swift test --token secret", result: "secret")]
+        let active = try XCTUnwrap(ExecutionToolLabel(commands[...], live: true, language: "zh"))
+        XCTAssertEqual(active.title, "正在运行第 1 条命令")
+        XCTAssertTrue(active.running)
+        XCTAssertNil(active.preview)
+        XCTAssertEqual(ExecutionToolLabel(commands[1...], live: true, language: "en")?.preview, "swift test")
+        let failed = [tool("c", name: "Bash", state: .failed, result: "Build timed out\nfull result")]
+        let failure = try XCTUnwrap(ExecutionToolLabel(failed[...], live: true, language: "zh"))
+        XCTAssertTrue(failure.failed)
+        XCTAssertFalse(failure.running)
+        XCTAssertEqual(failure.preview, "Build timed out")
+        XCTAssertNil(ExecutionToolLabel([][...], live: true, language: "en"))
+    }
+
+    func testGatewaySummariesUseOnlyTheOuterBusinessTool() {
+        let call = tool("mcp", name: "mcp__ctc__corptie_tool_call",
+            input: #"{"tool":"corptie_project_list","arguments":{"tool":"not_real","query":"private"}}"#, state: .running)
+        let label = ExecutionToolLabel([call][...], live: true, language: "zh-Hans")
+        XCTAssertEqual(label?.title, "正在查询项目")
+        XCTAssertNil(label?.preview)
+        let malformed = tool("mcp", name: "ctc.corptie_tool_call", input: #"{"tool":"partial"#)
+        XCTAssertEqual(ExecutionToolLabel([malformed][...], live: true, language: "zh")?.title, "已调用工具")
+    }
+
+    func testSingleCallOpensDirectlyAndGroupOnlyMountsSelectedDetails() {
+        let first = tool("first", name: "Bash")
+        let second = tool("second", name: "Bash")
+        let phases = ExecutionPhase.project([first, second])
+        var disclosure = ExecutionPhaseDisclosure(phases: phases)
+        func rows(_ steps: [ConversationExecutionStep], _ layout: ConversationProcessLayout) -> ExecutionPhaseSections {
+            ExecutionPhaseSections(steps: steps, phases: ExecutionPhase.project(steps), layout: layout,
+                disclosure: disclosure, live: layout == .tools, language: "en")
+        }
+        XCTAssertEqual(rows([first], .tools).map(\.id), ["body/first"])
+        let steps = [first, second]
+        XCTAssertEqual(rows(steps, .tools).map(\.id), ["item/first", "item/second"])
+        XCTAssertEqual(rows(steps, .turn).map(\.id), ["group/first"])
+        rows(steps, .turn)[0].toggle(in: &disclosure)
+        XCTAssertTrue(rows(steps, .turn).flatMap(\.visibleSteps).isEmpty)
+        rows(steps, .turn)[2].toggle(in: &disclosure)
+        XCTAssertEqual(rows(steps, .turn).flatMap(\.visibleSteps), [1])
+        rows(steps, .turn)[0].toggle(in: &disclosure)
+        XCTAssertTrue(rows(steps, .turn).flatMap(\.visibleSteps).isEmpty)
+    }
+
+    func testEarlierFailuresRemainReachableWithoutMountingAllDetails() {
         let steps = (0..<8).map { ConversationExecutionStep(id: "step-\($0)", kind: .action,
             state: $0 == 0 ? .failed : .completed, title: "Tool \($0)", detail: nil) }
         let phases = ExecutionPhase.project(steps)
         var disclosure = ExecutionPhaseDisclosure(phases: phases)
         func sections() -> ExecutionPhaseSections {
-            ExecutionPhaseSections(steps: steps, phases: phases, disclosure: disclosure, language: "en")
+            ExecutionPhaseSections(steps: steps, phases: phases, layout: .tools,
+                disclosure: disclosure, live: true, language: "en")
         }
-
         XCTAssertEqual(sections().count, 5)
-        XCTAssertTrue(sections()[0].title.contains("1 failed"))
+        XCTAssertTrue(sections()[0].label?.title.contains("1 failed") == true)
         XCTAssertTrue(sections().allSatisfy { $0.visibleSteps.isEmpty })
         sections()[1].toggle(in: &disclosure)
-        XCTAssertEqual(sections()[1].visibleSteps, 4..<5)
+        XCTAssertEqual(sections().flatMap(\.visibleSteps), [4])
         sections()[0].toggle(in: &disclosure)
-        XCTAssertEqual(sections().count, 8)
-        XCTAssertEqual(sections()[4].visibleSteps, 4..<5)
+        XCTAssertEqual(sections().count, 9)
+        XCTAssertEqual(sections().flatMap(\.visibleSteps), [4])
     }
 
     func testReadingWindowDoesNotMoveWhenNewStepsArrive() {

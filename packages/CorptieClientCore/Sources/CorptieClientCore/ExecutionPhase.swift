@@ -23,6 +23,7 @@ public struct ExecutionPhase: Identifiable, Sendable {
     public let category: Category
     public var range: Range<Int>
     public var failures = 0
+    public var calls = 0
     public var failureReason: String?
     public var current: String?
 
@@ -30,10 +31,12 @@ public struct ExecutionPhase: Identifiable, Sendable {
         var phases: [Self] = []
         for (index, step) in steps.enumerated() {
             let category = step.phaseCategory
-            if phases.last?.category != category {
+            if phases.last?.category != category || step.isCommentary ||
+                (index > 0 && steps[index - 1].isCommentary) {
                 phases.append(Self(id: step.id, category: category, range: index..<index))
             }
             let last = phases.count - 1
+            if step.isToolCall { phases[last].calls += 1 }
             phases[last].range = phases[last].range.lowerBound..<(index + 1)
             if step.state == .running { phases[last].current = step.title }
             if step.state == .failed {
@@ -75,19 +78,31 @@ extension ConversationExecutionStep {
         }
     }
 
-    fileprivate var phaseCategory: ExecutionPhase.Category {
+    var isToolCall: Bool {
+        !isCommentary && (tool != nil || changeSet != nil || ClientMessage.isToolType(sourceType)
+            || sourceType == "imageView" || sourceType == "collabAgentToolCall" || sourceType == "collabToolCall")
+    }
+
+    var toolName: String {
+        guard let name = tool?.name else { return "" }
+        if !name.contains(".") && !name.contains("__") { return name.lowercased() }
+        let local = name.split(separator: ".").last.map(String.init) ?? name
+        return (local.components(separatedBy: "__").last ?? local).lowercased()
+    }
+
+    var phaseCategory: ExecutionPhase.Category {
         if subagent != nil { return .collaborate }
         if changeSet != nil { return .edit }
         if plan != nil { return .plan }
-        switch tool?.name.lowercased() {
-        case "read", "read_file", "grep", "glob", "search", "web_search": return .read
+        if sourceType == "commandExecution" { return .command }
+        switch toolName {
+        case "read", "read_file", "grep", "glob", "search", "web_search", "corptie_project_code_read", "corptie_project_code_search": return .read
         case "apply_patch", "edit", "write", "edit_file", "write_file": return .edit
         case "bash", "exec_command", "shell_command", "shell", "terminal": return .command
         case "run_tests", "corptie_verification": return .verify
         default: break
         }
         switch sourceType {
-        case "commandExecution": return .command
         case "webSearch", "imageView": return .read
         case "fileChange": return .edit
         case "executionPlan", "plan": return .plan
@@ -119,47 +134,70 @@ public struct ExecutionPhaseDisclosure: Equatable, Sendable {
     }
 }
 
-/// A bounded view of the visible phase headings. Step payloads stay in their original array.
+/// The two native lists render the same disclosure tree. Keep only indices
+/// into the step array, so opening a group never copies its tool payloads.
 public struct ExecutionPhaseSections: RandomAccessCollection {
     public struct Element: Identifiable {
         public let id: String
-        public let phaseID: String?
-        public let title: String
+        public let label: ExecutionToolLabel?
         public let expanded: Bool
+        public let nested: Bool
         public let visibleSteps: Range<Int>
 
         public func toggle(in disclosure: inout ExecutionPhaseDisclosure) {
-            if let phaseID { disclosure.toggle(phaseID) } else { disclosure.showEarlier() }
+            if id == "earlier" { disclosure.showEarlier() } else { disclosure.toggle(id) }
         }
     }
 
-    private let steps: [ConversationExecutionStep]
-    private let phases: [ExecutionPhase]
-    private let disclosure: ExecutionPhaseDisclosure
-    private let language: String
-    private let hidden: Int
+    private let rows: [Element]
 
-    public init(steps: [ConversationExecutionStep], phases: [ExecutionPhase],
-                disclosure: ExecutionPhaseDisclosure, language: String) {
-        self.steps = steps
-        self.phases = phases
-        self.disclosure = disclosure
-        self.language = language
-        hidden = disclosure.hiddenCount(in: phases)
-    }
-
-    public var startIndex: Int { 0 }
-    public var endIndex: Int { phases.count - hidden + (hidden > 0 ? 1 : 0) }
-
-    public subscript(position: Int) -> Element {
-        if hidden > 0 && position == 0 {
-            return Element(id: "earlier", phaseID: nil, title: disclosure.earlierLabel(in: phases, language: language),
-                           expanded: false, visibleSteps: 0..<0)
+    public init(steps: [ConversationExecutionStep], phases: [ExecutionPhase], layout: ConversationProcessLayout,
+                disclosure: ExecutionPhaseDisclosure, live: Bool, language: String) {
+        var result: [Element] = []
+        let hidden = disclosure.hiddenCount(in: phases)
+        if hidden > 0 {
+            let title = disclosure.earlierLabel(in: phases, language: language)
+            result.append(.init(id: "earlier", label: .init(earlier: title), expanded: false,
+                                nested: false, visibleSteps: 0..<0))
         }
-        let phase = phases[hidden + position - (hidden > 0 ? 1 : 0)]
-        let open = disclosure.expanded.contains(phase.id)
-        return Element(id: "phase/" + phase.id, phaseID: phase.id,
-                       title: phase.label(first: steps[phase.range.lowerBound], language: language),
-                       expanded: open, visibleSteps: open ? phase.range : 0..<0)
+        let start = hidden > 0 ? phases[hidden].range.lowerBound : 0
+        func content(_ index: Int) {
+            result.append(.init(id: "body/" + steps[index].id, label: nil, expanded: false,
+                                nested: false, visibleSteps: index..<(index + 1)))
+        }
+        func button(_ range: Range<Int>, nested: Bool) -> Bool {
+            let id = (range.count > 1 ? "group/" : "item/") + steps[range.lowerBound].id
+            let open = disclosure.expanded.contains(id)
+            result.append(.init(id: id, label: ExecutionToolLabel(steps[range], live: live, language: language),
+                                expanded: open, nested: nested, visibleSteps: 0..<0))
+            return open
+        }
+        func calls(_ range: Range<Int>, nested: Bool) {
+            if range.count == 1 { content(range.lowerBound); return }
+            for index in range where button(index..<(index + 1), nested: nested) {
+                content(index)
+            }
+        }
+        if layout == .tools {
+            // The enclosing row already displays the summary.
+            calls(start..<steps.count, nested: false)
+        } else {
+            var index = start
+            while index < steps.count {
+                if steps[index].isCommentary {
+                    content(index)
+                    index += 1
+                    continue
+                }
+                let first = index
+                repeat { index += 1 } while index < steps.count && !steps[index].isCommentary
+                if button(first..<index, nested: false) { calls(first..<index, nested: true) }
+            }
+        }
+        rows = result
     }
+
+    public var startIndex: Int { rows.startIndex }
+    public var endIndex: Int { rows.endIndex }
+    public subscript(position: Int) -> Element { rows[position] }
 }

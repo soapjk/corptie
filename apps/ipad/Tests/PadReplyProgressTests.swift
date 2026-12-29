@@ -19,7 +19,9 @@ import CorptieClientCore
         let followup = try activity("a:3", child: "a", event: "interacted", status: "unknown")
         let other = try activity("b:1", child: "b", event: "started", status: "running")
         workspace.messages = [started]
-        let processID = try #require(workspace.displayEntries.first?.id)
+        let processID = try #require(workspace.displayEntries.last?.id)
+        #expect(processID == "process:run:a:1")
+        #expect(workspace.activeProcessEntryID == "process:turn")
         #expect(workspace.processRows[processID]?.steps.first?.state == .running)
         workspace.messages = [started, other, done, done]
         let steps = try #require(workspace.processRows[processID]?.steps)
@@ -28,7 +30,7 @@ import CorptieClientCore
         #expect(steps.first?.state == .completed)
         #expect(workspace.processPresentations[processID]?.subagentCount == 2)
         workspace.messages = [started, other, done, followup]
-        #expect(workspace.displayEntries.first?.id == processID)
+        #expect(workspace.displayEntries.last?.id == processID)
         #expect(workspace.processRows[processID]?.steps.first?.id == "subagent:a")
         #expect(workspace.processRows[processID]?.steps.first?.state == .unknown)
         #expect(workspace.processRows[processID]?.steps.first?.subagent?.latest.event == "interacted")
@@ -42,6 +44,20 @@ import CorptieClientCore
             "text": String(repeating: id + "\n", count: 100), "turnStatus": status, "createdAt": date]
         value["presentationRole"] = role
         return try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    @Test func finishingAnExpandedRunPreservesTheAnchorWithoutReopeningHistory() throws {
+        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: "reply:\(UUID())")!)
+        workspace.selection = "session:a"
+        workspace.messages = try [message("old"), message("first", type: "commandExecution", role: nil),
+                                  message("latest"), message("second", type: "mcpToolCall", role: nil)]
+        let run = "process:run:second"
+        #expect(workspace.resolveProcessDisclosureRowID(run) == run)
+        #expect(workspace.resolveTimelineRowID(run) == run)
+        workspace.messages.append(try message("final", role: "final_answer", status: "completed"))
+        #expect(workspace.resolveTimelineRowID(run) == "process:turn")
+        #expect(workspace.resolveProcessDisclosureRowID(run) == nil)
+        #expect(workspace.processRows["process:turn"]?.steps.map(\.id) == ["old", "first", "latest", "second"])
     }
 
     @Test func lifecycleMetadataRefreshesUnchangedProcessPayload() throws {
@@ -69,7 +85,7 @@ import CorptieClientCore
         workspace.selection = "session:a"
         let old = try message("old"), latest = try message("latest")
         workspace.messages = [old, latest]
-        #expect(workspace.displayEntries.map(\.id) == ["message:latest", "process:commentary:old"])
+        #expect(workspace.displayEntries.map(\.id) == ["process:commentary:old", "message:old", "message:latest"])
         workspace.saveReadingPosition(.init(followsLatest: false, entryID: "message:latest", minY: -12),
             serverID: "server", deviceID: "device", sessionID: "session:a")
         workspace.messages.append(try message("final", role: "final_answer", status: "completed"))

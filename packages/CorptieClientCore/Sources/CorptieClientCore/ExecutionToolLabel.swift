@@ -1,0 +1,188 @@
+import Foundation
+
+/// A compact, non-interactive description shared by live rows and replay.
+/// Only the expanded detail owns a tool's input and output.
+public struct ExecutionToolLabel: Equatable, Sendable {
+    public let title: String
+    public let symbol: String
+    public let preview: String?
+    public let running: Bool
+    public let failed: Bool
+
+    public init(earlier: String) {
+        title = earlier
+        symbol = "ellipsis"
+        preview = nil
+        running = false
+        failed = false
+    }
+
+    public init?(_ steps: ArraySlice<ConversationExecutionStep>, live: Bool, language: String) {
+        guard let last = steps.last else { return nil }
+        let zh = language.hasPrefix("zh")
+        let active = live ? steps.last(where: { $0.state == .running }) : nil
+        let failure = steps.last(where: { $0.state == .failed })
+        let step = active ?? failure ?? steps.last(where: \.isToolCall) ?? last
+        running = active != nil
+        failed = failure != nil
+        var action: String
+        var sample: String?
+        var icon: String
+        let multiple = steps.count > 1
+        let category = step.phaseCategory
+        switch category {
+        case .command:
+            let commands = steps.lazy.filter { $0.phaseCategory == .command }
+            let n = commands.count
+            icon = "terminal"
+            if running {
+                let position = commands.prefix(while: { $0.id != step.id }).count + 1
+                action = n > 1 ? (zh ? "正在运行第 \(position) 条命令" : "Running command \(position) of \(n)")
+                    : (zh ? "正在运行命令" : "Running command")
+            } else if failure != nil {
+                action = zh ? "命令执行失败" : "Command failed"
+            } else if step.state == .completed {
+                action = zh ? "已运行 \(n) 条命令" : "Ran \(n) \(n == 1 ? "command" : "commands")"
+            } else {
+                action = zh ? "执行命令" : "Command"
+            }
+            if running || !multiple { sample = Self.commandPreview(step.tool?.input) }
+        case .read:
+            let search = step.isSearch
+            icon = search || multiple ? "magnifyingglass" : "doc.text"
+            if running {
+                action = search ? (zh ? "正在搜索" : "Searching") : (zh ? "正在读取" : "Reading")
+            } else if step.state == .completed {
+                var searches = 0, reads = 0
+                for item in steps where item.phaseCategory == .read {
+                    if item.isSearch { searches += 1 } else { reads += 1 }
+                }
+                var parts: [String] = []
+                if searches > 0 { parts.append(zh ? "已搜索 \(searches) 次" : "Searched \(searches) \(searches == 1 ? "time" : "times")") }
+                if reads > 0 {
+                    parts.append(zh ? (parts.isEmpty ? "已" : "") + "读取 \(reads) 个文件"
+                        : (parts.isEmpty ? "Read" : "read") + " \(reads) \(reads == 1 ? "file" : "files")")
+                }
+                action = parts.joined(separator: zh ? "，" : ", ")
+            } else {
+                action = search ? (zh ? "搜索" : "Search") : (zh ? "读取文件" : "Read file")
+            }
+            if !search && (!multiple || running) { sample = Self.fileName(step.tool?.input) }
+        case .edit:
+            icon = "pencil"
+            action = running ? (zh ? "正在修改文件" : "Editing files")
+                : (step.state == .completed ? (zh ? "已修改文件" : "Edited files") : (zh ? "修改文件" : "Edit files"))
+            if !multiple || running {
+                sample = Self.fileName(step.changeSet?.changes.first?.path ?? step.tool?.input)
+            }
+        case .think:
+            icon = "ellipsis"
+            action = running ? (zh ? "正在分析" : "Thinking") : (zh ? "分析" : "Analysis")
+        case .tool, .verify:
+            icon = "wrench.and.screwdriver"
+            let name = step.actionName(zh: zh)
+            action = running ? (zh ? "正在" + name : "Running " + name)
+                : (step.state == .completed && zh ? "已" + name : name)
+        case .collaborate, .plan, .other:
+            icon = step.subagent != nil ? "person.2" : "list.bullet"
+            action = String(step.title.prefix(80))
+        }
+        if multiple {
+            let count = steps.lazy.filter(\.isToolCall).count
+            if count > 1 && (steps.contains(where: { $0.isToolCall && $0.phaseCategory != category })
+                || (category != .read && category != .command)) {
+                action += zh ? " · 共 \(count) 次调用" : " · \(count) calls"
+            }
+        }
+        if let failure {
+            icon = "exclamationmark.circle"
+            if active != nil || category != .command { action += zh ? " · 有调用失败" : " · Failed" }
+            if active == nil {
+                let reason = failure.tool?.result ?? failure.detail
+                sample = reason.flatMap { text in
+                    let line = text.prefix(120).split(whereSeparator: \.isNewline).first
+                    guard let line, !line.hasPrefix("{"), !line.hasPrefix("["), !line.hasPrefix("$") else { return nil }
+                    return String(line)
+                }
+            }
+        } else if step.state == .cancelled {
+            action += zh ? " · 已停止" : " · Stopped"
+        }
+        symbol = icon
+        title = action
+        preview = sample
+    }
+
+    private static let actions: [String: Set<String>] = [
+        "swift": ["build", "test", "run", "package"], "git": ["status", "log", "diff", "show"],
+        "cargo": ["build", "check", "test"], "npm": ["run", "test"], "pnpm": ["build", "test", "run"],
+        "xcodebuild": ["build", "test", "build-for-testing"]
+    ]
+
+    // Only show a recognized executable and safe action, never shell setup,
+    // free-form arguments, environment assignments or output.
+    private static func commandPreview(_ input: String?) -> String? {
+        guard let input else { return nil }
+        let fields = json(input)
+        let value = fields?["command"] as? String ?? fields?["cmd"] as? String ?? input
+        let words = value.prefix(240).split(maxSplits: 4, whereSeparator: \.isWhitespace)
+        guard let executable = words.first?.split(separator: "/").last else { return nil }
+        let name = String(executable)
+        guard let allowed = actions[name] else {
+            return ["rg", "ls", "cat", "grep", "sed", "find", "python3", "node", "pytest"].contains(name) ? name : nil
+        }
+        guard words.count > 1, allowed.contains(String(words[1])) else { return name }
+        let stem = name + " " + String(words[1])
+        if stem == "swift test", words.count >= 4, words[2] == "--filter",
+           words[3].count <= 72, words[3].contains("Test"),
+           words[3].allSatisfy({ $0.isLetter || $0.isNumber || "._/".contains($0) }) {
+            return stem + " --filter " + String(words[3])
+        }
+        return stem
+    }
+
+    fileprivate static func json(_ input: String?) -> [String: Any]? {
+        guard let input, input.first == "{" else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any]
+    }
+
+    private static func fileName(_ input: String?) -> String? {
+        guard let input else { return nil }
+        let fields = json(input)
+        let path = fields?["file_path"] as? String ?? fields?["path"] as? String ?? input
+        guard let name = path.split(separator: "/").last, name.count <= 100,
+              name.allSatisfy({ $0.isLetter || $0.isNumber || " ._-".contains($0) }) else { return nil }
+        return String(name)
+    }
+}
+
+private extension ConversationExecutionStep {
+    var isSearch: Bool {
+        sourceType == "webSearch" || ["grep", "glob", "search", "web_search", "corptie_project_code_search"].contains(toolName)
+    }
+
+    func actionName(zh: Bool) -> String {
+        var name = toolName
+        if name == "corptie_tool_call" {
+            name = ExecutionToolLabel.json(tool?.input)?["tool"] as? String ?? ""
+        }
+        switch name {
+        case "corptie_verification", "run_tests": return zh ? "运行验证" : "checks"
+        case "corptie_execution_checklist_manage": return zh ? "检查执行清单" : "execution checklist"
+        case "corptie_project_code_search": return zh ? "搜索代码" : "code search"
+        case "corptie_project_code_read": return zh ? "读取代码" : "file read"
+        case "corptie_project_list", "corptie_project_get": return zh ? "查询项目" : "project lookup"
+        case "corptie_session_get", "corptie_session_get_bound": return zh ? "查询会话" : "session lookup"
+        case "corptie_tool_catalog_search": return zh ? "查找工具" : "tool search"
+        case "corptie_tool_domain_load": return zh ? "加载工具" : "tool loading"
+        default:
+            guard !name.isEmpty, name.count <= 64,
+                  name.allSatisfy({ $0.isLetter || $0.isNumber || "_-".contains($0) }) else {
+                return zh ? "调用工具" : "tool"
+            }
+            let local = name.hasPrefix("corptie_") ? String(name.dropFirst("corptie_".count)) : name
+            let label = local.replacingOccurrences(of: "_", with: " ")
+            return zh ? "调用 " + label : label
+        }
+    }
+}

@@ -59,16 +59,20 @@ public struct ConversationProcessPresentation: Sendable {
                     ? (zh ? "已运行 " : "Ran ") + commands : commands
             }
             return (zh ? "执行过程 · " : "Activity · ") + stepLabel(chinese: zh)
-        case .completed:
+        case .completed, .failed, .cancelled:
+            let calls = phases.reduce(0) { $0 + $1.calls }
+            let suffix = calls > 0 ? (zh ? " · \(calls) 次调用" : " · \(calls) \(calls == 1 ? "call" : "calls")") : ""
+            if state != .completed {
+                guard count > 0 else { return summary(languageCode: languageCode) }
+                let status = state == .failed ? (zh ? "处理失败" : "Execution failed") : (zh ? "已停止处理" : "Execution stopped")
+                let elapsed = duration.flatMap { $0.isEmpty ? nil : " · " + Self.elapsedLabel($0, languageCode: languageCode) }
+                return status + (elapsed ?? "") + suffix
+            }
             if let duration, !duration.isEmpty {
                 let elapsed = Self.elapsedLabel(duration, languageCode: languageCode)
-                return (zh ? "用时 " : "Worked for ") + elapsed + " · " + stepLabel(chinese: zh)
+                return (zh ? "用时 " : "Worked for ") + elapsed + suffix
             }
-            return summary(languageCode: languageCode)
-        case .failed, .cancelled:
-            guard count > 0, let duration, !duration.isEmpty else { return summary(languageCode: languageCode) }
-            let status = state == .failed ? (zh ? "处理失败" : "Execution failed") : (zh ? "已停止处理" : "Execution stopped")
-            return status + " · " + Self.elapsedLabel(duration, languageCode: languageCode) + " · " + stepLabel(chinese: zh)
+            return (zh ? "已完成" : "Completed") + suffix
         default:
             return summary(languageCode: languageCode)
         }

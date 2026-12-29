@@ -39,6 +39,12 @@ public extension ConversationTimelineItem {
     var timelineIsWithdrawn: Bool { false }
 }
 
+/// A live turn owns one elapsed label. Each uninterrupted run of tools has
+/// its own disclosure. A finished turn is a single replayable row.
+public enum ConversationProcessLayout: Hashable, Sendable {
+    case turn, elapsed, tools
+}
+
 public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, Sendable {
     public enum Kind: Sendable {
         case message(Item)
@@ -64,6 +70,9 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     public let processReplyCompleted: Bool
     /// Whole-reply lifecycle, independent of already closed process segments.
     public let processReplyState: ConversationProcessState?
+    public let processLayout: ConversationProcessLayout
+    /// All live paragraphs of one reply share one history-window slot.
+    var sharesProgressSlot = false
     /// A request-level failure can also follow successful tool steps.
     public let processFailureDetail: String?
     public let executionTurn: ConversationExecutionTurn?
@@ -79,7 +88,9 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     }
     public init(kind: Kind, mediaItems: [Item] = [], processReplyCompleted: Bool = false,
                 processReplyState: ConversationProcessState? = nil, processFailureDetail: String? = nil,
-                processRowIdentity: String? = nil, replyStartedAt: String? = nil, executionTurn: ConversationExecutionTurn? = nil) {
+                processRowIdentity: String? = nil, replyStartedAt: String? = nil, executionTurn: ConversationExecutionTurn? = nil,
+                processLayout: ConversationProcessLayout = .turn) {
+        self.processLayout = processLayout
         self.executionTurn = executionTurn
         self.replyStartedAt = replyStartedAt
         self.processRowIdentity = processRowIdentity
@@ -112,7 +123,7 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
         // and long-running turns can be split into multiple process segments;
         // counting those rows evicted the actual user/assistant conversation
         // from the initial viewport.
-        isProcessGroup ? 0 : 1
+        isProcessGroup || sharesProgressSlot ? 0 : 1
     }
 }
 

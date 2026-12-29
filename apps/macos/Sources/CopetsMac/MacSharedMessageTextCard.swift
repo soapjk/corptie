@@ -309,7 +309,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.interaction != nil || row.automationDisclosure != nil || row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.hasInputCard || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.interaction != nil || row.automationDisclosure != nil || row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonLabel != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.hasInputCard || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -347,9 +347,10 @@ struct MacSharedMessageTextCard: View {
                     // A collapsed empty card would mount dozens of extra rows.
                     Color.clear.frame(width: layout.cardWidth, height: Self.estimatedHeight)
                         .accessibilityHidden(true)
-                } else if let title = row.phaseButtonTitle {
+                } else if let title = row.phaseButtonLabel {
                     ExecutionPhaseButton(title, expanded: row.isExpanded,
-                        language: AppLanguageController.shared.languageCode, action: toggle)
+                        isActive: processElapsedOverride?.isActive ?? true, action: toggle)
+                        .padding(.leading, row.isNestedCall ? 16 : 0)
                         .frame(width: layout.cardWidth, alignment: .leading)
                 } else if row.processStep != nil, let block = layout.processBlocks.first {
                     MacProcessBlockView(block: block, cardWidth: layout.cardWidth, baseDirectory: baseDirectory)
@@ -768,6 +769,7 @@ private struct MacProcessCardRegion: View {
     private var card: some View {
         ProcessCard(presentation: row.processPresentation, phases: row.processPhases,
                     languageCode: row.processLanguageCode ?? AppLanguageController.shared.languageCode,
+                    layout: row.processLayout, steps: row.processSteps,
                     failureDetail: row.processFailureDetail, elapsedOverride: elapsedOverride,
                     expanded: row.isExpanded, progressLabel: row.processPlanProgressLabel, toggle: toggle) {
             if !row.hasVirtualProcessChildren || rawStatusText != nil {
@@ -1120,7 +1122,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
 
     static func bodyRequest(for row: AppKitChatTimelineRow, skin: ConversationSkin) -> ConversationMessageRenderer.Request? {
         guard row.nativeStyle != .process, row.processStep == nil,
-              row.phaseButtonTitle == nil, row.scheduledTrigger == nil,
+              row.phaseButtonLabel == nil, row.scheduledTrigger == nil,
               row.coordinationProgress == nil, !row.isCoordinationCard, row.executionPlan == nil,
               row.interaction == nil, !row.hasInputCard, row.withdrawnMessageID == nil, !row.nativeText.isEmpty else { return nil }
         return .init(sessionID: row.sessionID ?? "", messageID: row.id, text: row.nativeText,
@@ -1420,7 +1422,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         row.interaction == nil && (row.nativeStyle == .agent || row.nativeStyle == .user)
             && row.images.isEmpty && row.actions.isEmpty && row.voice == nil
             && row.messageHandlers?.isEmpty != false && row.scheduledMessageSource == nil
-            && row.phaseButtonTitle == nil && row.processStep == nil && row.automationDisclosure == nil
+            && row.phaseButtonLabel == nil && row.processStep == nil && row.automationDisclosure == nil
             && row.memoryMarkers.isEmpty
     }
 

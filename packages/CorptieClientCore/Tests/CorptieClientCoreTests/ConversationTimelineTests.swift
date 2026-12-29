@@ -158,7 +158,7 @@ struct ConversationTimelineTests {
         }
         let step = try message("step", "commandExecution")
         let populated = projected([snapshot, step])
-        #expect(populated.map(\.id) == ["message:input", "process:input:input"])
+        #expect(populated.map(\.id) == ["message:input", "process:input:input", "process:run:step"])
         if case .process(_, let items) = populated.last?.kind { #expect(items.map(\.id) == ["step"]) }
         else { Issue.record("Missing populated process") }
         for authority in ["unknown"] {
@@ -239,7 +239,8 @@ struct ConversationTimelineTests {
         }
         for snapshot in [[executing], [executing, tool]] {
             let cards = rows(snapshot).filter(\.isProcessGroup)
-            #expect(cards.count == 1)
+            #expect(cards.filter { $0.processLayout == .elapsed }.count == 1)
+            #expect(cards.filter { $0.processLayout == .tools }.count == snapshot.count - 1)
             #expect(cards.first?.id == "process:input:stable")
             #expect(cards.first?.processDisclosureID() == "input:stable")
             #expect(cards.first?.processReplyState == .running)
@@ -254,7 +255,7 @@ struct ConversationTimelineTests {
         }
         let waiting = try JSONDecoder().decode(ClientMessage.self, from: Data(#"{"id":"next","type":"userMessage","text":"same text","turnId":"delivery:next","status":"queued"}"#.utf8))
         #expect(rows([executing, tool, waiting]).filter(\.isProcessGroup).map(\.id)
-            == ["process:input:stable"])
+            == ["process:input:stable", "process:run:real-step"])
         #expect(ConversationProcessPresentation(state: .sending, count: 0).summary(languageCode: "zh") == "正在发送")
         #expect(ConversationProcessPresentation(state: .waiting, count: 0).summary(languageCode: "en") == "Waiting to run")
     }

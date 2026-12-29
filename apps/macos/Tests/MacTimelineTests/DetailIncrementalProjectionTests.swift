@@ -34,7 +34,7 @@ final class DetailIncrementalProjectionTests: XCTestCase {
         XCTAssertEqual(committed.totalDisplayEntryCount, prepared.totalDisplayEntryCount)
         XCTAssertEqual(committed.sourceSignature, prepared.sourceSignature)
     }
-    func testLongStreamingTurnFoldsBeforeTrimmingAndRestoresArchivedCommentary() throws {
+    func testLongStreamingTurnKeepsEveryParagraphInOneWindowSlotAndRestoresItsSource() throws {
         var prompt = item("live", "current", "userMessage")
         prompt.userMessageStatus = "processing"
         let earlier = CodexThreadItem(id: "earlier", turnId: "old", turnStatus: "completed", type: "userMessage",
@@ -47,23 +47,26 @@ final class DetailIncrementalProjectionTests: XCTestCase {
             source.append(progress)
         }
         for index in 0..<40 { appendSegment(index) }
-        let prefix = ["message:earlier", "message:answer", "message:live"]
+        let prefix = ["message:earlier", "message:answer", "message:live", "process:input:live", "message:plan"]
+        func rows(_ count: Int) -> [String] {
+            prefix + (0..<count).flatMap { ["process:run:step-\($0)", "message:comment-\($0)"] }
+        }
         let cache = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 5)
         XCTAssertEqual(cache.totalDisplayEntryCount, 5)
-        XCTAssertEqual(cache.displayEntries.map(\.id), prefix + ["message:comment-39", "process:input:live", "message:plan"])
+        XCTAssertEqual(cache.displayEntries.map(\.id), rows(40))
         source[3].text = "Updated plan"
         appendSegment(40)
         let next = try XCTUnwrap(DetailIncrementalProjection(cache: cache).project(
             for: detail(source), sessionId: "session", visibleMessageLimit: 5))
         let complete = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 5)
-        XCTAssertEqual(next.visibleEntries.map(\.id), prefix + ["message:comment-40", "process:input:live", "message:plan"])
+        XCTAssertEqual(next.visibleEntries.map(\.id), rows(41))
         XCTAssertEqual(next.visibleEntries.map(\.id), complete.displayEntries.map(\.id))
         XCTAssertEqual(next.totalCount, complete.totalDisplayEntryCount)
         XCTAssertEqual(next.visibleEntries.first(where: { $0.id == "message:plan" })?.messageItems.first?.text,
                        "Updated plan")
         let restored = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 3,
             restorationAnchorRowID: "message:comment-0")
-        XCTAssertEqual(restored.restorationAnchorRowID, "process:input:live")
+        XCTAssertEqual(restored.restorationAnchorRowID, "message:comment-0")
         XCTAssertTrue(restored.displayEntries.contains { $0.id == restored.restorationAnchorRowID })
     }
 

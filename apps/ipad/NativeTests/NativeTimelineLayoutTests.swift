@@ -179,12 +179,18 @@ import CorptieConversation
 
 @MainActor final class RunningRingLayoutTests: XCTestCase {
     func testInlineActivityUsesAvailableWidthAndOnlyMountsDetailsOnDemand() {
+        let steps = (1...15).map { index in
+            ConversationExecutionStep(id: "cmd-\(index)", kind: .action, state: index == 15 ? .running : .completed,
+                                      title: "Command", detail: nil, sourceType: "commandExecution")
+        }
         func measure(_ width: CGFloat, state: ConversationProcessState, expanded: Bool,
                      typeSize: DynamicTypeSize = .large) -> CGSize {
             let host = UIHostingController(rootView: ProcessCardLayout(expanded: expanded, laneWidth: width) {
                 ProcessCard(presentation: .init(state: state, count: 15, duration: "1m 11s",
                     currentStepTitle: "正在核对同步任务的远端回执和本地记录"),
-                    phases: [], languageCode: "zh", isActive: false, expanded: expanded, toggle: {}) {
+                    phases: ExecutionPhase.project(steps), languageCode: "zh",
+                    layout: state == .running ? .tools : .turn, steps: steps,
+                    isActive: false, expanded: expanded, toggle: {}) {
                         Color.clear.frame(height: 180)
                     }
             }.environment(\.dynamicTypeSize, typeSize))
@@ -195,7 +201,8 @@ import CorptieConversation
             let live = measure(width, state: .running, expanded: false)
             let open = measure(width, state: .running, expanded: true)
             XCTAssertGreaterThanOrEqual(done.height, 44)
-            XCTAssertGreaterThan(live.height, done.height)
+            XCTAssertGreaterThanOrEqual(live.height, 44)
+            XCTAssertLessThanOrEqual(live.height, done.height + 2)
             XCTAssertGreaterThanOrEqual(open.height, 180)
             XCTAssertLessThan(live.height, 180)
             XCTAssertLessThanOrEqual(live.width, width)

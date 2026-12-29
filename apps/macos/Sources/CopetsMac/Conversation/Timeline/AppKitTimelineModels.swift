@@ -57,7 +57,9 @@ struct AppKitChatTimelineRow: Identifiable {
     var processPhases: [ExecutionPhase] = []
     var processFailureDetail: String?
     var phaseButtonAction: (() -> Void)?
-    var phaseButtonTitle: String? = nil
+    var processLayout: ConversationProcessLayout = .turn
+    var phaseButtonLabel: ExecutionToolLabel?
+    var isNestedCall = false
     var processStep: NativeExecutionTimelineStep? = nil
     var hasVirtualProcessChildren = false
     var coordinationEvent: ConversationCoordinationEvent? = nil
@@ -254,6 +256,14 @@ struct AppKitChatTimelineRow: Identifiable {
                 startedAt: $0, endingAt: now, showSeconds: true, fractionDigits: 0) }
                 ?? processDuration
             : processDuration
+        let language = languageCode ?? processLanguageCode ?? "en"
+        if processLayout == .elapsed, processState == .running, let duration {
+            return (language.hasPrefix("zh") ? "已工作 " : "Working for ")
+                + ConversationProcessPresentation.elapsedLabel(duration, languageCode: language)
+        }
+        if processLayout == .tools, let label = ExecutionToolLabel(processSteps[...], live: processState == .running, language: language) {
+            return label.title
+        }
         return ConversationProcessPresentation(state: processState, count: processCount ?? 0,
             duration: duration, currentStepTitle: includesCurrentStep ? processCurrentStepTitle : nil, subagentCount: processSubagentCount)
             .summary(languageCode: languageCode ?? processLanguageCode ?? "en")
@@ -459,7 +469,7 @@ enum ChatBubbleWidthPolicy {
         }
         if row.scheduledTrigger != nil { return fullAvailableWidth }
         if row.nativeStyle == .process {
-            if row.isExpanded || row.phaseButtonTitle != nil {
+            if row.isExpanded || row.phaseButtonLabel != nil {
                 return MessageBubbleWidthPolicy.processCardWidth(summaryWidth: 0, expanded: true,
                     laneWidth: availableWidth - ReplyLeadingLayout.processLeadingAdjustment)
             }

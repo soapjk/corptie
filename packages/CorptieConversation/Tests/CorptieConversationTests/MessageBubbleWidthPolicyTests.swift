@@ -61,7 +61,7 @@ struct MessageBubbleWidthPolicyTests {
         #expect(summary.contains(".fixedSize(horizontal: false, vertical: true)"))
     }
 
-    @Test @MainActor func phaseListAddsNoGapsAroundButtonsOrExpandedSteps() {
+    @Test @MainActor func phaseListAddsNoGapsAroundButtonsOrExpandedSteps() throws {
         let titles = ["Codex", "运行命令", String(repeating: "Search for device connections ", count: 5)]
         let steps = titles.enumerated().map { index, title in
             ConversationExecutionStep(id: "step-\(index)", kind: .action, state: .completed, title: title, detail: nil)
@@ -74,23 +74,30 @@ struct MessageBubbleWidthPolicyTests {
                 renderer.render { size, _ in height = size.height }
                 return height
             }
-            let rows = titles.map { height(of: ExecutionPhaseButton($0, expanded: false, language: "zh") {}) }
+            var state = ExecutionPhaseDisclosure(phases: phases)
+            let sections = ExecutionPhaseSections(steps: steps, phases: phases, layout: .tools,
+                                                  disclosure: state, live: false, language: "zh")
+            try #require(sections.count == titles.count)
+            let rows = try sections.map { section in
+                let label = try #require(section.label)
+                return height(of: ExecutionPhaseButton(label, expanded: false, isActive: false) {})
+            }
             #if os(iOS)
             #expect(rows[0] == 44)
             #endif
             #expect(rows[2] > rows[0])
-            var state = ExecutionPhaseDisclosure(phases: phases)
             func listHeight() -> CGFloat {
-                height(of: ExecutionPhaseList(steps: steps, phases: phases, phaseState: state,
+                height(of: ExecutionPhaseList(steps: steps, phases: phases, layout: .tools,
+                    live: false, isActive: false, phaseState: state,
                     languageCode: "zh", failureDetail: nil, changePhases: { _ in }) { _ in
                     Color.clear.frame(height: 60)
                 })
             }
             let collapsed = listHeight()
             #expect(abs(collapsed - rows.reduce(0, +)) < 1)
-            state.toggle(steps[1].id)
+            sections[1].toggle(in: &state)
             #expect(abs(listHeight() - collapsed - 60) < 1)
-            state.toggle(steps[1].id)
+            sections[1].toggle(in: &state)
             #expect(listHeight() == collapsed)
         }
     }
@@ -98,45 +105,67 @@ struct MessageBubbleWidthPolicyTests {
     #if os(macOS)
     @Test @MainActor func inlineActivityFitsBesideHistoryAndRevealsFailuresInBothAppearances() throws {
         _ = NSApplication.shared
-        let steps = (0..<15).map { index in
-            ConversationExecutionStep(id: "cmd-\(index)", kind: .action, state: .completed,
-                title: "command \(index)", detail: nil, sourceType: "commandExecution")
+        func step(_ id: String, name: String, command: String? = nil, running: Bool = false) throws -> ConversationExecutionStep {
+            let json: [String: Any] = ["schemaVersion": 1, "toolId": id, "name": name,
+                "status": running ? "running" : "completed", "input": command ?? ""]
+            let tool = try JSONDecoder().decode(ConversationToolExecution.self, from: JSONSerialization.data(withJSONObject: json))
+            return .init(id: id, kind: .action, state: running ? .running : .completed, title: name, detail: nil, tool: tool)
         }
-        let phases = ExecutionPhase.project(steps)
-        func row(_ state: ConversationProcessState, reason: String? = nil) -> some View {
-            ProcessCardLayout(expanded: false, laneWidth: 300) {
+        let searches = try [step("a", name: "search"), step("b", name: "Read"), step("c", name: "Read")]
+        let commands = try [step("d", name: "Bash"), step("e", name: "Bash", command: "swift test --filter CSVExportTests", running: true)]
+        let completed = searches + [commands[0], try step("e", name: "Bash")]
+        func row(_ layout: ConversationProcessLayout, _ steps: [ConversationExecutionStep], width: CGFloat = 480,
+                 state: ConversationProcessState = .running, reason: String? = nil) -> some View {
+            ProcessCardLayout(expanded: false, laneWidth: width) {
                 ProcessCard(presentation: .init(state: state, count: steps.count,
-                    duration: state == .running ? "1m 11s" : "1m 18s",
-                    currentStepTitle: state == .running ? "正在核对远端记录" : nil),
-                    phases: phases, languageCode: "zh-Hans", failureDetail: reason,
-                    isActive: false, expanded: false, toggle: {}) {
+                    duration: state == .running ? "1m 11s" : "1m 18s"),
+                    phases: ExecutionPhase.project(steps), languageCode: "zh-Hans", layout: layout, steps: steps,
+                    failureDetail: reason, isActive: false, expanded: false, toggle: layout == .elapsed ? nil : {}) {
                         Color.clear.frame(height: 1_000)
                     }
             }
         }
-        let done = NSHostingView(rootView: row(.completed)).fittingSize
-        let live = NSHostingView(rootView: row(.running)).fittingSize
-        let error = NSHostingView(rootView: row(.failed, reason: "远端查询超时，请稍后查看同步记录。")).fittingSize
-        #expect(live.height > done.height)
+        let failure = "导出测试超时，已保留本次运行的输出。"
+        let done = NSHostingView(rootView: row(.turn, completed, width: 300, state: .completed)).fittingSize
+        let live = NSHostingView(rootView: row(.tools, commands, width: 300)).fittingSize
+        let error = NSHostingView(rootView: row(.turn, completed, width: 300, state: .failed, reason: failure)).fittingSize
+        #expect(live.height <= done.height + 2)
         #expect(error.height > done.height)
-        #expect([done, live, error].allSatisfy { $0.width <= 296 && $0.height < 120 })
+        #expect([done, live, error].allSatisfy { $0.width <= 296 && $0.height > 0 && $0.height < 120 })
+        let narrow = NSHostingView(rootView: row(.tools, commands, width: 180)).fittingSize
+        #expect(narrow.width <= 176 && narrow.height < 90)
 
+        func paragraph(_ text: String, user: Bool = false) -> some View {
+            ConversationOrdinaryMessageCard(id: text, fromUser: user, commentary: !user,
+                width: user ? 310 : 480, status: nil, surface: user ? .user : .assistant,
+                topInset: user ? MessageCardMetrics.contentInset : 2, source: nil, copy: {},
+                reply: { EmptyView() }, images: { EmptyView() },
+                prose: { _ in Text(verbatim: text).font(.system(size: 15)).lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true) },
+                handlers: { EmptyView() }, resources: { EmptyView() }, actions: { EmptyView() })
+        }
         func column(_ scheme: ColorScheme) -> some View {
-            VStack(alignment: .leading, spacing: 15) {
-                row(.running)
-                Divider()
-                row(.completed)
-                Divider()
-                row(.failed, reason: "远端查询超时，请稍后查看同步记录。")
+            VStack(alignment: .leading, spacing: 10) {
+                paragraph("导出的 CSV 有重复行，帮我查一下。", user: true)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                row(.elapsed, []).padding(.leading, MessageCardMetrics.contentInset)
+                paragraph("我先看看导出逻辑，确认重复行是从哪一步开始出现的。")
+                row(.tools, searches).padding(.leading, MessageCardMetrics.contentInset)
+                paragraph("导出时会直接拼接每页的结果。我会检查前一页的末行是否在下一页重复出现。")
+                row(.tools, commands).padding(.leading, MessageCardMetrics.contentInset)
+                Divider().padding(.vertical, 6)
+                row(.turn, completed, state: .completed).padding(.leading, MessageCardMetrics.contentInset)
+                Divider().padding(.vertical, 6)
+                row(.turn, completed, state: .failed, reason: failure).padding(.leading, MessageCardMetrics.contentInset)
             }
-            .frame(width: 300, alignment: .leading)
+            .frame(width: 480, alignment: .leading)
             .padding(20)
             .background(scheme == .light ? Color.white : Color(white: 0.12))
             .environment(\.colorScheme, scheme)
         }
         let host = NSHostingView(rootView: HStack(spacing: 0) { column(.light); column(.dark) })
         host.setFrameSize(host.fittingSize)
-        #expect(abs(host.bounds.width - 680) < 1)
+        #expect(abs(host.bounds.width - 1040) < 1)
         guard let path = ProcessInfo.processInfo.environment["CORPTIE_INLINE_PROCESS_PREVIEW"] else { return }
         let window = NSWindow(contentRect: host.bounds, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

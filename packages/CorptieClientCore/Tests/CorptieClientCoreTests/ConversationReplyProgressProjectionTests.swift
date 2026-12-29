@@ -76,11 +76,11 @@ struct ConversationReplyProgressProjectionTests {
         if case .process(_, let items) = waiting.entries.last?.kind { #expect(items.isEmpty) }
         else { Issue.record("Missing pending process card") }
         let commentary = try message("commentary")
-        #expect(project([running, commentary]).entries.map(\.id) == ["message:user", "message:commentary", "process:input:user"])
+        #expect(project([running, commentary]).entries.map(\.id) == ["message:user", "process:input:user", "message:commentary"])
         let step = try message("step", type: "mcpToolCall", role: nil)
         let started = project([running, step, commentary])
         #expect(started.entries.filter { $0.id == "process:input:user" }.count == 1)
-        #expect(started.entries.map(\.id) == ["message:user", "message:commentary", "process:input:user"])
+        #expect(started.entries.map(\.id) == ["message:user", "process:input:user", "process:run:step", "message:commentary"])
         let final = try message("final", role: "final_answer", status: "completed")
         #expect(project([running, final]).entries.map(\.id) == ["message:user", "message:final"])
         #expect(project([running, step, final]).entries.map(\.id) == ["message:user", "process:input:user", "message:final"])
@@ -115,11 +115,15 @@ struct ConversationReplyProgressProjectionTests {
         for items in [[user, plan, tool, old], [user, tool, old, plan, more],
                       [user, tool, old, more, latest, plan], [user, tool, old, more, plan, latest, final]] {
             let result = project(items)
-            let liveID = items.contains(where: { $0.id == "latest" }) ? "message:latest" : "message:old"
-            let expected = items.contains(where: { $0.id == "answer" })
-                ? ["message:user", "process:turn", "message:plan", "message:answer"]
-                : ["message:user", liveID, "process:turn", "message:plan"]
-            #expect(result.entries.map(\.id) == expected)
+            if items.contains(where: { $0.id == "answer" }) {
+                #expect(result.entries.map(\.id) == ["message:user", "process:turn", "message:plan", "message:answer"])
+            } else {
+                #expect(result.entries.filter { $0.processLayout == .elapsed }.count == 1)
+                let paragraphs = result.entries.filter { $0.id != "message:plan" && $0.processLayout != .elapsed }
+                let expected = items.filter { $0.id != "plan" }.map { ($0.type == "mcpToolCall" ? "process:run:" : "message:") + $0.id }
+                #expect(paragraphs.map(\.id) == expected)
+                #expect(result.entries.filter { $0.id == "message:plan" }.count == 1)
+            }
             #expect(result.resolveRowID("message:plan") == "message:plan")
             #expect(ConversationReplyProgressProjection.entries(result.entries).map(\.id) == result.entries.map(\.id))
         }
@@ -130,11 +134,11 @@ struct ConversationReplyProgressProjectionTests {
         let note = try message("note")
         let prompt = try message("approval", type: "approval", role: nil)
         let live = project([step, note, prompt])
-        #expect(live.entries.map(\.id) == ["message:note", "process:turn", "message:approval"])
+        #expect(live.entries.map(\.id) == ["process:turn", "process:run:cmd", "message:note", "message:approval"])
         let done = project([step, note, prompt, try message("answer", role: "final_answer", status: "completed")])
         #expect(done.entries.map(\.id) == ["process:turn", "message:approval", "message:answer"])
-        #expect(done.entries[0].processDisclosureID() != live.entries[1].processDisclosureID())
-        #expect(done.resolveRowID("message:note") == live.entries[1].id)
+        #expect(done.entries[0].processDisclosureID() != live.entries[0].processDisclosureID())
+        #expect(done.resolveRowID("message:note") == live.entries[0].id)
         #expect(ConversationReplyProgressProjection.entries(done.entries).map(\.id) == done.entries.map(\.id))
     }
 
@@ -162,17 +166,27 @@ struct ConversationReplyProgressProjectionTests {
         #expect(stopped.processFailureDetail == nil)
     }
 
-    @Test func runningKeepsOnlyLatestExplanationAndPreservesFullPayload() throws {
+    @Test func runningKeepsEveryExplanationAndGroupsOnlyAdjacentCalls() throws {
         let old = try message("old"), latest = try message("latest")
         let tool = try message("tool", type: "mcpToolCall", role: nil)
-        let result = project([old, tool, latest])
-        #expect(result.entries.map(\.id) == ["message:latest", "process:turn"])
-        guard case .process(_, let archived) = result.entries[1].kind else { Issue.record("Missing archive"); return }
-        #expect(archived.map(\.id) == ["old", "tool"])
-        #expect(archived[0].text == old.text)
-        #expect(result.entries[1].processReplyState == .running)
-        #expect(result.resolveRowID("message:old") == "process:turn")
+        let other = try message("other", type: "commandExecution", role: nil)
+        let last = try message("last", type: "commandExecution", role: nil)
+        let source = [old, tool, other, latest, last]
+        let result = project(source)
+        #expect(result.entries.map(\.id) == ["process:turn", "message:old", "process:run:tool", "message:latest", "process:run:last"])
+        #expect(result.entries.map(\.displayWeight) == [0, 1, 0, 0, 0])
+        #expect(result.entries[0].processLayout == .elapsed)
+        #expect(result.entries[1].messageItems.first?.text == old.text)
+        guard case .process(_, let grouped) = result.entries[2].kind else { Issue.record("Missing group"); return }
+        #expect(grouped.map(\.id) == ["tool", "other"])
+        #expect(result.resolveRowID("message:other") == "process:run:tool")
+        #expect(result.resolveRowID("message:old") == "message:old")
         #expect(result.resolveRowID("message:latest") == "message:latest")
+        #expect(ConversationReplyProgressProjection.entries(result.entries) == result.entries)
+        let done = project(source + [try message("answer", role: "final_answer", status: "completed")])
+        #expect(done.resolveRowID("process:run:last") == "process:turn")
+        #expect(done.resolveRowID("message:latest") == "process:turn")
+        #expect(ConversationReplyProgressProjection.archivedProcess(forRowID: "process:run:tool", in: done.entries)?.id == "process:turn")
     }
 
     @Test(arguments: ["completed", "complete", "failed", "error", "cancelled", "canceled", "interrupted"])
@@ -216,7 +230,7 @@ struct ConversationReplyProgressProjectionTests {
     @Test func turnsAndUserBoundariesDoNotMerge() throws {
         let result = project(try [message("one", turn: "a"),
             message("user", type: "userMessage", role: nil, turn: "b"), message("two", turn: "b")])
-        #expect(result.entries.map(\.id) == ["message:one", "message:user", "message:two"])
+        #expect(result.entries.map(\.id) == ["process:commentary:one", "message:one", "message:user", "process:commentary:two", "message:two"])
     }
 
     @Test func fullReplyClockIgnoresClosedToolSegmentsAndIncludesFinal() throws {
@@ -226,10 +240,10 @@ struct ConversationReplyProgressProjectionTests {
             date: "2026-10-31T00:00:01Z", end: "2026-10-31T00:00:02Z")
         let comment = try message("comment", date: "2026-10-31T00:00:03Z")
         let live = project([user, tool, comment])
-        #expect(live.entries[2].processReplyState == .running)
-        #expect(live.entries[2].replyStartedAt == user.processStartedAt)
-        #expect(live.boundsByRowID[live.entries[2].id]?.startedAt == ConversationTimestampText.date(from: user.processStartedAt!))
-        #expect(live.boundsByRowID[live.entries[2].id]?.endedAt == nil)
+        #expect(live.entries[1].processReplyState == .running)
+        #expect(live.entries[1].replyStartedAt == user.processStartedAt)
+        #expect(live.boundsByRowID[live.entries[1].id]?.startedAt == ConversationTimestampText.date(from: user.processStartedAt!))
+        #expect(live.boundsByRowID[live.entries[1].id]?.endedAt == nil)
         let final = try message("final", role: "final_answer", status: "completed", date: "2026-10-31T00:00:10Z")
         let ended = project([user, tool, comment, final])
         let bounds = try #require(ended.boundsByRowID[ended.entries[1].id])
@@ -238,7 +252,7 @@ struct ConversationReplyProgressProjectionTests {
         #expect(tool.processEndedAt == "2026-10-31T00:00:02Z")
     }
 
-    @Test func mergedProcessSegmentsResolveOldIdentities() throws {
+    @Test func segmentIdentitiesFollowLiveRunsThenResolveToHistory() throws {
         let first = try message("first", type: "mcpToolCall", role: nil)
         let second = try message("second", type: "mcpToolCall", role: nil)
         let source: [ConversationEntry<ClientMessage>] = [
@@ -246,7 +260,10 @@ struct ConversationReplyProgressProjectionTests {
             .init(kind: .message(try message("explanation"))),
             .init(kind: .process(turnId: "turn:process-segment:1", items: [second]))]
         let result = ConversationReplyProgressProjection.project(source)
-        #expect(result.resolveRowID("process:turn:process-segment:1") == "process:turn")
+        #expect(result.resolveRowID("process:turn:process-segment:1") == "process:run:second")
+        let final = try message("answer", role: "final_answer", status: "completed")
+        let done = ConversationReplyProgressProjection.project(source + [.init(kind: .message(final))])
+        #expect(done.resolveRowID("process:turn:process-segment:1") == "process:turn")
     }
 
     @Test func reusedTurnIDDoesNotMergeReplyClocksAcrossUserBoundaries() throws {

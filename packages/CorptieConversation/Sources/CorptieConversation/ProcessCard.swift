@@ -124,6 +124,8 @@ public struct ProcessCard<Details: View>: View {
     @ScaledMetric(relativeTo: .body) private var activitySize: CGFloat = 13
 
     private let presentation: ConversationProcessPresentation
+    private let layout: ConversationProcessLayout
+    private let toolLabel: ExecutionToolLabel?
     private let phases: [ExecutionPhase]
     private let languageCode: String
     private let failureDetail: String?
@@ -136,11 +138,15 @@ public struct ProcessCard<Details: View>: View {
     private let details: () -> Details
 
     public init(presentation: ConversationProcessPresentation, phases: [ExecutionPhase], languageCode: String,
+                layout: ConversationProcessLayout = .turn, steps: [ConversationExecutionStep] = [],
                 failureDetail: String? = nil, elapsedOverride: ProcessElapsedTime? = nil,
                 liveElapsed: ((Date) -> String)? = nil, isActive: Bool = true,
                 expanded: Bool, progressLabel: String? = nil, toggle: (() -> Void)?,
                 @ViewBuilder details: @escaping () -> Details) {
         self.presentation = presentation
+        self.layout = layout
+        self.toolLabel = layout == .tools
+            ? ExecutionToolLabel(steps[...], live: presentation.state == .running, language: languageCode) : nil
         self.phases = phases
         self.languageCode = languageCode
         self.failureDetail = failureDetail
@@ -216,7 +222,23 @@ public struct ProcessCard<Details: View>: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let summary = presentation.historyLabel(phases: phases, languageCode: languageCode) {
+            if let toolLabel, let toggle {
+                ExecutionPhaseButton(toolLabel, expanded: expanded,
+                    isActive: elapsedOverride?.isActive ?? isActive, action: toggle)
+                    .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
+                    .accessibilityIdentifier("chat.timeline.process-disclosure")
+            } else if layout == .elapsed && presentation.state == .running {
+                if presentation.duration != nil || liveElapsed != nil || elapsedOverride?.text != nil {
+                    ProcessElapsedLabel(duration: presentation.duration, languageCode: languageCode,
+                                        override: elapsedOverride, liveElapsed: liveElapsed,
+                                        prefix: languageCode.hasPrefix("zh") ? "已工作 " : "Working for ")
+                        .font(.system(size: summarySize)).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 22, alignment: .leading)
+                } else {
+                    activity
+                }
+            } else if let summary = presentation.historyLabel(phases: phases, languageCode: languageCode) {
                 if let toggle {
                     ConversationDisclosureButton(expanded: expanded, action: toggle) {
                         header(summary)
@@ -235,7 +257,7 @@ public struct ProcessCard<Details: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            if presentation.state == .running { activity }
+            if layout == .turn && presentation.state == .running { activity }
             #if os(macOS)
             Group {
                 if expanded {
@@ -256,18 +278,19 @@ private struct ProcessElapsedLabel: View {
     let languageCode: String
     let override: ProcessElapsedTime?
     let liveElapsed: ((Date) -> String)?
+    var prefix = "· "
     @State private var visible = false
 
     var body: some View {
         if let liveElapsed {
             TimelineView(.animation(minimumInterval: ConversationProcessPresentation.elapsedRefreshInterval,
                                     paused: !visible)) { context in
-                Text(verbatim: "· " + liveElapsed(context.date))
+                Text(verbatim: prefix + liveElapsed(context.date))
             }
             .onAppear { visible = true }
             .onDisappear { visible = false }
         } else if let value = override?.text ?? duration.map({ ConversationProcessPresentation.elapsedLabel($0, languageCode: languageCode) }) {
-            Text(verbatim: "· " + value)
+            Text(verbatim: prefix + value)
         }
     }
 }
@@ -290,41 +313,63 @@ private struct ProcessDisclosureChevron: View {
 }
 
 public struct ExecutionPhaseButton: View {
-    let title: String
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .callout) private var fontSize: CGFloat = 13
+    let label: ExecutionToolLabel
     let expanded: Bool
-    let language: String
+    let isActive: Bool
     let action: () -> Void
-    public init(_ title: String, expanded: Bool, language: String, action: @escaping () -> Void) {
-        self.title = title
+
+    public init(_ label: ExecutionToolLabel, expanded: Bool, isActive: Bool, action: @escaping () -> Void) {
+        self.label = label
         self.expanded = expanded
-        self.language = language
+        self.isActive = isActive
         self.action = action
     }
+
     public var body: some View {
-        Button(action: action) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+        ConversationDisclosureButton(expanded: expanded, action: action) {
+            HStack(spacing: 6) {
+                if label.running {
+                    TaskActivityIndicator(activity: .processing, isActive: isActive,
+                                          runningColor: colorScheme == .dark ? .white : .black)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: label.symbol).accessibilityHidden(true)
+                }
+                Text(verbatim: label.title)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                if let preview = label.preview {
+                    Text(verbatim: preview)
+                        .font(.system(size: fontSize - 1, design: label.failed ? .default : .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 ProcessDisclosureChevron(expanded: expanded)
-                    .font(.caption).foregroundStyle(.secondary)
-                Text(verbatim: title).font(.callout).multilineTextAlignment(.leading)
+                    .font(.system(size: fontSize - 3, weight: .medium))
+                    .accessibilityHidden(true)
             }
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 5)
+            .font(.system(size: fontSize))
+            .foregroundStyle(label.failed ? Color.red : .secondary)
             #if os(iOS)
-            .frame(minHeight: 44)
+            .frame(minHeight: 44, alignment: .leading)
+            #else
+            .frame(minHeight: 22, alignment: .leading)
             #endif
-            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieRow)
-        .accessibilityValue(language.hasPrefix("zh") ? (expanded ? "已展开" : "已收起") : (expanded ? "Expanded" : "Collapsed"))
     }
 }
-
 
 /// The conversation owns expansion state so recycling a cell preserves user choices.
 public struct ExecutionPhaseList<StepContent: View>: View {
     private let steps: [ConversationExecutionStep]
     private let phases: [ExecutionPhase]
+    private let layout: ConversationProcessLayout
+    private let live: Bool
+    private let isActive: Bool
     private let phaseState: ExecutionPhaseDisclosure?
     private let languageCode: String
     private let failureDetail: String?
@@ -332,11 +377,15 @@ public struct ExecutionPhaseList<StepContent: View>: View {
     private let stepContent: (ConversationExecutionStep) -> StepContent
 
     public init(steps: [ConversationExecutionStep], phases: [ExecutionPhase],
+                layout: ConversationProcessLayout, live: Bool, isActive: Bool,
                 phaseState: ExecutionPhaseDisclosure?, languageCode: String, failureDetail: String?,
                 changePhases: @escaping (ExecutionPhaseDisclosure) -> Void,
                 @ViewBuilder stepContent: @escaping (ConversationExecutionStep) -> StepContent) {
         self.steps = steps
         self.phases = phases
+        self.layout = layout
+        self.live = live
+        self.isActive = isActive
         self.phaseState = phaseState
         self.languageCode = languageCode
         self.failureDetail = failureDetail
@@ -349,11 +398,15 @@ public struct ExecutionPhaseList<StepContent: View>: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             if steps.isEmpty, let failureDetail { Text(failureDetail).textSelection(.enabled) }
             let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
-            ForEach(ExecutionPhaseSections(steps: steps, phases: phases, disclosure: state, language: languageCode)) { section in
-                ExecutionPhaseButton(section.title, expanded: section.expanded, language: languageCode) {
-                    var updated = state
-                    section.toggle(in: &updated)
-                    changePhases(updated)
+            ForEach(ExecutionPhaseSections(steps: steps, phases: phases, layout: layout,
+                                           disclosure: state, live: live, language: languageCode)) { section in
+                if let label = section.label {
+                    ExecutionPhaseButton(label, expanded: section.expanded, isActive: isActive) {
+                        var updated = state
+                        section.toggle(in: &updated)
+                        changePhases(updated)
+                    }
+                    .padding(.leading, section.nested ? 16 : 0)
                 }
                 ForEach(steps[section.visibleSteps]) { step in
                     stepContent(step)

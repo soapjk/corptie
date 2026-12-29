@@ -348,7 +348,8 @@ public enum ConversationExecutionProjection {
         isLatest: Bool,
         runningTurn: Bool
     ) -> ConversationExecutionStep.State {
-        let status = normalized(item.status ?? "")
+        let toolStatus = item.toolExecution.flatMap { $0.schemaVersion == 1 ? $0.status : nil }
+        let status = normalized(item.status ?? toolStatus ?? "")
         switch status {
         case "completed", "complete", "success", "succeeded": return .completed
         case "failed", "error": return .failed
