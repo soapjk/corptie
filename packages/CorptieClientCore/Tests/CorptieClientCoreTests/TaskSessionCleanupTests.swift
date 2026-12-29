@@ -210,35 +210,32 @@ struct TaskSessionCleanupTests {
         #expect(await host.submits.isEmpty)
     }
 
-    @Test func preparedPageSelectsImmediatelyAndChecksOnlyDraftGrants() async throws {
+    @Test func preparedPageSelectsRecommendationsImmediatelyAndKeepsDraftsLocal() async throws {
         let prepared = try choice("cached", recommended: true)
         let local = try choice("draft", recommended: true)
-        let waiting = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
-            {"workerSessionId":"one","logicalSessionId":"one","sessionId":"session:one","state":"retained",
-             "reason":"CLEANUP_DEVICE_PROTECTION","recommendCleanup":true,"protectionStamp":"token"}
-            """.utf8))
-        let grant = try choice("one", recommended: false)
+        let other = try choice("extra", recommended: false)
+        let blocked = try choice("dirty", recommended: true).retained("UNCOMMITTED_CHANGES")
         let client = TaskSessionCleanupClient { input, path in
-            if path == "protection" {
-                #expect(input?.targets?.map(\.workerSessionId) == ["one"])
-                #expect(input?.targets?.first?.stamp == "token")
-                return .init(requestId: nil, items: [grant], next: nil, finished: nil)
-            }
             #expect(path == nil)
             #expect(input?.includeManual == true)
             #expect(input?.targets == nil)
             #expect(input?.verify == nil)
-            return .init(requestId: nil, items: [prepared, local, waiting], next: nil, finished: nil)
+            return .init(requestId: nil, items: [prepared, local, other, blocked], next: nil, finished: nil)
         }
         let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
-        let page = try await TaskSessionCleanup().page(scope, cursor: nil, client: client, protected: { _ in ["draft"] })
+        let page = try await TaskSessionCleanup().page(scope, cursor: nil, client: client, protected: { items in
+            #expect(items.map(\.id) == ["cached", "draft", "extra"])
+            return ["draft"]
+        })
         var selection = TaskSessionCleanupSelection()
         for item in page.items { selection.acceptPreview(item) }
-        let outstanding = page.items.filter(\.needsWorkspaceCheck)
-        #expect(outstanding.isEmpty)
         let rows = selection.rows(page.items, scope: scope, query: "", onlySelected: false, failure: nil)
-        #expect(rows.chosen.map(\.id) == ["cached", "one"])
-        #expect(rows.protected.map(\.reason) == ["LOCAL_DRAFT"])
+        #expect(rows.chosen.map(\.id) == ["cached"])
+        #expect(rows.other.map(\.id) == ["extra"])
+        #expect(rows.protected.map(\.reason) == ["LOCAL_DRAFT", "UNCOMMITTED_CHANGES"])
+        selection.set(rows.chosen, checked: false)
+        selection.set(rows.other, checked: true)
+        #expect(selection.selected == ["extra"])
     }
 
     @Test func manuallyChosenUnreviewedTaskSubmitsWithoutModelPolling() async throws {
@@ -268,8 +265,7 @@ struct TaskSessionCleanupTests {
             let host = CleanupHost()
             let page = try await cleanup.page(scope, cursor: nil, client: host.client, protected: { _ in [] })
             #expect(page.items.map(\.reviewReason) == ["Small fix delivered", "Still discussing"])
-            let ready = try await cleanup.previewCompleted("p", items: page.items.filter { $0.state == .eligible },
-                                                           client: host.client, protected: { _ in [] })
+            let ready = page.items.filter { $0.state == .eligible }
             #expect(ready.map(\.id) == ["one"])
             let started = cleanup.begin(projectId: "p", selected: ready, completedOnly: scope.completedOnly, open: { host.client },
                 protected: { _ in draft ? ["one"] : [] }, review: { _ in Issue.record("never switch to single"); return false },
@@ -282,69 +278,35 @@ struct TaskSessionCleanupTests {
         }
     }
 
-    @Test func onlyUnpreparedRowsNeedTargetedWorkspaceChecksAndDraftGrants() async throws {
-        let cleanup = TaskSessionCleanup()
-        let client = TaskSessionCleanupClient { input, path in
-            let body = try #require(input)
-            #expect(body.intent == .completed)
-            #expect(body.requestId == nil)
-            let json: String
-            if path == "protection" {
-                #expect(body.targets?.map(\.workerSessionId) == ["one"])
-                #expect(body.targets?.first?.stamp == "token")
-                json = #"[{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"eligible","stamp":"selection"}]"#
-            } else if body.targets != nil {
-                #expect(body.verify == true)
-                #expect(body.targets?.map(\.workerSessionId) == ["one","two"])
-                json = """
-                    [{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"retained",
-                      "reason":"CLEANUP_DEVICE_PROTECTION","protectionStamp":"token","reviewReason":"Delivered","pinned":false},
-                     {"workerSessionId":"two","logicalSessionId":"two","sessionId":"s2","state":"retained",
-                      "reason":"CLEANUP_DEVICE_PROTECTION","protectionStamp":"draft","pinned":false}]
-                    """
-            } else {
-                json = """
-                    [{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"eligible",
-                      "recommendCleanup":true,"title":"Small change"},
-                     {"workerSessionId":"two","logicalSessionId":"two","sessionId":"s2","state":"eligible",
-                      "recommendCleanup":false},
-                     {"workerSessionId":"three","logicalSessionId":"three","sessionId":"s3","state":"eligible",
-                      "recommendCleanup":true,"stamp":"already-checked"}]
-                    """
-            }
-            return .init(requestId: nil, items: try JSONDecoder().decode([TaskSessionCleanupItem].self, from: Data(json.utf8)),
-                         next: nil, finished: nil)
+    @Test func unpreparedSessionsAreRetainedWithoutPollingOrRepeatingGitChecks() async throws {
+        let pending = item("pending")
+        let ready = try choice("ready", recommended: true)
+        let client = TaskSessionCleanupClient { body, path in
+            #expect(path == nil)
+            #expect(body?.targets == nil)
+            #expect(body?.verify == nil)
+            return .init(requestId: nil, items: [pending, ready], next: nil, finished: nil)
         }
-        let page = try await cleanup.page(.init(projectId: "p", completedOnly: true), cursor: nil, client: client,
-                                          protected: { _ in [] })
-        try #require(page.items.count == 3)
-        let outstanding = page.items.filter(\.needsWorkspaceCheck)
-        #expect(outstanding.map(\.id) == ["one", "two"])
-        let ready = try await cleanup.previewCompleted("p", items: page.items, client: client, protected: { _ in ["two"] })
-        #expect(ready[2].stamp == "already-checked")
-        #expect(ready[0].state == .eligible)
-        #expect(ready[0].title == "Small change")
-        #expect(ready[0].reviewReason == "Delivered")
-        #expect(ready[0].stamp == "selection")
-        #expect(ready[0].pinned == false)
-        #expect(!ready[0].waitingForDevices)
-        #expect(ready[1].reason == "LOCAL_DRAFT")
-        #expect(ready[1].stamp == nil)
+        let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
+        let page = try await TaskSessionCleanup().page(scope, cursor: nil, client: client, protected: { _ in [] })
+        #expect(page.items.first?.reason == "CLEANUP_PENDING_INSPECTION")
+        #expect(page.items.first?.state == .retained)
+        #expect(page.items.last?.stamp == ready.stamp)
+        #expect(page.items.last?.state == .eligible)
     }
 
-    @Test func deviceWaitRechecksTheDraftTokenOnly() async throws {
-        let pending = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
-            {"workerSessionId":"one","logicalSessionId":"one","sessionId":"s1","state":"retained",
-             "reason":"CLEANUP_DEVICE_PROTECTION","protectionStamp":"approval"}
-            """.utf8))
-        let client = TaskSessionCleanupClient { input, path in
-            #expect(path == "protection")
-            #expect(input?.targets?.first?.stamp == "approval")
-            return .init(requestId: nil, items: [], next: nil, finished: nil)
+    @Test func previousHostRequiringDeviceAcknowledgementRequestsAnUpdate() async throws {
+        let legacy = item("one").retained("CLEANUP_DEVICE_PROTECTION")
+        let client = TaskSessionCleanupClient { body, path in
+            #expect(path == nil)
+            #expect(body?.intent == .completed)
+            return .init(requestId: nil, items: [legacy], next: nil, finished: nil)
         }
-        let result = try await TaskSessionCleanup().previewCompleted("p", items: [pending], client: client, protected: { _ in [] })
-        #expect(result[0].waitingForDevices)
-        #expect(result[0].state == .retained)
+        let scope = TaskSessionCleanupScope(projectId: "p", completedOnly: true)
+        let cleanup = TaskSessionCleanup()
+        await #expect(throws: ClientUpdateRequired(target: .backend, feature: "sessions.cleanup")) {
+            _ = try await cleanup.page(scope, cursor: nil, client: client, protected: { _ in [] })
+        }
     }
 
     @Test func oldHostRefusalCannotFallBackToOrdinaryBatch() async throws {

@@ -6,18 +6,17 @@ const grace = 30 * minute;
 const inspectionLifetime = 12 * minute;
 const changed = () => Object.assign(new Error("清理条件已变化，已保留任务会话。"), {code:"CLEANUP_SCOPE_CHANGED"});
 
-// Only device clearances are volatile. Grace follows the last completed turn
-// or checklist edit, independently of when this process first inspected Git.
+// The project host prepares both manual and automatic cleanup. Grace follows
+// the last completed turn or checklist edit, even across a host restart.
 export class ProjectSessionAutomation {
-  constructor({ cleanup, continuations, devices, review, now = Date.now }) {
-    Object.assign(this,{cleanup,continuations,devices,review,now,store:cleanup.store});
+  constructor({ cleanup, continuations, review, now = Date.now }) {
+    Object.assign(this,{cleanup,continuations,review,now,store:cleanup.store});
     this.windows=new Map();
     this.reviewing=new Set();
     this.reviewQueue=new Map();
     this.notices=[];
     this.nextCleanup=0;
     this.pending=new Set();
-    this.removing=0;
   }
 
   start() {
@@ -53,37 +52,40 @@ export class ProjectSessionAutomation {
   async scan(advance) {
     const started=this.now();
     const cleanup=started>=this.nextCleanup;
-    const unreviewed=new Map(), recommended=new Map();
+    const unreviewed=new Map(), candidates=new Map();
     let cursor="";
     do {
       const page=await this.store.readProjectAutomationPage({cursor,advance,cleanup});
       for (const candidate of page.items) {
         if (this.stopped) return;
-        const {id,projectId,disposition}=candidate;
+        const {id,projectId,action}=candidate;
         try {
-          if (disposition==="advance") {
+          if (action==="advance") {
             this.windows.delete(id);
             const result=await this.continuations.advanceProjectTaskSession(id);
             if (result.state==="queued") this.notice(projectId,"advance");
             continue;
           }
-          if (this.reviewing.has(id)) continue;
-          const group=candidate.needsReview ? unreviewed : recommended;
-          if (!group.has(projectId)) group.set(projectId,[]);
-          group.get(projectId).push(id);
+          if (action!=="cleanup") continue;
+          if (!candidates.has(projectId)) candidates.set(projectId,[]);
+          candidates.get(projectId).push(id);
+          if (candidate.needsReview && !this.reviewing.has(id)) {
+            if (!unreviewed.has(projectId)) unreviewed.set(projectId,[]);
+            unreviewed.get(projectId).push(id);
+          }
         } catch (error) {
-          console.warn("[project-automation]",disposition,id,error.code??error.message);
+          console.warn("[project-automation]",action,id,error.code??error.message);
         }
       }
       cursor=page.next;
     } while (cursor && !this.stopped);
     if (cleanup && !this.stopped) {
       this.nextCleanup=started+10*minute;
+      // Publish manual choices even when the model is slow or unavailable.
+      await this.prepareCleanup(candidates);
       this.requestReviews(unreviewed);
-      await this.prepareRecommendations(recommended);
       for (const [id,w] of this.windows) {
-        if (w.deleting || w.checkedAt>=started) continue;
-        if (w.automatic || started-w.checkedAt>inspectionLifetime) this.windows.delete(id);
+        if (!w.deleting && w.checkedAt<started) this.windows.delete(id);
       }
     }
   }
@@ -113,8 +115,9 @@ export class ProjectSessionAutomation {
       this.reviewQueue=new Map();
       try {
         await this.review(projects,signal);
-        // A newly tagged session need not wait for the next ten-minute scan.
-        await this.prepareRecommendations(projects);
+        // Manual lists read the updated recommendation from the summary.
+        // Only an actual automatic deletion needs a fresh checkout after inference.
+        if (!signal.aborted) await this.prepareCleanup(projects,true);
       } catch (error) {
         if (!signal.aborted) console.warn("[session-cleanup-review]",error.code ?? "REVIEW_FAILED");
       } finally {
@@ -123,67 +126,53 @@ export class ProjectSessionAutomation {
     }
   }
 
-  async prepareRecommendations(projects) {
+  async prepareCleanup(projects,automaticOnly=false) {
     for (const [projectId,ids] of projects) {
+      if (this.stopped) return;
+      if (automaticOnly && !(await this.store.getProject(projectId))?.sessionAutomation?.autoCleanupSessions) continue;
       for (let start=0;start<ids.length && !this.stopped;start+=64) {
         const targets=ids.slice(start,start+64).map(workerSessionId=>({workerSessionId}));
         let rows;
         try {
           await this.store.waitForSessionCleanupWindow?.();
-          rows=await this.store.readSessionCleanupCandidates(projectId,targets,"","completed");
+          rows=await this.store.readSessionCleanupCandidates(projectId,targets,"","completed","manual");
         } catch (error) {
           console.warn("[project-automation]",projectId,error.code ?? "CLEANUP_READ_FAILED");
           continue;
         }
         for (const item of rows) {
           if (this.stopped) return;
-          if (item.reason || this.windows.get(item.workerSessionId)?.deleting) continue;
+          const id=item.workerSessionId;
+          if (this.windows.get(id)?.deleting || automaticOnly && !item.automatic) continue;
+          if (item.reason) {
+            // A lightweight list cannot rediscover failures in task history.
+            if (item.scope) this.windows.set(id,{projectId,sessionId:item.sessionId,scope:item.scope,
+              selection:null,checkedAt:this.now(),reason:item.reason});
+            else this.windows.delete(id);
+            continue;
+          }
+          const actor={type:"project_cleanup",id:"project-cleanup:"+projectId,projectId,
+            workerSessionId:id,proof:item.stamp,revision:item.revision};
+          let plan, reason;
           try {
-            const plan=await this.inspect(item);
-            if (!plan) continue;
-            if (await this.cleanup.deletion.canEraseSelection(item)) this.observe(item,plan);
-            else this.invalidate(item);
+            plan=await this.cleanup.deletion.inspect(id,actor,null,true,{item,preview:true});
+            reason=this.cleanup.planReason(plan,item);
+            if (!reason && !await this.cleanup.deletion.canEraseSelection(item)) reason="PROVIDER_UNAVAILABLE";
           } catch (error) {
-            this.invalidate(item);
-            console.warn("[project-automation]",item.workerSessionId,error.code ?? "INSPECTION_FAILED");
+            reason=error.code==="STORE_READ_TIMEOUT" ? error.code : "INSPECTION_FAILED";
+            console.warn("[project-automation]",id,error.code ?? reason);
+          }
+          if (this.stopped) return;
+          const w={projectId,sessionId:item.sessionId,proof:item.stamp,scope:item.scope,
+            selection:reason ? null : completedCleanupStamp(item,plan.inspection.worktree),
+            checkedAt:this.now(),due:item.lastActivityAt+grace,reason};
+          this.windows.set(id,w);
+          if (item.automatic && !this.retentionReason(item,w.selection,w)) {
+            await this.remove(item,plan,actor,w);
           }
         }
       }
     }
-  }
-
-  async candidate(projectId,workerSessionId) {
-    const [item]=await this.store.readSessionCleanupCandidates(projectId,[{workerSessionId}],"","completed");
-    return item && !item.reason ? item : null;
-  }
-
-  actor(item,proof=item.stamp) {
-    return { type:"project_cleanup", id:"project-cleanup:"+item.projectId, projectId:item.projectId,
-      workerSessionId:item.workerSessionId, proof, revision:item.revision };
-  }
-
-  async inspect(item) {
-    const plan=await this.cleanup.deletion.inspect(item.workerSessionId,this.actor(item),null,true,{item,preview:true});
-    if (this.cleanup.planReason(plan,item)) return null;
-    return plan;
-  }
-
-  observe(item,plan) {
-    const id=item.workerSessionId, now=this.now();
-    const selection=completedCleanupStamp(item,plan.inspection.worktree);
-    const old=this.windows.get(id);
-    if (this.stopped || old?.deleting || !selection || !Number.isFinite(item.lastActivityAt)) return null;
-    if (old?.selection===selection && now-old.checkedAt<=inspectionLifetime) {
-      old.checkedAt=now;
-      // A manual preview may have checked this checkout before the model
-      // finished. Only the current positive recommendation can enable auto.
-      old.automatic=item.automatic;
-      return old;
-    }
-    const w={projectId:item.projectId,id,sessionId:item.sessionId,proof:item.stamp,automatic:item.automatic,
-      stamp:randomUUID(),selection,checkedAt:now,due:item.lastActivityAt+grace,clearances:new Map()};
-    this.windows.set(id,w);
-    return w;
   }
 
   invalidate(item) {
@@ -193,16 +182,19 @@ export class ProjectSessionAutomation {
 
   preparedWindow(item) {
     const w=this.windows.get(item.workerSessionId);
-    return w && w.projectId===item.projectId && w.sessionId===item.sessionId && w.proof===item.stamp
-      && this.now()-w.checkedAt<=inspectionLifetime ? w : null;
+    if (!w || w.projectId!==item.projectId || w.sessionId!==item.sessionId
+        || this.now()-w.checkedAt>inspectionLifetime) return null;
+    // Lists use the lightweight projection. Submissions and automatic starts
+    // always bind the full evidence read by the host.
+    return (item.stamp ? w.proof===item.stamp : item.scope && item.scope===w.scope) ? w : null;
   }
 
-  retentionReason(item,selection) {
-    const w=this.windows.get(item.workerSessionId);
-    if (!w || w.projectId!==item.projectId || w.proof!==item.stamp || selection!==w.selection) return "CLEANUP_SCOPE_CHANGED";
+  retentionReason(item,selection,w=this.preparedWindow(item)) {
+    if (!w || selection!==w.selection) return "CLEANUP_SCOPE_CHANGED";
+    if (w.reason) return w.reason;
+    if (!selection || !Number.isFinite(w.due)) return "INSPECTION_FAILED";
     if (w.due>this.now()) return "CLEANUP_GRACE";
-    if (w.deleting) return "RESOURCE_BUSY";
-    return this.cleared(w) ? null : "CLEANUP_DEVICE_PROTECTION";
+    return w.deleting ? "RESOURCE_BUSY" : null;
   }
 
   notice(projectId,kind,reason) {
@@ -215,70 +207,31 @@ export class ProjectSessionAutomation {
     if (scope && type==="AgentWorkFailed") this.notice(scope.projectId,"advanceFailed",work.source?.dispatchBlock?.code ?? "自动推进发送失败，请查看任务会话。");
   }
 
-  // Clients return only host-issued tokens for sessions with no local draft.
-  // Missing, expired or revoked devices cannot approve a deletion.
-  protect(actor,{projectId,additionalProjectIds=[],targets,cursor,intent},authenticate) {
+  projectNotices(projectId) {
     const now=this.now();
-    const items=[];
-    const projects=new Set([projectId,...additionalProjectIds]);
-    if (!targets.length && !cursor) {
-      for (const w of this.windows.values()) if (projects.has(w.projectId) && !w.deleting) w.clearances.delete(actor.id);
-    }
-    for (const target of targets) {
-      const w=this.windows.get(target.workerSessionId);
-      if (!w || !projects.has(w.projectId) || w.stamp!==target.stamp) continue;
-      w.clearances.set(actor.id,{at:now,authenticate});
-      // A sheet can report its own draft check without triggering deletion.
-      if (intent==="completed") {
-        if (!w.deleting && this.cleared(w)) items.push({workerSessionId:w.id,logicalSessionId:w.id,
-          sessionId:w.sessionId,state:"eligible",stamp:w.selection});
-        continue;
-      }
-      if (w.automatic && !w.deleting && this.removing<2 && this.cleared(w)) {
-        w.deleting=true;
-        this.removing++;
-        this.track(this.remove(w)).catch(error=>console.warn("[project-cleanup]",w.id,error.code??error.message))
-          .finally(()=>{ this.removing--; if (this.windows.get(w.id)===w) this.windows.delete(w.id); });
-      }
-    }
-    // Resume at the first unissued token. A page acknowledgement must not
-    // revoke earlier pages or generate a duplicate list.
-    let next=null;
-    if (!targets.length) for (const w of this.windows.values()) {
-      if (cursor && cursor!==w.stamp) continue;
-      cursor=null;
-      if (!projects.has(w.projectId) || w.deleting || w.due>now || now-w.checkedAt>inspectionLifetime) continue;
-      if (items.length===500) { next=w.stamp; break; }
-      items.push({workerSessionId:w.id,logicalSessionId:w.id,sessionId:w.sessionId,state:"eligible",stamp:w.stamp,
-        automatic:w.automatic});
-    }
-    const notices=this.notices.filter(n=>n.projectId===projectId && now-n.at<5*minute)
+    return this.notices.filter(n=>n.projectId===projectId && now-n.at<5*minute)
       .map(({id,kind,reason})=>({id,kind,reason}));
-    return {schemaVersion:1,items,notices,next};
   }
 
-  cleared(w) {
-    const now=this.now();
-    if (this.stopped || this.windows.get(w.id)!==w || w.due>now || now-w.checkedAt>inspectionLifetime) return false;
-    const clients=this.devices();
-    return clients?.length>0 && clients.every(id=>{
-      const clearance=w.clearances.get(id);
-      if (!clearance || clearance.at<w.due || now-clearance.at>minute) return false;
-      try { clearance.authenticate(); return true; } catch { return false; }
-    });
-  }
-
-  async remove(w) {
-    const item=await this.candidate(w.projectId,w.id);
-    if (!item?.automatic || item.stamp!==w.proof) return;
-    const plan=await this.inspect(item);
-    if (!plan || completedCleanupStamp(item,plan.inspection.worktree)!==w.selection) return;
+  async remove(item,plan,actor,w) {
+    const id=item.workerSessionId;
+    w.deleting=true;
     const authenticate=async ()=>{
       const settings=(await this.store.getProject(w.projectId))?.sessionAutomation;
-      if (!settings?.autoCleanupSessions || settings.revision!==item.revision || !this.cleared(w)) throw changed();
+      if (!settings?.autoCleanupSessions || settings.revision!==item.revision
+          || this.stopped || this.preparedWindow(item)!==w) throw changed();
     };
-    const result=await this.cleanup.start(this.actor(item,w.selection),w.stamp,item,plan,authenticate);
-    if (result.state==="succeeded") this.notice(w.projectId,"cleanup");
-    else if (result.state==="failed") this.notice(w.projectId,"cleanupFailed",result.errorCode);
+    try {
+      // Reuse this scan's inspection. The writer checks the recommendation and
+      // exact target again, and Git checks the live checkout before removal.
+      const result=await this.cleanup.start({...actor,proof:w.selection},randomUUID(),item,plan,authenticate);
+      if (result.state==="succeeded") this.notice(w.projectId,"cleanup");
+      else if (result.state==="failed") this.notice(w.projectId,"cleanupFailed",result.errorCode);
+    } catch (error) {
+      if (!this.stopped && error.code!=="CLEANUP_SCOPE_CHANGED")
+        this.notice(w.projectId,"cleanupFailed",error.code ?? "INSPECTION_FAILED");
+    } finally {
+      if (this.windows.get(id)===w) this.windows.delete(id);
+    }
   }
 }

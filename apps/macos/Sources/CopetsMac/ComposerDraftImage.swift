@@ -50,6 +50,10 @@ struct PersistedComposerDraft: Codable, Sendable {
     var mentions: [ConversationMention]? = nil
     var restoredWithdrawalIDs: Set<String>? = nil
     var files: [ComposerDraftFile]? = nil
+
+    var hasUnsentContent: Bool {
+        !text.isEmpty || !images.isEmpty || files?.isEmpty == false || mentions?.isEmpty == false
+    }
 }
 
 /// No transport or backend dependency. All file work runs on this actor;
@@ -242,8 +246,10 @@ actor ComposerDraftImageStore {
         }
         return draft
     }
-    func removeDraft(sessionID: String, currentImages: [ComposerDraftImage] = [], currentFiles: [ComposerDraftFile] = []) throws {
+    func removeDraft(sessionID: String, currentImages: [ComposerDraftImage] = [], currentFiles: [ComposerDraftFile] = [],
+                     preserveUnsent: Bool = false) throws {
         let persisted = try load(sessionID: sessionID)
+        if preserveUnsent && (persisted?.hasUnsentContent == true || !currentImages.isEmpty || !currentFiles.isEmpty) { return }
         if persisted != nil { try FileManager.default.removeItem(at: manifest(sessionID)) }
         for image in Set(currentImages + (persisted?.images ?? [])) { try remove(image) }
         for file in Set(currentFiles + (persisted?.files ?? [])) { try remove(file) }

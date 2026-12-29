@@ -651,12 +651,11 @@ final class BackendClient: ObservableObject {
     }
 
     private func handleGlobalEvent(_ eventName: String, data: String) async {
-        // Task deletion and deletion from another device bypass this Mac's
-        // DELETE request. Only the explicit server event retires local drafts.
+        // Project cleanup does not know about this Mac's unsent drafts.
         if eventName == "SessionDeleted",
            let event = try? JSONDecoder().decode(SessionTransitionEventEnvelope.self, from: Data(data.utf8)),
            let id = event.payload.sessionId, !id.isEmpty {
-            await sessionOrganizationController.removeLocalSession(id)
+            await sessionOrganizationController.removeLocalSession(id, preserveDraft: event.payload.reason == "completed_cleanup")
             return
         }
         if eventName == "SessionQuickMessagesChanged", let bytes = data.data(using: .utf8),

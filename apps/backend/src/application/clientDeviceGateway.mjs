@@ -415,7 +415,7 @@ export class ClientDeviceGateway {
         if (!this.resourceWritesAllowed || !cleanup || (identity.sshWorkspace && !identity.workspaceOwner) || identity.deviceId === "cloud-relay-connector")
           throw deviceError("CAPABILITY_UNAVAILABLE",403);
         const id = cleanupRoute[1];
-        const action = ["preview","protection"].includes(id) ? id : id ? "status" : "submit";
+        const action = ["preview","notices","protection"].includes(id) ? id : id ? "status" : "submit";
         if (request.method !== (action === "status" ? "GET" : "POST")) throw deviceError("REQUEST_NOT_ALLOWED",405);
         const authenticate = () => {
           if (!this.resourceWritesAllowed || this.authenticateRequest(request).deviceId !== identity.deviceId)

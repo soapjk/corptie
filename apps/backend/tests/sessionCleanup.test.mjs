@@ -46,13 +46,15 @@ test("completed preview preserves store timeouts and stops on revoked access",as
   await assert.rejects(api.handle("preview",scope,actor),{code:"STORE_READ_TIMEOUT",statusCode:503});
   api.store.readSessionCleanupCandidates=()=>[item];
   const verify={...scope,verify:true,targets:[{workerSessionId,logicalSessionId}]};
-  api.deletion.inspect=async()=>{throw timeout;};
+  api.deletion.inspect=async()=>assert.fail("preview must not inspect Git");
   const {items}=await api.handle("preview",verify,actor);
   assert.equal(items[0].state,"retained");
-  assert.equal(items[0].reason,"STORE_READ_TIMEOUT");
+  assert.equal(items[0].reason,"CLEANUP_PENDING_INSPECTION");
   assert.equal(items[0].stamp,null);
-  api.deletion.inspect=async()=>{throw Object.assign(new Error("revoked"),{code:"TASK_DELETE_FORBIDDEN",statusCode:403});};
-  await assert.rejects(api.handle("preview",verify,actor),{code:"TASK_DELETE_FORBIDDEN",statusCode:403});
+  let calls=0;
+  await assert.rejects(api.handle("preview",verify,actor,()=>{
+    if (++calls===2) throw Object.assign(new Error("revoked"),{code:"TASK_DELETE_FORBIDDEN",statusCode:403});
+  }),{code:"TASK_DELETE_FORBIDDEN",statusCode:403});
 });
 
 test("single deletion never expands to a different checkout, projection or child", () => {

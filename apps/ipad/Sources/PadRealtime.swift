@@ -173,10 +173,7 @@ extension PadWorkspace {
                     guard let automation = project.sessionAutomation else { return nil }
                     return (project.id, project.name, automation.enabled)
                 }
-            }, open: { _ in try await self.cleanupClient(connection) }, protect: { items in
-                guard self.realtimeGeneration == generation, connection.operationScope == notificationScope else { throw CancellationError() }
-                return try self.protectedCleanupTasks(items, connection: connection)
-            }, localize: { PadL10n($0) }, notify: { event, _ in
+            }, open: { _ in try await self.cleanupClient(connection) }, localize: { PadL10n($0) }, notify: { event, _ in
                 connection.operationNotifications.complete(event, expectedScope: notificationScope)
             })
         }

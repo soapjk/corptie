@@ -488,6 +488,8 @@ test("the workspace relay permits the scoped conversation surface only", () => {
   assert.equal(workspacePath("GET", "/client/v1/projects/p/delete", true), false);
   assert.equal(workspacePath("POST", "/client/v1/projects/%2e%2e/delete", true), false);
   assert.equal(workspacePath("POST", "/client/v1/session-cleanups/preview", true), true);
+  assert.equal(workspacePath("POST", "/client/v1/session-cleanups/notices", true), true);
+  assert.equal(workspacePath("POST", "/client/v1/session-cleanups/notices"), false);
   for (const route of ["child-delivery", "child-deliveries"]) {
     const path = "/client/v1/sessions/logical:one/" + route;
     for (const method of ["GET", "POST"]) {

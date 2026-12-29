@@ -1,4 +1,4 @@
-import { automationEvidence, automationKey } from "./projectSessionAutomation.mjs";
+import { automationAction, automationEvidence, automationKey, cleanupReviewVersion } from "./projectSessionAutomation.mjs";
 import { TaskSummaryRepository } from "./taskSummaryRepository.mjs";
 import { visibleItem } from "./memoryMessageSources.mjs";
 import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
@@ -128,7 +128,10 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", pu
   const completed = intent === "completed";
   if (single && targets?.length !== 1) reject("CLEANUP_INVALID_SCOPE");
   const rows = store.selectAll(`SELECT ${projectionFields(completed)}, t.title, (s.pinned OR t.pinned) AS pinned,
-      ${completed ? "CASE WHEN json_valid(t.user_summary_json) THEN t.user_summary_json END AS summary, t.parent_logical_session_id AS parent, g.repository_id AS repositoryId," : ""}
+      ${completed ? `CASE WHEN json_valid(t.user_summary_json) THEN
+          CASE WHEN ${automationAction}='cleanup' THEN t.user_summary_json END END AS summary,
+        t.parent_logical_session_id AS parent, g.repository_id AS repositoryId,
+        t.revision AS taskRevision, p.automation_revision AS automationRevision,` : ""}
       t.lifecycle_state AS lifecycle, ${single ? "NULL" : "r.execution_status"} AS lastState,
       COALESCE(w.worktree_id,t.active_workspace_id) IS NOT NULL
         AND (g.dedicated IS NOT 1 OR g.is_main OR g.availability!='available' OR g.detached OR g.locked OR g.prunable
@@ -139,6 +142,7 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", pu
                       AND status NOT IN ('completed','cancelled','failed')) THEN 'SESSION_BUSY'` : batchChecks}
       END AS reason
     FROM logical_sessions t JOIN sessions s ON s.id=t.legacy_session_id AND s.project_id=t.project_id
+    ${completed ? "JOIN projects p ON p.id=t.project_id AND p.status='active'" : ""}
     LEFT JOIN session_delivery_worktrees w ON w.worker_session_id=t.logical_session_id
     LEFT JOIN git_worktrees g ON g.worktree_id=COALESCE(w.worktree_id,t.active_workspace_id)
     ${single ? `LEFT JOIN child_reclamation_receipts reclaim ON reclaim.worker_session_id=t.logical_session_id
@@ -163,33 +167,36 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", pu
     if (item.pinned || row.parent || !item.workspace) return {...item,
       reason:item.pinned ? "SESSION_PINNED" : row.parent ? "RELATED_SESSIONS" : "WORKTREE_UNAVAILABLE"};
     const summary = JSON.parse(row.summary ?? "null");
-    if (summary?.state !== "ready" || summary.content?.disposition !== "complete")
+    if (summary?.state !== "ready")
       return {...item, reason:"CLEANUP_NOT_COMPLETE"};
     const manual = purpose === "manual";
-    const recommendCleanup = summary.cleanup?.recommendCleanup === true;
-    if (!manual && summary.cleanup && !recommendCleanup)
-      return {...item, reason:"CLEANUP_RETAIN", reviewReason:summary.cleanup.reason};
+    const review = summary.cleanup?.version === cleanupReviewVersion ? summary.cleanup : null;
+    const recommendCleanup = review?.recommendCleanup === true;
+    if (!manual && review && !recommendCleanup)
+      return {...item, reason:"CLEANUP_RETAIN", reviewReason:review.reason};
     if (binding?.status!=="ready" || binding.repositoryId!==row.repositoryId || binding.worktreeId===item.workspace)
       return {...item,reason:"WORKTREE_UNAVAILABLE"};
-    // Recommendations can reuse a prepared checkout only after re-binding
-    // the current summary, conversation and workspace. Other rows don't
-    // need this work until the targeted manual safety check.
     if (manual) {
       item.recommendCleanup = recommendCleanup;
-      item.reviewReason = summary.cleanup?.reason;
-      if (!targets && !recommendCleanup) return {...item,reason:null};
+      item.reviewReason = review?.reason;
+      item.projectId = projectId;
+      // A list read needs only the current projection, never another history
+      // scan. A targeted inspection and the writer still bind full evidence.
+      item.scope = JSON.stringify([row.taskRevision,row.automationRevision,item.workspace,binding.revision,
+        summary.content.basis?.hash,summary.content.generation]);
+      if (!targets) return {...item,reason:null};
     }
-    if (!targets && !summary.cleanup) return {...item,reason:"CLEANUP_PENDING_REVIEW"};
+    if (!targets && !review) return {...item,reason:"CLEANUP_PENDING_REVIEW"};
     const evidence=automationEvidence(store,logicalSessionId,"complete",summary);
     if (!evidence || evidence.projectId!==projectId || item.workspace!==evidence.workspace)
       return {...item,reason:"CLEANUP_SCOPE_CHANGED"};
-    if (!manual && !summary.cleanup) return {...item,reason:"CLEANUP_PENDING_REVIEW",
-      ...(purpose === "review" && {reviewContent:summary.content})};
+    if (!manual && !review) return {...item,reason:"CLEANUP_PENDING_REVIEW",
+      ...(purpose === "review" && {reviewContent:summary.content,reviewUserId:evidence.userId})};
     // Reuse the current scope's last user message without a second lookup.
     const batchStamp=automationKey([sessionId,item.workspace,evidence.userId]);
     return {...item,reason,projectId,repositoryId:binding.repositoryId,projectGitBinding:binding,
       revision:evidence.revision,automatic:recommendCleanup && evidence.autoCleanupSessions===1,lastActivityAt:evidence.lastActivityAt,
-      stamp:automationKey([evidence.stamp,binding,batchStamp,summary.content.generation]),reviewReason:summary.cleanup?.reason};
+      stamp:automationKey([evidence.stamp,binding,batchStamp,summary.content.generation]),reviewReason:review?.reason};
   });
 }
 
@@ -209,20 +216,23 @@ function batch(store, actorId, requestId) {
 export const sessionCleanupHandlers = {
   readCleanupReviewInputs(store, projectId, ids) {
     const result=[];
-    // Re-read on dequeue. Both the timer and the open sheet use this path,
-    // and a previous batch may already have annotated all of these sessions.
+    // Re-read on dequeue in case a previous batch annotated these sessions.
     const items=candidates(store,projectId,ids.map(workerSessionId=>({workerSessionId})),"","completed","review");
     for (const item of items) {
       if (item.reason!=="CLEANUP_PENDING_REVIEW") continue;
-      const {basis,generation,focus,progress,messageSummary,reason}=item.reviewContent;
-      const user=`SELECT substr(i.text,1,1000) AS text FROM session_items i
+      const {basis,generation,focus,progress,messageSummary,reason,targetMessageId}=item.reviewContent;
+      const user=`SELECT i.id,substr(i.text,1,1000) AS text FROM session_items i
         WHERE i.session_id=? AND i.type='userMessage' AND ${visibleItem}`;
       const first=store.selectOne(user+" ORDER BY i.created_at,i.id LIMIT 1",[item.sessionId]);
-      const last=store.selectOne(user+" ORDER BY i.created_at DESC,i.id DESC LIMIT 1",[item.sessionId]);
-      if (!first?.text?.trim() || !last?.text?.trim() || !messageSummary?.trim()) continue;
+      const last=first?.id===item.reviewUserId ? first : store.selectOne(user+" AND i.id=?",[item.sessionId,item.reviewUserId]);
+      const reply=store.selectOne(`SELECT CASE WHEN length(i.text)>1600
+          THEN substr(i.text,1,800)||' … '||substr(i.text,-800) ELSE i.text END AS text
+        FROM session_items i WHERE i.session_id=? AND i.id=? AND i.type='agentMessage' AND ${visibleItem}`,
+        [item.sessionId,targetMessageId]);
+      if (!first?.text?.trim() || !last?.text?.trim() || !reply?.text?.trim() || !messageSummary?.trim()) continue;
       result.push({workerSessionId:item.workerSessionId,basisHash:basis.hash,generation,
         context:{title:item.title,firstRequest:first.text,latestRequest:first.text===last.text ? undefined : last.text,
-          focus,progress,messageSummary,reason}});
+          latestReply:reply.text,focus,progress,messageSummary,reason}});
     }
     return result;
   },
@@ -237,8 +247,8 @@ export const sessionCleanupHandlers = {
         WHERE project_id=? AND logical_session_id=? AND json_extract(user_summary_json,'$.state')='ready'
           AND json_extract(user_summary_json,'$.content.basis.hash')=?
           AND json_extract(user_summary_json,'$.content.generation') IS ?
-          AND json_type(user_summary_json,'$.cleanup') IS NULL`,
-        [JSON.stringify({recommendCleanup,reason}),projectId,workerSessionId,basisHash,generation ?? null]);
+          AND json_extract(user_summary_json,'$.cleanup.version') IS NOT ${cleanupReviewVersion}`,
+        [JSON.stringify({version:cleanupReviewVersion,recommendCleanup,reason}),projectId,workerSessionId,basisHash,generation ?? null]);
     }
   },
   readSessionCleanupCandidates: candidates,

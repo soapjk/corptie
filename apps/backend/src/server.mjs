@@ -3387,9 +3387,7 @@ if (!developmentPreview) {
     scheduledSessionTaskService.start();
     projectSessionAutomation = new ProjectSessionAutomation({
       cleanup:taskDeletionService.quick, continuations:checklistContinuationService,
-      review:(projects,signal)=>taskSummaryService.reviewCleanup(projects,signal),
-      devices:()=>clientDeviceGateway ? ["user:local-macos",...clientDeviceGateway.authority.list().devices
-        .filter(d=>!d.revoked && d.id!=="cloud-relay-connector").map(d=>"user:paired-device:"+d.id)] : []
+      review:(projects,signal)=>taskSummaryService.reviewCleanup(projects,signal)
     });
     taskDeletionService.quick.automation=projectSessionAutomation;
     projectSessionAutomation.start();

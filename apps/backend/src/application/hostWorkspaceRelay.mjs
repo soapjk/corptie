@@ -68,7 +68,7 @@ const ownerReads = [
 const ownerWrites = [
   /^\/client\/v1\/resources(?:\/artifact(?::|%3[aA])[A-Za-z0-9:_%-]+\/commands)?$/,
   /^\/client\/v1\/projects\/[^/]+\/(?:delete|repair-local-state)$/,
-  /^\/client\/v1\/session-cleanups(?:\/(?:preview|protection))?$/,
+  /^\/client\/v1\/session-cleanups(?:\/(?:preview|notices|protection))?$/,
   /^\/client\/v1\/worktrees\/repositories\/[^/]+\/(?:branches|integration-plans|integration-candidates|integration-jobs)$/,
   /^\/client\/v1\/worktrees\/repositories\/[^/]+\/worktrees\/[^/]+\/(?:local-state|delete)$/,
   /^\/client\/v1\/worktrees\/repositories\/[^/]+\/workspaces\/[^/]+\/actions\/(?:commit|commit-message|commit-prepare|merge|push|restart|synchronize|git-operation)$/,
