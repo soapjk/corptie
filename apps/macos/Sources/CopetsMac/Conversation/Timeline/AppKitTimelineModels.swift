@@ -51,7 +51,7 @@ struct AppKitChatTimelineRow: Identifiable {
     private var isReplyProse: Bool { nativeStyle == .agent && contentSurfaceRole == .assistant }
     var contentTopInset: CGFloat { isReplyProse ? 2 : MessageCardMetrics.contentInset }
     var isSystemNotice = false
-    var topRowInset: CGFloat { isCoordinationCard || isSystemNotice ? MessageCardMetrics.eventRowInset : MessageCardMetrics.rowInset }
+    var topRowInset: CGFloat { isNestedCall ? 0 : isCoordinationCard || isSystemNotice ? MessageCardMetrics.eventRowInset : MessageCardMetrics.rowInset }
     var bottomRowInset: CGFloat { isReplyProse && !isCommentary ? 6 : topRowInset }
     var processParentID: String? = nil
     var processPhases: [ExecutionPhase] = []
@@ -262,8 +262,8 @@ struct AppKitChatTimelineRow: Identifiable {
             return (language.hasPrefix("zh") ? "已工作 " : "Working for ")
                 + ConversationProcessPresentation.elapsedLabel(duration, languageCode: language)
         }
-        if processLayout == .tools, let label = ExecutionToolLabel(processSteps[...], live: processState == .running, language: language) {
-            return label.title
+        if processLayout == .tools, let label = ExecutionToolLabel.summary(processSteps[...], live: processState == .running, language: language) {
+            return [label.title, label.preview].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
         }
         return ConversationProcessPresentation(state: processState, count: processCount ?? 0,
             duration: duration, currentStepTitle: includesCurrentStep ? processCurrentStepTitle : nil, subagentCount: processSubagentCount)
@@ -470,7 +470,11 @@ enum ChatBubbleWidthPolicy {
         }
         if row.scheduledTrigger != nil { return fullAvailableWidth }
         if row.nativeStyle == .process {
-            if row.isExpanded || row.phaseButtonLabel != nil {
+            if row.processStep != nil || row.phaseButtonLabel != nil ||
+                (row.processLayout == .tools && row.processSteps.count == 1) {
+                return MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableWidth - ReplyLeadingLayout.processLeadingAdjustment)
+            }
+            if row.isExpanded {
                 return MessageBubbleWidthPolicy.processCardWidth(summaryWidth: 0, expanded: true,
                     laneWidth: availableWidth - ReplyLeadingLayout.processLeadingAdjustment)
             }

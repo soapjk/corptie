@@ -25,7 +25,7 @@ export async function renderer() {
     files.set(file.type === 'chunk' ? '/ui.js' : '/ui.css', contents)
     hash.update(contents)
   }
-  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, twin = false, archive = false, issue, login = false, tokenUsage } = {}) {
+  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, twin = false, archive = false, issue, login = false, tokenUsage, conversation } = {}) {
     const p = await browser.newPage({viewport:{width,height}, locale:'zh-CN', timezoneId:'Asia/Shanghai',
       colorScheme:dark ? 'dark' : 'light', reducedMotion:'reduce', serviceWorkers:'block'})
     p.setDefaultTimeout(3500)
@@ -75,7 +75,7 @@ export async function renderer() {
       account: ({op}) => { if (op !== 'restore') throw Error('NOT_SUPPORTED'); return account },
       projects: (cursor,scope) => scope === 'shared' ? { items:[{ id:'sample', name:'只读项目示例', canCreate:false }], nextCursor:null } : source.projects(cursor),
       sessions: (cursor,archived,scope) => scope === 'shared' ? {items:[],nextCursor:null} : source.sessions(cursor,archived),
-      subscribe: async id => ({ ...await hub.watch(1,rawID(id)), sessionId:id }),
+      subscribe: async id => ({ ...await hub.watch(1,rawID(id)), ...conversation, sessionId:id }),
       unsubscribe: id => hub.unwatch(1,rawID(id)),
       composer: id => hub.channel(1,rawID(id)).composer(rawID(id),null),
       theme: () => {}, acknowledge: () => {}, floatingState: () => false, preferences: () => ({})

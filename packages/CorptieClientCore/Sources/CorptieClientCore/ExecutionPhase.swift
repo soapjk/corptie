@@ -78,7 +78,9 @@ extension ConversationExecutionStep {
         }
     }
 
-    var isToolCall: Bool {
+    public var isCommand: Bool { phaseCategory == .command }
+
+    public var isToolCall: Bool {
         !isCommentary && (tool != nil || changeSet != nil || ClientMessage.isToolType(sourceType)
             || sourceType == "imageView" || sourceType == "collabAgentToolCall" || sourceType == "collabToolCall")
     }
@@ -117,7 +119,7 @@ public struct ExecutionPhaseDisclosure: Equatable, Sendable {
     public private(set) var expanded: Set<String> = []
     public private(set) var firstVisible: String?
     public init(phases: [ExecutionPhase]) {
-        if phases.count > 6 { firstVisible = phases[phases.count - 4].id }
+        if phases.count > 6 && !phases.contains(where: { $0.calls > 0 }) { firstVisible = phases[phases.count - 4].id }
     }
     public mutating func showEarlier() { firstVisible = nil }
     public mutating func toggle(_ id: String) {
@@ -143,6 +145,8 @@ public struct ExecutionPhaseSections: RandomAccessCollection {
         public let expanded: Bool
         public let nested: Bool
         public let visibleSteps: Range<Int>
+        /// In a compact list a run is one scrollable view, not one timeline row per call.
+        public fileprivate(set) var members: Range<Int>? = nil
 
         public func toggle(in disclosure: inout ExecutionPhaseDisclosure) {
             if id == "earlier" { disclosure.showEarlier() } else { disclosure.toggle(id) }
@@ -152,7 +156,7 @@ public struct ExecutionPhaseSections: RandomAccessCollection {
     private let rows: [Element]
 
     public init(steps: [ConversationExecutionStep], phases: [ExecutionPhase], layout: ConversationProcessLayout,
-                disclosure: ExecutionPhaseDisclosure, live: Bool, language: String) {
+                disclosure: ExecutionPhaseDisclosure, live: Bool, language: String, compact: Bool = false) {
         var result: [Element] = []
         let hidden = disclosure.hiddenCount(in: phases)
         if hidden > 0 {
@@ -161,26 +165,36 @@ public struct ExecutionPhaseSections: RandomAccessCollection {
                                 nested: false, visibleSteps: 0..<0))
         }
         let start = hidden > 0 ? phases[hidden].range.lowerBound : 0
-        func content(_ index: Int) {
+        func content(_ index: Int, nested: Bool = false) {
             result.append(.init(id: "body/" + steps[index].id, label: nil, expanded: false,
-                                nested: false, visibleSteps: index..<(index + 1)))
+                                nested: nested, visibleSteps: index..<(index + 1)))
         }
-        func button(_ range: Range<Int>, nested: Bool) -> Bool {
+        func button(_ range: Range<Int>, nested: Bool, ordinal: Int? = nil) -> Bool {
             let id = (range.count > 1 ? "group/" : "item/") + steps[range.lowerBound].id
             let open = disclosure.expanded.contains(id)
-            result.append(.init(id: id, label: ExecutionToolLabel(steps[range], live: live, language: language),
-                                expanded: open, nested: nested, visibleSteps: 0..<0))
-            return open
+            let first = steps[range.lowerBound]
+            let label = first.isToolCall && range.count == 1
+                ? ExecutionToolLabel(action: first, live: live, language: language, ordinal: ordinal)
+                : ExecutionToolLabel(steps[range], live: live, language: language)
+            let single = compact && range.count == 1 && first.isToolCall
+            result.append(.init(id: id, label: label, expanded: open, nested: nested,
+                                visibleSteps: 0..<0, members: single ? range : nil))
+            return open && !single
         }
         func calls(_ range: Range<Int>, nested: Bool) {
             if range.count == 1 { content(range.lowerBound); return }
-            for index in range where button(index..<(index + 1), nested: nested) {
-                content(index)
+            if compact {
+                result.append(.init(id: "members/" + steps[range.lowerBound].id, label: nil,
+                                    expanded: false, nested: false, visibleSteps: 0..<0, members: range))
+                return
+            }
+            for index in range where button(index..<(index + 1), nested: nested, ordinal: index - range.lowerBound + 1) {
+                content(index, nested: nested)
             }
         }
         if layout == .tools {
             // The enclosing row already displays the summary.
-            calls(start..<steps.count, nested: false)
+            if start < steps.count { calls(start..<steps.count, nested: true) }
         } else {
             var index = start
             while index < steps.count {

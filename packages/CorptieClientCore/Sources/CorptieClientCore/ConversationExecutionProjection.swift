@@ -92,6 +92,8 @@ public struct ConversationToolExecution: Codable, Sendable, Hashable {
     public let status: String
     public let input: String?
     public let result: String?
+    public var durationMs: Int? = nil
+    public var exitCode: Int? = nil
 }
 
 /// Read-only file-change summary; actions remain separate Provider capabilities.

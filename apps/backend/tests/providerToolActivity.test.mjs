@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mapThreadItem } from "../src/adapters/codexThreadProjection.mjs";
+import { publicToolExecution } from "../src/utils/toolExecutionProjection.mjs";
 import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
 import { createCodexNotificationReceiver } from "../src/adapters/codexNotificationReceiver.mjs";
 import { createClaudeNotificationReceiver } from "../src/adapters/claudeNotificationReceiver.mjs";
@@ -42,14 +44,38 @@ test("Codex skips even the ingress context read and preserves a changed tool sna
   assert.deepEqual(calls, []);
   assert.equal(service.tools.snapshot("session")[0].text, "progress");
   assert.deepEqual(service.tools.snapshot("unrelated"), []);
-  await send("item/completed", {...item, text:"done", aggregatedOutput:"result"});
+  await send("item/completed", {...item, text:"done", aggregatedOutput:"result", durationMs:321, exitCode:0});
   await send("item/started", item);
   await receiver.close();
   assert.deepEqual(calls, ["batch"]);
   assert.deepEqual(activities, ["tool.started","tool.started","tool.completed"]);
   assert.equal(writes[0][0].status, "completed");
-  assert.equal(JSON.parse(writes[0][0].rawMetadataJSON).toolExecution.result, "result");
+  const tool = publicToolExecution(JSON.parse(writes[0][0].rawMetadataJSON).toolExecution);
+  assert.equal(tool.result, "result");
+  assert.equal(tool.durationMs, 321);
+  assert.equal(tool.exitCode, 0);
   assert.deepEqual(service.tools.snapshot("session"), []);
+});
+
+test("history and live tools expose only valid timings and exit codes", () => {
+  const item = mapThreadItem({ id: "turn", status: "completed" }, {
+    type: "commandExecution", id: "command", status: "failed", command: "git status", aggregatedOutput: "error",
+    durationMs: 1234, exitCode: 128
+  });
+  const value = JSON.parse(item.rawMetadataJSON).toolExecution;
+  const tool = publicToolExecution(value);
+  assert.equal(tool.durationMs, 1234);
+  assert.equal(tool.exitCode, 128);
+  const timed = publicToolExecution({ ...value, durationMs: null, startedAt: "2026-01-01T00:00:00.100Z",
+    endedAt: "2026-01-01T00:00:00.500Z", secret: "private" });
+  assert.equal(timed.durationMs, 400);
+  assert.equal(timed.startedAt, undefined);
+  assert.equal(timed.secret, undefined);
+  for (const metrics of [{ durationMs: -1, exitCode: "0" }, { durationMs: null, exitCode: null, endedAt: "invalid" }]) {
+    const invalid = publicToolExecution({ ...value, ...metrics });
+    assert.equal(invalid.durationMs, undefined);
+    assert.equal(invalid.exitCode, undefined);
+  }
 });
 
 test("Claude batches adjacent results, drains before settlement and waits for history when closed", async () => {

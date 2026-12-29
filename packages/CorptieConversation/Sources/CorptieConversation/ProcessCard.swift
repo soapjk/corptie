@@ -146,7 +146,7 @@ public struct ProcessCard<Details: View>: View {
         self.presentation = presentation
         self.layout = layout
         self.toolLabel = layout == .tools
-            ? ExecutionToolLabel(steps[...], live: presentation.state == .running, language: languageCode) : nil
+            ? ExecutionToolLabel.summary(steps[...], live: presentation.state == .running, language: languageCode) : nil
         self.phases = phases
         self.languageCode = languageCode
         self.failureDetail = failureDetail
@@ -174,7 +174,7 @@ public struct ProcessCard<Details: View>: View {
 
     private func header(_ summary: String) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol)
+            Image(systemName: presentation.state == .completed ? "checkmark.circle" : symbol)
                 .foregroundStyle(presentation.state == .failed ? Color.red : .secondary)
                 .accessibilityHidden(true)
             Text(verbatim: summary)
@@ -186,6 +186,9 @@ public struct ProcessCard<Details: View>: View {
                 Text(verbatim: progressLabel).lineLimit(1)
             }
             if toggle != nil {
+                #if os(iOS)
+                Spacer(minLength: 0)
+                #endif
                 ProcessDisclosureChevron(expanded: expanded)
                     .font(.system(size: summarySize - 2, weight: .medium))
                     .accessibilityHidden(true)
@@ -269,7 +272,7 @@ public struct ProcessCard<Details: View>: View {
             if expanded { details() }
             #endif
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, layout == .tools ? 0 : 3)
     }
 }
 
@@ -328,38 +331,179 @@ public struct ExecutionPhaseButton: View {
         self.action = action
     }
 
+    #if os(macOS)
+    @State private var hovered = false
+    @FocusState private var focused: Bool
+    #endif
+
     public var body: some View {
-        ConversationDisclosureButton(expanded: expanded, action: action) {
-            HStack(spacing: 6) {
-                if label.running, let indicatorActive {
-                    TaskActivityIndicator(activity: .processing, isActive: indicatorActive,
-                                          runningColor: colorScheme == .dark ? .white : .black)
-                        .accessibilityHidden(true)
-                } else {
-                    Image(systemName: label.symbol).accessibilityHidden(true)
+        if label.isAction {
+            Button(action: action) {
+                HStack(spacing: 7) {
+                    leadingIcon.frame(width: 15)
+                    if !label.title.isEmpty {
+                        Text(verbatim: label.title).layoutPriority(1)
+                    }
+                    if let target = label.preview {
+                        Text(verbatim: target)
+                            .font(.system(size: fontSize, design: .monospaced))
+                            .foregroundStyle(Color.primary.opacity(0.82))
+                            .truncationMode(.tail)
+                    }
+                    if let status = label.stateLabel, !label.running || indicatorActive == nil {
+                        Text(verbatim: status).font(.caption).layoutPriority(1)
+                    }
+                    Spacer(minLength: 0)
+                    #if os(macOS)
+                    if expanded || hovered || focused {
+                        let metrics = [label.duration, expanded ? label.exitStatus : nil].compactMap { $0 }
+                        if !metrics.isEmpty {
+                            Text(verbatim: metrics.joined(separator: " · ")).font(.caption).monospacedDigit()
+                        }
+                        chevron
+                    }
+                    #endif
                 }
-                Text(verbatim: label.title)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-                if let preview = label.preview {
-                    Text(verbatim: preview)
-                        .font(.system(size: fontSize - 1, design: label.failed ? .default : .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                ProcessDisclosureChevron(expanded: expanded)
-                    .font(.system(size: fontSize - 3, weight: .medium))
-                    .accessibilityHidden(true)
+                .lineLimit(1)
+                .font(.system(size: fontSize))
+                .foregroundStyle(label.failed ? Color.red : .secondary)
+                #if os(iOS)
+                .frame(minHeight: indicatorActive == nil ? 32 : 44)
+                #else
+                .padding(.horizontal, 5)
+                .frame(minHeight: 26)
+                #endif
+                .contentShape(Rectangle())
             }
-            .font(.system(size: fontSize))
-            .foregroundStyle(label.failed ? Color.red : .secondary)
-            #if os(iOS)
-            .frame(minHeight: 44, alignment: .leading)
+            .buttonStyle(.corptieInline)
+            #if os(macOS)
+            .onHover { hovered = $0 }
+            .focused($focused)
+            .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
             #else
-            .frame(minHeight: 22, alignment: .leading)
+            .accessibilityHint(Text("展开执行详情", bundle: .module))
             #endif
-            .contentShape(Rectangle())
+        } else {
+            ConversationDisclosureButton(expanded: expanded, action: action) {
+                HStack(spacing: 6) {
+                    leadingIcon
+                    Text(verbatim: label.title)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+                    if let preview = label.preview {
+                        Text(verbatim: preview)
+                            .font(.system(size: fontSize - 1, design: label.failed ? .default : .monospaced))
+                            .lineLimit(1)
+                    }
+                    #if os(iOS)
+                    Spacer(minLength: 0)
+                    #endif
+                    chevron
+                }
+                .font(.system(size: fontSize))
+                .foregroundStyle(label.failed ? Color.red : .secondary)
+                #if os(iOS)
+                .frame(minHeight: 44, alignment: .leading)
+                #else
+                .frame(minHeight: 26, alignment: .leading)
+                #endif
+                .contentShape(Rectangle())
+            }
+        }
+    }
+
+    @ViewBuilder private var leadingIcon: some View {
+        if label.running, let indicatorActive {
+            TaskActivityIndicator(activity: .processing, isActive: indicatorActive,
+                                  runningColor: colorScheme == .dark ? .white : .black)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: label.symbol).accessibilityHidden(true)
+        }
+    }
+
+    private var chevron: some View {
+        ProcessDisclosureChevron(expanded: expanded)
+            .font(.system(size: fontSize - 2, weight: .medium))
+            .accessibilityHidden(true)
+    }
+}
+
+/// Scroll state outlives a recycled cell, without invalidating the timeline on each scroll.
+@MainActor public final class ExecutionListPositions {
+    fileprivate var firstVisible: [String: Int] = [:]
+    public init() {}
+}
+
+public struct ExecutionSelection: Identifiable {
+    public let step: ConversationExecutionStep
+    public let ordinal: Int
+    public let count: Int
+    public var id: String { step.id }
+    public init(step: ConversationExecutionStep, ordinal: Int = 1, count: Int = 1) {
+        self.step = step
+        self.ordinal = ordinal
+        self.count = count
+    }
+}
+
+private struct CompactExecutionRun: View {
+    let steps: ArraySlice<ConversationExecutionStep>
+    let live: Bool
+    let language: String
+    let limit: CGFloat
+    let positions: ExecutionListPositions?
+    let inspect: (ExecutionSelection) -> Void
+    @ScaledMetric(relativeTo: .callout) private var height: CGFloat = 32
+    @State private var top: Int?
+
+    var body: some View {
+        let rowHeight = max(height, 32)
+        let key = steps[steps.startIndex].id
+        let total = CGFloat(steps.count) * rowHeight
+        Group {
+            if total <= limit {
+                VStack(spacing: 0) { rows(rowHeight) }
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 0) { rows(rowHeight) }
+                            .scrollTargetLayout()
+                    }
+                    .frame(height: limit)
+                    .scrollPosition(id: $top, anchor: .top)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onAppear {
+                        if let saved = positions?.firstVisible[key], saved >= 0, saved < steps.count {
+                            top = steps.startIndex + saved
+                        } else if live && steps.last?.state == .running {
+                            reader.scrollTo(steps.endIndex - 1, anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: steps.endIndex) { old, end in
+                        guard live, end > old, let top, CGFloat(old - top) * rowHeight <= limit + 24 else { return }
+                        reader.scrollTo(end - 1, anchor: .bottom)
+                    }
+                    .onDisappear { if let top { positions?.firstVisible[key] = top - steps.startIndex } }
+                }
+            }
+        }
+        .padding(.leading, 16)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Color.secondary.opacity(0.25)).frame(width: 1).padding(.vertical, 3)
+        }
+        .padding(.leading, 7)
+    }
+
+    private func rows(_ rowHeight: CGFloat) -> some View {
+        ForEach(steps.indices, id: \.self) { index in
+            let step = steps[index]
+            let ordinal = index - steps.startIndex + 1
+            ExecutionPhaseButton(.init(action: step, live: live, language: language, ordinal: ordinal), expanded: false) {
+                inspect(ExecutionSelection(step: step, ordinal: ordinal, count: steps.count))
+            }
+            .frame(height: rowHeight)
         }
     }
 }
@@ -374,12 +518,17 @@ public struct ExecutionPhaseList<StepContent: View>: View {
     private let languageCode: String
     private let failureDetail: String?
     private let changePhases: (ExecutionPhaseDisclosure) -> Void
+    private let inspect: ((ExecutionSelection) -> Void)?
+    private let positions: ExecutionListPositions?
+    private let listHeight: CGFloat
     private let stepContent: (ConversationExecutionStep) -> StepContent
 
     public init(steps: [ConversationExecutionStep], phases: [ExecutionPhase],
                 layout: ConversationProcessLayout, live: Bool,
                 phaseState: ExecutionPhaseDisclosure?, languageCode: String, failureDetail: String?,
                 changePhases: @escaping (ExecutionPhaseDisclosure) -> Void,
+                listHeight: CGFloat = 288, positions: ExecutionListPositions? = nil,
+                inspect: ((ExecutionSelection) -> Void)? = nil,
                 @ViewBuilder stepContent: @escaping (ConversationExecutionStep) -> StepContent) {
         self.steps = steps
         self.phases = phases
@@ -389,23 +538,36 @@ public struct ExecutionPhaseList<StepContent: View>: View {
         self.languageCode = languageCode
         self.failureDetail = failureDetail
         self.changePhases = changePhases
+        self.inspect = inspect
+        self.positions = positions
+        self.listHeight = listHeight
         self.stepContent = stepContent
     }
 
     public var body: some View {
-        // Phase buttons include their touch area, and step cards have their own vertical insets.
-        LazyVStack(alignment: .leading, spacing: 0) {
+        // The outer timeline needs the intrinsic height of each section. Only
+        // the bounded list of calls inside a section uses lazy layout.
+        VStack(alignment: .leading, spacing: 0) {
             if steps.isEmpty, let failureDetail { Text(failureDetail).textSelection(.enabled) }
             let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
             ForEach(ExecutionPhaseSections(steps: steps, phases: phases, layout: layout,
-                                           disclosure: state, live: live, language: languageCode)) { section in
-                if let label = section.label {
+                                           disclosure: state, live: live, language: languageCode, compact: inspect != nil)) { section in
+                if let inspect, let range = section.members {
+                    if let label = section.label {
+                        ExecutionPhaseButton(label, expanded: false) {
+                            inspect(ExecutionSelection(step: steps[range.lowerBound]))
+                        }
+                    } else {
+                        CompactExecutionRun(steps: steps[range], live: live, language: languageCode,
+                                            limit: listHeight, positions: positions, inspect: inspect)
+                    }
+                } else if let label = section.label {
                     ExecutionPhaseButton(label, expanded: section.expanded) {
                         var updated = state
                         section.toggle(in: &updated)
                         changePhases(updated)
                     }
-                    .padding(.leading, section.nested ? 16 : 0)
+                    .padding(.leading, section.nested && (label.isAction || layout == .turn) ? 16 : 0)
                 }
                 ForEach(steps[section.visibleSteps]) { step in
                     stepContent(step)

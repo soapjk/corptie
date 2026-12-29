@@ -141,6 +141,7 @@ export function mapThreadItem(turn, item) {
     mapped.rawMetadataJSON = JSON.stringify({ ...JSON.parse(mapped.rawMetadataJSON), userInput });
   }
   const toolExecution = toolExecutionForItem(mapped, {
+    metrics: item,
     input: canonical.toolInput ?? null,
     result: item.aggregatedOutput ?? item.result ?? item.output ?? item.error ?? null
   });

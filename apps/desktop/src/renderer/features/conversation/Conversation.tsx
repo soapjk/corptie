@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { ArrowDown, ArrowUpRight, ChevronDown, GitBranch, Pin, SquareArrowOutUpRight, WifiOff } from 'lucide-react'
 import { rawID } from '../../../bridge/devices'
-import type { Message, Project, Session } from '../../../bridge/api'
+import type { Project, Session } from '../../../bridge/api'
 import { Badge, cn, explain, IconButton, Lights, Status } from '../../ui/common'
 import { ProjectMarkers } from '../console/ProjectMarkers'
 import { docked } from '../console/layout'
@@ -12,9 +12,11 @@ import { MessageRow, type Insert } from './MessageRow'
 import { useFloatingState } from './useFloatingState'
 import { useFeed } from './useFeed'
 import type { View } from './timeline'
+import { activityRows, type ActivityRow } from './activity'
+import { ActivityLine } from './ActivityLine'
 
 const reading = new Map<string, string>()
-const rowKey = (_: number, row: Message) => row.id
+const rowKey = (_: number, row: ActivityRow) => row.key
 const Footer = () => <div style={{ height: 16 }}/>
 const components = { Footer }
 const Timeline = memo(function Timeline({ data, load, jump, atEnd, handle, location, insert }: {
@@ -23,24 +25,45 @@ const Timeline = memo(function Timeline({ data, load, jump, atEnd, handle, locat
 }) {
   const bottom = useRef(true)
   const seed = useRef(jump ?? reading.get(location))
-  const [start] = useState(() => seed.current ? data.items.findIndex(m => m.id === seed.current) : -1)
+  const [choices, choose] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const toggle = useCallback((key: string, open: boolean) => {
+    bottom.current = false
+    choose(previous => new Map(previous).set(key, open))
+  }, [])
+  const rows = useMemo(() => activityRows(data.items, data.active, choices, jump),
+    [data.items, data.active, choices, jump])
+  const [start] = useState(() => {
+    if (!seed.current) return -1
+    const hit = rows.findIndex(r => r.source === seed.current && (r.kind === 'action' || r.kind === 'message'))
+    return hit >= 0 ? hit : rows.findIndex(r => r.source === seed.current)
+  })
+  // Virtuoso needs the number of visible rows prepended, including a run
+  // which spans both pages. Expanding an existing group is not a prepend.
+  const anchor = useRef({ first: data.first, index: data.first, head: rows[0]?.key })
+  const previous = anchor.current
+  const first = data.first < previous.first
+    ? previous.index - Math.max(0, rows.findIndex(r => r.key === previous.head))
+    : data.first > previous.first ? data.first : previous.index
+  useLayoutEffect(() => { anchor.current = { first: data.first, index: first, head: rows[0]?.key } }, [data.first, first, rows])
   const live = data.live && !data.isolated
   const { collaboration, cancelQueued } = data.actions
-  const render = useCallback((_: number, row: Message) =>
-    <MessageRow id={data.sessionId} row={row} focused={row.id === jump} insert={insert} live={live}
-      collaboration={!!collaboration} cancelQueued={!!cancelQueued}/>, [data.sessionId, jump, insert, live, collaboration, cancelQueued])
+  const render = useCallback((_: number, entry: ActivityRow) => entry.kind === 'message'
+    ? <MessageRow id={data.sessionId} row={entry.row} focused={entry.source === jump} insert={insert} live={live}
+        collaboration={!!collaboration} cancelQueued={!!cancelQueued}/>
+    : <ActivityLine item={entry} live={live} toggle={toggle} focused={entry.kind === 'action' && entry.source === jump}/>,
+    [data.sessionId, jump, insert, live, collaboration, cancelQueued, toggle])
   const updateBottom = useCallback((v: boolean) => {
     bottom.current = v
     atEnd(v)
     if (v && !data.isolated) reading.delete(location)
   }, [atEnd, data.isolated, location])
-  return <Virtuoso ref={handle} data={data.items} firstItemIndex={data.first} computeItemKey={rowKey}
+  return <Virtuoso ref={handle} data={rows} firstItemIndex={first} computeItemKey={rowKey}
     initialTopMostItemIndex={start < 0 ? { index: 'LAST', align: 'end' } : { index: start, align: jump ? 'center' : 'start' }}
     startReached={() => { if (!data.isolated) load() }} components={components} itemContent={render}
-    atBottomThreshold={36} atBottomStateChange={updateBottom} followOutput={v => v && !data.isolated ? 'auto' : false}
+    atBottomThreshold={36} atBottomStateChange={updateBottom} followOutput={v => v && bottom.current && !data.isolated ? 'auto' : false}
     rangeChanged={range => {
-      const m = data.items[range.startIndex - data.first]
-      if (!bottom.current && m && !data.isolated) reading.set(location, m.id)
+      const m = rows[range.startIndex - first]
+      if (!bottom.current && m && !data.isolated) reading.set(location, m.source)
     }}
     totalListHeightChanged={() => {
       if (bottom.current && !data.isolated) handle.current?.autoscrollToBottom()
@@ -119,11 +142,6 @@ export const Conversation = memo(function Conversation({ item, project, projects
     if (data?.isolated) resume()
     else handle.current?.scrollToIndex({ index: 'LAST', align: 'end' })
   }, [location, data?.isolated, resume])
-  useEffect(() => {
-    if (!data?.isolated || !jump) return
-    const i = data.items.findIndex(m => m.id === jump)
-    if (i >= 0) handle.current?.scrollToIndex({ index: i, align: 'center' })
-  }, [jump, data?.isolated])
   return <div className={cn('thread', detail && 'details-open', detail && dock && 'docked')} ref={ref}>
     <div className="lane">
       <header className="thread-top">
@@ -145,7 +163,7 @@ export const Conversation = memo(function Conversation({ item, project, projects
           {!data.live || error ? <button onClick={retry}>重新加载</button> : null}</div>}
         <div className="history">
           {!data.items.length ? <div className="empty"><Badge project={project}/><h2>开始对话</h2><span>在下方输入第一条消息</span></div> :
-            <Timeline key={data.isolated ? 'result-' + jump : 'latest'} data={data} load={earlier} jump={jump} location={location} insert={insert} atEnd={setEnd} handle={handle}/>}
+            <Timeline key={data.sessionId + (data.isolated ? '/result-' + jump : '/latest')} data={data} load={earlier} jump={jump} location={location} insert={insert} atEnd={setEnd} handle={handle}/>}
           {data.isolated ? <button className="jump" onClick={latest}><ArrowDown size={14}/>返回最新会话</button> :
             !atEnd && <IconButton className="jump jump-icon" label="回到底部" onClick={latest}><ArrowDown size={14}/></IconButton>}
         </div>

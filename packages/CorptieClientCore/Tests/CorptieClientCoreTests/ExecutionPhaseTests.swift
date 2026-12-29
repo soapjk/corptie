@@ -33,7 +33,7 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertNil(empty.historyLabel(phases: [], languageCode: "en"))
         XCTAssertEqual(empty.activityLabel(phases: [], languageCode: "zh"), "处理中")
         let done = ConversationProcessPresentation(state: .completed, count: 16, duration: "1m 18s")
-        XCTAssertEqual(done.historyLabel(phases: [], languageCode: "zh"), "用时 1 分 18 秒")
+        XCTAssertEqual(done.historyLabel(phases: [], languageCode: "zh"), "已完成 · 1 分 18 秒")
         XCTAssertEqual(done.historyLabel(phases: [], languageCode: "en"), "Worked for 1m 18s")
         let failed = ConversationProcessPresentation(state: .failed, count: 2, duration: "1m 8s")
         XCTAssertEqual(failed.historyLabel(phases: [], languageCode: "zh"), "处理失败 · 1 分 8 秒")
@@ -78,7 +78,7 @@ final class ExecutionPhaseTests: XCTestCase {
             title: "Assistant", detail: "Running tests.", sourceType: "agentMessage", isCommentary: true)] + cmd
         let done = ConversationProcessPresentation(state: .completed, count: steps.count, duration: "1m 18s")
         let phases = ExecutionPhase.project(steps)
-        XCTAssertEqual(done.historyLabel(phases: phases, languageCode: "zh"), "用时 1 分 18 秒 · 5 次调用")
+        XCTAssertEqual(done.historyLabel(phases: phases, languageCode: "zh"), "已完成 · 1 分 18 秒 · 5 次调用")
         XCTAssertEqual(done.historyLabel(phases: phases, languageCode: "en"), "Worked for 1m 18s · 5 calls")
         let failed = ConversationProcessPresentation(state: .failed, count: steps.count, duration: "1m 18s")
         XCTAssertEqual(failed.historyLabel(phases: phases, languageCode: "zh"), "处理失败 · 1 分 18 秒 · 5 次调用")
@@ -136,6 +136,65 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertEqual(rows(steps, .turn).flatMap(\.visibleSteps), [1])
         rows(steps, .turn)[0].toggle(in: &disclosure)
         XCTAssertTrue(rows(steps, .turn).flatMap(\.visibleSteps).isEmpty)
+    }
+
+    func testCompactRunKeepsAllTwelveCallsAndUsesOnlyOneCount() throws {
+        let commands = ["rg -n 'deleteSession' Sources", "sed -n '10,20p' /tmp/SessionMenu.swift", "git status --short"]
+        let steps = (0..<12).map { tool("s\($0)", name: "Bash", input: commands[$0 % commands.count]) }
+        let phases = ExecutionPhase.project(steps)
+        let state = ExecutionPhaseDisclosure(phases: phases)
+        let header = try XCTUnwrap(ExecutionToolLabel.summary(steps[...], live: true, language: "zh"))
+        XCTAssertEqual(header.title, "已运行 12 条命令")
+        let mobile = ExecutionPhaseSections(steps: steps, phases: phases, layout: .tools,
+            disclosure: state, live: true, language: "zh", compact: true)
+        XCTAssertEqual(mobile.count, 1)
+        XCTAssertEqual(mobile.first?.members, 0..<12)
+        XCTAssertTrue(mobile.flatMap(\.visibleSteps).isEmpty)
+        let desktop = ExecutionPhaseSections(steps: steps, phases: phases, layout: .tools,
+            disclosure: state, live: true, language: "zh")
+        XCTAssertEqual(desktop.count, 12)
+        XCTAssertTrue(desktop.allSatisfy { $0.nested && $0.label?.isAction == true })
+        XCTAssertEqual(desktop.prefix(3).compactMap { $0.label?.title }, ["搜索", "读取", ""])
+        XCTAssertEqual(desktop.prefix(3).compactMap { $0.label?.preview }, ["deleteSession", "SessionMenu.swift", "git status --short"])
+        XCTAssertEqual(ExecutionToolLabel.summary(steps[1...1], live: true, language: "zh")?.title, "读取")
+    }
+
+    func testCompactTranscriptUsesCommentaryBoundariesAndKeepsSingleActionsDirect() throws {
+        let note = ConversationExecutionStep(id: "note", kind: .context, state: .completed, title: "检查菜单",
+                                             detail: nil, isCommentary: true)
+        let steps = [tool("a", name: "Read"), note] + (0..<10).map { tool("b\($0)", name: $0.isMultiple(of: 2) ? "Bash" : "Read") }
+        let phases = ExecutionPhase.project(steps)
+        var disclosure = ExecutionPhaseDisclosure(phases: phases)
+        func sections() -> ExecutionPhaseSections {
+            ExecutionPhaseSections(steps: steps, phases: phases, layout: .turn,
+                disclosure: disclosure, live: false, language: "zh", compact: true)
+        }
+        XCTAssertEqual(sections().map(\.id), ["item/a", "body/note", "group/b0"])
+        XCTAssertEqual(sections()[0].members, 0..<1)
+        XCTAssertEqual(sections()[1].visibleSteps, 1..<2)
+        sections()[2].toggle(in: &disclosure)
+        XCTAssertEqual(sections().last?.members, 2..<12)
+        XCTAssertEqual(sections()[2].label?.title, "已调用工具 10 次")
+    }
+
+    func testLeafPreviewNeverUsesArbitraryShellArgumentsOrOutput() throws {
+        for input in ["export KEY=secret; git status", "curl --token abc", "env PASS=secret", "rg sk-secret"] {
+            let step = tool("cmd", name: "exec_command", input: input, state: .failed, result: "sensitive output")
+            let label = ExecutionToolLabel(action: step, live: false, language: "zh", ordinal: 4)
+            XCTAssertTrue(label.failed)
+            XCTAssertEqual(label.stateLabel, "失败")
+            XCTAssertFalse([label.title, label.preview].compactMap { $0 }.joined().contains("secret"))
+            XCTAssertFalse(label.preview?.contains("output") == true)
+            XCTAssertNil(label.duration)
+            XCTAssertNil(label.exitStatus)
+        }
+        let metadata = try JSONDecoder().decode(ConversationToolExecution.self, from: Data(
+            #"{"schemaVersion":1,"name":"Bash","toolId":"t","status":"completed","durationMs":320,"exitCode":0}"#.utf8))
+        let step = ConversationExecutionStep(id: "t", kind: .action, state: .completed, title: "Bash", detail: nil, tool: metadata)
+        let label = ExecutionToolLabel(action: step, live: false, language: "zh")
+        XCTAssertEqual(label.duration, "320 ms")
+        XCTAssertEqual(label.exitStatus, "退出码 0")
+        XCTAssertNil(label.stateLabel)
     }
 
     func testEarlierFailuresRemainReachableWithoutMountingAllDetails() {

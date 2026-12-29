@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isStreamingStatus, type Actions, type Message, type Page, type Interaction } from '../bridge/api'
+import { isActivity, isStreamingStatus, type Actions, type Message, type Page, type Interaction } from '../bridge/api'
 
 export const id = z.string().min(1).max(512).refine(s => !/[\x00-\x1f/\\]/.test(s) && s !== '.' && s !== '..')
 const optional = z.string().nullish().transform(s => s ?? undefined)
@@ -39,11 +39,14 @@ import { cardSchema } from '../bridge/interaction'
 const item = z.object({
   interaction:cardSchema.optional(),
   id, type: z.string(), text: optional, presentationText: optional, turnId: optional,
-  status: optional, createdAt: optional, presentationRole: optional, userMessageStatus: optional,
+  status: optional, createdAt: optional, presentationRole: optional, userMessageStatus: optional, turnStatus: optional,
+  executionTurn: z.object({ turnId: id, status: z.string(), startedAt: optional, endedAt: optional })
+    .nullish().catch(null).transform(turn => turn ?? undefined),
   options: z.array(z.object({ id, label: z.string(), selected: z.boolean().optional() })).nullish(),
   executionPlan: z.object({ steps: z.array(z.object({ text: z.string(), status: z.string(),
     reason: optional, condition: optional })).max(200), explanation: optional, stopReason: optional, revision: z.int().optional() }).nullish(),
-  toolExecution: z.object({ schemaVersion: z.literal(1), name: z.string(), status: z.string(), input: optional, result: optional }).nullish().catch(null),
+  toolExecution: z.object({ schemaVersion: z.literal(1), name: z.string(), status: z.string(), input: optional, result: optional,
+    durationMs: z.int().nonnegative().optional().catch(undefined), exitCode: z.int().optional().catch(undefined) }).nullish().catch(null),
   userInput: interaction.nullish().catch(null), withdrawn: z.boolean().optional(),
   collaborationConfirmationStatus: optional, queuedMessageTaskId: optional, queuePosition: z.int().nullish().transform(v => v ?? undefined),
   audio: z.array(z.object({ sampleCount: z.int().min(6000).max(720000) })).max(8).nullish().catch(null),
@@ -58,8 +61,8 @@ const item = z.object({
     row.plan = plan
   }
   if (toolExecution) {
-    const { name, status, input, result } = toolExecution
-    row.tool = { name, status, input, result }
+    const { schemaVersion, ...tool } = toolExecution
+    row.tool = tool
   }
   if (userInput && rest.type === 'userInput') row.question = userInput
   if (images?.length) imageRefs.set(row, images)
@@ -112,6 +115,16 @@ function turn(next: State, op: Record<string, unknown>, status: string) {
   next.turns.set(tid, status)
 }
 const roles: Record<string, string> = { user: 'userMessage', assistant: 'agentMessage', system: 'systemEvent', tool: 'toolCall' }
+// A finish event can arrive without a final message, e.g. after Stop. Surface
+// its outcome on process rows so the renderer can archive that turn as well.
+function finishActivity(next: State, turnId?: string) {
+  for (const row of next.rows.values()) {
+    if (!row.turnId || (turnId && row.turnId !== turnId) || !isActivity(row)) continue
+    const status = next.turns.get(row.turnId)
+    if (!status || !['succeeded','stopped','failed'].includes(status) || status === row.turnStatus) continue
+    next.rows.set(row.id, { ...row, turnStatus: status })
+  }
+}
 function apply(next: State, op: Record<string, unknown>, rev: string) {
   switch (op.op) {
     case 'turn.start': return turn(next, op, 'running')
@@ -191,6 +204,7 @@ export function project(state: State, raw: unknown): State {
     for (const row of window.items) next.rows.set(row.id, row)
     const execution = record.parse(data.execution ?? {})
     for (const row of list.parse(execution.turns ?? [])) turn(next, row, String(row.status))
+    if (next.turns.size) finishActivity(next)
     next.active = id.nullish().parse(execution.activeTurnId ?? data.activeTurnId) ?? null
     return next
   }
@@ -206,6 +220,7 @@ export function project(state: State, raw: unknown): State {
     requireSync(operations.length)
     for (const op of operations) apply(next, op, current)
     for (const op of operations) {
+      if (op.op === 'turn.finish') finishActivity(next, id.parse(op.turnId))
       if (op.op === 'turn.finish' && op.outcome === 'succeeded') {
         for (const key of z.array(id).parse(op.finalMessageIds ?? []))
           requireSync(next.rows.has(key) && next.rows.get(key)?.turnId === op.turnId)

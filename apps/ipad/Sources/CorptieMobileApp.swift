@@ -735,6 +735,15 @@ struct ConversationView: View {
     @State private var nativeUnderfilled = false
     @State private var nativeHistoryTask: Task<Void, Never>?
     @State private var nativeHistoryGeneration: UInt64 = 0
+    private struct InspectedAction: Identifiable {
+        let entryID: String
+        let id: String
+        let ordinal: Int
+        let count: Int
+    }
+    @State private var inspected: InspectedAction?
+    @State private var listPositions = ExecutionListPositions()
+    @State private var commandListLimit: CGFloat = 288
     @State private var phaseStates: [String: ExecutionPhaseDisclosure] = [:]
     @State private var phaseRevisions: [String: Int] = [:]
     // Timeline IDs stay stable when the live log becomes a completed disclosure.
@@ -886,7 +895,11 @@ struct ConversationView: View {
                 timeline
             }
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { quickMessageDropViewport.size = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            quickMessageDropViewport.size = size
+            let limit = min(288, max(32, (size.height - actionsHeight) / 2))
+            if commandListLimit != limit { commandListLimit = limit }
+        }
         .dropDestination(for: ConversationQuickMessageDrag.self) { items, location in
             guard items.count == 1, let text = items[0].acceptedText(
                 scope: quickMessageDragScope, enabled: canSendQuickMessage, location: location,
@@ -968,7 +981,11 @@ struct ConversationView: View {
                 }
             }
         }
-        .onChange(of: sessionID) { previous, _ in ConversationVoicePlayback.stop(in: previous) }
+        .onChange(of: sessionID) { previous, _ in
+            ConversationVoicePlayback.stop(in: previous)
+            inspected = nil
+            listPositions = ExecutionListPositions()
+        }
         .onDisappear {
             ConversationVoicePlayback.stop(in: sessionID)
             if let value = nativeTimeline.currentPosition?() { persistNativePosition(value, scope: nativeScope) }
@@ -979,6 +996,15 @@ struct ConversationView: View {
         }
         .confirmationDialog("已核对消息与执行状态？清除记录不会取消后台执行。", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("已核对，清除本机待核对记录", role: .destructive) { workspace.forgetPending() }
+        }
+        .sheet(item: $inspected) { selection in
+            let key = workspace.resolveTimelineRowID(selection.entryID) ?? selection.entryID
+            if let step = workspace.processRows[key]?.steps.first(where: { $0.id == selection.id }) {
+                ExecutionSelectionSheet(selection: .init(step: step, ordinal: selection.ordinal, count: selection.count))
+            } else {
+                Text("这条执行记录已不在当前会话中。")
+                    .presentationDetents([.medium])
+            }
         }
         .sheet(item: $composerSheet) { _ in
             PadScheduleMessageView(connection: connection, workspace: workspace, sessionID: sessionID)
@@ -1015,6 +1041,9 @@ struct ConversationView: View {
                                clientIsOnline: connection.canWriteWorkspace,
                                sessionExecutionStatus: workspace.syncExecutionStatus,
                                sceneIsActive: scenePhase == .active),
+                           listHeight: commandListLimit, positions: listPositions, inspect: { selection in
+                               inspected = .init(entryID: entryID, id: selection.id, ordinal: selection.ordinal, count: selection.count)
+                           },
                            phaseState: phaseStates[entryID], changePhases: { state in
                                phaseStates[entryID] = state
                                phaseRevisions[entryID, default: 0] += 1
@@ -1068,7 +1097,8 @@ struct ConversationView: View {
             }.joined(separator: "|") + ":\(connection.connected):\(connection.busy):\(scenePhase == .active)"
             let turn = ConversationExecutionTurn.resolve(entry, current: currentTurn)
             let expanded = expandedProcesses[entry.id].map { $0 == entry.processDisclosureID(resolvedTurn: turn) } ?? false
-            result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)",
+            result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)" +
+                (expanded ? ":limit-\(commandListLimit)" : ""),
                 expanded: expanded || (messages.first.map {
                     $0.type == "automationEvent" && workspace.automationDisclosures.contains(ConversationAutomationRow.detailKey($0.id))
                 } ?? false),
@@ -1850,6 +1880,9 @@ private struct PadProcessCard: View {
     let laneWidth: CGFloat
     let startedAt: Date?
     let canAdvance: Bool
+    let listHeight: CGFloat
+    let positions: ExecutionListPositions
+    let inspect: (ExecutionSelection) -> Void
     let phaseState: ExecutionPhaseDisclosure?
     let changePhases: (ExecutionPhaseDisclosure) -> Void
     let expanded: Bool
@@ -1863,14 +1896,18 @@ private struct PadProcessCard: View {
     var body: some View {
         let hasBody = !steps.isEmpty || !(failureDetail ?? "").isEmpty
         let clockStart = presentation.state == .running && layout != .tools ? startedAt : nil
-        ProcessCardLayout(expanded: expanded && hasBody, laneWidth: laneWidth - MessageCardMetrics.contentInset) {
+        let single = layout == .tools && steps.count == 1 && steps[0].isToolCall
+        let showBody = expanded && hasBody && !single
+        let toggle = single ? { inspect(ExecutionSelection(step: steps[0])) } : self.toggle
+        ProcessCardLayout(expanded: showBody || layout == .tools, laneWidth: laneWidth - MessageCardMetrics.contentInset) {
             ProcessCard(presentation: clockPresentation(start: clockStart), phases: phases, languageCode: languageCode,
                         layout: layout, steps: steps,
                         failureDetail: failureDetail, liveElapsed: liveElapsed(start: clockStart), isActive: canAdvance,
-                        expanded: expanded, progressLabel: progressLabel, toggle: hasBody ? toggle : nil) {
+                        expanded: showBody, progressLabel: progressLabel, toggle: hasBody ? toggle : nil) {
                 ExecutionPhaseList(steps: steps, phases: phases, layout: layout,
                     live: presentation.state == .running, phaseState: phaseState,
-                    languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases) { step in
+                    languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases,
+                    listHeight: listHeight, positions: positions, inspect: inspect) { step in
                     if step.isCommentary {
                         PadMessageText(text: step.detail ?? step.title, fromUser: false)
                     } else {
