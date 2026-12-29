@@ -357,32 +357,21 @@ struct ClientDevicesSettingsView: View {
     }
 
     private func peerRow(_ group: ClientDeviceInventory.DeviceGroup, sameName: Bool) -> some View {
-        let active = group.routes.contains { $0.activeRoute != nil }
-        let status = active ? L10n("正在访问本机") : L10n("已授权")
-        let detail = sameName ? status + " · " + String(group.id.prefix(8)) : status
-        return HStack(spacing: 12) {
-            ConnectedDeviceRow(group.name, status: detail,
-                badge: DeviceBadge(id: group.id, icon: group.icon(in: cloud.activeMobileDevices)),
-                routes: group.routes.flatMap(\.connectionRoutes),
-                state: active ? .online : nil, direction: .incoming) {
-                ForEach(group.routes) { item in
-                    if let id = item.cloudDeviceId, let device = cloud.activeMobileDevices[id] {
-                        Button(L10n("移除账号设备…"), role: .destructive) { cloudRevocation = device }
-                            .disabled(cloud.busy || cloud.restoring)
-                    } else {
-                        Button(item.authSource == "cloud_account" ? L10n("撤销 Cloud 访问…") : L10n("撤销局域网访问…"),
-                               role: .destructive) {
-                            confirmation = Action(id: item.id, name: item.name, revoke: true)
-                        }
+        PairedDeviceRow(group: group, sameName: sameName, icon: group.icon(in: cloud.activeMobileDevices),
+                        busy: busy, setRemoteAccess: { enabled in
+            Task { await setRemoteAccess(group.routes[0].id, enabled: enabled) }
+        }) {
+            ForEach(group.routes) { item in
+                if let id = item.cloudDeviceId, let device = cloud.activeMobileDevices[id] {
+                    Button(L10n("移除账号设备…"), role: .destructive) { cloudRevocation = device }
+                        .disabled(cloud.busy || cloud.restoring)
+                } else {
+                    Button(item.authSource == "cloud_account" ? L10n("撤销 Cloud 访问…") : L10n("撤销局域网访问…"),
+                           role: .destructive) {
+                        confirmation = Action(id: item.id, name: item.name, revoke: true)
                     }
                 }
             }
-            Toggle(L10n("操作其他设备"), isOn: Binding(
-                get: { group.routes.contains { $0.remoteAccess == true } },
-                set: { enabled in Task { await setRemoteAccess(group.routes[0].id, enabled: enabled) } }
-            ))
-            .toggleStyle(.switch).controlSize(.small).fixedSize().disabled(busy)
-            .accessibilityLabel(L10nFormat("允许 %@ 操作其他设备", group.name))
         }
     }
 
@@ -563,6 +552,52 @@ struct ClientDevicesSettingsView: View {
             _ = try await LocalDeviceAdminClient.request(dataRoot: root, action: "revoke", body: ["deviceId": id])
             inventory = try JSONDecoder().decode(ClientDeviceInventory.self, from: await LocalDeviceAdminClient.request(dataRoot: root))
         }
+    }
+}
+
+struct PairedDeviceRow<Actions: View>: View {
+    let group: ClientDeviceInventory.DeviceGroup
+    let sameName: Bool
+    let icon: DeviceIcon?
+    let busy: Bool
+    let setRemoteAccess: @MainActor (Bool) -> Void
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        let active = group.routes.contains { $0.activeRoute != nil }
+        let status = active ? L10n("正在访问本机") : L10n("已授权")
+        let detail = sameName ? status + " · " + String(group.id.prefix(8)) : status
+        let device = ConnectedDeviceRow(group.name, status: detail,
+            badge: DeviceBadge(id: group.id, icon: icon), routes: group.routes.flatMap(\.connectionRoutes),
+            state: active ? .online : nil, direction: .incoming, actions: actions)
+        let access = accessControl
+
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                device
+                access
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                device
+                access
+            }
+        }
+    }
+
+    private var accessControl: some View {
+        let title = L10n("操作其他设备")
+        // A grouped Form reserves row-wide spacing between a Toggle's label and switch.
+        return HStack(spacing: 6) {
+            Text(title).accessibilityHidden(true)
+            Toggle(title, isOn: Binding(
+                get: { group.routes.contains { $0.remoteAccess == true } },
+                set: setRemoteAccess
+            ))
+            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            .accessibilityLabel(L10nFormat("允许 %@ 操作其他设备", group.name))
+        }
+        .fixedSize()
+        .disabled(busy)
     }
 }
 
