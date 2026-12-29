@@ -116,14 +116,14 @@ export class TaskSummaryService {
     return this.backgroundAgent.capabilityProviderId?.() ?? this.backgroundAgent.defaultProviderId;
   }
 
-  async reviewCleanup(projects, signal) {
+  async reviewCleanup(projects, signal, onBatch) {
     if (!this.isEnabled() || this.closed || this.availabilityError()) return;
     const providerId=this.configuredProviderId();
     const root=join(this.runtimeDirectory(),"task-summary");
     await mkdir(root,{recursive:true,mode:0o700});
     const cwd=await mkdtemp(join(root,"cleanup-"));
     try {
-      await reviewCleanupSessions({store:this.store,backgroundAgent:this.backgroundAgent,providerId,cwd,projects,signal});
+      await reviewCleanupSessions({store:this.store,backgroundAgent:this.backgroundAgent,providerId,cwd,projects,signal,onBatch});
     } finally { await rm(cwd,{recursive:true,force:true}); }
   }
 

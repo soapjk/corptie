@@ -228,8 +228,8 @@ public struct TaskSessionCleanupSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    @State private var items: [TaskSessionCleanupItem] = []
-    @State private var selection = TaskSessionCleanupSelection()
+    @State private var preview = TaskSessionCleanupPreview()
+    private var items: [TaskSessionCleanupItem] { preview.items }
     @State private var query = ""
     @State private var onlySelected = false
     @State private var expanded = false
@@ -251,7 +251,7 @@ public struct TaskSessionCleanupSheet: View {
     private var field: Color { Color.primary.opacity(scheme == .dark ? 0.075 : 0.055) }
 
     public var body: some View {
-        let rows = selection.rows(items, scope: scope, query: query, onlySelected: onlySelected, failure: failure)
+        let rows = preview.selection.rows(items, scope: scope, query: query, onlySelected: onlySelected, failure: failure)
         VStack(spacing: 0) {
             header(rows).padding(.horizontal, 18)
             ScrollView {
@@ -263,7 +263,7 @@ public struct TaskSessionCleanupSheet: View {
                         Text("没有匹配的任务会话", bundle: .module)
                             .foregroundStyle(.secondary).padding(.top, 24)
                     }
-                    if scope.completedOnly && !loading && query.isEmpty && !onlySelected
+                    if scope.completedOnly && !loading && !preview.isChecking && preview.unavailable == 0 && failure == nil && query.isEmpty && !onlySelected
                         && rows.recommended.isEmpty && !rows.other.isEmpty {
                         Text("暂无推荐清理的会话，可手动勾选下方项目。", bundle: .module)
                             .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 8)
@@ -282,7 +282,7 @@ public struct TaskSessionCleanupSheet: View {
             footer(rows)
         }
         .background(Color(white: scheme == .dark ? 0.09 : 0.96))
-        .onChange(of: selection.selected.isEmpty) { _, empty in if empty { onlySelected = false } }
+        .onChange(of: preview.selection.selected.isEmpty) { _, empty in if empty { onlySelected = false } }
         #if os(macOS)
         .frame(minWidth: 480, idealWidth: 540, minHeight: 480, idealHeight: 630)
         #else
@@ -326,7 +326,7 @@ public struct TaskSessionCleanupSheet: View {
             HStack(spacing: 8) {
                 if rows.totalSelectable == 0 {
                     if loading { Text("正在检查会话…", bundle: .module) }
-                    else if failure == nil && !items.isEmpty { Text("暂无可选会话", bundle: .module) }
+                    else if failure == nil && !preview.isChecking && !items.isEmpty { Text("暂无可选会话", bundle: .module) }
                 } else {
                     Button {
                         onlySelected.toggle()
@@ -345,7 +345,7 @@ public struct TaskSessionCleanupSheet: View {
                     Spacer(minLength: 2)
                     if !onlySelected {
                         Button {
-                            selection.set(rows.recommended + rows.other, checked: true)
+                            preview.selection.set(rows.recommended + rows.other, checked: true)
                         } label: {
                             if query.isEmpty { Text("全选 \(rows.selectableCount) 个", bundle: .module) }
                             else { Text("全选结果", bundle: .module) }
@@ -355,7 +355,7 @@ public struct TaskSessionCleanupSheet: View {
                         .accessibilityIdentifier("session.cleanup.all")
                     }
                     Button {
-                        selection.set(rows.recommended + rows.other, checked: false)
+                        preview.selection.set(rows.recommended + rows.other, checked: false)
                     } label: {
                         if query.isEmpty { Text("清空", bundle: .module) }
                         else { Text("取消勾选", bundle: .module) }
@@ -365,8 +365,37 @@ public struct TaskSessionCleanupSheet: View {
                     .accessibilityIdentifier("session.cleanup.clear")
                 }
             }.font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            if failure == nil && scope.completedOnly && !loading {
+                checkProgress
+            }
         }
         .padding(.top, 14)
+    }
+
+    @ViewBuilder private var checkProgress: some View {
+        if preview.isChecking {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    if preview.inspecting > 0 { Text("正在检查工作区…", bundle: .module) }
+                    else { Text("正在评估清理建议…", bundle: .module) }
+                    Spacer()
+                    Text(verbatim: "\(preview.completed) / \(preview.total)").monospacedDigit()
+                }
+                ProgressView(value: Double(preview.completed), total: Double(preview.total))
+                    .progressViewStyle(.linear).tint(.primary).accessibilityHidden(true)
+            }
+            .font(.footnote).foregroundStyle(.secondary).padding(.bottom, 8)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("session.cleanup.progress")
+        } else if preview.unavailable > 0 {
+            Text("有 \(preview.unavailable) 个会话暂时无法评估，可手动勾选。", bundle: .module)
+                .font(.footnote).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+        } else if preview.total > 0 {
+            Text("本次已检查 \(preview.total) 个会话", bundle: .module)
+                .font(.footnote).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+        }
     }
 
     private func badge(_ count: Int) -> some View {
@@ -383,8 +412,8 @@ public struct TaskSessionCleanupSheet: View {
                 else { Text("可选会话", bundle: .module) }
                 badge(rows.count)
                 Spacer()
-                if recommended && selection.edited && !onlySelected && query.isEmpty {
-                    Button { selection.restoreRecommendations(items) } label: {
+                if recommended && preview.selection.edited && !onlySelected && query.isEmpty {
+                    Button { preview.selection.restoreRecommendations(items) } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.counterclockwise")
                             Text("恢复推荐", bundle: .module)
@@ -395,10 +424,10 @@ public struct TaskSessionCleanupSheet: View {
             }
             .font(.subheadline.weight(.semibold)).frame(minHeight: 40)
             ForEach(rows) { item in
-                let checked = selection.selected.contains(item.id)
+                let checked = preview.selection.selected.contains(item.id)
                 let first = item.id == rows.first?.id
                 let last = item.id == rows.last?.id
-                Button { selection.set([item], checked: !checked) } label: {
+                Button { preview.selection.set([item], checked: !checked) } label: {
                     HStack(spacing: 12) {
                         Image(systemName: checked ? "checkmark.square.fill" : "square")
                             .font(.system(size: 23, weight: .medium))
@@ -417,7 +446,7 @@ public struct TaskSessionCleanupSheet: View {
                     .frame(minHeight: scope.completedOnly ? 68 : 48)
                 }
                 .buttonStyle(.corptieRow(selected: checked))
-                .disabled(!checked && selection.selected.count >= limit)
+                .disabled(!checked && preview.selection.selected.count >= limit)
                 .background(card, in: UnevenRoundedRectangle(topLeadingRadius: first ? 15 : 0,
                     bottomLeadingRadius: last ? 15 : 0, bottomTrailingRadius: last ? 15 : 0, topTrailingRadius: first ? 15 : 0))
                 .overlay(alignment: .top) {
@@ -431,6 +460,12 @@ public struct TaskSessionCleanupSheet: View {
     }
 
     private func detail(_ item: TaskSessionCleanupItem) -> Text {
+        if item.checking == .reviewing && failure == nil {
+            return Text("正在评估 · 可手动勾选", bundle: .module)
+        }
+        if item.checking == .unavailable || (item.checking == .reviewing && failure != nil) {
+            return Text("暂时无法评估 · 可手动勾选", bundle: .module)
+        }
         if let reason = item.reviewReason, !reason.isEmpty {
             if item.recommended { return Text(verbatim: reason) }
             return Text("建议保留 · \(reason)", bundle: .module)
@@ -468,7 +503,9 @@ public struct TaskSessionCleanupSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: item.title ?? item.id).font(.subheadline).lineLimit(2)
                     Group {
-                        if item.state == .eligible {
+                        if item.checking == .inspecting && failure == nil {
+                            Text("正在检查工作区…", bundle: .module)
+                        } else if item.state == .eligible || item.checking == .inspecting {
                             Text("未完成检查，已保留会话", bundle: .module)
                         } else {
                             Text(verbatim: taskSessionCleanupReason(item.reason))
@@ -535,25 +572,29 @@ public struct TaskSessionCleanupSheet: View {
     }
 
     private func load() async {
-        defer { loading = false }
         do {
             let client = try await open()
             var cursor: String?
             repeat {
                 try Task.checkCancellation()
                 let page = try await cleanup.page(scope, cursor: cursor, client: client, protected: protected)
-                items += page.items
+                preview.append(page.items, completedOnly: scope.completedOnly)
                 cursor = page.next
-                if scope.completedOnly {
-                    for item in page.items { selection.acceptPreview(item) }
-                }
             } while cursor != nil
+            loading = false
+            while preview.isChecking {
+                try await Task.sleep(for: .seconds(1))
+                let changes = try await cleanup.updates(scope, preview: preview, client: client, protected: protected)
+                try Task.checkCancellation()
+                if !changes.isEmpty { try preview.apply(changes) }
+            }
         } catch {
             guard !Task.isCancelled else { return }
+            loading = false
             let issue = TaskSessionCleanup.PreviewFailure(error)
             failure = issue
             if issue.blocksSubmission {
-                selection = TaskSessionCleanupSelection()
+                preview.selection = TaskSessionCleanupSelection()
             }
         }
     }

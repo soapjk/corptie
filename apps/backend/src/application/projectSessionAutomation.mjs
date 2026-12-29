@@ -12,7 +12,8 @@ export class ProjectSessionAutomation {
   constructor({ cleanup, continuations, review, now = Date.now }) {
     Object.assign(this,{cleanup,continuations,review,now,store:cleanup.store});
     this.windows=new Map();
-    this.reviewing=new Set();
+    this.inspecting=new Map();
+    this.reviewing=new Map();
     this.reviewQueue=new Map();
     this.notices=[];
     this.nextCleanup=0;
@@ -90,14 +91,35 @@ export class ProjectSessionAutomation {
     }
   }
 
-  // Only scheduled scans enqueue model work. A slow previous scan may still
-  // own some IDs. The store checks the exact summary again when dequeued.
-  requestReviews(projects) {
+  // A sheet can fill gaps in the scheduled results, never advance or delete.
+  // Both paths claim work synchronously, before yielding to the store.
+  checkMissing(projectId, items, rows) {
+    if (this.stopped) return;
+    const inspect=[], review=[];
+    for (const item of items) {
+      const id=item.workerSessionId;
+      if (item.reason==="CLEANUP_PENDING_INSPECTION") inspect.push(id);
+      else if (item.reason) continue;
+      if (rows.get(id)?.needsReview) review.push(id);
+    }
+    if (inspect.length) this.track(this.prepareCleanup(new Map([[projectId,inspect]]),"manual"))
+      .catch(error=>console.warn("[project-automation]",projectId,error.code ?? "INSPECTION_FAILED"));
+    if (review.length) this.requestReviews(new Map([[projectId,review]]),false);
+  }
+
+  checking(projectId,id,stage) {
+    const entry=(stage==="inspecting" ? this.inspecting : this.reviewing).get(id);
+    return entry?.projectId===projectId && !entry.finished;
+  }
+
+  // A slow previous scan or another client may still own some IDs. The
+  // store rechecks the exact summary when dequeued.
+  requestReviews(projects,scheduled=true) {
     if (this.stopped || !this.review) return;
     for (const [projectId,ids] of projects) {
       for (const id of ids) {
         if (this.reviewing.has(id)) continue;
-        this.reviewing.add(id);
+        this.reviewing.set(id,{projectId,scheduled,finished:false});
         if (!this.reviewQueue.has(projectId)) this.reviewQueue.set(projectId,[]);
         this.reviewQueue.get(projectId).push(id);
       }
@@ -114,10 +136,17 @@ export class ProjectSessionAutomation {
       const projects=this.reviewQueue;
       this.reviewQueue=new Map();
       try {
-        await this.review(projects,signal);
-        // Manual lists read the updated recommendation from the summary.
-        // Only an actual automatic deletion needs a fresh checkout after inference.
-        if (!signal.aborted) await this.prepareCleanup(projects,true);
+        await this.review(projects,signal,ids=>{
+          for (const id of ids) this.reviewing.get(id).finished=true;
+        });
+        // Only scheduled work may claim an automatic deletion. Opening a
+        // sheet must never cause its new recommendations to disappear.
+        const automatic=new Map();
+        for (const [projectId,ids] of projects) {
+          const scheduled=ids.filter(id=>this.reviewing.get(id).scheduled);
+          if (scheduled.length) automatic.set(projectId,scheduled);
+        }
+        if (!signal.aborted && automatic.size) await this.prepareCleanup(automatic,"automatic");
       } catch (error) {
         if (!signal.aborted) console.warn("[session-cleanup-review]",error.code ?? "REVIEW_FAILED");
       } finally {
@@ -126,7 +155,23 @@ export class ProjectSessionAutomation {
     }
   }
 
-  async prepareCleanup(projects,automaticOnly=false) {
+  async prepareCleanup(projects,mode="scheduled") {
+    const pending=new Map();
+    for (const [projectId,ids] of projects) {
+      const missing=ids.filter(id=>!this.inspecting.has(id));
+      if (!missing.length) continue;
+      for (const id of missing) this.inspecting.set(id,{projectId,finished:false});
+      pending.set(projectId,missing);
+    }
+    try {
+      await this.inspectCleanup(pending,mode);
+    } finally {
+      for (const ids of pending.values()) for (const id of ids) this.inspecting.delete(id);
+    }
+  }
+
+  async inspectCleanup(projects,mode) {
+    const automaticOnly=mode==="automatic";
     for (const [projectId,ids] of projects) {
       if (this.stopped) return;
       if (automaticOnly && !(await this.store.getProject(projectId))?.sessionAutomation?.autoCleanupSessions) continue;
@@ -149,6 +194,7 @@ export class ProjectSessionAutomation {
             if (item.scope) this.windows.set(id,{projectId,sessionId:item.sessionId,scope:item.scope,
               selection:null,checkedAt:this.now(),reason:item.reason});
             else this.windows.delete(id);
+            this.inspecting.get(id).finished=true;
             continue;
           }
           const actor={type:"project_cleanup",id:"project-cleanup:"+projectId,projectId,
@@ -167,7 +213,8 @@ export class ProjectSessionAutomation {
             selection:reason ? null : completedCleanupStamp(item,plan.inspection.worktree),
             checkedAt:this.now(),due:item.lastActivityAt+grace,reason};
           this.windows.set(id,w);
-          if (item.automatic && !this.retentionReason(item,w.selection,w)) {
+          this.inspecting.get(id).finished=true;
+          if (mode!=="manual" && item.automatic && !this.retentionReason(item,w.selection,w)) {
             await this.remove(item,plan,actor,w);
           }
         }

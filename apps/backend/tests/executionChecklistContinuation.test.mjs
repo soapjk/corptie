@@ -453,7 +453,7 @@ test("only an explicit user selection can claim a safe task while the model reco
   assert.equal(operation.input.actor.id,actor.id);
 });
 
-test("a restarted host preselects a merged task in the background and rechecks Git only on submit",async t=>{
+for (const trigger of ["host startup","sheet open"]) test(`${trigger} preselects a merged task and rechecks Git only on submit`,async t=>{
   const f=await fixture(t);
   const {namedStore:store,sessionId:id,project}=f;
   cleanupWorkspace(f,"merge");
@@ -483,20 +483,28 @@ test("a restarted host preselects a merged task in the background and rechecks G
   }};
   let now=Date.parse("2026-03-13");
   cleanup.automation=new ProjectSessionAutomation({cleanup,now:()=>now,
-    review:(projects,signal)=>reviewCleanupSessions({store,backgroundAgent,providerId:"provider",cwd:f.store.dataRoot,projects,signal})});
+    review:(projects,signal,onBatch)=>reviewCleanupSessions({store,backgroundAgent,providerId:"provider",cwd:f.store.dataRoot,projects,signal,onBatch})});
   t.after(()=>cleanup.automation.stop());
   const page=await cleanup.handle("preview",scope,actor);
   assert.equal(page.items[0].reason,"CLEANUP_PENDING_REVIEW");
   assert.equal(page.items[0].reviewing,undefined);
   assert.equal(calls,0);
-  const open=async()=>(await cleanup.handle("preview",{...scope,includeManual:true},actor)).items[0];
-  assert.equal((await open()).recommendCleanup,false);
+  const open=async()=>(await cleanup.handle("preview",{...scope,includeManual:true,check:"start"},actor)).items[0];
+  assert.equal((await cleanup.handle("preview",{...scope,includeManual:true},actor)).items[0].recommendCleanup,false);
   assert.equal(calls,0);
-  await cleanup.automation.tick();
+  if (trigger==="host startup") await cleanup.automation.tick();
+  else {
+    cleanup.automation.nextCleanup=now+10*60_000;
+    const initial=await open();
+    assert.equal(initial.checking,"inspecting");
+    assert.equal(initial.stamp,null);
+  }
   await Promise.all([...cleanup.automation.pending]);
   assert.equal(calls,1);
   assert.equal(inspections,1);
-  const manual=await open();
+  const manual=trigger==="host startup" ? await open() :
+    (await cleanup.handle("preview",{...scope,includeManual:true,check:"progress",
+      targets:[{...target,checking:"inspecting"}]},actor)).items[0];
   assert.equal(manual.state,"eligible");
   assert.equal(manual.recommendCleanup,true);
   assert.equal(manual.stamp,cleanup.automation.windows.get(id).selection);

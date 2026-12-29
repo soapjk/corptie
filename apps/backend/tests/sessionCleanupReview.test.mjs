@@ -32,7 +32,13 @@ function fixture({run,projects=new Map([["work",["a","b"]]])}={}) {
 test("one read-only prompt per bounded Work batch maps out-of-order decisions and stores no prompts",async()=>{
   const projects=new Map([["first",Array.from({length:17},(_,i)=>"first-"+i)],["second",["c","d"]]]);
   const f=fixture({projects});
+  const completed=[];
+  f.options.onBatch=ids=>{
+    assert.deepEqual(ids,f.saved.at(-1).rows.map(item=>item.workerSessionId));
+    completed.push(ids.length);
+  };
   await f.execute();
+  assert.deepEqual(completed,[16,1,2]);
   assert.deepEqual(f.calls.map(c=>JSON.parse(c.prompt).length),[16,1,2]);
   assert.deepEqual(f.saved.map(s=>s.project),["first","first","second"]);
   for (const [i,call] of f.calls.entries()) {

@@ -169,7 +169,7 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", pu
     const summary = JSON.parse(row.summary ?? "null");
     if (summary?.state !== "ready")
       return {...item, reason:"CLEANUP_NOT_COMPLETE"};
-    const manual = purpose === "manual";
+    const manual = purpose === "manual" || purpose === "progress";
     const review = summary.cleanup?.version === cleanupReviewVersion ? summary.cleanup : null;
     const recommendCleanup = review?.recommendCleanup === true;
     if (!manual && review && !recommendCleanup)
@@ -184,7 +184,7 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", pu
       // scan. A targeted inspection and the writer still bind full evidence.
       item.scope = JSON.stringify([row.taskRevision,row.automationRevision,item.workspace,binding.revision,
         summary.content.basis?.hash,summary.content.generation]);
-      if (!targets) return {...item,reason:null};
+      if (!targets || purpose === "progress") return {...item,needsReview:!review,reason:null};
     }
     if (!targets && !review) return {...item,reason:"CLEANUP_PENDING_REVIEW"};
     const evidence=automationEvidence(store,logicalSessionId,"complete",summary);
