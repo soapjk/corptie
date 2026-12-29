@@ -1,5 +1,7 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey,
+import { createHash, createHmac, createPrivateKey, createPublicKey,
   diffieHellman, generateKeyPairSync, hkdfSync, timingSafeEqual, type KeyObject } from 'node:crypto'
+// Electron's node:crypto lacks the ChaCha20-Poly1305 cipher used by Apple peers.
+import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { z } from 'zod'
 
 // Same binary envelope as CorptieClientSecurity.CloudRelayHandshake and CloudRelayCipherSession.
@@ -62,18 +64,17 @@ export function handshake(id: string, key: KeyObject, remote: Buffer, role: 1 | 
         seal(payload: Buffer) {
           const header = concat([route, Buffer.alloc(8)])
           header.writeBigUInt64BE(++sent, 17)
-          const cipher = createCipheriv('chacha20-poly1305', sending, nonce(role, sent), {authTagLength: 16})
-          cipher.setAAD(header, { plaintextLength: payload.length })
-          return concat([header, cipher.update(payload), cipher.final(), cipher.getAuthTag()])
+          const cipher = chacha20poly1305(sending, nonce(role, sent), header)
+          return concat([header, cipher.encrypt(payload)])
         },
         open(packet: Buffer) {
-          if (packet.length < 41 || !packet.subarray(0, 17).equals(route)) throw Error('INVALID_RELAY_PACKET')
+          const length = packet.length - 25 - chacha20poly1305.tagLength
+          if (length < 0 || !packet.subarray(0, 17).equals(route)) throw Error('INVALID_RELAY_PACKET')
           const sequence = packet.readBigUInt64BE(17)
           if (sequence <= received) throw Error('RELAY_SEQUENCE')
-          const cipher = createDecipheriv('chacha20-poly1305', receiving, nonce(3 - role, sequence), { authTagLength: 16 })
-          cipher.setAAD(packet.subarray(0, 25), { plaintextLength: packet.length - 41 })
-          cipher.setAuthTag(packet.subarray(-16))
-          const payload = concat([cipher.update(packet.subarray(25, -16)), cipher.final()])
+          const cipher = chacha20poly1305(receiving, nonce(3 - role, sequence), packet.subarray(0, 25))
+          const payload = Buffer.alloc(length)
+          cipher.decrypt(packet.subarray(25), payload)
           received = sequence
           return payload
         }

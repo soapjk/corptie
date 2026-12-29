@@ -22,6 +22,7 @@ await build({
   }
 })
 await copyFile('../macos/Sources/CopetsMac/Resources/AppIcon.png', 'dist/ui/icon.png')
+await copyFile('node_modules/@noble/ciphers/LICENSE', 'dist/noble-ciphers-LICENSE')
 await copyFile('../../packages/CorptieConversation/Sources/CorptieConversation/Resources/AppleDeviceImages-LICENSE',
   'dist/AppleDeviceImages-LICENSE')
 await writeFile('dist/package.json', JSON.stringify({ name: 'corptie-desktop', version: process.env.npm_package_version, main: 'main.cjs' }))
