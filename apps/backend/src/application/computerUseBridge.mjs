@@ -81,10 +81,6 @@ export async function prepareComputerUseBridge(config, { runtime, discover = dis
     || (browser.configured ? services.browser !== "@oai/browser-desktop/service" : Boolean(services.browser))) {
     throw Object.assign(new Error("Requested Computer Use surfaces or trusted services were not preserved."), { code: "COMPUTER_USE_SURFACE_UNSUPPORTED" });
   }
-  const runtimeConfig = join(root, "native-runtime.json");
-  await writeFile(runtimeConfig, JSON.stringify({ mcpServers: { cua_repl: {
-    command: runtime.paths.nodeReplPath, args: [], env
-  } } }), { mode: 0o600 });
   let codexPath;
   if (runtime.paths.appPath) {
     for (const suffix of ["codex-cli/CodexCLI.app/Contents/MacOS/codex", "codex"]) {
@@ -94,8 +90,12 @@ export async function prepareComputerUseBridge(config, { runtime, discover = dis
     if (!codexPath) throw Object.assign(new Error("The selected official application has no bundled tool host."),
       { code: "COMPUTER_USE_APP_SERVER_MISSING" });
   }
-  // Pin the same app chosen by the product's discovery; never let an older
-  // ChatGPT.app shadow a compatible renamed Codex.app during broker startup.
+  // Sky starts its own app-server on a cold launch. Use the broker's verified
+  // CLI there too, even when the desktop app is closed and PATH is minimal.
+  const runtimeConfig = join(root, "native-runtime.json");
+  await writeFile(runtimeConfig, JSON.stringify({ mcpServers: { cua_repl: {
+    command: runtime.paths.nodeReplPath, args: [], env: codexPath ? { ...env, CODEX_CLI_PATH: codexPath } : env
+  } } }), { mode: 0o600 });
   await writeFile(join(root, "config.json"), JSON.stringify({ cuaReplConfigPath: runtimeConfig,
     ...(codexPath ? { codexPath } : {}) }), { mode: 0o600 });
   return { ...config, cwd: root, stateRoot: root, env: {

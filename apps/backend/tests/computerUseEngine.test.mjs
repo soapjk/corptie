@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm, readFile, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { desktopRuntime, findOfficialComputerUseApp } from "../src/runtime/system/desktop.mjs";
 import { computerUseEnginePreset, prepareBuiltinComputerUse,
   builtinComputerUseConfig } from "../src/application/computerUseEngine.mjs";
@@ -101,18 +101,27 @@ test("independent preparation has private state without an official account or A
   for (const key of ["CODEX_HOME", "OPENAI_API_KEY", "NODE_OPTIONS"]) assert.equal(Object.hasOwn(result.env, key), false);
 });
 
-test("official broker is pinned to the selected renamed application", async t => {
+for (const [app, executable] of [
+  ["ChatGPT.app", "codex-cli/CodexCLI.app/Contents/MacOS/codex"],
+  ["Codex.app", "codex"]
+]) test(`official broker and native service use the same bundled CLI in ${app}`, async t => {
   const root = await mkdtemp(join(tmpdir(), "official-selected-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const appPath = join(root, "Codex.app");
-  const host = join(appPath, "Contents/Resources/codex");
-  await mkdir(join(appPath, "Contents/Resources"), { recursive: true });
+  const appPath = join(root, "Application Folder", app);
+  const host = join(appPath, "Contents/Resources", executable);
+  await mkdir(dirname(host), { recursive: true });
   await writeFile(host, "signed binary fixture");
   const result = await prepareComputerUseBridge({ cwd: root }, {
     runtime: { status: "dependencies_available", paths: { appPath, nodeModuleDirs: "/signed/modules",
       nodePath: "/signed/node", nodeReplPath: "/signed/repl", serviceAppPath: "/signed/service.app" } },
-    buildEnvironment: ({ env }) => ({ ...env, NODE_REPL_TRUSTED_SERVICES: '{"sky":"@oai/sky/service"}' })
+    buildEnvironment: ({ env }) => ({ ...env, CODEX_CLI_PATH: "/unrelated/codex",
+      NODE_REPL_TRUSTED_SERVICES: '{"sky":"@oai/sky/service"}' })
   });
   const config = JSON.parse(await readFile(join(result.stateRoot, "config.json"), "utf8"));
   assert.equal(config.codexPath, host);
+  const native = JSON.parse(await readFile(config.cuaReplConfigPath, "utf8")).mcpServers.cua_repl;
+  assert.equal(native.env.CODEX_CLI_PATH, host);
+  assert.equal(native.env.SKY_CUA_SERVICE_PATH, "/signed/service.app");
+  assert.equal(native.env.CODEX_HOME, undefined);
+  assert.equal(result.env.CODEX_CLI_PATH, undefined);
 });
