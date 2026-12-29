@@ -166,6 +166,59 @@ struct ConversationReplyProgressProjectionTests {
         #expect(stopped.processFailureDetail == nil)
     }
 
+    @Test func onlyTheCurrentAnalysisRunsAcrossLiveGroupsAndWithinOneGroup() throws {
+        var source: [ClientMessage] = []
+        for index in 0..<20 {
+            var thought = try message("r\(index)", type: "reasoning", role: nil)
+            if index.isMultiple(of: 2) { thought.status = "inProgress" }
+            source.append(thought)
+            source.append(try message("note\(index)"))
+        }
+        var earlier = try message("earlier", type: "reasoning", role: nil)
+        earlier.status = "running"
+        source += [earlier, try message("current", type: "reasoning", role: nil)]
+        let checklist = try message("plan", type: "executionChecklist", role: nil, status: "completed")
+        func activeIDs(_ items: [ClientMessage]) -> [String] {
+            project(items).entries.flatMap { entry -> [String] in
+                guard case .process(_, let group) = entry.kind else { return [] }
+                return ConversationExecutionProjection.steps(for: group, isReplyTail: entry.isReplyTail)
+                    .filter { $0.state == .running }.map(\.id)
+            }
+        }
+        #expect(activeIDs([earlier, checklist]) == ["earlier"])
+        #expect(activeIDs(source) == ["current"])
+        var blocked = earlier
+        blocked.turnStatus = "blocked"
+        #expect(activeIDs([blocked]).isEmpty)
+        let answer = try message("answer", role: "final_answer")
+        #expect(activeIDs(source + [answer]).isEmpty)
+        for status in ["completed", "failed", "cancelled"] {
+            let final = try message("final", role: "final_answer", status: status)
+            #expect(activeIDs(source + [final]).isEmpty)
+        }
+    }
+
+    @Test func newAnalysisDoesNotHideAnEarlierParallelCommand() throws {
+        var thought = try message("thought", type: "reasoning", role: nil)
+        thought.status = "inProgress"
+        var slow = try message("slow", type: "commandExecution", role: nil)
+        slow.status = "running"
+        var fast = try message("fast", type: "commandExecution", role: nil)
+        fast.status = "completed"
+        let note = try message("note")
+        let current = try message("current", type: "reasoning", role: nil)
+        func summaries() -> [ExecutionToolLabel] {
+            project([thought, slow, fast, note, current]).entries.compactMap { entry in
+                guard case .process(_, let group) = entry.kind else { return nil }
+                let steps = ConversationExecutionProjection.steps(for: group, isReplyTail: entry.isReplyTail)
+                return ExecutionToolLabel(steps[...], live: entry.processReplyState == .running, language: "zh")
+            }
+        }
+        #expect(summaries().map(\.title) == ["正在运行第 1 条命令", "正在分析"])
+        slow.status = "completed"
+        #expect(summaries().map(\.running) == [false, true])
+    }
+
     @Test func runningKeepsEveryExplanationAndGroupsOnlyAdjacentCalls() throws {
         let old = try message("old"), latest = try message("latest")
         let tool = try message("tool", type: "mcpToolCall", role: nil)

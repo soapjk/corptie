@@ -254,7 +254,7 @@ public enum ConversationExecutionProjection {
     public static let detailCharacterLimit = 180
     public static let detailLineLimit = 2
 
-    public static func steps<Item: ConversationExecutionItem>(for items: [Item]) -> [ConversationExecutionStep] {
+    public static func steps<Item: ConversationExecutionItem>(for items: [Item], isReplyTail: Bool = true) -> [ConversationExecutionStep] {
         let runningTurn = items.last.map { isRunningTurnStatus($0.timelineTurnStatus) } ?? false
         var result: [ConversationExecutionStep] = []
         var grouped: [String: [ConversationSubagentActivity]] = [:]
@@ -284,7 +284,7 @@ public enum ConversationExecutionProjection {
             result.append(ConversationExecutionStep(
                 id: item.id,
                 kind: kind(item.type),
-                state: state(item, isLatest: index == items.indices.last, runningTurn: runningTurn),
+                state: state(item, isLatest: isReplyTail && index == items.indices.last, runningTurn: runningTurn),
                 title: title(for: item),
                 detail: item.executionPlan?.schemaVersion == 1 || item.toolExecution?.schemaVersion == 1
                     ? nil : (commentary
@@ -356,13 +356,14 @@ public enum ConversationExecutionProjection {
         case "cancelled", "canceled", "interrupted": return .cancelled
         case "unknown", "uncertain": return .unknown
         case "running", "inprogress", "in_progress", "started":
-            // An unfinished item left by a settled Turn must not keep the
-            // execution card animating indefinitely. Completion of the Turn
-            // alone does not prove this individual tool succeeded.
             switch normalized(item.timelineTurnStatus) {
-            case "completed", "complete": return .unknown
             case "failed", "error": return .failed
             case "cancelled", "canceled", "interrupted": return .cancelled
+            // Providers can keep reasoning open until the reply ends. A later step
+            // supersedes that analysis, but can overlap an earlier tool.
+            case _ where item.type == "reasoning": return isLatest && runningTurn ? .running : .completed
+            // Completion of the turn alone does not prove an unfinished tool succeeded.
+            case "completed", "complete": return .unknown
             default: return .running
             }
         default: break

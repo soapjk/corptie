@@ -224,7 +224,7 @@ public struct ProcessCard<Details: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             if let toolLabel, let toggle {
                 ExecutionPhaseButton(toolLabel, expanded: expanded,
-                    isActive: elapsedOverride?.isActive ?? isActive, action: toggle)
+                    indicatorActive: elapsedOverride?.isActive ?? isActive, action: toggle)
                     .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
                     .accessibilityIdentifier("chat.timeline.process-disclosure")
             } else if layout == .elapsed && presentation.state == .running {
@@ -317,21 +317,22 @@ public struct ExecutionPhaseButton: View {
     @ScaledMetric(relativeTo: .callout) private var fontSize: CGFloat = 13
     let label: ExecutionToolLabel
     let expanded: Bool
-    let isActive: Bool
+    let indicatorActive: Bool?
     let action: () -> Void
 
-    public init(_ label: ExecutionToolLabel, expanded: Bool, isActive: Bool, action: @escaping () -> Void) {
+    // Only headers own an indicator, even while paused. Details keep their action icon and live text.
+    public init(_ label: ExecutionToolLabel, expanded: Bool, indicatorActive: Bool? = nil, action: @escaping () -> Void) {
         self.label = label
         self.expanded = expanded
-        self.isActive = isActive
+        self.indicatorActive = indicatorActive
         self.action = action
     }
 
     public var body: some View {
         ConversationDisclosureButton(expanded: expanded, action: action) {
             HStack(spacing: 6) {
-                if label.running {
-                    TaskActivityIndicator(activity: .processing, isActive: isActive,
+                if label.running, let indicatorActive {
+                    TaskActivityIndicator(activity: .processing, isActive: indicatorActive,
                                           runningColor: colorScheme == .dark ? .white : .black)
                         .accessibilityHidden(true)
                 } else {
@@ -369,7 +370,6 @@ public struct ExecutionPhaseList<StepContent: View>: View {
     private let phases: [ExecutionPhase]
     private let layout: ConversationProcessLayout
     private let live: Bool
-    private let isActive: Bool
     private let phaseState: ExecutionPhaseDisclosure?
     private let languageCode: String
     private let failureDetail: String?
@@ -377,7 +377,7 @@ public struct ExecutionPhaseList<StepContent: View>: View {
     private let stepContent: (ConversationExecutionStep) -> StepContent
 
     public init(steps: [ConversationExecutionStep], phases: [ExecutionPhase],
-                layout: ConversationProcessLayout, live: Bool, isActive: Bool,
+                layout: ConversationProcessLayout, live: Bool,
                 phaseState: ExecutionPhaseDisclosure?, languageCode: String, failureDetail: String?,
                 changePhases: @escaping (ExecutionPhaseDisclosure) -> Void,
                 @ViewBuilder stepContent: @escaping (ConversationExecutionStep) -> StepContent) {
@@ -385,7 +385,6 @@ public struct ExecutionPhaseList<StepContent: View>: View {
         self.phases = phases
         self.layout = layout
         self.live = live
-        self.isActive = isActive
         self.phaseState = phaseState
         self.languageCode = languageCode
         self.failureDetail = failureDetail
@@ -401,7 +400,7 @@ public struct ExecutionPhaseList<StepContent: View>: View {
             ForEach(ExecutionPhaseSections(steps: steps, phases: phases, layout: layout,
                                            disclosure: state, live: live, language: languageCode)) { section in
                 if let label = section.label {
-                    ExecutionPhaseButton(label, expanded: section.expanded, isActive: isActive) {
+                    ExecutionPhaseButton(label, expanded: section.expanded) {
                         var updated = state
                         section.toggle(in: &updated)
                         changePhases(updated)

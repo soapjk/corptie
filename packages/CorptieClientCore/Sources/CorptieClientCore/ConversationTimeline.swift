@@ -71,6 +71,8 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     /// Whole-reply lifecycle, independent of already closed process segments.
     public let processReplyState: ConversationProcessState?
     public let processLayout: ConversationProcessLayout
+    /// Only this group can infer activity from its last step. Explicit tool states are independent.
+    public let isReplyTail: Bool
     /// All live paragraphs of one reply share one history-window slot.
     var sharesProgressSlot = false
     /// A request-level failure can also follow successful tool steps.
@@ -89,8 +91,9 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     public init(kind: Kind, mediaItems: [Item] = [], processReplyCompleted: Bool = false,
                 processReplyState: ConversationProcessState? = nil, processFailureDetail: String? = nil,
                 processRowIdentity: String? = nil, replyStartedAt: String? = nil, executionTurn: ConversationExecutionTurn? = nil,
-                processLayout: ConversationProcessLayout = .turn) {
+                processLayout: ConversationProcessLayout = .turn, isReplyTail: Bool = false) {
         self.processLayout = processLayout
+        self.isReplyTail = isReplyTail
         self.executionTurn = executionTurn
         self.replyStartedAt = replyStartedAt
         self.processRowIdentity = processRowIdentity

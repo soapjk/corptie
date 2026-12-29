@@ -60,6 +60,21 @@ import CorptieClientCore
         #expect(workspace.processRows["process:turn"]?.steps.map(\.id) == ["old", "first", "latest", "second"])
     }
 
+    @Test func commentaryInvalidatesCachedAnalysisWithoutChangingItsSource() throws {
+        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: "reply:\(UUID())")!)
+        workspace.selection = "session:a"
+        let thought = try message("thought", type: "reasoning", role: nil)
+        let id = "process:run:thought"
+        workspace.messages = [thought]
+        #expect(workspace.processRows[id]?.steps.first?.state == .running)
+        workspace.messages.append(try message("note"))
+        #expect(workspace.processRows[id]?.steps.first?.state == .completed)
+        #expect(workspace.activeProcessEntryID == "process:turn")
+        workspace.messages.append(try message("next", type: "reasoning", role: nil))
+        #expect(workspace.processRows[id]?.steps.first?.state == .completed)
+        #expect(workspace.processRows["process:run:next"]?.steps.first?.state == .running)
+    }
+
     @Test func lifecycleMetadataRefreshesUnchangedProcessPayload() throws {
         let workspace = PadWorkspace(defaults: UserDefaults(suiteName: "reply:\(UUID())")!)
         workspace.selection = "session:a"

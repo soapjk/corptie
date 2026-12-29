@@ -1074,6 +1074,7 @@ struct ConversationView: View {
                 } ?? false),
                 canRespond: connection.canWriteWorkspace && workspace.capabilities?.collaborationConfirmation?.available == true, canFork: canFork,
                 executionTurn: turn, failureDetail: entry.processFailureDetail, replyState: entry.processReplyState,
+                isReplyTail: entry.isReplyTail,
                 replyStartedAt: workspace.processReplyBounds[entry.id]?.startedAt,
                 replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt)
         }
@@ -1868,7 +1869,7 @@ private struct PadProcessCard: View {
                         failureDetail: failureDetail, liveElapsed: liveElapsed(start: clockStart), isActive: canAdvance,
                         expanded: expanded, progressLabel: progressLabel, toggle: hasBody ? toggle : nil) {
                 ExecutionPhaseList(steps: steps, phases: phases, layout: layout,
-                    live: presentation.state == .running, isActive: canAdvance, phaseState: phaseState,
+                    live: presentation.state == .running, phaseState: phaseState,
                     languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases) { step in
                     if step.isCommentary {
                         PadMessageText(text: step.detail ?? step.title, fromUser: false)

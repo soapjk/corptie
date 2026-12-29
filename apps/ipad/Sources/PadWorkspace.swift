@@ -1965,10 +1965,10 @@ final class PadWorkspace {
         processRows = Dictionary(displayEntries.compactMap { entry in
             guard case let .process(_, items) = entry.kind else { return nil }
             if let previous = previousEntries[entry.id], case let .process(_, priorItems) = previous.kind,
-               priorItems == items, let rows = previousRows[entry.id] {
+               previous.isReplyTail == entry.isReplyTail, priorItems == items, let rows = previousRows[entry.id] {
                 return (entry.id, rows)
             }
-            let steps = ConversationExecutionProjection.steps(for: items)
+            let steps = ConversationExecutionProjection.steps(for: items, isReplyTail: entry.isReplyTail)
             return (entry.id, PadProcessRows(steps: steps, phases: ExecutionPhase.project(steps)))
         }, uniquingKeysWith: { _, latest in latest })
         processPresentations = Dictionary(displayEntries.compactMap { entry in

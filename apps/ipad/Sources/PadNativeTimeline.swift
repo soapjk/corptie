@@ -42,6 +42,7 @@ struct PadNativeTimelineRowVersion: Equatable, Sendable {
     var executionTurn: ConversationExecutionTurn? = nil
     var failureDetail: String? = nil
     var replyState: ConversationProcessState? = nil
+    var isReplyTail = false
     var replyStartedAt: Date? = nil
     var replyEndedAt: Date? = nil
 }

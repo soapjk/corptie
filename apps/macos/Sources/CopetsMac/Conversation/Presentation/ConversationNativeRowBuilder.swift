@@ -275,7 +275,7 @@ struct ConversationNativeRowBuilder {
             let turn = ConversationExecutionTurn.resolve(entry, current: executionTurn)
             let disclosureID = entry.processDisclosureID(resolvedTurn: turn)
             let expanded = hasProcessDetails && expandedTurnIds.contains(disclosureID)
-            processSteps = NativeExecutionTimelineProjection.steps(for: items)
+            processSteps = NativeExecutionTimelineProjection.steps(for: items, isReplyTail: entry.isReplyTail)
             if expanded {
                 let needsNativeText = !images.isEmpty && !processSteps.isEmpty
                 let processStepsText = needsNativeText ? NativeExecutionTimelineProjection.plainText(for: processSteps) : ""
@@ -594,6 +594,7 @@ struct ConversationNativeRowBuilder {
                 && expandedTurnIds.contains(entry.processDisclosureID(resolvedTurn: turn))
             hasher.combine(turn)
             hasher.combine(entry.processLayout)
+            hasher.combine(entry.isReplyTail)
             hasher.combine(entry.processReplyCompleted)
             hasher.combine(entry.processReplyState)
             hasher.combine(entry.processFailureDetail)
