@@ -269,6 +269,41 @@ test("startup mailbox discovery consumes recovery and dispatch pages without ano
   assert.deepEqual(ids, ["first","last"]);
 });
 
+test("duplicate wakes release capacity before the claim resolves and still wake a parked head", async () => {
+  for (const parked of [false, true]) {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let status = "accepted", claims = 0, sends = 0;
+    const requests = new CoordinationRequestService({
+      store:{query:async () => ({status}), command:assert.fail}
+    });
+    requests.run = async () => {
+      if (++claims === 1) {
+        entered.resolve();
+        await release.promise;
+        if (parked) return null;
+      }
+      sends++;
+      status = "running";
+      return {status};
+    };
+    const input = {requestId:"request:overlap"};
+    const original = requests.executeRequestEffect(input);
+    await entered.promise;
+    const duplicates = Promise.all([requests.executeRequestEffect(input), requests.executeRequestEffect(input)]);
+    try {
+      assert.equal(await Promise.race([duplicates.then(() => true), new Promise(r => setImmediate(() => r(false)))]), true);
+      assert.equal(claims, 1);
+    } finally {
+      release.resolve();
+      await Promise.all([original,duplicates]);
+    }
+    assert.equal(claims, parked ? 2 : 1);
+    assert.equal(sends, 1);
+    assert.equal(requests.running.size, 0);
+    assert.equal(requests.preparing.size, 0);
+  }
+});
+
 test("four Super Mode requests reach native dispatch together with their main Session's memory", async t => {
   const { port: store, seed, task, agent, work } = await fixture(t);
   const binding = seed.getLogicalSession(task.id).activeBinding;
@@ -343,7 +378,10 @@ test("four Super Mode requests reach native dispatch together with their main Se
   const timer = setTimeout(() => {
     const states = seed.selectAll("SELECT message_id,status,phase,attempt FROM coordination_requests ORDER BY created_at");
     deadline.reject(new Error("Incomplete parallel dispatch " + JSON.stringify({
-      sent: sent.length, states, waiting: publishedContexts.waiters.size, active: requests.running.size
+      sent: sent.length, states, waiting: publishedContexts.waiters.size, active: requests.running.size,
+      dispatcher: dispatcher.active.external.size, queued: requests.queue.pending.length,
+      wakes: seed.selectAll(`SELECT json_extract(payload_json,'$.input.requestId') AS request,
+        json_extract(payload_json,'$.phase') AS phase FROM coordination_effect_queue WHERE event_type='coordination.request'`)
     })));
   }, 10_000);
   try {
@@ -478,6 +516,85 @@ test("a live summary shadow shares memory tools with its owner, keeps provenance
   await assert.rejects(store.readMemoryTopicSnapshot(summary), { code: "MEMORY_SCOPE_MISMATCH" });
   await assert.rejects(store.readOrdinaryRecallInputs(scope), { code: "MEMORY_SCOPE_MISMATCH" });
   assert.equal((await call(task.id, "get", { memory_id: mainFact.id })).memory.content, mainFact.content);
+});
+
+test("restart wakes only the unstarted request at the queue head and preserves uncertain receipts", async t => {
+  const f = await fixture(t);
+  const sessionId = f.task.id;
+  const ref = await f.port.readCoordinationRequestReference(sessionId);
+  const binding = f.seed.getLogicalSession(sessionId).activeBinding;
+  const pending = () => f.port.readPendingCoordinationEffects({kinds:["coordination.request"]});
+  const recover = () => f.port.command("coordinationRequestRecover", []);
+  const prepare = id => f.port.command("coordinationRequestPrepareRun", [id]);
+  const admit = async name => {
+    const messageId = "operation:" + name, message = {text:name, images:[]};
+    const source = {type:"remote-client", messageId};
+    const {delivery,task} = await f.port.admitUserMessage({sessionId, agentId:f.agent.agentId,
+      binding, messageId, deliveryId:"delivery:" + name, text:name, source, content:message});
+    const row = await f.port.command("coordinationRequestAdmit", [ref,message,source,delivery,task]);
+    const [wake] = await pending();
+    assert.equal(wake.input.requestId, row.request_id);
+    await f.port.claimCoordinationEffect(wake.effectId);
+    return wake;
+  };
+  const first = await admit("one"), second = await admit("two");
+  await f.restart();
+  // Startup reconciles requests before the dispatcher retires abandoned claims.
+  await recover();
+  await f.port.recoverCoordinationEffects({limit:100});
+  await recover();
+  const wakes = await pending();
+  assert.deepEqual(wakes.map(w => w.input), [first.input]);
+  assert.notEqual(wakes[0].effectId, first.effectId);
+  for (const old of [first, second]) {
+    assert.equal((await f.port.readCoordinationEffect(old.effectId)).phase, "unknown");
+    assert.equal(await f.port.claimCoordinationEffect(old.effectId), null);
+  }
+  // Another crash can leave only archived receipts for this head.
+  await f.port.claimCoordinationEffect(wakes[0].effectId);
+  await f.restart();
+  await f.port.recoverCoordinationEffects({limit:100});
+  await recover();
+  const [replacement] = await pending();
+  assert.deepEqual(replacement.input, first.input);
+  await f.port.claimCoordinationEffect(replacement.effectId);
+  assert.equal(await prepare(second.input.requestId), null);
+  assert.equal((await prepare(first.input.requestId)).row.message_id, "operation:one");
+  assert.equal(await prepare(first.input.requestId), null);
+  assert.deepEqual((await pending()).map(w => w.input), [second.input]);
+  assert.equal((await prepare(second.input.requestId)).row.message_id, "operation:two");
+  assert.equal((await f.port.readMessageQueue(sessionId)).count, 0);
+});
+
+test("an abandoned wake cannot override a paused queue, changed route or Provider attempt", async t => {
+  const f = await fixture(t);
+  const sessionId = f.task.id, messageId = "operation:guard";
+  const ref = await f.port.readCoordinationRequestReference(sessionId);
+  const binding = f.seed.getLogicalSession(sessionId).activeBinding;
+  const source = {type:"desktop", messageId}, message = {text:"guard", images:[]};
+  const {delivery,task} = await f.port.admitUserMessage({sessionId, agentId:f.agent.agentId, binding,
+    messageId, deliveryId:"delivery:guard", text:message.text, source, content:message});
+  await f.port.command("coordinationRequestAdmit", [ref,message,source,delivery,task]);
+  const pending = () => f.port.readPendingCoordinationEffects({kinds:["coordination.request"]});
+  const [wake] = await pending();
+  await f.port.claimCoordinationEffect(wake.effectId);
+  const paused = await f.port.setMessageQueuePaused(sessionId, true, 0);
+  await f.restart();
+  await f.port.recoverCoordinationEffects({limit:100});
+  await f.port.command("coordinationRequestRecover", []);
+  assert.deepEqual(await pending(), []);
+  await f.port.setMessageQueuePaused(sessionId, false, paused.generation);
+  const [resumed] = await pending();
+  await f.port.claimCoordinationEffect(resumed.effectId);
+  await f.port.recoverCoordinationEffects({limit:100});
+  f.seed.db.run("UPDATE message_deliveries SET routing_version=routing_version+1 WHERE delivery_id=?", [delivery.deliveryId]);
+  await f.port.command("coordinationRequestRecover", []);
+  assert.deepEqual(await pending(), []);
+  f.seed.db.run("UPDATE message_deliveries SET routing_version=?,attempt_count=1 WHERE delivery_id=?",
+    [delivery.routingVersion, delivery.deliveryId]);
+  await f.port.command("coordinationRequestRecover", []);
+  assert.deepEqual(await pending(), []);
+  assert.equal((await f.port.readMessageQueue(sessionId)).count, 1);
 });
 
 test("paused task requests survive restart, respect budget and start in order without affecting mailbox work",async t=>{

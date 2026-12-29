@@ -2,6 +2,7 @@ import { isUserConversation } from "../application/conversationMessage.mjs";
 import { shadowCreationDefaults } from "../utils/newSessionDefaults.mjs";
 import { manualChildHold, isDirectUserOperation } from "../application/manualChildStop.mjs";
 import { queueBlock, queueHead, startQueueMessage } from "./messageQueue.mjs";
+import { hasPendingRequestWake } from "./coordinationEffects.mjs";
 import { coordinationDelegation, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
 import { randomUUID } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
@@ -102,9 +103,11 @@ export class CoordinationRequestDatabaseService {
   }
   // Wake only the next accepted user request. Starting it wakes its
   // successor without serializing already running Super Mode turns.
-  wakeQueued(sessionId, { fromRequest = false } = {}) {
+  wakeQueued(sessionId, { fromRequest = false, recoveringRequestId = null } = {}) {
     const next = queueHead(this.store,sessionId);
     if (!next?.operation_id || next.paused) return;
+    if (recoveringRequestId && (next.request_id !== recoveringRequestId
+        || hasPendingRequestWake(this.store, next.request_id, next.attempt))) return;
     if (!next.request_id) {
       // A concurrent admission may not yet have handed off to its
       // executor. Wake registered work without taking ownership of it.
@@ -462,6 +465,27 @@ export class CoordinationRequestDatabaseService {
     if(!this.reclaimAuthority(input))return null;
     this.update(input.requestId,{cleanup_error:String(code).slice(0,1000)});this.publishStatus(input.requestId);return this.get(input.requestId);
   }
+  // A crash can strand a claimed wake before prepareRun takes the message
+  // out of the queue. Keep the old receipt and require an exact, unstarted
+  // handoff before issuing a new wake through the normal queue controls.
+  #recoverQueuedHead(row) {
+    if (row.phase !== "reading" || row.main_session_id !== row.parent_worker_session_id
+        || !row.operation_id || row.operation_id !== row.message_id
+        || row.shadow_session_id || row.context_json || row.dispatch_json || !row.delivery_id) return;
+    const operation = this.store.getAgentTask(row.operation_id);
+    if (!isUserConversation(operation) || operation.status !== "completed" || operation.targetTurnId
+        || operation.source.deliveryId !== row.delivery_id || operation.source.runtimeDispatchAttempted
+        || operation.source.liveDispatchReserved || operation.source.deleted || operation.source.withdrawnMessage) return;
+    const delivery = this.store.getMessageDelivery(row.delivery_id);
+    if (delivery?.status !== "processing" || delivery.sessionId !== operation.sessionId
+        || delivery.messageId !== row.message_id || delivery.attemptCount || delivery.lastAttemptAt
+        || delivery.providerTurnId || delivery.pendingProviderTurnId || delivery.providerAcknowledgedAt) return;
+    const owner = this.store.getLogicalSession(row.main_session_id);
+    if (owner?.legacySessionId !== operation.sessionId || owner.archived || owner.deleting || owner.transitionState
+        || owner.activeBinding?.state !== "active" || owner.activeBinding.bindingId !== delivery.bindingId
+        || owner.routingVersion !== delivery.routingVersion) return;
+    this.wakeQueued(operation.sessionId, { recoveringRequestId: row.request_id });
+  }
   recover(after='') {
     const rows=this.store.selectAll('SELECT * FROM coordination_requests WHERE request_id>? ORDER BY request_id LIMIT 100',[after]);
     for(const row of rows){
@@ -483,7 +507,8 @@ export class CoordinationRequestDatabaseService {
       if(row.status!=='accepted'||row.phase==='admitting'||row.phase==='creating'){
         this.finish(row.request_id,'failed',fault('REQUEST_OUTCOME_UNCERTAIN','原执行结果不确定，请核对原记录后再明确重试。'));continue;
       }
-      this.schedule(row.request_id);
+      const effect = this.schedule(row.request_id);
+      if (effect && effect.phase !== "pending") this.#recoverQueuedHead(row);
     }
     const nextCursor=rows.length===100?rows.at(-1).request_id:null;
     if(nextCursor)this.enqueueEffect('coordination.request_recover',{after:nextCursor});

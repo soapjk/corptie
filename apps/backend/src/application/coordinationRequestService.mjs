@@ -1,7 +1,6 @@
 import { AsyncCoordinationPort, installCoordinationMethods } from "./asyncCoordinationServices.mjs";
 import { BackgroundOperationQueue } from "./backgroundOperationQueue.mjs";
 import { waitForProviderAcknowledgement } from "./providerDispatchDeadline.mjs";
-const terminal=new Set(["completed","failed","cancelled"]);
 const fault=code=>Object.assign(new Error(code),{code,statusCode:409});
 
 export class CoordinationRequestService extends AsyncCoordinationPort {
@@ -24,29 +23,45 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
       && !["mailbox_event", "session_channel", "automation", "background"].includes(source.type);
   }
   async executeRequestEffect({requestId}) {
-    const existing = this.running.get(requestId);
+    const existing = this.preparing.get(requestId);
     if (existing) {
-      // The queue head and the original admission can both wake this request.
-      // Once claimed, a duplicate must not hold another dispatcher slot while
-      // the original is waiting for its Provider receipt.
-      const row = await this.get(requestId);
-      if (row?.status !== "accepted") return row;
-      const current = await existing;
-      // A resume can race a parked effect's final microtask.
-      if (current || (await this.get(requestId))?.status !== "accepted") return current;
-      if (this.running.has(requestId)) return this.running.get(requestId);
+      // Admission and queue advancement can race before prepareRun commits.
+      // Do not occupy a second dispatcher slot waiting for a Provider receipt.
+      existing.wakePending = true;
+      return null;
     }
-    const controller=new AbortController();this.preparing.set(requestId,controller);
-    const flight=(async()=>{
-      const row=await this.get(requestId);if(!row||terminal.has(row.status))return row;
-      return this.queue.run(()=>this.run(requestId,controller.signal),{priority:1,signal:controller.signal});
-    })().catch(async error=>{
+    const active = { controller:new AbortController(), wakePending:false };
+    this.preparing.set(requestId,active);
+    const flight = this.#runWakes(requestId,active);
+    this.running.set(requestId,flight);
+    return flight;
+  }
+
+  async #runWakes(requestId,active) {
+    const { signal } = active.controller;
+    try {
+      let result;
+      do {
+        active.wakePending = false;
+        const row = await this.get(requestId);
+        result = row?.status === "accepted"
+          ? await this.queue.run(() => this.run(requestId,signal), {priority:1,signal})
+          : row;
+        // A wake arriving as a blocked claim parks must be observed. Only
+        // prepareRun can claim it, and there is no await before releasing it.
+      } while (active.wakePending);
+      return result;
+    } catch (error) {
       // An unknown database or Provider outcome is not proof of a rejected
       // request. Preserve the durable phase for explicit recovery.
-      if(error.outcome!=='unknown'&&!/OUTCOME_UNKNOWN/.test(error.code??''))await this.finish(requestId,"failed",{code:error.code??"REQUEST_FAILED",message:error.message});
+      if (error.outcome !== "unknown" && !/OUTCOME_UNKNOWN/.test(error.code ?? "")) {
+        await this.finish(requestId,"failed",{code:error.code ?? "REQUEST_FAILED",message:error.message});
+      }
       throw error;
-    }).finally(()=>{this.running.delete(requestId);this.preparing.delete(requestId);});
-    this.running.set(requestId,flight);return flight;
+    } finally {
+      this.running.delete(requestId);
+      this.preparing.delete(requestId);
+    }
   }
 
   async run(id,signal) {
@@ -107,7 +122,7 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
   }
   async executeInterruptEffect({requestId,shadowId}) {
     const row=await this.get(requestId);if(!row||row.status!=="cancelled"||row.shadow_session_id!==shadowId)return null;
-    this.preparing.get(requestId)?.abort(fault("REQUEST_CANCELLED"));
+    this.preparing.get(requestId)?.controller.abort(fault("REQUEST_CANCELLED"));
     if(shadowId){const reference=await this.store.query("readCoordinationRequestReference",[shadowId]);if(reference)return this.nativeSession ? this.nativeSession.interrupt(reference.sessionId) : this.turns.interrupt(reference);}
   }
   async executeReclaimEffect(input) {
@@ -119,7 +134,7 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
   }
   async cancel(mainId,id,queuedOnly=false){
     const result=await this.store.command("coordinationRequestCancel",[mainId,id,queuedOnly]);
-    this.preparing.get(id)?.abort(fault("REQUEST_CANCELLED"));return result;
+    this.preparing.get(id)?.controller.abort(fault("REQUEST_CANCELLED"));return result;
   }
   finish(id,status,error=null){return this.store.command("coordinationRequestFinish",[id,status,error?{code:error.code??"REQUEST_FAILED",message:error.message}:null]);}
 }

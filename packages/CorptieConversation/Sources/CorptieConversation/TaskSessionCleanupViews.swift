@@ -37,6 +37,7 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     case "STORE_READ_TIMEOUT": String(localized: "主机读取会话数据超时，未完成清理检查。", bundle: .module)
     case "LOCAL_DRAFT": "有草稿或待发送的内容"
     case "TASK_NOT_FINISHED", "CHECKLIST_PENDING": "任务或清单尚未完成"
+    case "MESSAGE_QUEUE_PENDING": String(localized: "有消息排队。请等待处理完成，或在「消息队列」中取消后重试。", bundle: .module)
     case "SESSION_BUSY", "WAITING_INPUT", "START_IN_PROGRESS": "会话正在执行或等待处理"
     case "AUTOMATION_PENDING": "仍有关联的定时工作"
     case "ARTIFACT_ATTACHED": "有关联文档，请查看删除影响"

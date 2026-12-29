@@ -4,7 +4,7 @@ import { visibleItem } from "./memoryMessageSources.mjs";
 import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
 import { readSharedDeletionWorktree } from "./projectWorkspaceDataQueries.mjs";
 import { createHash } from "node:crypto";
-import { sessionArchiveBlocked } from "./sessionArchiveGuard.mjs";
+import { sessionQueuePending, sessionRuntimeBusy } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { sameGitBinding } from "../runtime/projectGitTarget.mjs";
 import { completedCleanupStamp, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
@@ -26,7 +26,8 @@ function activityChecks(single, {delegate = false} = {}) {
       AND e.strategy='managedSandbox' AND e.status!='released') THEN 'MANAGED_SANDBOX'
     WHEN NOT EXISTS (SELECT 1 FROM provider_thread_bindings b WHERE b.provider_thread_id=t.active_thread_id
       AND b.logical_session_id=t.logical_session_id AND b.state='active') THEN 'PROVIDER_UNAVAILABLE'
-    WHEN ${sessionArchiveBlocked} OR s.active_choice_json IS NOT NULL THEN 'SESSION_BUSY'
+    WHEN ${sessionQueuePending} THEN '${delegate ? "SESSION_BUSY" : "MESSAGE_QUEUE_PENDING"}'
+    WHEN ${sessionRuntimeBusy} OR s.active_choice_json IS NOT NULL THEN 'SESSION_BUSY'
     ${single ? `WHEN EXISTS (SELECT 1 FROM artifacts a JOIN artifact_content_operations o USING(artifact_id)
       WHERE a.bound_session_id=s.id AND o.status IN ('prepared','file_committed')) THEN 'RESOURCE_BUSY'
     WHEN EXISTS (SELECT 1 FROM session_automations a WHERE a.logical_session_id=t.logical_session_id

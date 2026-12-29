@@ -215,6 +215,44 @@ function singleCleanup(api,actor,projectId,workerSessionId,intent="single") {
   };
 }
 
+test("a completed session with an interrupted queued request can be deleted after cancelling just that message", async t => {
+  const {f,add,actor,projectId} = await cleanupFixture(t);
+  const id = add("queued"), other = add("other");
+  f.seed.db.run("UPDATE logical_sessions SET coordination_enabled=1 WHERE logical_session_id=?", [id]);
+  const ref = await f.store.readCoordinationRequestReference(id);
+  const messageId = "operation:queued", message = {text:"queued", images:[]};
+  const source = {type:"remote-client", messageId};
+  const {delivery,task} = await f.store.admitUserMessage({sessionId:id, agentId:f.agent.agentId,
+    binding:f.seed.getLogicalSession(id).activeBinding, messageId, deliveryId:"delivery:queued",
+    text:message.text, source, content:message});
+  const request = await f.store.command("coordinationRequestAdmit", [ref,message,source,delivery,task]);
+  const [wake] = await f.store.readPendingCoordinationEffects({kinds:["coordination.request"]});
+  await f.store.claimCoordinationEffect(wake.effectId);
+  await f.restart();
+  await f.store.recoverCoordinationEffects({limit:100});
+  await f.store.command("coordinationRequestRecover", []);
+  const single = singleCleanup(cleanupService(f).quick,actor,projectId,id);
+  const retained = await single.preview();
+  assert.equal(retained.state, "retained");
+  assert.equal(retained.reason, "MESSAGE_QUEUE_PENDING");
+  assert.equal(retained.stamp, null);
+  assert.equal((await f.store.readMessageQueue(id)).count, 1);
+  assert.deepEqual(f.calls, []);
+
+  const [replacement] = await f.store.readPendingCoordinationEffects({kinds:["coordination.request"]});
+  assert.equal(replacement.input.requestId, request.request_id);
+  await f.store.command("coordinationRequestCancel", [id,request.request_id,true]);
+  assert.equal(await f.store.command("coordinationRequestPrepareRun", [replacement.input.requestId]), null);
+  assert.equal((await f.store.readMessageQueue(id)).count, 0);
+  assert.equal(f.seed.getMessageDelivery(delivery.deliveryId).status, "cancelled");
+  const ready = await single.preview();
+  assert.equal(ready.state, "eligible", JSON.stringify(ready));
+  assert.equal((await single.submit(ready)).state, "deleted");
+  assert.deepEqual(f.calls, ["native:queued"]);
+  assert.equal(f.seed.getSession(id), null);
+  assert.ok(f.seed.getSession(other));
+});
+
 test("single deletion retains private versions in Resources without granting project access", async t=>{
   const {f,api,add,actor,projectId}=await cleanupFixture(t);
   const id=add("owner"), peer=add("peer");
