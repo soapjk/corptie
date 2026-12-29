@@ -111,7 +111,7 @@ extension UnifiedConsoleView {
         guard let active = backendClient.selectedSession,
               sending.contains(where: { $0.sessionId == active.id && $0.id == active.workerSessionId }) else { return }
         let sessions = backendClient.sessions.filter { $0.projectId == projectId && $0.resolvedSessionKind == .worker
-            && $0.archived != true && $0.isVisibleInSessionList && !$0.isCoordinationShadow }
+            && $0.archived != true && !$0.isCoordinationShadow }
         let index = sessions.firstIndex(where: { $0.id == active.id }) ?? 0
         let next = sessions.dropFirst(index).first { $0.workerSessionId.map(taskSessionCleanup.isPending) != true }
             ?? sessions.prefix(index).last { $0.workerSessionId.map(taskSessionCleanup.isPending) != true }
@@ -128,7 +128,7 @@ extension UnifiedConsoleView {
             selectedWorkerSessionId = nil
             backendClient.closeDetail()
         }
-        if !ClientWorkspaceScope.isScoped(task.id) { await backendClient.refreshArchivedSessions(sessionKind: .worker) }
+        if !ClientWorkspaceScope.isScoped(task.id) { await backendClient.refreshArchivedSessions() }
     }
 
     func restartTask(_ task: CorptieWorkerSession) {

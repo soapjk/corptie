@@ -42,25 +42,4 @@ struct ProjectOutlinePolicyTests {
         #expect(ordered(.updated, pin: "b") == ["b", "c", "a"])
     }
 
-    @Test func activeProjectGroupsRevealFiveTasksBeforeShowingAll() {
-        #expect(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount == 5)
-        #expect(ProjectOutlineTaskDisclosurePolicy.visibleCount(
-            totalCount: 12, showsAll: false, isSearching: false, isShowingArchive: false
-        ) == 5)
-        #expect(ProjectOutlineTaskDisclosurePolicy.hiddenCount(
-            totalCount: 12, showsAll: false, isSearching: false, isShowingArchive: false
-        ) == 7)
-        #expect(ProjectOutlineTaskDisclosurePolicy.visibleCount(
-            totalCount: 12, showsAll: true, isSearching: false, isShowingArchive: false
-        ) == 12)
-        #expect(ProjectOutlineTaskDisclosurePolicy.visibleCount(
-            totalCount: 12, showsAll: false, isSearching: true, isShowingArchive: false
-        ) == 12)
-        #expect(ProjectOutlineTaskDisclosurePolicy.visibleCount(
-            totalCount: 12, showsAll: false, isSearching: false, isShowingArchive: true
-        ) == 12)
-        #expect(ProjectOutlineTaskDisclosurePolicy.hiddenCount(
-            totalCount: 3, showsAll: false, isSearching: false, isShowingArchive: false
-        ) == 0)
-    }
 }

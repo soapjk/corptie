@@ -22,7 +22,7 @@ export async function readChatBots(d: Device) {
   return { items: agents.map(a => ({ id: scoped(d.scope, a.id), name: a.name,
     deviceName: d.demo ? undefined : d.name, deviceId: d.id, deviceIcon: d.deviceIcon })), nextCursor: null }
 }
-type Page<T> = { items: T[]; cursor?: string | null; busy?: boolean; error?: string }
+type Page<T> = { items: T[]; busy?: boolean; error?: string }
 type Row = { id: string }
 
 // Keep each device's list, error, cursor and request lifetime independent.
@@ -31,33 +31,35 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
   read: (d: Device, cursor: string | null) => Promise<Listing<T>>, enabled = true, live: boolean | 'roles' = true) {
   const [pages, set] = useState<Map<string, Page<T>>>(new Map())
   const requests = useRef(new Map<string, symbol>())
-  const depth = useRef(new Map<string, number>())
   const pending = useRef(new Set<string>())
   const dirty = useRef(new Set<string>())
   const write = useCallback((scope: string, transform: (prev: Page<T>) => Page<T>) => {
     set(old => new Map(old).set(scope, transform(old.get(scope) ?? { items: [] })))
   }, [])
-  const fetch = useCallback(async (device: Device, cursor: string | null = null) => {
+  const fetch = useCallback(async (device: Device) => {
     const { scope } = device
     const token = Symbol()
     requests.current.set(scope, token)
     pending.current.add(scope)
     write(scope, prev => ({ ...prev, busy: true, error: undefined }))
     try {
-      // Preserve the user's loaded window when an insertion moves page boundaries.
-      let next: string | null = cursor
-      let count = 0
-      const limit = cursor ? 1 : depth.current.get(scope) ?? 1
+      // Show a first page promptly. Keep the full previous snapshot during refresh
+      // and publish the completed inventory once so moving boundaries don't lose rows.
+      let next: string | null = null
+      const cursors = new Set<string>()
       const rows: T[] = []
       do {
         const page: Listing<T> = await read(device, next)
         if (requests.current.get(scope) !== token) return
         rows.push(...page.items)
-        next = page.nextCursor === next ? null : page.nextCursor
-        count++
-      } while (next && count < limit)
-      depth.current.set(scope, (cursor ? depth.current.get(scope) ?? 1 : 0) + count)
-      write(scope, prev => ({ items: combine(cursor ? prev.items : [], rows), cursor: next }))
+        next = page.nextCursor ?? null
+        if (next) {
+          if (cursors.has(next)) throw new Error('INVALID_RESPONSE')
+          if (!cursors.size) write(scope, prev => prev.items.length ? prev : { items: page.items, busy: true })
+          cursors.add(next)
+        }
+      } while (next)
+      write(scope, () => ({ items: combine([], rows) }))
     } catch (e) {
       if (requests.current.get(scope) === token)
         write(scope, prev => ({ ...prev, busy: false, error: device.name + ' · ' + explain(e) }))
@@ -76,7 +78,6 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
     const keep = new Set(enabled ? devices.map(d => d.scope) : [])
     for (const scope of requests.current.keys()) if (!keep.has(scope)) {
       requests.current.delete(scope)
-      depth.current.delete(scope)
       pending.current.delete(scope)
       dirty.current.delete(scope)
     }
@@ -107,9 +108,12 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
   function update(id: string, change: SessionChange) {
     const scope = scopeOf(id)
     if (!requests.current.has(scope)) return
-    requests.current.set(scope, Symbol())
-    pending.current.delete(scope)
-    dirty.current.delete(scope)
+    // Finish loading the remaining pages after a rename or archive invalidates
+    // the in-flight snapshot. Otherwise the first page could become permanent.
+    if (pending.current.has(scope)) {
+      const device = devices.find(d => d.scope === scope)
+      if (device) void fetch(device)
+    }
     write(scope, prev => ({ ...prev, busy: false, items: change.action === 'archive' ? prev.items.filter(row => row.id !== id) :
       prev.items.map(row => row.id === id ? { ...row, title: change.title } : row) }))
   }
@@ -123,10 +127,5 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
   }
   const errors = devices.flatMap(d => pages.get(d.scope)?.error ?? [])
   const busy = enabled && devices.some(d => !pages.has(d.scope) || pages.get(d.scope)?.busy)
-  const more = devices.filter(d => pages.get(d.scope)?.cursor && !pages.get(d.scope)?.busy)
-  function next(scope?: string) {
-    for (const device of more) if (!scope || scope === device.scope) void fetch(device, pages.get(device.scope)?.cursor)
-  }
-  return { items, error: errors.join(' · '), busy, include, update, patch, reload, refresh, next, more: more.length > 0,
-    hasMore: (scope: string) => more.some(d => d.scope === scope) }
+  return { items, error: errors.join(' · '), busy, include, update, patch, reload, refresh }
 }

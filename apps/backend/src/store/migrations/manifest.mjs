@@ -36,4 +36,6 @@ export const migrations = Object.freeze([
     sha256: "7cb4280da337421d54ccbb4e556da6c868829d1c6aeee0188b1a7c6232f67633", load: () => require("./versions/0061-worktree-auto-follow.mjs") }),
   Object.freeze({ version: 62, id: "completed-session-cleanup", file: "./versions/0062-completed-session-cleanup.mjs",
     sha256: "c147929f2d217041892291ff40fa77ad5e0648b0bee3e44450bb037312f581f0", load: () => require("./versions/0062-completed-session-cleanup.mjs") }),
+  Object.freeze({ version: 63, id: "session-list-shadows", file: "./versions/0063-session-list-shadows.mjs",
+    sha256: "7d7a95dd01ad5c8462482d7a8641b39013c33bc940cfd6e486c690d1d420238d", load: () => require("./versions/0063-session-list-shadows.mjs") }),
 ]);

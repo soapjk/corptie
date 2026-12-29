@@ -55,6 +55,7 @@ const projectors = {
       && typeof row.superAgentEnabled === "boolean" && Number.isSafeInteger(row.superAgentRevision)
       ? { superAgentEnabled: row.superAgentEnabled, superAgentRevision: row.superAgentRevision } : {}),
     ...(row.archived === true ? { archived: true } : {}),
+    ...(row.shadowOwnerSessionId ? { shadowOwnerSessionId: row.shadowOwnerSessionId } : {}),
     sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, workerSessionId: row.workerSessionId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
     awaitingStartupBinding: row.awaitingStartupBinding === true,
     runningRequestShadowCount: row.runningRequestShadowCount,
@@ -107,17 +108,17 @@ export class ClientInventoryDatabase {
     }
     const page = kind === "projects" ? this.store.listClientProjectPage({ limit, cursor })
       : kind === "workerSessions" ? this.store.listWorkerSessionPage({ limit, cursor, includeCompleted: true })
-        : this.store.listSessionPage({ limit, cursor, archived });
+        : this.store.listSessionPage({ limit, cursor, archived, includeCoordinationShadows: true });
     return { schemaVersion: 1, items: this.projectRows(kind, page.items), hasMore: page.hasMore,
       nextCursor: page.nextCursor ? Buffer.from(JSON.stringify({ version: 1, kind, archived, position: page.nextCursor })).toString("base64url") : null };
   }
 
-  // Use the normal visible-session projection, including ownership and shadow filters.
+  // Incremental reads must use the same session scope as a full device snapshot.
   sessionsById(ids) {
     const result = new Map();
     for (let i = 0; i < ids.length; i += 100) {
       const sessionIds = ids.slice(i, i + 100);
-      const { items } = this.store.listSessionPage({ sessionIds, limit: sessionIds.length });
+      const { items } = this.store.listSessionPage({ sessionIds, limit: sessionIds.length, includeCoordinationShadows: true });
       for (const item of items) result.set(item.id, item);
     }
     return result;

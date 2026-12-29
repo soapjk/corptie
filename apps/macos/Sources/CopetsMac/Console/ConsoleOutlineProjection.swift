@@ -16,36 +16,14 @@ struct ConsoleOutlineProjectionKey: Equatable, Sendable {
 
 /// Prepared when the inventory changes, never while toggling a Project card.
 struct ConsoleOutlineProjectRows: Sendable {
-    static let empty = Self(orderedTasks: [])
     var structureRevision = 0
-    let rootCount: Int
-    let initialRows: [CorptieWorkerSession]
     let allRows: [CorptieWorkerSession]
-    let nativeRoots: [CorptieWorkerSession]
-    let nativePreviewRoots: [CorptieWorkerSession]
     let nativeChildren: [String: [CorptieWorkerSession]]
-
-    init(orderedTasks: [CorptieWorkerSession]) {
-        let roots = orderedTasks.filter { $0.outlineParentID == nil }
-        nativeRoots = roots
-        nativePreviewRoots = Array(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
-        nativeChildren = Dictionary(grouping: orderedTasks.filter { $0.outlineParentID != nil }, by: { $0.outlineParentID! })
-        rootCount = roots.count
-        allRows = orderedTasks
-        let initialRootIDs = Set(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount).map(\.id))
-        initialRows = orderedTasks.filter { initialRootIDs.contains($0.outlineParentID ?? $0.id) }
-    }
-
-    func rows(showsAll: Bool) -> [CorptieWorkerSession] { showsAll ? allRows : initialRows }
 
     init(group: ConsoleOutlineComputedGroup, tasks: [String: CorptieWorkerSession]) {
         let ordered = group.nativeIDs.compactMap { tasks[$0] }
         let ids = Set(ordered.map(\.id))
-        nativeRoots = ordered.filter { $0.outlineParentID == nil || !ids.contains($0.outlineParentID!) }
-        nativePreviewRoots = Array(nativeRoots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
         nativeChildren = Dictionary(grouping: ordered.filter { $0.outlineParentID.map(ids.contains) == true }, by: { $0.outlineParentID! })
-        rootCount = group.rootCount
-        initialRows = group.initialIDs.compactMap { tasks[$0] }
         allRows = group.allIDs.compactMap { tasks[$0] }
     }
 }
@@ -76,8 +54,6 @@ struct ConsoleOutlineGroupSource: Equatable, Sendable {
 
 struct ConsoleOutlineComputedGroup: Sendable {
     let source: ConsoleOutlineGroupSource
-    let rootCount: Int
-    let initialIDs: [String]
     let allIDs: [String]
     let nativeIDs: [String]
 }
@@ -105,7 +81,7 @@ struct ConsoleOutlineSnapshot: Sendable {
          sessions: [TaskSession], archivedSessions: [TaskSession]) {
         self.key = key
         let searching = !key.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        self.tasks = tasks.lazy.filter { $0.isVisibleInSessionList }.map {
+        self.tasks = tasks.lazy.filter { $0.sessionPurpose != .coordinationShadow }.map {
             ConsoleOutlineTaskRecord(id: $0.id, projectID: $0.projectId, parentID: $0.outlineParentID,
                 title: searching || key.sort == .name ? $0.title : "",
                 createdAt: key.sort == .updated ? $0.createdAt : "", archived: $0.archived == true,
@@ -113,7 +89,7 @@ struct ConsoleOutlineSnapshot: Sendable {
         }
         self.projects = projects.map { ProjectRecord(id: $0.id) }
         self.sessions = key.sort == .updated ? sessions : []
-        self.archivedSessions = key.showsArchive ? archivedSessions.filter { $0.isVisibleInSessionList } : []
+        self.archivedSessions = key.showsArchive ? archivedSessions : []
     }
 
     nonisolated func compute(previous: ConsoleOutlineComputation?) -> ConsoleOutlineComputation? {
@@ -156,14 +132,10 @@ struct ConsoleOutlineSnapshot: Sendable {
                 let ordered = key.sort.ordered(direct, id: { $0.id }, title: { $0.title },
                     sortAt: { activity[$0.id] ?? $0.createdAt }) + parents
                 let nodes = ordered.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectID, parentWorkerSessionId: $0.parentID) }
-                let hierarchy = TaskHierarchyIndex(nodes: nodes)
                 let orderedIDs = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: source.expanded)
-                let roots = orderedIDs.filter { byID[$0]?.parentID == nil }
-                let initial = Set(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
-                result[projectID] = ConsoleOutlineComputedGroup(source: source, rootCount: roots.count,
-                    initialIDs: orderedIDs.filter { initial.contains(hierarchy.rootByWorkerSessionID[$0] ?? $0) }, allIDs: orderedIDs, nativeIDs: TaskHierarchyIndex.visibleOrder(nodes: ordered.map {
-                        .init(id: $0.id, projectId: $0.projectID, parentWorkerSessionId: $0.parentID)
-                    }, expanded: recordIDs))
+                let nativeIDs = source.expanded == recordIDs ? orderedIDs
+                    : TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: recordIDs)
+                result[projectID] = ConsoleOutlineComputedGroup(source: source, allIDs: orderedIDs, nativeIDs: nativeIDs)
             }
             return result
         }
@@ -175,7 +147,7 @@ struct ConsoleOutlineSnapshot: Sendable {
             if !query.isEmpty && ![session.title, session.summary, session.agent, session.external?.cwd ?? ""]
                 .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { continue }
             let projectID = session.projectId ?? session.workerSessionId.flatMap { byID[$0]?.projectID } ?? ""
-            if let workerSessionID = session.workerSessionId, excluded[projectID]?.contains(workerSessionID) == true { continue }
+            if !session.isCoordinationShadow, let workerSessionID = session.workerSessionId, excluded[projectID]?.contains(workerSessionID) == true { continue }
             archiveIDs[projectID, default: []].append(session.id)
         }
         guard !Task.isCancelled else { return nil }
@@ -206,25 +178,20 @@ struct ConsoleSidebarRequest: Equatable, Sendable {
 
 extension TaskSession {
     var isPersonalChat: Bool {
-        resolvedSessionKind == .assistantChat && projectId == nil && workerSessionId == nil && isVisibleInSessionList
+        resolvedSessionKind == .assistantChat && projectId == nil && workerSessionId == nil && (sessionPurpose ?? .ordinary) == .ordinary && !isCoordinationShadow
     }
 
     var botChatKey: BotChatKey {
         BotChatKey(roleID: roleId, workspace: ClientWorkspaceScope.parse(id)?.scope)
     }
 
-    var needsSidebarAttention: Bool {
-        attention != nil || isSessionUnread(self)
-            || [.running, .blocked, .failed].contains(executionTaskStatus)
-    }
 }
 
 /// IDs only. The outline binds visible items to the live row models on the UI actor.
 struct ConsoleSidebarSnapshot: Sendable {
     struct Group: Sendable {
         var roots: [String] = []
-        var visibleRoots: [String] = []
-        var earlier: Set<String> = []
+        var discussionID: String?
         var sessionCount = 0
         var hasRunningSession = false
         var children: [String: [String]] = [:]
@@ -236,17 +203,14 @@ struct ConsoleSidebarSnapshot: Sendable {
     let projects: [String: Group]
     let workspaceRoots: [String: String]
     let flatIDs: [String]
-    let nextExpiry: Date?
     let usedMainThread: Bool
 }
 
 /// One serial planner per console. SwiftUI cancels the old request on a key change.
 actor ConsoleSidebarPlanner {
-    private static let recentInterval: TimeInterval = 72 * 60 * 60
-
     func prepare(_ request: ConsoleSidebarRequest, orderedIDs: [String], lookup: TaskSessionLookup,
                  tasks: [CorptieWorkerSession], repositories: [GitRepository] = [], workspaces: [WorkspaceResource] = [],
-                 availableRoleIDs: [String] = [], now: Date = .now)
+                 availableRoleIDs: [String] = [])
         -> ConsoleSidebarSnapshot? {
         guard !Task.isCancelled else { return nil }
         var roots: [String: String] = [:]
@@ -257,24 +221,22 @@ actor ConsoleSidebarPlanner {
         var taskProjects: [String: String]?
         var chats: [TaskSession] = []
         var workers: [String: [TaskSession]] = [:]
-        var shadows: [String: [String]] = [:]
+        var groups: [String: ConsoleSidebarSnapshot.Group] = [:]
         var flat: [(id: String, title: String, sortAt: String, pinned: Bool)] = []
         let sortsFlat = request.flat && request.sort != .standard
         for id in orderedIDs {
             guard !Task.isCancelled else { return nil }
             guard let row = lookup.byID[id] else { continue }
-            if !request.archive, let owner = row.shadowOwnerSessionId {
-                shadows[owner, default: []].append(id)
-            }
-            guard !row.isCoordinationShadow else { continue }
-            if sortsFlat, !request.archive, row.resolvedSessionKind == .projectChat,
-               let projectID = row.projectId, lookup.projectChat(for: projectID)?.id == id {
-                flat.append(("project-chat:" + projectID, request.discussionTitle, row.sortAt ?? "", row.pinned == true))
-            }
             guard matchesSessionSearch(row, trimmedQuery: request.search) else { continue }
             if row.isPersonalChat {
                 chats.append(row)
-            } else if row.resolvedSessionKind == .worker, row.isVisibleInSessionList {
+            } else if !request.archive, row.resolvedSessionKind == .projectChat,
+                      let projectID = row.projectId, lookup.projectChat(for: projectID)?.id == id {
+                groups[projectID, default: .init()].discussionID = id
+                if sortsFlat {
+                    flat.append(("project-chat:" + projectID, request.discussionTitle, row.sortAt ?? "", row.pinned == true))
+                }
+            } else {
                 var project = row.projectId
                 if project == nil, let workerSessionID = row.workerSessionId {
                     if taskProjects == nil {
@@ -289,42 +251,24 @@ actor ConsoleSidebarPlanner {
             sort.ordered(rows, id: { $0.id }, title: { $0.title },
                          sortAt: { $0.sortAt ?? "" }, pinned: { $0.pinned == true })
         }
-        func owner(_ row: TaskSession) -> String { row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id }
-        var groups: [String: ConsoleSidebarSnapshot.Group] = [:]
-        let groupByAge = !request.archive && !request.flat && request.search.isEmpty
-        var nextExpiry: Date?
-        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        let standard = Date.ISO8601FormatStyle()
         for (project, rows) in workers {
             guard !Task.isCancelled else { return nil }
             let sorted = ordered(rows, request.sort)
-            let byOwner = Dictionary(sorted.map { (owner($0), $0.id) }, uniquingKeysWith: { first, _ in first })
-            var group = ConsoleSidebarSnapshot.Group(sessionCount: sorted.count)
+            // Rows are already partitioned by project, including those whose
+            // project was resolved via their worker metadata.
+            let tree = SessionListHierarchy(sorted, project: { _ in project }, owner: {
+                $0.isCoordinationShadow ? nil : $0.logicalSessionId ?? $0.external?.logicalSessionId ?? $0.id
+            }, parent: \.outlineParentID)
+            var group = groups[project] ?? .init()
+            group.sessionCount = sorted.count
+            group.children = tree.childrenByID
             for row in sorted {
                 if row.executionTaskStatus == .running { group.hasRunningSession = true }
-                if !request.archive, let parent = row.parentLogicalSessionId.flatMap({ byOwner[$0] }), parent != row.id {
-                    group.children[parent, default: []].append(row.id)
-                } else {
-                    group.roots.append(row.id)
-                    if groupByAge, row.pinned != true, !row.needsSidebarAttention, let time = row.sortAt,
-                       let updated = (try? fractional.parse(time)) ?? (try? standard.parse(time)) {
-                        let expiry = updated.addingTimeInterval(Self.recentInterval)
-                        if expiry <= now {
-                            group.earlier.insert(row.id)
-                            continue
-                        }
-                        nextExpiry = min(nextExpiry ?? expiry, expiry)
-                    }
-                    if groupByAge { group.visibleRoots.append(row.id) }
-                    if sortsFlat {
-                        let title = request.sort == .name ? SessionRowModel.makeListTitle(for: row) : ""
-                        flat.append(("session:" + row.id, title, row.sortAt ?? "", row.pinned == true))
-                    }
-                }
-            }
-            if !shadows.isEmpty {
-                for row in sorted {
-                    if let ids = shadows[owner(row)] { group.children[row.id, default: []].append(contentsOf: ids) }
+                guard tree.parentByID[row.id] == nil else { continue }
+                group.roots.append(row.id)
+                if sortsFlat {
+                    let title = request.sort == .name ? SessionRowModel.makeListTitle(for: row) : ""
+                    flat.append(("session:" + row.id, title, row.sortAt ?? "", row.pinned == true))
                 }
             }
             group.structureRevision = group.children.hashValue
@@ -337,7 +281,7 @@ actor ConsoleSidebarPlanner {
             availableRoleIDs: request.archive || !request.search.isEmpty ? [] : availableRoleIDs,
             key: \.botChatKey, row: \.id)
         return ConsoleSidebarSnapshot(request: request, chatGroups: chatGroups,
-            projects: groups, workspaceRoots: roots, flatIDs: flatIDs, nextExpiry: nextExpiry,
+            projects: groups, workspaceRoots: roots, flatIDs: flatIDs,
             usedMainThread: Thread.isMainThread)
     }
 }
@@ -358,7 +302,7 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
         sidebarRequestID &+= 1
         let id = sidebarRequestID
         guard !Task.isCancelled else { return }
-        if let sidebar, sidebar.request == request, (sidebar.nextExpiry ?? .distantFuture) > .now { return }
+        if sidebar?.request == request { return }
         let next = await sidebarPlanner.prepare(request, orderedIDs: index.orderedIDs, lookup: index.taskSessionLookup,
                                                  tasks: tasks, repositories: repositories, workspaces: workspaces,
                                                  availableRoleIDs: availableRoleIDs)

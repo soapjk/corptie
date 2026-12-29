@@ -145,8 +145,6 @@ struct UnifiedConsoleView: View {
         }
     }
     @State var outlineExpansionPreferences: ConsoleOutlineExpansionPreferences
-    @State var outlineFullyExpandedProjectIDs = Set<String>()
-    @State var fullChatGroups: Set<String> = []
     @State var cardAttentionCount = 0
     @State var cardSelectionExplicitlyCleared = false
     @State private var didResolveInitialSession = false
@@ -226,7 +224,7 @@ struct UnifiedConsoleView: View {
         }
         .task(id: sidebarState.isSelected && isShowingWorkerArchive && deviceProjects.includesLocal) {
             guard sidebarState.isSelected, isShowingWorkerArchive, deviceProjects.includesLocal else { return }
-            await backendClient.refreshArchivedSessions(sessionKind: .worker)
+            await backendClient.refreshArchivedSessions()
         }
         .onReceive(archivedSessionState.$sessions) { sessions in
             updateArchiveIndex(sessions)
@@ -267,11 +265,6 @@ struct UnifiedConsoleView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             markOpenedSessionRead(backendClient.selectedSession)
-        }
-        .onChange(of: selectedCategory) { _, newValue in
-            if newValue != .worker {
-                isShowingWorkerArchive = false
-            }
         }
         .onReceive(entityClient.sessionGroupingDidChange) { _ in
             entityGroupingRevision &+= 1
@@ -474,7 +467,7 @@ struct UnifiedConsoleView: View {
 
     private func updateArchiveIndex(_ local: [TaskSession]) {
         var rows = deviceProjects.includesLocal ? local : []
-        rows.append(contentsOf: deviceProjects.visibleArchives.filter { $0.resolvedSessionKind == .worker })
+        rows.append(contentsOf: deviceProjects.visibleArchives)
         archivedSessionIndexStore.replaceAll(with: rows)
     }
 
@@ -759,18 +752,14 @@ struct UnifiedConsoleView: View {
         if session.isPersonalChat, previousChat != session.id {
             let key = session.botChatKey
             collapsedGroupKeys.remove(key.outlineID)
-            if let group = outlineProjectionStore.sidebar?.chatGroups.first(where: { $0.id == key }),
-               let index = group.rows.firstIndex(of: session.id), index >= BotChatPreview.limit {
-                fullChatGroups.insert(key.outlineID)
-            }
         }
-        isShowingWorkerArchive = selectedCategory == .worker && isArchivedWorkerSession(session)
+        isShowingWorkerArchive = session.archived == true
     }
 
     func commitNavigationSelection(_ session: TaskSession) {
         navigationSelection.commit(category: SessionCategory(session: session),
             projectID: session.resolvedSessionKind == .assistantChat ? nil : session.projectId,
-            workerSessionID: session.resolvedSessionKind == .worker ? session.workerSessionId : nil)
+            workerSessionID: session.resolvedSessionKind == .worker && !session.isCoordinationShadow ? session.workerSessionId : nil)
     }
 
     func activateSessions() {
@@ -867,10 +856,10 @@ struct UnifiedConsoleView: View {
             return
         }
         selectedCategory = SessionCategory(session: session)
+        isShowingWorkerArchive = session.archived == true
         if selectedCategory == .worker {
             selectedProjectId = session.projectId
-            selectedWorkerSessionId = workerSessionId ?? session.workerSessionId
-            isShowingWorkerArchive = isArchivedWorkerSession(session)
+            selectedWorkerSessionId = session.isCoordinationShadow ? nil : workerSessionId ?? session.workerSessionId
         } else {
             selectedProjectId = nil
             selectedWorkerSessionId = nil
@@ -1292,8 +1281,7 @@ struct UnifiedConsoleView: View {
     private var residentSelectedSessionID: String? {
         guard let session = backendClient.selectedSession, session.hasValidProductClassification,
               SessionCategory(session: session) == selectedCategory,
-              navigationMode == .taskCards || selectedCategory != .worker
-                || isArchivedWorkerSession(session) == isShowingWorkerArchive else { return nil }
+              navigationMode == .taskCards || (session.archived == true) == isShowingWorkerArchive else { return nil }
         return session.id
     }
 

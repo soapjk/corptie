@@ -84,6 +84,10 @@ struct SessionAPITests {
         let delegated = try runtime(#","logicalSessionId":"session:delegated","shadowOwnerSessionId":"logical:owner""#)
         #expect(delegated.sessionPurpose == .coordinationShadow)
         #expect(delegated.logicalSessionId == "session:delegated")
+        #expect(shadow.outlineParentID == "logical:owner")
+        let restored = try JSONDecoder().decode(ClientSession.self, from: JSONEncoder().encode(delegated))
+        #expect(restored.shadowOwnerSessionId == "logical:owner")
+        #expect(restored.outlineParentID == "logical:owner")
         let partial = try runtime(#","sessionPurpose":"coordinationShadow""#)
         #expect(partial.logicalSessionId == nil)
         #expect(throws: ClientConnectionError.self) {
@@ -95,6 +99,26 @@ struct SessionAPITests {
         let child = try runtime(#","parentWorkerSessionId":"session:parent""#)
         #expect(child.parentLogicalSessionId == "session:parent")
         #expect(throws: ClientConnectionError.self) { try runtime(#","logicalSessionId":"session:other""#) }
+    }
+
+    @Test func hierarchyKeepsPartialCrossProjectAndCyclicRowsReachable() {
+        struct Row: Identifiable {
+            var id: String
+            var project: String
+            var parent: String?
+        }
+        let rows = [
+            Row(id: "child", project: "p", parent: "a"),
+            Row(id: "a", project: "p", parent: "b"),
+            Row(id: "b", project: "p", parent: "a"),
+            Row(id: "other", project: "q", parent: "a"),
+            Row(id: "missing", project: "p", parent: "not-loaded"),
+            Row(id: "self", project: "p", parent: "self")
+        ]
+        let tree = SessionListHierarchy(rows, project: \.project, owner: \.id, parent: \.parent)
+        let roots = rows.filter { tree.parentByID[$0.id] == nil }.map(\.id)
+        #expect(roots == ["b", "other", "missing", "self"])
+        #expect(tree.childrenByID == ["b": ["a"], "a": ["child"]])
     }
 
     @Test func pairedForkBindsPreviewToTheSelectedMessageAndSendsOnlyTheConfirmedFields() async throws {

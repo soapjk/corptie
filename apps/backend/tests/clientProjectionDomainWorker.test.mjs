@@ -1,5 +1,7 @@
+import * as shadowInventory from "../src/store/migrations/versions/0063-session-list-shadows.mjs";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from 'node:assert/strict';
+import { unifiedSearch } from "../src/store/unifiedSearch.mjs";
 import test from 'node:test';
 import {createClientProjectionDomain} from '../src/store/clientProjectionDomain.mjs';
 import {ClientReadAPI} from '../src/application/clientReadAPI.mjs';
@@ -68,6 +70,66 @@ test("paired Super Agent commands target the logical worker and preserve its rev
     const chat = await change("not_worker",true,"logical:" + other.id);
     assert.equal(chat.status,"rejected");
     assert.equal(chat.errorCode,"COORDINATION_SESSION_REQUIRED");
+});
+
+test("session lists preserve both shadows on startup, pagination, resume and archive without granting worker ownership", async t => {
+  const f = await clientProjectionFixture(t);
+  const parent = f.addSession();
+  const before = f.seed.stateRevision();
+  const summary = f.addSession("session:summary");
+  const request = f.addSession("session:request");
+  const db = f.seed.db;
+  db.run(`INSERT INTO coordination_shadow_sessions
+    (main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
+    VALUES (?,?,?,'ready','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, [parent.id, parent.id, summary.id]);
+  db.run(`INSERT INTO coordination_requests
+    (request_id,main_session_id,parent_worker_session_id,message_id,shadow_session_id,created_at,updated_at)
+    VALUES ('req',?,?,'msg',?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, [parent.id, parent.id, request.id]);
+
+  const check = rows => {
+    for (const { id } of [summary, request]) {
+      const matches = rows.filter(s => s.id === id);
+      assert.equal(matches.length, 1);
+      assert.equal(matches[0].sessionPurpose, "coordinationShadow");
+      assert.equal(matches[0].shadowOwnerSessionId, parent.logicalSessionId);
+      assert.equal(matches[0].logicalSessionId, id);
+      assert.equal(matches[0].workerSessionId, parent.id);
+    }
+  };
+  const desktop = (await f.store.readClientControlPlaneSnapshot({})).state;
+  const inventory = await f.store.readClientInventorySnapshot();
+  for (const state of [desktop, inventory]) {
+    check(state.sessions);
+    assert.deepEqual(state.workerSessions.map(row => row.id), [parent.id]);
+    assert.equal(state.workerSessions[0].currentSessionId, parent.id);
+  }
+  check((await f.store.readClientControlPlaneChanges(before, {})).upserts.sessions);
+  check((await f.store.readClientInventoryChanges(before)).upserts.sessions);
+  const api = new ClientReadAPI(f.store);
+  const params = new URLSearchParams({ limit: "1" });
+  const rows = [];
+  for (;;) {
+    const page = await api.list("sessions", params);
+    rows.push(...page.items);
+    if (!page.hasMore) break;
+    params.set("cursor", page.nextCursor);
+  }
+  check(rows);
+  assert.deepEqual(f.seed.listSessions().map(s => s.id), [parent.id]);
+  db.run("UPDATE logical_sessions SET title='ShadowExample' WHERE logical_session_id=?", [summary.id]);
+  const hit = unifiedSearch(f.seed, new URLSearchParams({ q: "ShadowExample" })).items.find(row => row.sessionId === summary.id);
+  assert.ok(hit);
+  assert.equal(hit.workerSessionId ?? null, null);
+  const checkpoint = inventory.revision;
+  shadowInventory.apply(db);
+  assert.ok(shadowInventory.verify(db));
+  const resumed = await f.store.readClientInventoryChanges(checkpoint);
+  assert.equal(resumed.reset, true);
+  check(resumed.upserts.sessions);
+  assert.equal((await f.store.readClientControlPlaneChanges(checkpoint, {})).snapshotRequired, true);
+  db.run("UPDATE logical_sessions SET archived=1 WHERE logical_session_id IN (?,?)", [summary.id, request.id]);
+  check((await api.list("sessions", new URLSearchParams({ archived: "true" }))).items);
+  check((await f.store.readClientSessionPage({ archived: true }, {})).items);
 });
 
 test("Work titles can join a current worker across both list snapshots and turn-only changes", async t => {

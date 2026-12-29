@@ -2,21 +2,17 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-/// One source-list section for both navigation modes, including empty and reveal rows.
+/// One source-list section for both navigation modes, including empty BOT groups.
 @MainActor enum ConsoleChatSection {
     static let rowHeight: CGFloat = 26
 
-    static func group(id: String, header: AnyView, rows: [SessionRowModel], showsAll: Bool,
+    static func group(id: String, header: AnyView, rows: [SessionRowModel],
                       expanded: Bool, expansionChanged: @escaping (Bool) -> Void,
-                      searching: Bool = false, totalCount: Int? = nil) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
-        let total = totalCount ?? rows.count
-        let count = BotChatPreview.visibleCount(total: total, showsAll: showsAll || searching)
-        var entries = rows.prefix(count).map { ConsoleNativeOutlineEntry.session($0) }
-        if !searching, total > BotChatPreview.limit { entries.append(.moreChats(id)) }
-        return .init(id: id, header: header, rows: entries, isExpanded: expanded && total > 0,
-            isSection: total == 0, usesSectionStyle: false, allowsCollapse: !searching, showsDisclosureIndicator: false,
-            expansionChanged: expansionChanged,
-            structureRevision: entries.count, chatPreviewExpanded: showsAll,
+                      searching: Bool = false) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
+        let entries = rows.map { ConsoleNativeOutlineEntry.session($0) }
+        return .init(id: id, header: header, rows: entries, isExpanded: expanded && !entries.isEmpty,
+            isSection: entries.isEmpty, usesSectionStyle: false, allowsCollapse: !searching, showsDisclosureIndicator: false,
+            expansionChanged: expansionChanged, structureRevision: entries.count, isChatGroup: true,
             rowHeight: { $0.cardRowHeight ?? Self.rowHeight }, headerHeight: ProjectOutlineMetrics.groupHeaderHeight)
     }
 
@@ -62,24 +58,6 @@ extension View {
             Divider().frame(width: ProjectOutlineMetrics.headerIconSize)
             self
         }
-    }
-}
-
-struct ConsoleChatPreviewButton: View {
-    let showsAll: Bool
-    let toggle: () -> Void
-    var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: 6) {
-                Text(L10n(showsAll ? "收起" : "展示更多"))
-                ConsoleDisclosureChevron(isExpanded: showsAll, pointsDown: true)
-            }
-            .padding(.leading, ConsoleSessionItemLayout.compactLeadingInset + ConsoleSessionItemLayout.titleLeadingInset)
-        }
-            .font(.system(size: 12, weight: .regular))
-            .foregroundStyle(.secondary)
-            .buttonStyle(.corptieInline)
-            .accessibilityIdentifier("console.chat.show-more")
     }
 }
 

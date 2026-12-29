@@ -4,14 +4,14 @@ import { resolveSessionArchiveState } from "../../domain/sessionArchivePolicy.mj
 import { parseJson } from "../storedJson.mjs";
 import { liveProjectionSQL, sessionProjectionSelectSQL, projectedWorkerSessionIdSQL, ordinarySessionSQL, sessionPresentationTitle, effectiveSessionArchivedSQL, normalizedExecutionStatus, normalizedProviderConnectionStatus, parseActiveChoicePrompt, normalizedStoredProviderCapabilities, modelFromArgs, reasoningFromArgs } from "../storedSessionProjection.mjs";
 
-// The desktop outline can include shadows. Other consumers see only the
+// Client lists include shadows. Other consumers see only the
 // interactive actor, including after a shadow request has been retired.
 function visibleSessionScope(options) {
   // A fork's Provider route can exist before the history transaction publishes it.
   // Only pending reservations need the indexed fork check.
   const published = `AND projection_logical.deletion_status IS NULL AND (projection_logical.creation_state IS NOT 'pending' OR NOT EXISTS (
     SELECT 1 FROM session_fork_operations f WHERE f.target_session_id=sessions.id))`;
-  if (options.includeCoordinationShadows && !options.archived && !options.includeArchived) return published;
+  if (options.includeCoordinationShadows) return published;
   return `${published} AND projection_summary.shadow_session_id IS NULL AND projection_request.shadow_session_id IS NULL`;
 }
 

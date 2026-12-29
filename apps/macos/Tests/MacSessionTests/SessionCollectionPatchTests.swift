@@ -51,8 +51,6 @@ struct SessionCollectionPatchTests {
         let snapshot = try #require(store.sidebar)
         #expect(!snapshot.usedMainThread)
         #expect(snapshot.projects[task.projectId]?.roots == ["second", "root"])
-        #expect(snapshot.projects[task.projectId]?.earlier.isEmpty == true)
-        #expect(snapshot.nextExpiry == nil)
         #expect(snapshot.projects[task.projectId]?.children[parent.id] == ["child", "shadow"])
         #expect(snapshot.chatGroups.map(\.rows) == [["newer", "chat"]])
         #expect(snapshot.flatIDs == ["session:second", "project-chat:project:1", "session:root"])
@@ -65,17 +63,19 @@ struct SessionCollectionPatchTests {
         #expect(store.sidebarVersion == version)
         await store.prepareSidebar(search, index: index, tasks: [task])
         #expect(store.sidebar?.projects[task.projectId]?.roots == ["child"])
-        #expect(store.sidebar?.projects[task.projectId]?.earlier.isEmpty == true)
         #expect(store.sidebar?.chatGroups.isEmpty == true)
+        search.search = "shadow"
+        await store.prepareSidebar(search, index: index, tasks: [task])
+        #expect(store.sidebar?.projects[task.projectId]?.roots == ["shadow"])
+        index.replaceAll(with: [parent, child, shadow, other])
         let archive = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
-            deviceRevision: 0, sort: .updated, archive: true, flat: false, discussionTitle: "")
+            deviceRevision: 0, sort: .name, archive: true, flat: false, discussionTitle: "")
         await store.prepareSidebar(archive, index: index, tasks: [task])
-        #expect(store.sidebar?.projects[task.projectId]?.roots == ["second", "child", "root"])
-        #expect(store.sidebar?.projects[task.projectId]?.earlier.isEmpty == true)
-        #expect(store.sidebar?.projects[task.projectId]?.children.isEmpty == true)
+        #expect(store.sidebar?.projects[task.projectId]?.roots == ["second", "root"])
+        #expect(store.sidebar?.projects[task.projectId]?.children[parent.id] == ["child", "shadow"])
     }
 
-    @Test func earlierTasksKeepRunningBlockedFailedAndUnreadRootsVisible() async throws {
+    @Test func allRootsRemainVisibleRegardlessOfActivityOrReadState() async throws {
         let index = SessionIndexStore()
         let store = ConsoleOutlineProjectionStore()
         var sessions = (0..<10).map { number in
@@ -92,16 +92,14 @@ struct SessionCollectionPatchTests {
             deviceRevision: 0, sort: .name, archive: false, flat: false, discussionTitle: "")
         await store.prepareSidebar(request, index: index, tasks: [])
         let group = try #require(store.sidebar?.projects["p"])
-        #expect(group.visibleRoots == ["s5", "s6", "s7", "s8"])
-        #expect(group.earlier == ["s0", "s1", "s2", "s3", "s4", "s9"])
+        #expect(group.roots == sessions.map(\.id))
         #expect(group.hasRunningSession)
         sessions[8].lastReadMessageSequence = 4
         index.replaceAll(with: sessions)
-        #expect(index.sidebarRevision > request.sessionRevision)
+        #expect(index.sidebarRevision == request.sessionRevision)
     }
 
-    @Test func recentProjectSessionsUseRollingTimeRegardlessOfSortOrCount() async throws {
-        let now = try Date.ISO8601FormatStyle().parse("2026-12-19T12:00:00Z")
+    @Test func projectSessionsHaveNoAgeOrCountCutoff() async throws {
         let index = SessionIndexStore()
         let planner = ConsoleSidebarPlanner()
         var sessions = (0..<8).map { number in
@@ -117,20 +115,13 @@ struct SessionCollectionPatchTests {
         index.replaceAll(with: sessions)
         let request = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
             deviceRevision: 0, sort: .name, archive: false, flat: false, discussionTitle: "")
-        func plan(_ date: Date) async -> ConsoleSidebarSnapshot? {
-            await planner.prepare(request, orderedIDs: index.orderedIDs, lookup: index.taskSessionLookup,
-                                  tasks: [], now: date)
-        }
-        let first = await plan(now)
-        #expect(first?.projects["p"]?.visibleRoots == ["s1", "s2", "s3", "s4", "s5", "s6", "s7"])
-        #expect(first?.projects["p"]?.earlier == ["s0"])
-        #expect(first?.projects["small"]?.earlier == ["old"])
-        #expect(first?.nextExpiry == now.addingTimeInterval(1))
-        let later = await plan(now.addingTimeInterval(1))
-        #expect(later?.projects["p"]?.earlier == ["s0", "s3"])
+        let first = await planner.prepare(request, orderedIDs: index.orderedIDs,
+                                          lookup: index.taskSessionLookup, tasks: [])
+        #expect(first?.projects["p"]?.roots == sessions.dropLast().map(\.id))
+        #expect(first?.projects["small"]?.roots == ["old"])
     }
 
-    @Test func botGroupsIncludeOlderChatsBeforePreviewAndRefreshOnRoleOnlyChange() async throws {
+    @Test func botGroupsIncludeAllChatsAndRefreshOnRoleOnlyChange() async throws {
         let index = SessionIndexStore()
         var rows = (0..<7).map { makeSession(id: "chat-\($0)", roleId: "a", sessionKind: .assistantChat,
                                             lastMessageAt: "2026-12-1\($0)") }
@@ -156,7 +147,6 @@ struct SessionCollectionPatchTests {
     @Test func newRunningWorkerPrecedesMessagesAndOnlyRealTransitionsChangeItsPosition() async throws {
         let index = SessionIndexStore()
         let planner = ConsoleSidebarPlanner()
-        let now = try Date.ISO8601FormatStyle().parse("2026-12-19T12:00:00Z")
         var sessions = (0..<8).map { i in
             makeSession(id: "s\(i)", sessionKind: .worker, workerSessionId: "t\(i)", projectId: "p",
                         lastMessageAt: "2026-12-19T08:00:0\(i)Z")
@@ -167,8 +157,8 @@ struct SessionCollectionPatchTests {
             let request = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
                 deviceRevision: 0, sort: .initial, archive: false, flat: false, discussionTitle: "")
             let snapshot = await planner.prepare(request, orderedIDs: index.orderedIDs,
-                                                 lookup: index.taskSessionLookup, tasks: [], now: now)
-            return snapshot?.projects["p"]?.visibleRoots
+                                                 lookup: index.taskSessionLookup, tasks: [])
+            return snapshot?.projects["p"]?.roots
         }
         index.replaceAll(with: sessions)
         let initial = await visible()
@@ -722,7 +712,7 @@ struct SessionCollectionPatchTests {
         #expect(store.sessions.isEmpty)
         let result = await controller.hydrateSession(target, workerSessionID: target)
         #expect(result?.id == target)
-        #expect(store.session(target)?.isVisibleInSessionList == true)
+        #expect(store.session(target)?.sessionPurpose == .temporaryProcessing)
         #expect(sessionMatchingPendingSelection(target, in: store.activeSessions)?.id == target)
         let wrongCached = await controller.hydrateSession(target, workerSessionID: "session:other")
         #expect(wrongCached == nil)
@@ -748,12 +738,12 @@ struct SessionCollectionPatchTests {
         #expect(sessionMatchingPendingSelection(conflict.id, in: [session])?.id == session.id)
         let key = ConsoleOutlineProjectionKey(entityRevision: 1, sessionRevision: 1, search: "", sort: .standard)
         let outline = ConsoleOutlineSnapshot(key: key, tasks: tasks, projects: [project], sessions: [session], archivedSessions: [])
-        #expect(outline.tasks.map(\.id) == [conflict.id])
+        #expect(outline.tasks.map(\.id) == [conflict.id, internalTask.id])
         let request = ProjectCanvasRequest(entities: 1, devices: 0, sessions: 1, selectedWorkerSessionID: conflict.id,
             query: "", sort: .standard, archive: false, expanded: [], fixed: Set(tasks.map(\.id)), deferralRevision: 0)
         let cards = await ProjectCanvasPlanner().prepare(request, projects: [project], tasks: tasks,
             orderedIDs: [session.id], lookup: TaskSessionLookup(sessions: [session]), previous: .init(), deferred: [:])
-        #expect(cards?.members[project.id] == [conflict.id])
+        #expect(Set(cards?.members[project.id] ?? []) == [conflict.id, internalTask.id])
     }
 
     @Test
@@ -847,14 +837,19 @@ struct SessionCollectionPatchTests {
     }
 
     @Test
-    func conflictProcessingSessionAppearsInProjectList() {
+    func allTemporarySessionsAppearInProjectList() async {
         var conflict = makeSession(id: "conflict", sessionKind: .worker, workerSessionId: "task:integration_conflicts:job",
                                    projectId: "project:1")
         conflict.sessionPurpose = .temporaryProcessing
         var other = makeSession(id: "other", sessionKind: .worker, workerSessionId: "task:other", projectId: "project:1")
         other.sessionPurpose = .temporaryProcessing
-        #expect(conflict.isVisibleInSessionList)
-        #expect(!other.isVisibleInSessionList)
+        let index = SessionIndexStore()
+        index.replaceAll(with: [conflict, other])
+        let store = ConsoleOutlineProjectionStore()
+        await store.prepareSidebar(.init(sessionRevision: index.sidebarRevision, entityRevision: 1,
+            deviceRevision: 0, sort: .standard, archive: false, flat: false, discussionTitle: ""),
+            index: index, tasks: [])
+        #expect(store.sidebar?.projects["project:1"]?.roots == ["conflict", "other"])
     }
 
     @Test

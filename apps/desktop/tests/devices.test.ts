@@ -257,7 +257,15 @@ test('filtered project, session, archive and search projections never collide ac
   assert.equal(projectTarget({ ...projects[1], maintenanceBranch: 'release/2' }), 'release/2')
   const sessions = [a,b].map(d => sessionRow(d, record))
   const child = sessionRow(b, { ...record, id: 'session:t', workerSessionId: 'logical:t', logicalSessionId: 'logical:t', parentLogicalSessionId: record.logicalSessionId })
-  const index = outline(projects, [...sessions,child], 'standard', [])
+  const shadow = sessionRow(b, { ...record, id: 'session:shadow', logicalSessionId: 'logical:shadow',
+    sessionPurpose: 'coordinationShadow', shadowOwnerSessionId: record.logicalSessionId })
+  const temp = sessionRow(b, { ...record, id: 'session:helper', logicalSessionId: 'logical:helper',
+    workerSessionId: 'logical:helper', sessionPurpose: 'temporaryProcessing' })
+  const index = outline(projects, [shadow, ...sessions, child, temp], 'standard', [])
+  assert.equal(index.parents.get(shadow.id), sessions[1].id)
+  assert.equal(index.listed.length, 3)
+  assert.equal(index.listed.at(-1)?.id, temp.id)
+  assert.deepEqual(outline(projects, [sessions[0], shadow], 'standard', []).listed.map(s => s.id), [sessions[0].id, shadow.id])
   assert.equal(index.groups.length, 2)
   assert.equal(index.parents.get(child.id), sessions[1].id)
   assert.equal(scopeOf(child.id), b.scope)

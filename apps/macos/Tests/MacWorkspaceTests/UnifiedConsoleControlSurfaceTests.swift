@@ -1318,14 +1318,15 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(source.contains("unifiedProjectOutlineSidebar"))
         #expect(source.contains("projectOutlineList"))
         #expect(source.contains("outlineChatHeader"))
-        #expect(source.contains("ForEach(assistantSessionRows)"))
+        #expect(source.contains("BotChatGroup<SessionRowModel>.ordered(assistantSessionRows,"))
+        #expect(source.contains("ForEach(group.rows)"))
         #expect(source.contains("ConsoleOutlineExpansionPreferences"))
         #expect(source.contains("outlineExpansionPreferences.isProjectExpanded"))
         #expect(source.contains("projectChatRow(row)"))
         #expect(source.contains("hierarchyTaskRow(task"))
         #expect(!source.contains("navigationModeOption(.projectRail"))
-        #expect(source.contains("navigationModeOption(.projectOutline, title: \"分组\")"))
-        #expect(source.contains("navigationModeOption(.taskCards, title: \"卡片 · 实验\")"))
+        #expect(source.contains("navigationModeOption(.projectOutline, title: L10n(\"分组\"))"))
+        #expect(source.contains("navigationModeOption(.taskCards, title: L10n(\"卡片 · 实验\"))"))
         #expect(source.contains(".corptieIconMenuStyle()"))
         #expect(!source.contains(".overlay(alignment: .bottomLeading)"))
         #expect(source.contains(".accessibilityValue(navigationMode.accessibilityValue +"))
@@ -1386,7 +1387,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!source.contains("ConsoleDisclosureRevealLayout"))
         #expect(!source.contains("ConsoleProjectOutlineRows"))
         #expect(!source.contains("consoleProjectOutlineGroupCard"))
-        #expect(source.contains("outlineFullyExpandedProjectIDs.remove(projectID)"))
+        #expect(source.contains("group.roots.compactMap(worker)"))
     }
 
     @Test

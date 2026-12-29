@@ -1,4 +1,4 @@
-import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
+import { ordinarySessionSQL } from "./storedSessionProjection.mjs";
 import { historyVisibility } from "./historyReadSources.mjs";
 import { createHash } from "node:crypto";
 
@@ -78,10 +78,12 @@ export function unifiedSearch(store, input) {
   // A worker must have its own live logical binding. Unbound chats keep their public link.
   const visibleSession=`s.deleted_at IS NULL AND l.deleted_at IS NULL AND l.deletion_status IS NULL
     AND (l.logical_session_id IS NULL OR l.project_id IS s.project_id)
-    AND (s.session_kind IS NOT 'worker' OR (${activeWorkerSessionSQL}))
+    AND (s.session_kind IS NOT 'worker' OR l.session_kind='worker')
+    AND (l.creation_state IS NOT 'pending' OR NOT EXISTS (SELECT 1 FROM session_fork_operations f WHERE f.target_session_id=s.id))
     ${projectId?'AND s.project_id=?':''} ${archived==='exclude'?'AND s.archived=0 AND COALESCE(l.archived,0)=0':''}`;
   const sessionTitle = 'COALESCE(l.title,s.title)';
-  const workerId = "CASE WHEN l.session_kind='worker' THEN l.logical_session_id END";
+  // A shadow can be opened by its own sessionId, never as a management target.
+  const workerId = `CASE WHEN l.session_kind='worker' AND ${ordinarySessionSQL("l")} THEN l.logical_session_id END`;
   if(scope!=='messages') {
     sources.push(`SELECT 'project' AS kind, 'project:'||x.id AS id,x.id AS resourceId,x.name AS title,
       '' AS snippet,x.updated_at AS createdAt,x.id AS projectId,NULL AS sessionId,NULL AS workerSessionId,NULL AS messageId,

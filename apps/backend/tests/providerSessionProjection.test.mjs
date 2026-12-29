@@ -39,18 +39,19 @@ test("resident Session projection excludes archives and restored rows rejoin", (
   let archived = true;
   const active = { id: "active", sessionKind: "worker" };
   const restored = { id: "restored", sessionKind: "assistantChat" };
+  const shadow = { id: "shadow", sessionKind: "worker", sessionPurpose: "coordinationShadow" };
   const store = {
     listSessions(options) {
-      assert.deepEqual(options, { archived: false });
-      return archived ? [active] : [active, restored];
+      assert.deepEqual(options, { archived: false, includeCoordinationShadows: true });
+      return archived ? [active, shadow] : [active, shadow, restored];
     }
   };
 
-  assert.deepEqual(activeStoredSessionProjections(store).map((value) => value.id), ["active"]);
+  assert.deepEqual(activeStoredSessionProjections(store).map((value) => value.id), ["active", "shadow"]);
   archived = false;
   assert.deepEqual(
     activeStoredSessionProjections(store).map((value) => value.id),
-    ["active", "restored"]
+    ["active", "shadow", "restored"]
   );
 });
 
@@ -94,20 +95,24 @@ test("a newly created Provider Session persists provider-neutral entity ownershi
       title: "Project-Item",
       mainAgentId: agent.agentId
     });
-    persistProviderSessionProjection(store, {
-      id: "codex:created",
+    const providerRow = {
+      id: task.id,
       title: "Created Worker",
       status: "complete",
-      external: { provider: "codex-app-server", cwd: directory }
-    }, {
+      external: { provider: "codex-app-server", sessionId: "codex:created", cwd: directory }
+    };
+    const ownership = {
       providerId: "codex-app-server",
       agentId: agent.agentId,
       sessionKind: "worker",
       projectId: project.id,
       workerSessionId: task.id
-    });
+    };
+    assert.throws(() => persistProviderSessionProjection(store, { ...providerRow, id: "codex:created" }, ownership),
+      { code: "SESSION_BINDING_CHANGED" });
+    persistProviderSessionProjection(store, providerRow, ownership);
 
-    const stored = store.getSession("codex:created");
+    const stored = store.getSession(task.id);
     assert.equal(stored.agentId, agent.agentId);
     assert.equal(stored.sessionKind, "worker");
     assert.equal(stored.projectId, project.id);

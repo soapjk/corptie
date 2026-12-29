@@ -2,7 +2,7 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'r
 import { ChevronRight, Clock, MessageCircle, Plus, Pin } from 'lucide-react'
 import type { Project, Session } from '../../../bridge/api'
 import { Badge, cn, IconButton, relative } from '../../ui/common'
-import { chatGroups, outline, previewCount, type ChatBot, type Mode, type Order } from './outline'
+import { chatGroups, outline, type ChatBot, type Mode, type Order } from './outline'
 import type { MenuPoint } from './SessionMenu'
 import { DeviceBadge } from '../../ui/DeviceBadge'
 import { ProjectMarkers } from './ProjectMarkers'
@@ -46,6 +46,7 @@ const Row = memo(function Row({ row, selected, project, card, choose, depth, exp
       {project && <><Badge project={project} small/><span className="session-context clip">{project.name}</span><ProjectMarkers project={project} device={row.device}/></>}
       {pinned && <Pin size={12} aria-label="已置顶"/>}
       {discussion && <MessageCircle size={13}/>}
+      {row.sessionPurpose === 'coordinationShadow' && <span className="session-status">影子会话</span>}
       <span className="session-title clip">{row.title}
         {card && (row.branch || row.summary) && <small className="clip">{row.branch || row.summary}</small>}
       </span>
@@ -71,10 +72,8 @@ type Props = {
 export const SessionOutline = memo(function SessionOutline({ projects, rows, current, archived, mode, order, choose, bots, createChat, createTask, reveal, pins, menu }: Props) {
   const [custom, reorder] = useState<string[]>([])
   const [expanded, expand] = useState(new Set<string>())
-  const [all, showAll] = useState(new Set<string>())
   const [openParents, setParents] = useState(new Set<string>())
   const [collapsedBots, collapse] = useState(new Set<string>())
-  const [fullBots, showChats] = useState(new Set<string>())
   const root = useRef<HTMLDivElement>(null)
   const model = useMemo(() => outline(projects, rows, order, custom, archived ? undefined : pins), [projects, rows, order, custom, pins, archived])
   const chats = useMemo(() => chatGroups(model.chats, bots, archived), [model.chats, bots, archived])
@@ -93,14 +92,11 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
       const path = new Set<string>()
       while (id && model.parents.has(id)) { id = model.parents.get(id)!; path.add(id) }
       if (path.size && (changed || requested)) setParents(prev => new Set([...prev, ...path]))
-      if ((model.projects.get(project)?.tasks.findIndex(s => s.id === id) ?? -1) >= previewCount)
-        showAll(prev => prev.has(project) ? prev : new Set(prev).add(project))
     } else if (current && (changed || requested)) {
       for (const group of chats) {
         const index = group.rows.findIndex(s => s.id === current.id)
         if (index < 0) continue
         collapse(prev => prev.has(group.id) ? toggle(prev, group.id) : prev)
-        if (index >= previewCount) showChats(prev => new Set(prev).add(group.id))
         break
       }
     }
@@ -136,7 +132,7 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
       {createChat && <IconButton label="新建聊天" onClick={() => createChat()}><Plus size={14}/></IconButton>}</div>
     {!chats.length && <p className="no-rows">暂无聊天</p>}
     {chats.map(({ id, name, deviceName, rows, bot }) => {
-      const open = !collapsedBots.has(id), full = fullBots.has(id)
+      const open = !collapsedBots.has(id)
       return <section key={id}>
         <div className="project-heading bot-heading">
           <button className="bot-name" title={name} aria-expanded={open && !!rows.length} disabled={!rows.length}
@@ -149,10 +145,7 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
             <Plus size={14}/>
           </IconButton>}
         </div>
-        {open && renderRows(full ? rows : rows.slice(0, previewCount))}
-        {open && rows.length > previewCount && <button className="reveal" onClick={() => showChats(prev => toggle(prev, id))}>
-          {full ? '收起' : '展示更多'}
-        </button>}
+        {open && renderRows(rows)}
       </section>
     })}
     <div className="section-label"><h3>{archived ? '已归档的项目会话' : '项目'}</h3></div>
@@ -172,16 +165,10 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
       </section>) : mode === 'list' ? (listed.length ? renderRows(listed) : <p className="no-rows">暂无项目会话</p>) :
       <ProjectGroups items={groups} expanded={expanded} toggle={key => expand(prev => toggle(prev,key))}
         known={known} reorder={order === 'standard' && !archived ? reorder : undefined} create={createTask}
-        render={({ project, tasks, discussions }) => {
-          const limited = !archived && !all.has(project.id) && tasks.length > previewCount
-          return <>
-            {renderRows(discussions)}
-            {renderRows(limited ? tasks.slice(0,previewCount) : tasks)}
-            {!tasks.length && !discussions.length && <p className="no-rows">暂无会话</p>}
-            {limited && <button className="reveal" onClick={() => showAll(new Set(all).add(project.id))}>
-              展开其余 {tasks.length - previewCount} 个会话
-            </button>}
-          </>
-        }}/>}
+        render={({ tasks, discussions }) => <>
+          {renderRows(discussions)}
+          {renderRows(tasks)}
+          {!tasks.length && !discussions.length && <p className="no-rows">暂无会话</p>}
+        </>}/>}
   </div>
 })

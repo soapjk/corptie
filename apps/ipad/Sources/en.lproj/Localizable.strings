@@ -1083,3 +1083,4 @@
 "自动推进失败" = "Automatic continuation failed";
 "此设备没有可用 BOT。" = "No BOTs are available on this device.";
 "工作区文件" = "Workspace Files";
+"影子会话" = "Shadow Session";

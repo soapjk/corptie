@@ -122,7 +122,7 @@ struct ConsoleNativeOutlineGroup<Row: Identifiable> where Row.ID == String {
     var expansionChanged: (Bool) -> Void = { _ in }
     var structureRevision: Int = 0
     var dataRevision: Int = 0
-    var chatPreviewExpanded: Bool? = nil
+    var isChatGroup = false
     var rowHeight: (Row) -> CGFloat = { _ in 30 }
     var headerHeight: CGFloat = 30
     var childRows: (Row) -> [Row] = { _ in [] }
@@ -144,14 +144,12 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     let online: Bool
     let language: String
     let search: String
-    var fullyExpandedProjectIDs: Set<String> = []
     var expandedWorkerSessionIDs: Set<String> = []
     var showingArchive = false
     var sidebarActive = true
     var assistantCollapsed = false
     var createdBotID: String?
     var collapsedChatGroups: Set<String> = []
-    var fullChatGroups: Set<String> = []
     var flatLayout = false
     var narrowProjectHeaders = false
     var childPresentationRevision: UInt64 = 0
@@ -240,13 +238,8 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 && !multipleChanges(current?.collapsedChatGroups, old?.collapsedChatGroups)
                 && !multipleChanges(current?.expandedProjects, old?.expandedProjects)
                 && !multipleChanges(current?.expandedWorkerSessionIDs, old?.expandedWorkerSessionIDs)
-            let historyChanges = (parent.presentation?.fullyExpandedProjectIDs ?? [])
-                .symmetricDifference(lastPresentation?.fullyExpandedProjectIDs ?? [])
-            let chatChanges = (parent.presentation?.fullChatGroups ?? [])
-                .symmetricDifference(lastPresentation?.fullChatGroups ?? [])
             lastPresentation = parent.presentation; lastShape = shape; lastDarkAppearance = parent.darkAppearance
             let oldRoots = Dictionary(uniqueKeysWithValues: roots.map { ($0.id, $0) })
-            let oldStructure = historyChanges.isEmpty ? [:] : oldRoots.compactMapValues { $0.group?.structureRevision }
             let rootIDsChanged = roots.map(\.id) != parent.groups.map(\.id)
             var changedChildren: [Node] = []
             var resizedHeaders = IndexSet()
@@ -284,28 +277,20 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 for node in changedChildren where outline.isItemExpanded(node) {
                     let before = previousChildren[node.id] ?? []
                     let after = node.children.map(\.id)
-                    // Reveal rows incrementally when the user opens a short history.
-                    // Other hierarchy updates may change descendants of retained rows.
-                    let revealingHistory = historyChanges.contains(node.id)
-                        && abs(after.count - before.count) <= 20
-                        && node.group?.structureRevision == oldStructure[node.id]
-                    guard node.group?.chatPreviewExpanded != nil || revealingHistory else {
+                    // Project updates can also move descendants of a retained row.
+                    guard node.group?.isChatGroup == true else {
                         outline.reloadItem(node, reloadChildren: true)
                         continue
                     }
                     let oldIDs = Set(before), newIDs = Set(after)
                     if before.filter({ newIDs.contains($0) }) == after.filter({ oldIDs.contains($0) }) {
-                        let animate = animateDisclosure && historyChanges.count + chatChanges.count == 1
-                            && (revealingHistory || chatChanges.contains(node.id))
-                            && max(before.count, after.count) <= 20
                         NSAnimationContext.runAnimationGroup { context in
-                            context.duration = animate ? SidebarMotion.disclosure : 0
-                            if animate { context.timingFunction = SidebarMotion.settle }
+                            context.duration = 0
                             outline.beginUpdates()
                             outline.removeItems(at: IndexSet(before.indices.filter { !newIDs.contains(before[$0]) }),
-                                inParent: node, withAnimation: animate ? .effectFade : [])
+                                inParent: node, withAnimation: [])
                             outline.insertItems(at: IndexSet(after.indices.filter { !oldIDs.contains(after[$0]) }),
-                                inParent: node, withAnimation: animate ? .effectFade : [])
+                                inParent: node, withAnimation: [])
                             outline.endUpdates()
                         }
                     } else {

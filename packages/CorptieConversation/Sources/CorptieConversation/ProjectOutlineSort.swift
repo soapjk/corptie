@@ -34,38 +34,6 @@ public enum ProjectOutlineSort: String, CaseIterable, Sendable {
     }
 }
 
-/// Keeps expanded Project groups compact until the user explicitly asks to see
-/// the remaining active Tasks. Search and archive projections stay complete.
-public enum ProjectOutlineTaskDisclosurePolicy {
-    public static let defaultVisibleCount = 5
-
-    public static func visibleCount(
-        totalCount: Int,
-        showsAll: Bool,
-        isSearching: Bool,
-        isShowingArchive: Bool
-    ) -> Int {
-        guard !showsAll, !isSearching, !isShowingArchive else {
-            return max(0, totalCount)
-        }
-        return min(max(0, totalCount), defaultVisibleCount)
-    }
-
-    public static func hiddenCount(
-        totalCount: Int,
-        showsAll: Bool,
-        isSearching: Bool,
-        isShowingArchive: Bool
-    ) -> Int {
-        max(0, totalCount - visibleCount(
-            totalCount: totalCount,
-            showsAll: showsAll,
-            isSearching: isSearching,
-            isShowingArchive: isShowingArchive
-        ))
-    }
-}
-
 /// Both clients persist only explicit expansion: newly discovered groups stay folded.
 public struct ProjectOutlineExpansionStore {
     private static let projectsKey = "corptie.projectOutline.expandedProjectIDs.v2"

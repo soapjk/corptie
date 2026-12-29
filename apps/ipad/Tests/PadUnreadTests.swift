@@ -46,7 +46,7 @@ struct PadUnreadTests {
         workspace.rebuildGroups()
         func projection(_ query: String, archived: Bool = false) -> PadDeviceRows {
             PadDeviceRows(workspace: workspace, sort: .standard, searchText: query, showingArchived: archived,
-                archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [], roleIDs: ["a", "b"])
+                archivedSessions: [], focusedProject: nil, expandedParentIDs: [], roleIDs: ["a", "b"])
         }
         let rows = projection("")
         let groups = rows.chatGroups
@@ -113,7 +113,7 @@ struct PadUnreadTests {
         workspace.sessions = try Self.sessions("[" + items.joined(separator: ",") + "]")
         workspace.rebuildGroups()
         let rows = PadDeviceRows(workspace: workspace, sort: .standard, searchText: "", showingArchived: false,
-            archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
+            archivedSessions: [], focusedProject: nil, expandedParentIDs: [])
         let expansion = workspace.botExpansion
         expansion.bind(to: "long")
         #expect(rows.chatGroups.count == 100)

@@ -9,7 +9,7 @@ import { Parts } from '../src/main/stream'
 import { Hub } from '../src/main/hub'
 import { Preview } from '../src/main/preview'
 import { fit, docked, sidebar, sidebarLimit } from '../src/renderer/features/console/layout'
-import { outline, previewCount } from '../src/renderer/features/console/outline'
+import { outline } from '../src/renderer/features/console/outline'
 import { around, first, prepend, update } from '../src/renderer/features/conversation/timeline'
 import { MessageRow } from '../src/renderer/features/conversation/MessageRow'
 import type { Update } from '../src/bridge/api'
@@ -206,7 +206,6 @@ test('outline keeps independent chats, discussions and child sessions in one pro
   const { items: projects } = await source.projects()
   const { items: rows } = await source.sessions()
   const model = outline(projects, rows, 'standard', ['studio','corptie'])
-  assert.equal(previewCount, 5)
   assert.equal(model.groups[0].project.id, 'studio')
   assert.deepEqual(model.chats.map(c => c.id), ['chat'])
   const main = model.projects.get('corptie')!

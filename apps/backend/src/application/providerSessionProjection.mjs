@@ -102,6 +102,6 @@ export function visibleStoredSessionProjections(store, sessions = []) {
 export function activeStoredSessionProjections(store) {
   return visibleStoredSessionProjections(
     store,
-    store.listSessions({ archived: false })
+    store.listSessions({ archived: false, includeCoordinationShadows: true })
   );
 }

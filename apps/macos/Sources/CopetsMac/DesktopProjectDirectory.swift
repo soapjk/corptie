@@ -47,7 +47,6 @@ final class DesktopProjectDirectory: ObservableObject {
         var loadingRequest: UInt64?
         var loading: Bool { loadingRequest != nil }
         var loaded = false
-        var cursor: String?
         var error: String?
         var eventsUpdate: String?
         var accessIssue: ProjectAccessIssue?
@@ -344,8 +343,8 @@ final class DesktopProjectDirectory: ObservableObject {
         // is never a substitute for a missing runtime row.
         var runtime: [String: ClientSession] = [:]
         for row in rows.sessions {
-            guard let owner = row.logicalSessionId else { continue }
-            if row.archived || row.sessionPurpose == .coordinationShadow {
+            let owner = row.logicalSessionId ?? row.id
+            if row.archived {
                 if inventorySessionIDs[key(owner)] == row.id { stale.insert(key(owner)) }
                 continue
             }
@@ -358,7 +357,7 @@ final class DesktopProjectDirectory: ObservableObject {
             if worker.archived { stale.insert(id); continue }
             guard hostIDs[key(worker.projectId)] == host else { continue }
             let row = runtime.removeValue(forKey: owner)
-            let bound = row?.id == worker.currentSessionId && row?.workerSessionId == owner
+            let bound = row?.sessionPurpose != .coordinationShadow && row?.id == worker.currentSessionId && row?.workerSessionId == owner
                 && row?.projectId == worker.projectId ? row : nil
             let previous = sessions[id]
             let sameBinding = worker.currentSessionId != nil && worker.currentSessionId == (inventorySessionIDs[id] ?? previous?.workspaceSessionID)
@@ -383,25 +382,26 @@ final class DesktopProjectDirectory: ObservableObject {
             stale.remove(id)
         }
         for (owner, row) in runtime {
-            guard let kind = row.sessionKind.flatMap(SessionKind.init(rawValue:)),
-                  let raw = try? ClientSessionOwnershipContract.requireLogicalID(owner) else { continue }
-            let id = key(raw)
+            guard let kind = row.sessionKind.flatMap(SessionKind.init(rawValue:)) else { continue }
+            let id = key(owner)
             let previous = (inventorySessionIDs[id] ?? sessions[id]?.workspaceSessionID) == row.id ? sessions[id] : nil
-            if let project = row.projectId, hostIDs[key(project)] != host { continue }
+            if let project = row.projectId, let registered = hostIDs[key(project)], registered != host { continue }
+            // A runtime may arrive before its worker metadata. It remains a
+            // session row and must never replace another worker's binding.
+            let shadow = row.sessionPurpose == .coordinationShadow
             if kind == .worker {
-                guard row.workerSessionId == owner, let project = row.projectId, tasks[id]?.projectId == key(project),
-                      inventorySessionIDs[id] == row.id else { continue }
-            } else {
-                guard row.workerSessionId == nil, row.sessionPurpose == nil || row.sessionPurpose == .ordinary,
-                      (kind == .assistantChat && row.projectId == nil) || (kind == .projectChat && row.projectId != nil)
-                else { continue }
-                tasks[id] = nil
-                chatHosts[id] = host
+                guard shadow || row.workerSessionId == nil || row.workerSessionId == owner else { continue }
+                if let task = tasks[id], !shadow {
+                    guard row.projectId.map(key) == task.projectId, inventorySessionIDs[id] == row.id else { continue }
+                }
             }
-            var value = TaskSession.workspace(scope, owner: raw, project: row.projectId, title: row.title,
+            var value = TaskSession.workspace(scope, owner: owner, project: row.projectId, title: row.title,
                 role: row.roleId, updated: row.updatedAt, status: row.executionStatus,
                 parent: row.parentLogicalSessionId, existing: previous, kind: kind,
                 pinned: row.pinned, activity: row.activityStatus, provider: row.providerId)
+            value.logicalSessionId = row.logicalSessionId.map(key)
+            value.workerSessionId = kind == .worker ? row.workerSessionId.map(key) : nil
+            value.shadowOwnerSessionId = row.shadowOwnerSessionId.map(key)
             value.replyPreview = row.replyPreview
             value.sessionPurpose = row.sessionPurpose
             value.processingSource = row.processingSource
@@ -409,7 +409,13 @@ final class DesktopProjectDirectory: ObservableObject {
             value.awaitingStartupBinding = row.awaitingStartupBinding
             value.applyDirectoryRow(row, previous: previous)
             bindRuntime(row.id, to: id, scope: scope)
-            if kind == .worker { store(value) } else { sessions[id] = value }
+            if kind == .worker, !shadow, tasks[id] != nil {
+                store(value)
+            } else {
+                tasks[id] = nil
+                chatHosts[id] = host
+                sessions[id] = value
+            }
             stale.remove(id)
         }
         if !staleProjects.isEmpty {
@@ -804,7 +810,13 @@ final class DesktopProjectDirectory: ObservableObject {
 
     func route(for id: String) throws -> BackendTransport {
         guard let host = hostID(for: id), let route = routes[host], let scope = route.workspaceScope,
-              (try? scope.resourceID(id)) != nil else { throw ClientConnectionError.invalidCredential }
+              let resource = try? scope.resourceID(id) else { throw ClientConnectionError.invalidCredential }
+        // A runtime identifier can keep a row visible while its owner is
+        // unavailable. It cannot serve as a logical session route.
+        if let session = sessions[id] ?? archivedSessions[id] {
+            guard session.logicalSessionId == id else { throw ClientConnectionError.invalidResponse }
+            _ = try ClientSessionOwnershipContract.requireLogicalID(resource)
+        }
         return route
     }
 
@@ -886,7 +898,7 @@ final class DesktopProjectDirectory: ObservableObject {
         inventorySessionIDs = inventorySessionIDs.filter { sessions[$0.key] != nil }
     }
 
-    func load(_ key: String, next: Bool = false, connect: Bool = false) async {
+    func load(_ key: String, connect: Bool = false) async {
         guard pages[key]?.loading != true else { return }
         let root = hosts.first { $0.id == key }
         if case .configured(let saved) = root {
@@ -894,8 +906,6 @@ final class DesktopProjectDirectory: ObservableObject {
                 preferences?.set(.automatic, for: Self.intentKey(saved))
             } else if routes[key] == nil && intent(saved) != .automatic { return }
         }
-        let cursor = next ? pages[key]?.cursor : nil
-        if next && cursor == nil { return }
         // A revoked route can be replaced under the same stable device ID.
         // Its old request must never clear the new page's loading/error state.
         let request = revision
@@ -910,7 +920,7 @@ final class DesktopProjectDirectory: ObservableObject {
         }
         do {
             if let host = hosts.first(where: { Self.archiveKey($0.id) == key }) {
-                try await loadArchive(on: host.id, cursor: cursor)
+                try await loadArchive(on: host.id)
             } else if let host = root {
                 let route = try await host.connect()
                 guard pages[key]?.loadingRequest == request, !Task.isCancelled else { return }
@@ -934,7 +944,7 @@ final class DesktopProjectDirectory: ObservableObject {
             pages[key]?.error = issue?.message ?? error.localizedDescription
             if case .shared = root, issue == nil { scheduleDiscovery() }
             if root?.isCloud == true, issue == nil { scheduleDiscovery() }
-            if case .configured(let saved) = root, !next {
+            if case .configured(let saved) = root {
                 routes[key] = nil
                 let network = (error as? URLError).map {
                     [.timedOut, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
@@ -964,7 +974,7 @@ final class DesktopProjectDirectory: ObservableObject {
     }
 
     func archivedTask(_ id: String) -> CorptieWorkerSession? {
-        guard let row = archivedSessions[id], row.workerSessionId == id, let project = row.projectId else { return nil }
+        guard let row = archivedSessions[id], !row.isCoordinationShadow, row.workerSessionId == id, let project = row.projectId else { return nil }
         return CorptieWorkerSession(logicalSessionId: id, parentLogicalSessionId: row.parentLogicalSessionId,
             id: id, projectId: project, parentWorkerSessionId: row.parentLogicalSessionId, title: row.title,
             lifecycleState: row.lifecycleState ?? "done", archived: true, mainRoleId: row.roleId, currentSessionId: id,
@@ -984,35 +994,44 @@ final class DesktopProjectDirectory: ObservableObject {
         try receipt.requireCompletion(request, kind: ClientWorkerSessionCommand.archive.kind)
     }
 
-    private func loadArchive(on host: String, cursor: String?) async throws {
+    private func loadArchive(on host: String) async throws {
         guard let route = routes[host], let scope = route.workspaceScope else {
             throw ClientConnectionError.invalidCredential
         }
-        let page = try await ClientInventory(transport: route).sessions(cursor: cursor, archived: true)
-        try Task.checkCancellation()
-        guard routes[host] === route else { return }
-        guard !page.hasMore || (page.nextCursor != nil && page.nextCursor != cursor) else {
-            throw ClientConnectionError.invalidResponse
-        }
-        var rows = cursor == nil ? [] : archives[host] ?? []
-        var seen = Set(rows.map(\.id))
-        for item in page.items where item.archived
-            && (item.sessionPurpose ?? .ordinary).isVisibleInSessionList(workerSessionID: item.workerSessionId, processingSource: item.processingSource)
-        {
-            guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(item.logicalSessionId),
-                  let kind = item.sessionKind.flatMap(SessionKind.init(rawValue:)),
-                  kind == .assistantChat || (kind == .worker && item.workerSessionId == owner),
-                  seen.insert(scope.scopedID(owner)).inserted else { continue }
-            var row = TaskSession.workspace(scope, owner: owner, project: item.projectId, title: item.title,
-                role: item.roleId, updated: item.updatedAt, status: item.executionStatus,
-                parent: item.parentLogicalSessionId, kind: kind, pinned: item.pinned, archived: true, provider: item.providerId)
-            row.replyPreview = item.replyPreview
-            row.lifecycleState = item.lifecycleState
-            row.applyDirectoryRow(item, previous: nil)
-            rows.append(row)
+        let inventory = ClientInventory(transport: route)
+        var rows: [TaskSession] = []
+        var seen = Set<String>()
+        var cursor: String?
+        var cursors = Set<String>()
+        while true {
+            let page = try await inventory.sessions(cursor: cursor, archived: true)
+            try Task.checkCancellation()
+            guard routes[host] === route else { return }
+            for item in page.items where item.archived {
+                let owner = item.logicalSessionId ?? item.id
+                guard let kind = item.sessionKind.flatMap(SessionKind.init(rawValue:)),
+                      seen.insert(scope.scopedID(owner)).inserted else { continue }
+                var row = TaskSession.workspace(scope, owner: owner, project: item.projectId, title: item.title,
+                    role: item.roleId, updated: item.updatedAt, status: item.executionStatus,
+                    parent: item.parentLogicalSessionId, kind: kind, pinned: item.pinned, archived: true, provider: item.providerId)
+                row.logicalSessionId = item.logicalSessionId.map(scope.scopedID)
+                row.workerSessionId = kind == .worker ? item.workerSessionId.map(scope.scopedID) : nil
+                row.shadowOwnerSessionId = item.shadowOwnerSessionId.map(scope.scopedID)
+                row.sessionPurpose = item.sessionPurpose
+                row.processingSource = item.processingSource
+                row.replyPreview = item.replyPreview
+                row.lifecycleState = item.lifecycleState
+                row.applyDirectoryRow(item, previous: nil)
+                rows.append(row)
+            }
+            guard page.hasMore else { break }
+            guard let next = page.nextCursor, !next.isEmpty, cursors.insert(next).inserted else {
+                throw ClientConnectionError.invalidResponse
+            }
+            cursor = next
         }
         replaceArchive(rows, on: host)
-        pages[Self.archiveKey(host)] = Page(loaded: true, cursor: page.hasMore ? page.nextCursor : nil)
+        pages[Self.archiveKey(host)] = Page(loaded: true)
     }
 
     func accept(_ session: TaskSession) {
@@ -1029,7 +1048,10 @@ final class DesktopProjectDirectory: ObservableObject {
         if chatHosts[session.id] != nil {
             guard let previous = sessions[session.id], previous != session,
                   session.sessionKind == previous.sessionKind, session.projectId == previous.projectId,
-                  session.workerSessionId == nil, (try? route(for: session.id)) != nil else { return }
+                  session.logicalSessionId == previous.logicalSessionId, session.workerSessionId == previous.workerSessionId,
+                  session.isCoordinationShadow == previous.isCoordinationShadow,
+                  session.shadowOwnerSessionId == previous.shadowOwnerSessionId,
+                  (try? route(for: session.id)) != nil else { return }
             sessions[session.id] = session
             revision &+= 1
             sessionsChanged(false, false)

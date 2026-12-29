@@ -95,7 +95,7 @@ test('paired HTTPS device: pin, approval, refresh, filtered inventory and revoca
     }
     if (url === '/client/v1/sessions?limit=50') return {items: [
       { id:'session:a', title:'Conversation', projectId:'work:p', providerEvents:['must-not-leak'] },
-      { id:'session:b', title:'Hidden', sessionPurpose:'coordinationShadow' }
+      { id:'session:b', title:'Shadow', sessionPurpose:'coordinationShadow' }
     ]}
     throw new Error('Unexpected test route')
   })
@@ -128,7 +128,7 @@ test('paired HTTPS device: pin, approval, refresh, filtered inventory and revoca
   await assert.rejects(source.avatar('../unknown'), /DENIED/)
   await assert.rejects(source.avatar('work:r'), /INVALID_RESPONSE/)
   assert.deepEqual((await source.sessions(null, true)).items.map(s => s.id), ['session:archived'])
-  assert.deepEqual(sessions.items.map(row => row.id), ['session:a'])
+  assert.deepEqual(sessions.items.map(row => row.id), ['session:a', 'session:b'])
   assert.ok(!JSON.stringify([projects, sessions, source.host]).includes('must-not-leak'))
   const [grant] = await source.discover()
   const relay = source.shared(grant)

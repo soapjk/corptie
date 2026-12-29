@@ -199,7 +199,7 @@ final class AppStateSyncController {
                 try Self.requireSuccess(response)
                 guard let row = try JSONDecoder().decode(SessionsResponse.self, from: data).sessions.first,
                       row.id == id, row.workerSessionId == workerSessionID, row.archived != true,
-                      row.resolvedSessionKind == .worker, row.isVisibleInSessionList else { return nil }
+                      row.resolvedSessionKind == .worker, !row.isCoordinationShadow else { return nil }
                 return store.acceptCreatedSession(row)
             } catch {
                 if !Task.isCancelled { ClientFailureDiagnostics.log(error, operation: "AppStateSync.hydrateWorker") }

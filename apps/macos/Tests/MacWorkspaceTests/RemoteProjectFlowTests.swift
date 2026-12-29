@@ -42,12 +42,19 @@ private actor RemoteRequests {
             """)
         }
         if path == "/client/v1/sessions", url.query?.contains("archived=true") == true {
+            if url.query?.contains("cursor=second") != true {
+                return try json("""
+                {"schemaVersion":1,"items":[
+                  {"id":"archived","title":"Archived","sessionKind":"worker","workerSessionId":"session:1","projectId":"p",
+                   "archived":true,"executionStatus":"complete","updatedAt":"now"}
+                ],"hasMore":true,"nextCursor":"second"}
+                """)
+            }
             return try json("""
             {"schemaVersion":1,"items":[
-              {"id":"archived","title":"Archived","sessionKind":"worker","workerSessionId":"session:1","projectId":"p",
-               "archived":true,"executionStatus":"complete","updatedAt":"now"},
               {"id":"active","title":"Active","sessionKind":"assistantChat","executionStatus":"complete","updatedAt":"now"},
-              {"id":"shadow","title":"Hidden","sessionKind":"worker","sessionPurpose":"coordinationShadow",
+              {"id":"shadow","logicalSessionId":"logical:shadow","title":"Shadow","sessionKind":"worker",
+               "projectId":"p","workerSessionId":"session:1","shadowOwnerSessionId":"session:1","sessionPurpose":"coordinationShadow",
                "archived":true,"executionStatus":"complete","updatedAt":"now"}
             ],"hasMore":false}
             """)
@@ -407,11 +414,15 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertEqual(directory.searchTarget(hit, on: host), scope.scopedID("logical:project"))
         let before = store.activeSessions.map(\.id)
         await directory.load(DesktopProjectDirectory.archiveKey(host.id))
-        XCTAssertEqual(directory.archives[host.id]?.map(\.id), [scope.scopedID("session:1")])
+        let parentID = scope.scopedID("session:1")
+        let shadowID = scope.scopedID("logical:shadow")
+        XCTAssertEqual(directory.archives[host.id]?.map(\.id), [parentID, shadowID])
+        XCTAssertEqual(directory.archivedSessions[shadowID]?.outlineParentID, parentID)
+        XCTAssertNil(directory.archivedTask(shadowID))
         XCTAssertEqual(store.activeSessions.map(\.id), before)
         XCTAssertTrue(store.state.sessions.isEmpty)
         let principals = await log.principals
-        XCTAssertEqual(principals, Array(repeating: shared.principalId?.uuidString.lowercased(), count: 2))
+        XCTAssertEqual(principals, Array(repeating: shared.principalId?.uuidString.lowercased(), count: 3))
         directory.selectDevices([DesktopProjectDirectory.localID])
         XCTAssertNil(directory.searchTarget(hit, on: host))
         XCTAssertFalse(directory.allowsCreation(in: project.id))
@@ -459,11 +470,18 @@ final class RemoteProjectFlowTests: XCTestCase {
                                   on: host.id.uuidString, route: route)
             XCTAssertEqual(store.session(id)?.lastReadMessageSequence, 4)
             XCTAssertEqual(store.session(scope.scopedID("logical:project"))?.projectId, project.id)
-            XCTAssertNil(store.session(scope.scopedID("logical:wrong")))
+            let attachedChat = try XCTUnwrap(store.session(scope.scopedID("logical:wrong")))
+            XCTAssertEqual(attachedChat.projectId, project.id)
+            XCTAssertFalse(attachedChat.isPersonalChat)
+            XCTAssertNil(store.task(attachedChat.id))
+            let unbound = try XCTUnwrap(store.session(scope.scopedID("d")))
+            XCTAssertNil(unbound.logicalSessionId)
+            XCTAssertNil(store.task(unbound.id))
+            XCTAssertThrowsError(try directory.route(for: unbound.id))
             XCTAssertNotNil(store.session(scope.scopedID("logical:saved")))
         }
         XCTAssertNotEqual(ids[0], ids[1])
-        XCTAssertEqual(store.activeSessions.count, 6)
+        XCTAssertEqual(store.activeSessions.count, 10)
         directory.selectDevices([DesktopProjectDirectory.localID, hosts[0].id.uuidString], loadProjects: false)
         XCTAssertTrue(directory.includes("session:local"))
         XCTAssertTrue(directory.includes(ids[0]))
@@ -977,6 +995,48 @@ final class RemoteProjectFlowTests: XCTestCase {
         }
     }
 
+    @MainActor func testShadowBeforeOwnerKeepsItsScopedIdentityWithoutBecomingTheWorker() throws {
+        let log = RemoteRequests()
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let host = ClientSharedHost(hostId: UUID(), name: "Device", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: host)
+        let scope = try XCTUnwrap(route.workspaceScope)
+        let store = AppStateStore()
+        let directory = store.deviceProjects
+        _ = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo"))
+        let key = host.id.uuidString
+        let owner = scope.scopedID("logical:saved")
+        let id = scope.scopedID("logical:shadow")
+        let shadow = """
+        {"id":"runtime:shadow","logicalSessionId":"logical:shadow","title":"Summary","sessionKind":"worker",
+         "projectId":"p","workerSessionId":"logical:saved","shadowOwnerSessionId":"logical:saved",
+         "sessionPurpose":"coordinationShadow","executionStatus":"complete","updatedAt":"now"}
+        """
+        try directory.receive(inventoryDelta(inventoryFrame(1, sessions: shadow)), on: key, route: route)
+        XCTAssertEqual(store.activeSessions.map(\.id), [id])
+        XCTAssertEqual(store.session(id)?.outlineParentID, owner)
+        XCTAssertEqual(store.session(id)?.logicalSessionId, id)
+        XCTAssertNil(store.task(owner))
+        try directory.receive(inventoryDelta(inventoryFrame(2, after: 1, workers: savedWorker, sessions: savedRuntime)),
+                              on: key, route: route)
+        XCTAssertEqual(Set(store.activeSessions.map(\.id)), [owner, id])
+        XCTAssertEqual(store.task(owner)?.currentSessionId, owner)
+        XCTAssertEqual(store.session(id)?.workspaceSessionID, "runtime:shadow")
+        XCTAssertNil(store.task(id))
+        XCTAssertTrue(try directory.route(for: id) === route)
+        let partial = """
+        {"id":"session:row-only","title":"Partial shadow","sessionKind":"worker","sessionPurpose":"coordinationShadow",
+         "workerSessionId":"logical:saved","projectId":"p","executionStatus":"complete","updatedAt":"now"}
+        """
+        try directory.receive(inventoryDelta(inventoryFrame(3, after: 2, sessions: partial)), on: key, route: route)
+        let row = try XCTUnwrap(store.session(scope.scopedID("session:row-only")))
+        XCTAssertEqual(row.outlineParentID, owner)
+        XCTAssertNil(row.logicalSessionId)
+        XCTAssertThrowsError(try directory.route(for: row.id))
+        XCTAssertEqual(store.task(owner)?.currentSessionId, owner)
+    }
+
     @MainActor func testInventoryReconcilesBindingsMovesAndRemovalWithoutOpeningProject() async throws {
         let log = RemoteRequests()
         let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
@@ -1146,7 +1206,8 @@ final class RemoteProjectFlowTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(25))
         }
         XCTAssertEqual(store.session(key)?.workspaceSessionID, "runtime:saved")
-        XCTAssertEqual(store.activeSessions.count, 3)
+        XCTAssertEqual(Set(store.activeSessions.map(\.id)),
+                       Set(["logical:shared", "logical:project", "logical:wrong", "d", "logical:saved"].map(scope.scopedID)))
         let cached = try await cache.load(scope: scope.key)
         XCTAssertEqual(cached?.revision, 2)
     }
