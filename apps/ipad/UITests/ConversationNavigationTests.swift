@@ -816,6 +816,41 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testConversationTitleCopiesWithoutOpeningDetails() {
+        let app = launchOutline()
+        let project = app.buttons["project-header-project:fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        let row = app.buttons["outline-session-fixture-row"]
+        if !row.exists { project.tap() }
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.tap()
+
+        let title = app.buttons["conversation-task-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.label.contains("已有任务会话"))
+        XCTAssertFalse(app.buttons["conversation-actions"].exists)
+        title.tap()
+        let feedback = app.staticTexts["brief-feedback"]
+        XCTAssertTrue(feedback.waitForExistence(timeout: 2))
+        XCTAssertEqual(feedback.label, "标题已复制")
+        XCTAssertTrue(title.isHittable)
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let info = app.buttons["conversation-open-detail"]
+            XCTAssertTrue(info.isHittable)
+            XCTAssertGreaterThanOrEqual(info.frame.minX, title.frame.maxX)
+            XCTAssertGreaterThanOrEqual(info.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(info.frame.height, 44)
+            info.tap()
+            let back = app.buttons["conversation-detail-back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            back.tap()
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+            XCTAssertTrue(info.isHittable)
+        }
+    }
+
+    @MainActor
     func testPhoneProjectHeaderKeepsCreationInLongPressMenu() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
         let app = launchOutline()
@@ -1336,7 +1371,7 @@ final class ConversationNavigationTests: XCTestCase {
         let back = try compactBack(in: app)
         if phone {
             XCTAssertFalse(tabs.exists)
-            XCTAssertTrue(app.buttons["conversation-actions"].isHittable)
+            XCTAssertTrue(app.buttons["conversation-task-title"].isHittable)
         }
 
         XCTAssertTrue(app.collectionViews["conversation-timeline"].waitForExistence(timeout: 10))

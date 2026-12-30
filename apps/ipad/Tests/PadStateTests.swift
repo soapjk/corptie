@@ -31,7 +31,7 @@ struct PadStateTests {
         let mobile = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let app = try String(contentsOf: mobile.appendingPathComponent("Sources/CorptieMobileApp.swift"), encoding: .utf8)
         let phone = try #require(app.components(separatedBy: "private func phoneConversationTitle(").dropFirst().first)
-            .components(separatedBy: "private func phoneConversationActions(")[0]
+            .components(separatedBy: "private func conversationTitleButton")[0]
         #expect(phone.contains(".font(PadPhoneTypography.navigationTitle).lineLimit(1)"))
         #expect(phone.contains(".truncationMode(.tail)"))
         #expect(!phone.contains(".minimumScaleFactor("))

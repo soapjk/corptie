@@ -170,7 +170,6 @@
 "会话已保留，请在会话列表中查看，不要重复创建。" = "The session was saved. Open it in the session list to avoid creating a duplicate.";
 "会话已就绪" = "Session ready";
 "会话已结束" = "Session ended";
-"会话操作" = "Session Actions";
 "会话标题" = "Session title";
 "会话模式尚未同步" = "Session mode has not synced yet";
 "会话正在执行，请结束后再操作" = "A Session is busy. Finish it before proceeding.";
@@ -335,7 +334,6 @@
 "复制完整诊断" = "Copy Full Diagnostics";
 "复制文件路径" = "Copy file path";
 "复制标题" = "Copy title";
-"复制标题：%@" = "Copy title — %@";
 "外观" = "Appearance";
 "失败" = "Failed";
 "头像 %@" = "Avatar %@";
