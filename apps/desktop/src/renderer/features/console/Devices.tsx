@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Check, CircleAlert, Layers, Monitor, RefreshCw, Settings, Square, SquareCheck } from 'lucide-react'
@@ -6,9 +7,9 @@ import { includes, toggleDevice, type Device, type Directory, type Selection } f
 import { cn, Field, IconButton } from '../../ui/common'
 
 const notices = {
-  discovery: '设备列表暂不可用，正在恢复连接。',
-  authorization: '配对授权已失效，请在设备接入中重新配对。',
-  preference: '本次选择已生效，但未能保存到此客户端。'
+  discovery: uiText('设备列表暂不可用，正在恢复连接。', "Device list unavailable. Reconnecting…"),
+  authorization: uiText('配对授权已失效，请在设备接入中重新配对。', "Pairing expired. Pair again in Devices."),
+  preference: uiText('本次选择已生效，但未能保存到此客户端。', "Selection applied but could not be saved on this client.")
 }
 function useDirectory(scope: string) {
   const [directory, set] = useState<Directory>()
@@ -30,7 +31,7 @@ function useDirectory(scope: string) {
     } catch {
       if (token === version.current) {
         set(undefined)
-        fail('暂时无法读取设备，正在恢复连接。')
+        fail(uiText('暂时无法读取设备，正在恢复连接。', "Unable to load devices. Reconnecting…"))
       }
     } finally { if (token === version.current) pending(false) }
   }, [scope])
@@ -70,13 +71,13 @@ export function DeviceProvider({ scope, children }: { scope: string; children: R
 export function useDevices() { return useContext(Devices)! }
 
 export function deviceDetail(d: Device) {
-  if (d.deferred) return '选择后连接'
-  if (!d.online) return '设备离线'
-  if (d.kind === 'demo') return '示例数据 · 未连接主机'
-  if (d.local) return '本机工作区'
-  if (d.kind === 'projects') return '仅读取项目目录'
-  if (d.readOnly) return '只读 · 仅提供列表'
-  return d.kind === 'direct' ? '局域网直连' : '共享工作区'
+  if (d.deferred) return uiText('选择后连接', "Connect on selection")
+  if (!d.online) return uiText('设备离线', "Device offline")
+  if (d.kind === 'demo') return uiText('示例数据 · 未连接主机', "Sample data · No host")
+  if (d.local) return uiText('本机工作区', "Local workspace")
+  if (d.kind === 'projects') return uiText('仅读取项目目录', "Project folders only")
+  if (d.readOnly) return uiText('只读 · 仅提供列表', "Read-only · Lists only")
+  return d.kind === 'direct' ? uiText('局域网直连', "Direct LAN connection") : uiText('共享工作区', "Shared workspace")
 }
 
 function usePickerState() {
@@ -98,12 +99,12 @@ export function DeviceSelector({ folded, manage }: { folded: boolean; manage: ()
   const size = preview.length + Number(remaining > 0)
   const side = (folded ? 28 : 46) * (size === 1 ? 0.68 : size === 2 ? 0.50 : 0.39)
   const problem = !!issue || selected.some(d => !d.online && !d.deferred)
-  const value = !count ? busy ? '正在加载设备…' : '暂未发现设备' :
-    selection ? (count === 1 && preview[0] ? preview[0].name : '已选择 ' + count + ' 台设备') : '全部设备，共 ' + count + ' 台'
+  const value = !count ? busy ? uiText('正在加载设备…', "Loading devices…") : uiText('暂未发现设备', "No devices found") :
+    selection ? (count === 1 && preview[0] ? preview[0].name : uiText('已选择 ', "Selected ") + count + uiText(' 台设备', " devices")) : uiText('全部设备，共 ', "All devices · ") + count + uiText(' 台', " devices")
   const term = query.trim().toLocaleLowerCase()
   const matches = devices.filter(d => !term || (d.name + ' ' + deviceDetail(d)).toLocaleLowerCase().includes(term))
   return <Popover.Root open={open} onOpenChange={on => { show(on); if (!on) search('') }}>
-    <Popover.Trigger className="device-trigger" aria-label="筛选设备" aria-description={value + (problem ? '，设备连接异常' : '')} title={value}>
+    <Popover.Trigger className="device-trigger" aria-label={uiText("筛选设备", "Filter devices")} aria-description={value + (problem ? uiText('，设备连接异常', ", connection issue") : '')} title={value}>
       <span className="device-stack" data-count={size} aria-hidden="true">
         {preview.map(device => <DeviceBadge key={device.id} id={device.id} icon={device.deviceIcon} side={side}/>)}
         {remaining > 0 && preview.length > 0 && <span className="device-more" style={{width:side,height:side}}>+{remaining}</span>}
@@ -112,19 +113,19 @@ export function DeviceSelector({ folded, manage }: { folded: boolean; manage: ()
       {problem && <CircleAlert className="device-warning" size={14} aria-hidden="true"/>}
     </Popover.Trigger>
     <Popover.Portal><Popover.Positioner className="toolbar-layer" side={folded ? 'bottom' : 'top'} sideOffset={8} align={folded ? 'start' : 'end'}>
-      <Popover.Popup className="toolbar-popup device-picker" aria-label="筛选设备">
-        <div className="picker-title"><strong>筛选设备</strong>
-          <IconButton label="管理设备" onClick={() => { show(false); search(''); manage() }}><Settings size={15}/></IconButton>
-          <IconButton label="刷新设备" disabled={busy} onClick={refresh}><RefreshCw size={14}/></IconButton>
-          <button onClick={() => { show(false); search('') }}>完成</button>
+      <Popover.Popup className="toolbar-popup device-picker" aria-label={uiText("筛选设备", "Filter devices")}>
+        <div className="picker-title"><strong>{uiText("筛选设备", "Filter devices")}</strong>
+          <IconButton label={uiText("管理设备", "Manage devices")} onClick={() => { show(false); search(''); manage() }}><Settings size={15}/></IconButton>
+          <IconButton label={uiText("刷新设备", "Refresh devices")} disabled={busy} onClick={refresh}><RefreshCw size={14}/></IconButton>
+          <button onClick={() => { show(false); search('') }}>{uiText("完成", "Done")}</button>
         </div>
-        <Field value={query} onChange={search} label="搜索设备" autoFocus/>
+        <Field value={query} onChange={search} label={uiText("搜索设备", "Search devices")} autoFocus/>
         {issue && <small className="warning" role="alert">{issue}</small>}
         <button className="all-devices" disabled={busy} aria-pressed={!selection} onClick={() => void load(null)}>
-          <Layers size={15}/>全部设备{!selection && <Check size={14}/>}
+          <Layers size={15}/>{uiText("全部设备", "All devices")}{!selection && <Check size={14}/>}
         </button>
         <div className="device-list scroller" aria-busy={busy}>
-          {!matches.length && <p className="muted">{busy ? '正在加载设备…' : devices.length ? '没有匹配的设备' : '暂未发现设备'}</p>}
+          {!matches.length && <p className="muted">{busy ? uiText('正在加载设备…', "Loading devices…") : devices.length ? uiText('没有匹配的设备', "No matching devices") : uiText('暂未发现设备', "No devices found")}</p>}
           {matches.map(d => {
             const on = includes(selection, d.id)
             const Mark = on ? SquareCheck : Square
@@ -133,7 +134,7 @@ export function DeviceSelector({ folded, manage }: { folded: boolean; manage: ()
                 onClick={() => void load(toggleDevice(selection, d.id, all, !directory?.error))}>
                 <Mark size={15}/><DeviceBadge id={d.id} icon={d.deviceIcon}/><span className="clip">{d.name}<small>{deviceDetail(d)}</small></span>
               </button>
-              <button disabled={busy} aria-label={'仅选择' + d.name} onClick={() => void load([d.id])}>仅此</button>
+              <button disabled={busy} aria-label={uiText('仅选择', "Only select ") + d.name} onClick={() => void load([d.id])}>{uiText("仅此", "Only")}</button>
             </div>
           })}
         </div>

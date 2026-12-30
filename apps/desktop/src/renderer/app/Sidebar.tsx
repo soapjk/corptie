@@ -1,3 +1,4 @@
+import { uiText } from '../../bridge/locale'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { ChevronDown, LayoutGrid, List, PanelLeft, RefreshCw, Search as SearchIcon } from 'lucide-react'
@@ -8,8 +9,8 @@ import { Split } from '../features/console/Split'
 import { DeviceSelector } from '../features/console/Devices'
 
 export const pages = [
-  ['console','工作台'], ['automations','自动化'], ['worktrees','Worktree'],
-  ['resources','资源管理'], ['settings','设置']
+  ['console',uiText('工作台', "Workbench")], ['automations',uiText('自动化', "Automation")], ['worktrees','Worktree'],
+  ['resources',uiText('资源管理', "Resources")], ['settings',uiText('设置', "Settings")]
 ] as const
 export type Tab = typeof pages[number][0]
 export type Search = { label: string; value: string; onChange: (q: string) => void }
@@ -46,7 +47,7 @@ function SidebarHeader({ config, current, title, folded }: {
   useLayoutEffect(() => {
     if (searching) field.current?.select()
   }, [searching, focusRequest])
-  const reload = refresh && <IconButton label="刷新" onClick={refresh}><RefreshCw size={15}/></IconButton>
+  const reload = refresh && <IconButton label={uiText("刷新", "Refresh")} onClick={refresh}><RefreshCw size={15}/></IconButton>
   return <div className="sidebar-header" hidden={folded}
     onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) cancel?.() }}>
     <header className={work ? 'outline-toolbar' : 'panel-tools'}>
@@ -57,7 +58,7 @@ function SidebarHeader({ config, current, title, folded }: {
     {!folded && work && <div className="account-row">{account}{primary}</div>}
     <div className="sidebar-search" hidden={!search}>
       <Field ref={field} value={search?.value ?? ''} onChange={q => search?.onChange(q)} label={search?.label}/>
-      {work && cancel && <button onClick={cancel}>取消</button>}
+      {work && cancel && <button onClick={cancel}>{uiText("取消", "Cancel")}</button>}
       {!folded && !work && primary && reload}
     </div>
   </div>
@@ -65,11 +66,11 @@ function SidebarHeader({ config, current, title, folded }: {
 
 function CompactTools({ current, config }: { current: Tab; config: Configuration }) {
   const [open, show] = useState(false)
-  const category = { settings:'分类', worktrees:'仓库', automations:'计划', resources:'资源', console:'' }[current]
-  const label = current === 'settings' ? '设置分类' : '选择' + category
+  const category = { settings:uiText('分类', "Category"), worktrees:uiText('仓库', "Repositories"), automations:uiText('计划', "Schedules"), resources:uiText('资源', "Resources"), console:'' }[current]
+  const label = current === 'settings' ? uiText('设置分类', "Settings categories") : uiText('选择', "Select") + category
   return <div className="compact-tools">
     {current === 'console' ?
-      <IconButton label="搜索项目和会话记录" onClick={config.openSearch}><SearchIcon size={16}/></IconButton> :
+      <IconButton label={uiText("搜索项目和会话记录", "Search projects and session history")} onClick={config.openSearch}><SearchIcon size={16}/></IconButton> :
       <Popover.Root open={open} onOpenChange={show}>
         <Popover.Trigger className="category-trigger" aria-label={label}>{category}<ChevronDown size={13}/></Popover.Trigger>
         <Popover.Portal><Popover.Positioner sideOffset={6} align="start" className="toolbar-layer">
@@ -81,7 +82,7 @@ function CompactTools({ current, config }: { current: Tab; config: Configuration
         </Popover.Positioner></Popover.Portal>
       </Popover.Root>}
     {config.primary}
-    {config.refresh && <IconButton label="刷新" onClick={config.refresh}><RefreshCw size={15}/></IconButton>}
+    {config.refresh && <IconButton label={uiText("刷新", "Refresh")} onClick={config.refresh}><RefreshCw size={15}/></IconButton>}
   </div>
 }
 
@@ -97,17 +98,17 @@ function Navigation({ current, show, labels, folded, manageDevices }: {
   const title = pages[index][1]
   return <div className="navigation-bar">
     {folded && <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger className="tab-trigger" aria-label={'切换页面 · ' + title}>
+      <Popover.Trigger className="tab-trigger" aria-label={uiText('切换页面 · ', "Switch page · ") + title}>
         <RailIcon tab={current}/>{title}<ChevronDown size={12}/>
       </Popover.Trigger>
       <Popover.Portal><Popover.Positioner sideOffset={6} align="start" className="toolbar-layer">
-        <Popover.Popup className="toolbar-popup" aria-label="切换页面">
+        <Popover.Popup className="toolbar-popup" aria-label={uiText("切换页面", "Switch page")}>
           {pages.map(([id, name]) => <button key={id} aria-pressed={id === current}
             onClick={() => { setOpen(false); show(id) }}><RailIcon tab={id}/>{name}</button>)}
         </Popover.Popup>
       </Popover.Positioner></Popover.Portal>
     </Popover.Root>}
-    <nav hidden={folded} className={cn('rail', labels && 'labeled')} aria-label="主导航"
+    <nav hidden={folded} className={cn('rail', labels && 'labeled')} aria-label={uiText("主导航", "Main navigation")}
       style={{ '--active': index, '--slide': adjacent ? '140ms' : '0ms' } as CSSProperties}>
       {pages.map(([id, name]) => <IconButton key={id} label={name} aria-current={id === current ? 'page' : undefined}
         className="nav-button" onClick={() => show(id)}><RailIcon tab={id}/>{labels && <span>{name}</span>}</IconButton>)}
@@ -146,17 +147,17 @@ export function SidebarLayout({ current, show, labels, platform, manageDevices, 
   return <div className={cn('shell', folded && 'collapsed', labels && 'with-labels')} data-platform={platform}
     data-tab={current} style={{ '--sidebar': width + 'px' } as CSSProperties}>
     {platform !== 'win32' && <Lights/>}
-    <IconButton className="sidebar-toggle" label={folded ? '显示侧栏' : '隐藏侧栏'} aria-expanded={!folded}
+    <IconButton className="sidebar-toggle" label={folded ? uiText('显示侧栏', "Show sidebar") : uiText('隐藏侧栏', "Hide sidebar")} aria-expanded={!folded}
       aria-controls={'sidebar-' + current} disabled={!limit} onClick={() => collapse(!folded)}><PanelLeft size={15}/></IconButton>
     <SidebarHeader {...{ current, config, title, folded }}/>
-    <div className="segmented view-mode" role="group" aria-label="视图" hidden={!config.view}>
-      <button aria-pressed={!config.view?.cards} onClick={() => config.view?.change(false)}><List size={14}/>列表</button>
-      <button aria-pressed={!!config.view?.cards} onClick={() => config.view?.change(true)}><LayoutGrid size={14}/>卡片</button>
+    <div className="segmented view-mode" role="group" aria-label={uiText("视图", "View")} hidden={!config.view}>
+      <button aria-pressed={!config.view?.cards} onClick={() => config.view?.change(false)}><List size={14}/>{uiText("列表", "List")}</button>
+      <button aria-pressed={!!config.view?.cards} onClick={() => config.view?.change(true)}><LayoutGrid size={14}/>{uiText("卡片", "Cards")}</button>
     </div>
     <Navigation {...{ current, show, labels, folded, manageDevices }}/>
     {folded && <CompactTools current={current} config={config}/>}
     {!folded && <div className="boundary">
-      <Split name={current === 'console' ? '会话栏宽' : title + '侧栏'} controls={'sidebar-' + current}
+      <Split name={current === 'console' ? uiText('会话栏宽', "Session column width") : title + uiText('侧栏', "Sidebar")} controls={'sidebar-' + current}
         width={width} min={sidebar.min} max={limit} change={resize}/>
     </div>}
     <Visibility.Provider value={visibility}>

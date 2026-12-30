@@ -62,6 +62,8 @@ export function createRepositoryActionHandlers({
       error.code = "WORKSPACE_NOT_FOUND";
       throw error;
     }
+    if (authority?.desktopTarget && (workspace.headOid !== authority.desktopTarget.head ||
+        workspace.branchName !== authority.desktopTarget.branch)) throw gitTargetError("WORKTREE_HEAD_CHANGED");
     const scope = status.projectGitBinding ? { projectGitBinding: status.projectGitBinding } : {};
     if (["merge", "synchronize", "delete"].includes(action) && workspace.isProjectMaintenance) {
       throw gitTargetError("PROJECT_MAINTENANCE_WORKTREE");

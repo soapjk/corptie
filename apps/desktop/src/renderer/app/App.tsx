@@ -1,3 +1,4 @@
+import { uiText } from '../../bridge/locale'
 import { LocalAssistant } from '../features/conversation/LocalAssistant'
 import { baseline } from './baseline'
 import { useEffect, useState } from 'react'
@@ -84,12 +85,12 @@ export function App({ initial }: { initial: Boot }) {
     return () => document.removeEventListener('keydown', shortcut)
   }, [floating])
   if (floating && compact && label) return <div className="session-ball">
-    <button autoFocus aria-label={'展开悬浮窗 · '+label.title} title={label.title}
+    <button autoFocus aria-label={uiText('展开悬浮窗 · ', "Expand floating window · ")+label.title} title={label.title}
       onClick={()=>void api.windowAction('expand')}><Badge project={label.project}/></button>
   </div>
   if (floating && !initial.assistant && !online) return <div className="floating">
     <header className="thread-top"><Lights/></header>
-    <div className="empty" role="status"><h2>设备已离线</h2><p>草稿已保留，请在工作台刷新设备。</p></div>
+    <div className="empty" role="status"><h2>{uiText("设备已离线", "Device offline")}</h2><p>{uiText("草稿已保留，请在工作台刷新设备。", "Draft saved. Refresh devices in the workspace.")}</p></div>
   </div>
   if (initial.assistant) return <LocalAssistant key={host.scope} scope={host.scope} online={online}/>
   if (floating && label) return <div className="floating">

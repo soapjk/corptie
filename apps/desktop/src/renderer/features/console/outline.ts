@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import type { Project, Session } from '../../../bridge/api'
 import { rawID, scoped, scopeOf } from '../../../bridge/devices'
 
@@ -12,7 +13,7 @@ export function chatGroups(chats: Session[], bots: ChatBot[], archived: boolean)
     let group = groups.get(id)
     if (!group) {
       const bot = available.get(id)
-      group = { id, name: bot?.name ?? (chat.roleId ? rawID(chat.roleId) : '未绑定 BOT'),
+      group = { id, name: bot?.name ?? (chat.roleId ? rawID(chat.roleId) : uiText('未绑定 BOT', "Unassigned BOT")),
         deviceName: chat.device?.name, bot, rows: [] }
       groups.set(id, group)
     }
@@ -52,7 +53,7 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
     // Session and project inventories are paged independently. Don't drop a
     // session or infer a creation permission when its project hasn't arrived.
     if (!projects.has(row.projectId)) {
-      projects.set(row.projectId, { project: { id: row.projectId, name: '项目', device: row.device, canCreate: false }, discussions: [], tasks: [] })
+      projects.set(row.projectId, { project: { id: row.projectId, name: uiText('项目', "Project"), device: row.device, canCreate: false }, discussions: [], tasks: [] })
     }
     const group = projects.get(row.projectId)!
     if (row.unread) group.unread = true

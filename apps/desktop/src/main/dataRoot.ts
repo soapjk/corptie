@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { win32 } from 'node:path'
 import { z } from 'zod'
 import { rootState,type RootAction,type RootState } from '../bridge/dataRoot'
@@ -27,7 +28,7 @@ export class RootMigration {
       if(state.moving)throw Error('DATA_ROOT_MIGRATION_IN_PROGRESS')
       if(input.op==='restart') {
         if(!state.restartRequired || state.operationId!==input.operationId)throw Error('TARGET_CHANGED')
-        if(await service.confirm('重新启动 Corptie？','请先保存所有窗口的草稿。重启后将重新核对数据目录和迁移记录。','重新启动')) {
+        if(await service.confirm(uiText('重新启动 Corptie？', "Restart Corptie?"),uiText('请先保存所有窗口的草稿。重启后将重新核对数据目录和迁移记录。', "Save drafts in all windows first. The data folder and migration records will be checked after restart."),uiText('重新启动', "Restart"))) {
           current()
           const latest=await status()
           current()
@@ -46,9 +47,9 @@ export class RootMigration {
         win32.relative(container,review.container) || win32.relative(win32.join(container,'Data'),review.target))
         throw Error('TARGET_CHANGED')
       current()
-      if(!await service.confirm('迁移本机数据目录？',
-        '当前目录\n'+state.source+'\n\n新目录\n'+review.target+
-        '\n\n将暂停本机写入，复制并验证数据。原目录保留。请先保存草稿，完成后需要重启。','确认迁移'))return state
+      if(!await service.confirm(uiText('迁移本机数据目录？', "Move local data folder?"),
+        uiText('当前目录\n', "Current folder\n")+state.source+uiText('\n\n新目录\n', "\n\nNew folder\n")+review.target+
+        uiText('\n\n将暂停本机写入，复制并验证数据。原目录保留。请先保存草稿，完成后需要重启。', "\n\nLocal writes will pause while data is copied and verified. The original folder is retained. Save drafts first. Restart required."),uiText('确认迁移', "Confirm migration")))return state
       current()
       this.moving=true
       await service.prepare(container)

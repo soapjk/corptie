@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { createHash } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -219,7 +220,7 @@ export class DeviceDirectory {
     }
     const devices = [...this.routes.values()].map(({ id, hub, kind, deferred }) => {
       const host = hub.source.host
-      const name = duplicates.has(host.name) ? host.name + ' · ' + (kind === 'direct' ? '直连' : id.slice(0,8)) : host.name
+      const name = duplicates.has(host.name) ? host.name + ' · ' + (kind === 'direct' ? uiText('直连', "Direct") : id.slice(0,8)) : host.name
       return { ...host, id, name, kind, deferred }
     })
     return { devices, selection: this.selection, error: this.error }

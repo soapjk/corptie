@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { ModelChange, ModelSettings } from '../bridge/api'
@@ -63,7 +64,7 @@ export function settingsFor(id: string, raw: unknown): ModelSettings {
   const tiers = [...(item?.serviceTiers ?? [])]
   // A catalog may drop Fast while it is still selected. Keep the way back.
   if ((tiers.length || serviceTier !== 'default') && !tiers.some(t => t.id === 'default')) {
-    tiers.unshift({ id: 'default', name: '标准' })
+    tiers.unshift({ id: 'default', name: uiText('标准', "Standard") })
   }
   const current = { model, reasoningLevel, serviceTier }
   const settings = {

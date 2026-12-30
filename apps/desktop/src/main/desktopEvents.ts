@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import type { CompletionSound } from '../bridge/sounds'
 import { z } from 'zod'
 import { scoped } from '../bridge/devices'
@@ -9,7 +10,7 @@ export const behavior = z.strictObject({
 })
 export type Behavior = z.infer<typeof behavior>
 export const defaults:Behavior = { assistantShortcut:false, keepRunning:false, notifications:false, sound:false, preview:false, completed:true, failed:true, waiting:true }
-const names = { completed:'会话已完成', failed:'会话执行失败', waiting:'会话等待处理' }
+const names = { completed:uiText('会话已完成', "Session complete"), failed:uiText('会话执行失败', "Session failed"), waiting:uiText('会话等待处理', "Session pending") }
 function category(status?:string) {
   if (status === 'complete' || status === 'completed' || status === 'idle') return 'completed'
   if (status === 'failed') return 'failed'

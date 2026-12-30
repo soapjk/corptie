@@ -1,3 +1,6 @@
+import { WindowsUpdates } from './WindowsUpdates'
+import { uiText, uiLanguage, type UiLanguage } from '../../../bridge/locale'
+import { SshSettings } from './SshSettings'
 import { DataRoot } from './DataRoot'
 import { baseline } from '../../app/baseline'
 import { useEffect, useState } from 'react'
@@ -28,22 +31,22 @@ function Pair({ host }: { host: Host }) {
     if (host) wait(host)
   }
   return <>
-    <h3 className="subheading">局域网配对</h3>
+    <h3 className="subheading">{uiText("局域网配对", "Pair over LAN")}</h3>
     <div className="group">
       {!host.local && <section><Laptop size={21}/><div><strong>{host.name}</strong>
-        <span>{host.demo ? '示例数据仅在本次运行期间保留，不会请求模型。' : '已配对 · 本次运行有效'}</span></div>
-        {!host.demo && <button disabled={busy} onClick={() => run(() => window.desktop.disconnect())}>断开连接</button>}
+        <span>{host.demo ? uiText('示例数据仅在本次运行期间保留，不会请求模型。', "Sample data lasts until exit. No model calls are made.") : uiText('已配对 · 本次运行有效', "Paired · Until exit")}</span></div>
+        {!host.demo && <button disabled={busy} onClick={() => run(() => window.desktop.disconnect())}>{uiText("断开连接", "Disconnect")}</button>}
       </section>}
-      {(host.demo || host.local) && <section><QrCode size={21}/><div><strong>{pending ? '等待 Mac 批准' : '从 Mac 添加设备'}</strong>
-        <span>{pending ? '请在 ' + pending + ' 批准 Corptie Desktop，然后点击连接。' :
-          '在 Mac 的设备设置中选择「局域网配对 → 配对新设备」，只导入自己设备生成的二维码截图。'}</span></div>
-        {pending && <button disabled={busy} onClick={() => run(async () => { await window.desktop.cancelPair(); wait('') })}>重新选择</button>}
-        <button disabled={busy} className="primary" onClick={() => pending ? run(async () => { await window.desktop.connect(); wait(''); show('已连接，可在设备选择器中查看。') }) : run(claim)}>
-          {busy ? '请稍候' : pending ? '连接' : '导入二维码'}</button>
+      {(host.demo || host.local) && <section><QrCode size={21}/><div><strong>{pending ? uiText('等待 Mac 批准', "Waiting for Mac approval") : uiText('从 Mac 添加设备', "Add a device from Mac")}</strong>
+        <span>{pending ? uiText('请在 ', "On ") + pending + uiText(' 批准 Corptie Desktop，然后点击连接。', " approve Corptie Desktop, then click Connect.") :
+          uiText('在 Mac 的设备设置中选择「局域网配对 → 配对新设备」，只导入自己设备生成的二维码截图。', "In Mac device settings choose LAN pairing → Pair new device. Only import QR screenshots from your devices.")}</span></div>
+        {pending && <button disabled={busy} onClick={() => run(async () => { await window.desktop.cancelPair(); wait('') })}>{uiText("重新选择", "Choose again")}</button>}
+        <button disabled={busy} className="primary" onClick={() => pending ? run(async () => { await window.desktop.connect(); wait(''); show(uiText('已连接，可在设备选择器中查看。', "Connected. Find it in the device selector.")) }) : run(claim)}>
+          {busy ? uiText('请稍候', "Please wait") : pending ? uiText('连接', "Connect") : uiText('导入二维码', "Import QR code")}</button>
       </section>}
     </div>
     {notice && <p className="warning" role="alert">{notice}</p>}
-    <p className="caption">配对信息只在本机处理。退出应用后需重新配对。断开配对会关闭会话悬浮窗并清空此主机的草稿，请先保留未发送内容。</p>
+    <p className="caption">{uiText("配对信息只在本机处理。退出应用后需重新配对。断开配对会关闭会话悬浮窗并清空此主机的草稿，请先保留未发送内容。", "Pairing is handled locally and expires on exit. Disconnecting closes floating windows and clears drafts for this host. Save unsent content first.")}</p>
   </>
 }
 function EngineDevices({ revision, retry, host, usage, active }: {
@@ -59,11 +62,11 @@ function EngineDevices({ revision, retry, host, usage, active }: {
   return <>
     <div className="engine-header">
       {!host.demo && <Popover.Root>
-        <Popover.Trigger className="device-trigger" aria-label="目标设备" title={target?.name} disabled={locked || !devices.length}>
-          <Monitor size={15}/><span className="clip">{target?.name ?? '选择设备'}</span><ChevronDown size={13}/>
+        <Popover.Trigger className="device-trigger" aria-label={uiText("目标设备", "Target device")} title={target?.name} disabled={locked || !devices.length}>
+          <Monitor size={15}/><span className="clip">{target?.name ?? uiText('选择设备', "Select device")}</span><ChevronDown size={13}/>
         </Popover.Trigger>
         <Popover.Portal><Popover.Positioner align="end" sideOffset={5} className="toolbar-layer">
-          <Popover.Popup className="toolbar-popup device-picker" aria-label="选择设备">
+          <Popover.Popup className="toolbar-popup device-picker" aria-label={uiText("选择设备", "Select device")}>
             <div className="device-list scroller">{devices.map(d =>
               <div key={d.id} className="device-choice">
                 <Popover.Close aria-pressed={d.id === current?.id} disabled={locked || (usage && d.readOnly)}
@@ -76,11 +79,11 @@ function EngineDevices({ revision, retry, host, usage, active }: {
         </Popover.Positioner></Popover.Portal>
       </Popover.Root>}
     </div>
-    {locked && <p className="caption">请先保存或放弃修改，再切换设备。</p>}
+    {locked && <p className="caption">{uiText("请先保存或放弃修改，再切换设备。", "Save or discard changes before switching devices.")}</p>}
     {usage && <TokenUsage active={active} device={target} issue={issue}/>}
     {(!usage || locked) && <div hidden={usage}>
       {target && (target.online || target.demo) ? <Engines key={target.scope} host={target} {...{ revision, retry, lock }}/> :
-        <p className="caption">所选设备未连接或授权已失效。</p>}
+        <p className="caption">{uiText("所选设备未连接或授权已失效。", "Selected device offline or authorization expired.")}</p>}
     </div>}
   </>
 }
@@ -90,12 +93,12 @@ function Engines({ revision, retry, host, lock }: { revision: number; retry: () 
   const { save, notice, busy } = useWrite({ host, revision, retry })
   return <>
     {host.local && <CodexAccounts changed={retry}/>}
-    <p className="caption">当前设备 · {host.name}</p>
+    <p className="caption">{uiText("当前设备 ·", "Current device ·")} {host.name}</p>
     {!value ? <Status error={error} retry={retry}/> : <div className="group">
-      {value.length === 0 && <section>主机没有可用引擎</section>}
-      {value.map(p => <section key={p.id}><Cpu size={18}/><div><strong>{p.name}{p.current && ' · 默认'}</strong>
-        <span>{p.controlled ? '托管程序' : '主机配置'} · {p.effective ? '程序就绪' : '未检测到生效的程序'}</span>
-      </div>{!host.demo && <button disabled={busy} onClick={()=>select(p.id)}>程序与账号</button>}<label>{p.enabled ? '已启用' : '未启用'} <input type="checkbox" role="switch" aria-label={p.name}
+      {value.length === 0 && <section>{uiText("主机没有可用引擎", "No engines on host")}</section>}
+      {value.map(p => <section key={p.id}><Cpu size={18}/><div><strong>{p.name}{p.current && uiText(' · 默认', " · Default")}</strong>
+        <span>{p.controlled ? uiText('托管程序', "Managed program") : uiText('主机配置', "Host settings")} · {p.effective ? uiText('程序就绪', "Program ready") : uiText('未检测到生效的程序', "No active program detected")}</span>
+      </div>{!host.demo && <button disabled={busy} onClick={()=>select(p.id)}>{uiText("程序与账号", "Programs and accounts")}</button>}<label>{p.enabled ? uiText('已启用', "Enabled") : uiText('未启用', "Disabled")} <input type="checkbox" role="switch" aria-label={p.name}
         checked={p.enabled} disabled={busy || host.demo || host.readOnly || !host.online}
         onChange={e => void save({ op: 'engine', id: p.id, enabled: e.target.checked })}/></label></section>)}
     </div>}
@@ -103,20 +106,20 @@ function Engines({ revision, retry, host, lock }: { revision: number; retry: () 
     {selected && value?.map(p=>p.id === selected && <EngineOptions key={host.scope+'/'+p.id} id={p.id} host={host} enabled={p.enabled}
       close={changed=>{select(undefined); if(changed) retry()}}/>)}
     {!host.demo && <EngineDefaults host={host} revision={revision} lock={lock}/>}
-    <p className="caption">{host.demo ? '本地演示仅展示示例引擎。' : '程序和账号由主机管理。新建会话时可选择已启用的引擎。'}</p>
+    <p className="caption">{host.demo ? uiText('本地演示仅展示示例引擎。', "Local demo shows sample engines only.") : uiText('程序和账号由主机管理。新建会话时可选择已启用的引擎。', "The host manages programs and accounts. Choose an enabled engine when creating a session.")}</p>
   </>
 }
 function Diagnostics({ revision, retry, host }: { revision: number; retry: () => void; host: Host }) {
   const { value, error } = useLoad(async () => {
     const capabilities = await window.desktop.health(host.scope)
     const { runtime } = await window.desktop.boot()
-    return { runtime, capabilities, at: new Date().toLocaleTimeString('zh-CN') }
+    return { runtime, capabilities, at: new Date().toLocaleTimeString(uiLanguage) }
   }, String(revision))
   const [copied,report] = useState('')
-  const rows = [['chat','新建会话'],['tasks','任务管理'],['controls','管理列表'],['automationDetails','自动化详情'],
-    ['worktrees','工作树同步'],['resources','交付物管理'],['projectCreation','创建项目'],['projectDiscussion','项目讨论'],
-    ['projectManagement','项目管理'],['projectDeletion','删除项目'],['sessionCleanup','会话清理'],
-    ['controlWrite','管理写入'],['localCollaboration','本机会话协作'],['automationOptions','高级调度'],['operationNotifications','操作通知']] as const
+  const rows = [['chat',uiText('新建会话', "New Session")],['tasks',uiText('任务管理', "Task management")],['controls',uiText('管理列表', "Management lists")],['automationDetails',uiText('自动化详情', "Automation details")],
+    ['worktrees',uiText('工作树同步', "Worktree sync")],['resources',uiText('交付物管理', "Manage artifacts")],['projectCreation',uiText('创建项目', "Create Project")],['projectDiscussion',uiText('项目讨论', "Project discussion")],
+    ['projectManagement',uiText('项目管理', "Manage projects")],['projectDeletion',uiText('删除项目', "Delete Project")],['sessionCleanup',uiText('会话清理', "Session cleanup")],
+    ['controlWrite',uiText('管理写入', "Management writes")],['localCollaboration',uiText('本机会话协作', "Local collaboration")],['automationOptions',uiText('高级调度', "Advanced scheduling")],['operationNotifications',uiText('操作通知', "Operation notifications")]] as const
   async function copyDiagnosis() {
     if (!value) return
     const capabilities = Object.fromEntries(rows.map(([key]) => [key,!!value.capabilities[key]]))
@@ -125,20 +128,20 @@ function Diagnostics({ revision, retry, host }: { revision: number; retry: () =>
         ? baseline.summary(await window.desktop.baseline()) : undefined
       await window.desktop.copy(JSON.stringify({version:value.runtime?.version, mode:value.runtime?.mode,
         buildId:host.local ? value.runtime?.buildId : undefined,capabilities,performance},null,2))
-      report(performance?.missing.length ? '已复制，性能样本尚未收齐' : '诊断摘要已复制')
-    } catch { report('无法写入剪贴板') }
+      report(performance?.missing.length ? uiText('已复制，性能样本尚未收齐', "Copied. More performance samples needed") : uiText('诊断摘要已复制', "Diagnostic summary copied"))
+    } catch { report(uiText('无法写入剪贴板', "Cannot write to clipboard")) }
   }
   return <>
     <div className="group"><section><Activity size={18}/><div><strong>{host.name}</strong>
-      <span>{error ? '检查未通过' : !value ? '正在检查' : (host.demo ? '本地演示 · 未连接主机' : '主机已响应') + ' · ' + value.at}</span>
-    </div><button disabled={!value && !error} onClick={retry}>重新检查</button></section></div>
-    {value ? <><p className="caption">桌面版 {value.runtime?.version} · {host.local ? 'Windows 本机后端' : host.demo ? '预览环境' : '已授权设备'}</p>
-      {host.local && value.runtime?.baseline && <p className="caption">本次启动正在采样。切换页面和打开本机会话各 20 次，在已加载至少 1 万条消息的列表中滚动，观察 200 次流式更新。复制诊断可查看样本数及缺项。</p>}
-      {host.local && value.runtime?.buildId && <p className="caption">桌面与本机后端构建一致 · {value.runtime.buildId}</p>}
-      <div className="session-tools"><button onClick={copyDiagnosis}>复制脱敏诊断</button><span role="status">{copied}</span></div>
-      <h3 className="subheading">主机功能</h3><div className="group">
-      {rows.map(([k, title]) => <section key={k}>{title}<span>{value.capabilities[k] ? '已提供' : '未提供'}</span></section>)}
-    </div><p className="caption">具体操作还需满足主机权限和资源状态。</p></> : <Status error={error}/>}
+      <span>{error ? uiText('检查未通过', "Check failed") : !value ? uiText('正在检查', "Checking") : (host.demo ? uiText('本地演示 · 未连接主机', "Local demo · No host") : uiText('主机已响应', "Host responded")) + ' · ' + value.at}</span>
+    </div><button disabled={!value && !error} onClick={retry}>{uiText("重新检查", "Check again")}</button></section></div>
+    {value ? <><p className="caption">{uiText("桌面版", "Desktop")} {value.runtime?.version} · {host.local ? uiText('Windows 本机后端', "Local Windows backend") : host.demo ? uiText('预览环境', "Preview") : uiText('已授权设备', "Authorized device")}</p>
+      {host.local && value.runtime?.baseline && <p className="caption">{uiText("本次启动正在采样。切换页面和打开本机会话各 20 次，在已加载至少 1 万条消息的列表中滚动，观察 200 次流式更新。复制诊断可查看样本数及缺项。", "Sampling is enabled. Switch pages and open local sessions 20 times each. Scroll through at least 10,000 loaded messages and observe 200 streaming updates. Copy diagnostics to see counts and missing samples.")}</p>}
+      {host.local && value.runtime?.buildId && <p className="caption">{uiText("桌面与本机后端构建一致 ·", "Desktop and backend builds match ·")} {value.runtime.buildId}</p>}
+      <div className="session-tools"><button onClick={copyDiagnosis}>{uiText("复制脱敏诊断", "Copy redacted diagnostics")}</button><span role="status">{copied}</span></div>
+      <h3 className="subheading">{uiText("主机功能", "Host capabilities")}</h3><div className="group">
+      {rows.map(([k, title]) => <section key={k}>{title}<span>{value.capabilities[k] ? uiText('已提供', "Available") : uiText('未提供', "Unavailable")}</span></section>)}
+    </div><p className="caption">{uiText("具体操作还需满足主机权限和资源状态。", "Actions also depend on host permissions and resource state.")}</p></> : <Status error={error}/>}
   </>
 }
 function WindowsBehavior() {
@@ -155,36 +158,56 @@ function WindowsBehavior() {
         try { await window.desktop.behavior({ ...options, [key]:e.target.checked }); read(v => v + 1) }
         catch (e) { failure(explain(e)) } finally { lock(false) }
       }}/></label></section>
-  return <><h3 className="subheading">后台与通知</h3>
+  return <><h3 className="subheading">{uiText("后台与通知", "Background and notifications")}</h3>
     <div className="group">
-      {toggle('keepRunning','关闭主窗口后留在系统托盘',!value.tray)}
-      <section>本机助手<button type="button" onClick={()=>void window.desktop.openAssistant()
-        .catch(e=>failure(explain(e)))}>打开助手</button></section>
-      {toggle('assistantShortcut','按 Ctrl + Alt + 空格打开本机助手')}
-      {options.assistantShortcut && !value.shortcutRegistered && <p role="status">快捷键不可用或已被占用。可从托盘打开本机助手，释放快捷键后重新启用。</p>}
-      {toggle('notifications','应用在后台时发送系统通知',!value.supported)}
+      {toggle('keepRunning',uiText('关闭主窗口后留在系统托盘', "Keep in tray when closing the main window"),!value.tray)}
+      <section>{uiText("本机助手", "Local assistant")}<button type="button" onClick={()=>void window.desktop.openAssistant()
+        .catch(e=>failure(explain(e)))}>{uiText("打开助手", "Open assistant")}</button></section>
+      {toggle('assistantShortcut',uiText('按 Ctrl + Alt + 空格打开本机助手', "Open local assistant with Ctrl + Alt + Space"))}
+      {options.assistantShortcut && !value.shortcutRegistered && <p role="status">{uiText("快捷键不可用或已被占用。可从托盘打开本机助手，释放快捷键后重新启用。", "Shortcut unavailable or in use. Open the assistant from the tray and re-enable when available.")}</p>}
+      {toggle('notifications',uiText('应用在后台时发送系统通知', "Show system notifications in background"),!value.supported)}
       {options.notifications && <>
-        {toggle('completed','会话完成')}{toggle('failed','执行失败')}{toggle('waiting','等待回复或受阻')}
-        {toggle('sound','播放提示音')}{toggle('preview','在通知中显示会话标题')}
+        {toggle('completed',uiText('会话完成', "Session complete"))}{toggle('failed',uiText('执行失败', "Execution Failed"))}{toggle('waiting',uiText('等待回复或受阻', "Waiting or blocked"))}
+        {toggle('sound',uiText('播放提示音', "Play sound"))}{toggle('preview',uiText('在通知中显示会话标题', "Show session title in notifications"))}
       </>}
     </div>
-    <p className="caption">仅通知当前选中设备上已连接的会话。完全退出会停止本机后端。</p>
-    {!value.tray && <p role="status">系统托盘不可用，关闭窗口会退出应用。</p>}
+    <p className="caption">{uiText("仅通知当前选中设备上已连接的会话。完全退出会停止本机后端。", "Only connected sessions on selected devices send notifications. Quitting stops the local backend.")}</p>
+    {!value.tray && <p role="status">{uiText("系统托盘不可用，关闭窗口会退出应用。", "Tray unavailable. Closing the window quits the app.")}</p>}
     {error && <p role="alert">{error}</p>}
   </>
 }
 const pages = {
-  devices: ['设备接入', Laptop], appearance: ['外观', Palette], engines: ['执行引擎', Cpu],
-  usage: ['用量统计', ChartColumn], diagnostics: ['连接检查', Activity],
-  roles: ['角色', Users, 'roles'], mcps: ['MCP 服务', Plug, 'mcps'], proxy: ['代理', Network, 'proxy'],
-  gateway: ['网关', Waypoints, 'gateway'], memory: ['记忆', Brain, 'memory']
+  devices: [uiText('设备接入', "Device Access"), Laptop], appearance: [uiText('外观', "Appearance"), Palette], engines: [uiText('执行引擎', "Provider"), Cpu],
+  usage: [uiText('用量统计', "Token usage"), ChartColumn], diagnostics: [uiText('连接检查', "Connection check"), Activity],
+  roles: [uiText('角色', "Roles"), Users, 'roles'], mcps: [uiText('MCP 服务', "MCP services"), Plug, 'mcps'], proxy: [uiText('代理', "Proxy"), Network, 'proxy'],
+  gateway: [uiText('网关', "Gateway"), Waypoints, 'gateway'], memory: [uiText('记忆', "Memory"), Brain, 'memory']
 } as const
 type SettingsPage = 'account' | keyof typeof pages
 const sections = [
-  { title:'偏好设置', keys:['engines', 'usage', 'appearance'] },
-  { title:'连接', keys:['devices', 'proxy', 'gateway', 'diagnostics'] },
-  { title:'管理', keys:['roles', 'mcps', 'memory'] }
+  { title:uiText('偏好设置', "Preferences"), keys:['engines', 'usage', 'appearance'] },
+  { title:uiText('连接', "Connect"), keys:['devices', 'proxy', 'gateway', 'diagnostics'] },
+  { title:uiText('管理', "Manage"), keys:['roles', 'mcps', 'memory'] }
 ] as const
+function LanguageSetting() {
+  const [value,set]=useState<UiLanguage>()
+  const [error,fail]=useState(false)
+  const [busy,wait]=useState(false)
+  useEffect(()=>{void window.desktop.language().then(set,()=>fail(true))},[])
+  async function change(value:UiLanguage) {
+    wait(true); fail(false)
+    try {set(await window.desktop.language(value))} catch {fail(true)} finally {wait(false)}
+  }
+  return <section>
+    <div><strong>{uiText("界面语言", "Language")}</strong>
+      {value && value!==uiLanguage && <span role="status">{uiText("下次完全退出并重新打开后生效。请先保存草稿。", "Save your drafts. Fully quit and reopen the app to apply the language.")}</span>}
+      {error && <span role="alert">{uiText("无法保存语言设置。", "Cannot save the language preference.")}</span>}
+    </div>
+    <div role="group" aria-label={uiText("界面语言", "Language")} className="segmented">
+      <button disabled={busy} aria-pressed={value==='zh-CN'} onClick={()=>void change('zh-CN')}>简体中文</button>
+      <button disabled={busy} aria-pressed={value==='en'} onClick={()=>void change('en')}>English</button>
+    </div>
+  </section>
+}
 export function Settings({ active, host, theme, change, labels, changeLabels, settingsRequest, archive }: {
   host: Host; theme: Theme; change: (t: Theme) => void; labels: boolean; changeLabels: (value: boolean) => void
   active: boolean; settingsRequest?: { page: 'account' | 'devices' }; archive: () => void
@@ -208,15 +231,15 @@ export function Settings({ active, host, theme, change, labels, changeLabels, se
   }
   const term = q.trim().toLocaleLowerCase()
   const matches = (title: string) => title.toLocaleLowerCase().includes(term)
-  const heading = page === 'account' ? '我的账号' : pages[page][0]
+  const heading = page === 'account' ? uiText('我的账号', "My account") : pages[page][0]
   return <Panel tab="settings" refresh={page === 'engines' || page === 'diagnostics' ? retry : undefined}
-    search={{ label:'搜索设置', value:q, onChange:search }} navigation={
+    search={{ label:uiText('搜索设置', "Search settings"), value:q, onChange:search }} navigation={
       <div className="scroller categories settings-categories">
-        <button className="nav-row settings-account" aria-label="我的账号"
+        <button className="nav-row settings-account" aria-label={uiText("我的账号", "My account")}
           aria-pressed={page === 'account'} onClick={() => choose('account')}><AccountIdentity/></button>
         {sections.map(group => {
           const keys = group.keys.filter(i => matches(pages[i][0]))
-          const archived = group.title === '管理' && matches('归档会话')
+          const archived = group.title === uiText('管理', "Manage") && matches(uiText('归档会话', "Archive Session"))
           if (!keys.length && !archived) return null
           return <section key={group.title}>
             <h3>{group.title}</h3>
@@ -225,11 +248,11 @@ export function Settings({ active, host, theme, change, labels, changeLabels, se
               return <button key={name} aria-pressed={page === i} onClick={() => choose(i)} className="nav-row">
                 <Icon size={16}/>{name}</button>
             })}
-            {archived && <button className="nav-row" onClick={archive}><Archive size={16}/>归档会话</button>}
+            {archived && <button className="nav-row" onClick={archive}><Archive size={16}/>{uiText("归档会话", "Archive Session")}</button>}
           </section>
         })}
-        {term && !['我的账号','归档会话',...Object.values(pages).map(([name]) => name)].some(matches) &&
-          <p className="no-rows">没有匹配的设置</p>}
+        {term && ![uiText('我的账号', "My account"),uiText('归档会话', "Archive Session"),...Object.values(pages).map(([name]) => name)].some(matches) &&
+          <p className="no-rows">{uiText("没有匹配的设置", "No matching settings")}</p>}
       </div>
     }>
     <PageHeading title={heading}/>
@@ -239,37 +262,40 @@ export function Settings({ active, host, theme, change, labels, changeLabels, se
       </AccountPage>}
       <div hidden={page !== 'devices'}>
         {host.local && page === 'devices' && <LocalHost/>}<Pair host={host}/>
-        {!host.demo && <><div className="device-actions"><strong>工作台设备</strong></div>
+        {!host.demo && <><div className="device-actions"><strong>{uiText("工作台设备", "Workspace devices")}</strong></div>
           <DeviceNotice/>
           <div className="group">{directory?.devices.map(d => <section key={d.id}><Monitor size={18}/>
             <div><strong>{d.name}</strong><span>{deviceDetail(d)}</span></div>
             {host.local && d.kind === 'direct' && !d.local && (disconnect === d.scope ? <>
-              <button onClick={() => target(undefined)}>取消</button><button onClick={async () => {
+              <button onClick={() => target(undefined)}>{uiText("取消", "Cancel")}</button><button onClick={async () => {
                 try { await window.desktop.disconnectDevice(d.scope); target(undefined); fail('') } catch (e) { fail(explain(e)) }
-              }}>确认断开并清除此设备草稿</button>
-            </> : <button onClick={() => target(d.scope)}>断开连接…</button>)}
+              }}>{uiText("确认断开并清除此设备草稿", "Disconnect and clear drafts for this device")}</button>
+            </> : <button onClick={() => target(d.scope)}>{uiText("断开连接…", "Disconnect…")}</button>)}
           </section>)}</div>{failure && <p role="alert">{failure}</p>}</>}
+        {host.local && host.desktopSsh && page==='devices' && <SshSettings key={host.scope} scope={host.scope}/>}
         <CloudDevices account={() => choose('account')}/>
         {host.local && page==='devices' && <DataRoot key={host.scope} active={active}/>}
       </div>
-      {page === 'appearance' && <div className="group"><section>主题<div className="segmented">
-        {([['system','跟随系统',Monitor],['light','浅色',Sun],['dark','深色',Moon]] as const).map(([value, name, Icon]) =>
+      {page === 'appearance' && <div className="group"><section>{uiText("主题", "Theme")}<div className="segmented">
+        {([['system',uiText('跟随系统', "System"),Monitor],['light',uiText('浅色', "Light"),Sun],['dark',uiText('深色', "Dark"),Moon]] as const).map(([value, name, Icon]) =>
           <button key={value} aria-pressed={theme === value} onClick={() => change(value)}><Icon size={14}/>{name}</button>)}
       </div></section>
+      <LanguageSetting/>
       <ReadingSettings/>
       {host.local && !host.demo && <ComparisonSettings/>}
-      <section><label className="navigation-labels">显示导航文字<input type="checkbox" role="switch" checked={labels}
+      <section><label className="navigation-labels">{uiText("显示导航文字", "Show navigation labels")}<input type="checkbox" role="switch" checked={labels}
         onChange={e => changeLabels(e.target.checked)}/></label></section></div>}
       {(page === 'engines' || page === 'usage') && <EngineDevices key={host.scope} {...{ active, host, revision, retry }} usage={page === 'usage'}/>}
       {host.local && page === 'appearance' && <WindowsBehavior/>}
       {page === 'diagnostics' && <>
+        {host.local && !host.demo && <WindowsUpdates/>}
         <DeviceNotice/>
         {selected.filter(d => d.kind !== 'projects' && d.online).map(d =>
           <Diagnostics key={d.scope} host={d} {...{ revision, retry }}/>)}
       </>}
       {section && <>
         {selected.filter(d => d !== direct).map(d => <p role="status" key={d.scope} className="caption">
-          {d.name} · 当前连接未授权此项设置</p>)}
+          {d.name} {uiText("· 当前连接未授权此项设置", "· Not authorized on this connection")}</p>)}
         {direct && <Preferences key={direct.scope + section} host={direct} {...{ section, revision, retry }}/>}
       </>}
     </div>

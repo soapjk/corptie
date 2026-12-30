@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { sounds, type SoundChoice, type CompletionSound } from '../../../bridge/sounds'
 import { baseline } from '../../app/baseline'
 import { SessionActions } from './SessionActions'
@@ -83,14 +84,14 @@ function SessionTitle({ item,menu }: { item:Session; menu?:(point:MenuPoint)=>vo
   const timer = useRef<number>(0)
   useEffect(() => () => clearTimeout(timer.current), [])
   async function copy() {
-    try { await window.desktop.copy(title); set('已复制') }
-    catch { set('复制失败') }
+    try { await window.desktop.copy(title); set(uiText('已复制', "Copied")) }
+    catch { set(uiText('复制失败', "Copy failed")) }
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => set(''), 1400)
   }
-  return <h2 className="clip"><button className="copy-title" aria-label="复制会话标题" {...menuTrigger(item,menu)} title={title} onClick={copy}>
+  return <h2 className="clip"><button className="copy-title" aria-label={uiText("复制会话标题", "Copy session title")} {...menuTrigger(item,menu)} title={title} onClick={copy}>
     <span className="clip">{title}</span>
-    {result && <small role="status">{result === '已复制' && <Check size={12}/>}{result}</small>}
+    {result && <small role="status">{result === uiText('已复制', "Copied") && <Check size={12}/>}{result}</small>}
   </button></h2>
 }
 
@@ -209,59 +210,59 @@ export const Conversation = memo(function Conversation({ menu,initiallyPinned,ch
         <div className="title-block">
           <SessionTitle item={item} menu={menu}/>
           <div className="crumb">
-            {!floating && data && <span className={cn('feed-state',data.active && 'active')}>{data.isolated ? '历史' :
-              !data.live ? '离线' : data.active ? '执行中' : '空闲'}</span>}
+            {!floating && data && <span className={cn('feed-state',data.active && 'active')}>{data.isolated ? uiText('历史', "History") :
+              !data.live ? uiText('离线', "Offline") : data.active ? uiText('执行中', "Running") : uiText('空闲', "Idle")}</span>}
             <Badge project={project} small/><span className="clip">{project.name}</span>
             {!floating && <ProjectMarkers project={project} device={item.device}/>}</div>
         </div>
         <div className="thread-actions">
-          {demo && !floating && <span className="demo">本地演示</span>}
+          {demo && !floating && <span className="demo">{uiText("本地演示", "Local demo")}</span>}
           {floating && document.documentElement.dataset.platform === 'win32' && <>
-            <IconButton label="收起为悬浮球" onClick={()=>void window.desktop.windowAction('compact')}><CircleDot size={15}/></IconButton>
-            <IconButton label="吸附到最近的屏幕边缘" onClick={() => void window.desktop.windowAction('dock')}><PanelRightClose size={15}/></IconButton>
+            <IconButton label={uiText("收起为悬浮球", "Collapse to floating button")} onClick={()=>void window.desktop.windowAction('compact')}><CircleDot size={15}/></IconButton>
+            <IconButton label={uiText("吸附到最近的屏幕边缘", "Snap to nearest screen edge")} onClick={() => void window.desktop.windowAction('dock')}><PanelRightClose size={15}/></IconButton>
           </>}
-          {floating ? <IconButton label="窗口置顶" aria-pressed={pinned} onClick={async () => pin(await window.desktop.windowAction('pin'))}><Pin size={15}/></IconButton> :
-            <IconButton disabled={!data || isDetached == null} label={isDetached ? '关闭悬浮窗' : '开启悬浮窗'}
+          {floating ? <IconButton label={uiText("窗口置顶", "Keep on top")} aria-pressed={pinned} onClick={async () => pin(await window.desktop.windowAction('pin'))}><Pin size={15}/></IconButton> :
+            <IconButton disabled={!data || isDetached == null} label={isDetached ? uiText('关闭悬浮窗', "Close floating window") : uiText('开启悬浮窗', "Open floating window")}
               onClick={() => isDetached ? void window.desktop.floatingState(item.id, 'close').catch(e => floatingDone?.(explain(e))) : void detach()}><SquareArrowOutUpRight size={16}/></IconButton>}
-          {!floating && <IconButton ref={toggle} label={detail ? '隐藏会话详情' : '显示会话详情'}
+          {!floating && <IconButton ref={toggle} label={detail ? uiText('隐藏会话详情', "Hide session details") : uiText('显示会话详情', "Show session details")}
             aria-expanded={detail} aria-controls="session-details" onClick={() => expand(v => !v)}><PanelRight size={16}/></IconButton>}
         </div>
       </header>
       {!data ? <Status error={error} retry={retry}/> : <>
         {(error || data.error) && <div className="feed-error" role="alert">{!data.live && <WifiOff size={14}/>}{error || data.error}
-          {!data.live || error ? <button onClick={retry}>重新加载</button> : null}</div>}
+          {!data.live || error ? <button onClick={retry}>{uiText("重新加载", "Reload")}</button> : null}</div>}
         <div className="history">
-          {!data.items.length ? <div className="empty"><Badge project={project}/><h2>开始对话</h2><span>在下方输入第一条消息</span></div> :
+          {!data.items.length ? <div className="empty"><Badge project={project}/><h2>{uiText("开始对话", "Start a conversation")}</h2><span>{uiText("在下方输入第一条消息", "Enter the first message below")}</span></div> :
             <Timeline floating={floating} canManage={!floating && !demo && item.sessionPurpose !== 'coordinationShadow'} key={data.sessionId + (data.isolated ? '/result-' + jump : '/latest')} data={data} load={earlier} jump={jump} location={location} insert={insert} atEnd={setEnd} handle={handle}/>}
-          {data.isolated ? <button className="jump" onClick={latest}><ArrowDown size={14}/>返回最新会话</button> :
-            !atEnd && <IconButton className="jump jump-icon" label="回到底部" onClick={latest}><ArrowDown size={14}/></IconButton>}
+          {data.isolated ? <button className="jump" onClick={latest}><ArrowDown size={14}/>{uiText("返回最新会话", "Return to latest session")}</button> :
+            !atEnd && <IconButton className="jump jump-icon" label={uiText("回到底部", "Scroll to bottom")} onClick={latest}><ArrowDown size={14}/></IconButton>}
         </div>
         <Composer floating={floating} claimFirst={claimFirst} ref={composer} projects={projects ?? [project]} sessions={sessions ?? []} feed={data} quick={quick} demo={demo} sent={latest}/>
       </>}
     </div>
-    {!floating && <aside className="details" id="session-details" aria-label="会话详情" inert={!detail}
+    {!floating && <aside className="details" id="session-details" aria-label={uiText("会话详情", "Session Details")} inert={!detail}
       onKeyDown={e => {
         if (e.key === 'Escape' && !e.nativeEvent.isComposing && !e.defaultPrevented) {
           expand(false)
           toggle.current?.focus()
         }
       }}>
-        <div className="details-heading"><h2>会话详情</h2>
-          <IconButton label="关闭会话详情" onClick={() => { expand(false); toggle.current?.focus() }}><X size={15}/></IconButton>
+        <div className="details-heading"><h2>{uiText("会话详情", "Session Details")}</h2>
+          <IconButton label={uiText("关闭会话详情", "Close session details")} onClick={() => { expand(false); toggle.current?.focus() }}><X size={15}/></IconButton>
         </div>
         <section><Badge project={project}/><h3>{project.name}</h3><span>{item.title}</span>{item.device && <span>{item.device.name}</span>}</section>
-        <section><h3>当前状态</h3><span>{!data ? error ? '连接失败' : '连接中' :
-          data.isolated ? '历史' : !data.live ? '离线' : data.active ? '运行中' : '空闲'}</span>
+        <section><h3>{uiText("当前状态", "Current status")}</h3><span>{!data ? error ? uiText('连接失败', "Connection failed") : uiText('连接中', "Connecting") :
+          data.isolated ? uiText('历史', "History") : !data.live ? uiText('离线', "Offline") : data.active ? uiText('运行中', "Running") : uiText('空闲', "Idle")}</span>
           <span>{data?.actions.provider}</span><span>{data?.actions.model}</span>
           {detail && nativeNotifications && data && <Mute key={item.id} id={item.id}/>}
-          {project.maintenanceBranch && <span><GitBranch size={13}/> 目标分支 · {project.maintenanceBranch}</span>}</section>
-        <section><h3>已加载消息</h3><span>{data?.items.length ?? 0} 条</span>
-          {data?.before && <button onClick={earlier}><ChevronDown size={14}/>加载更早的消息</button>}
-          <button onClick={latest}><ArrowUpRight size={14}/>回到最新消息</button></section>
+          {project.maintenanceBranch && <span><GitBranch size={13}/> {uiText("目标分支 ·", "Target branch ·")} {project.maintenanceBranch}</span>}</section>
+        <section><h3>{uiText("已加载消息", "Loaded messages")}</h3><span>{data?.items.length ?? 0} {uiText("条", " messages")}</span>
+          {data?.before && <button onClick={earlier}><ChevronDown size={14}/>{uiText("加载更早的消息", "Load earlier messages")}</button>}
+          <button onClick={latest}><ArrowUpRight size={14}/>{uiText("回到最新消息", "Latest messages")}</button></section>
         {detail && data?.live && !demo && item.sessionPurpose !== 'coordinationShadow' && <SessionActions recovery={!!localWorkspaceRecovery && !!item.logicalSessionId && item.sessionPurpose!=='temporaryProcessing'} permissions={!!data.actions.permissions && !!item.logicalSessionId} history={!!data.actions.workspaceHistory} local={!!localCollaboration && !!item.logicalSessionId} id={item.id} worker={!!item.workerSessionId}>
           {chooseContext && !floating && !data.isolated && <>
-            <button onClick={()=>configure(true)}>上下文与引擎</button>
-            {context && <Suspense fallback={<span role="status">正在打开…</span>}>
+            <button onClick={()=>configure(true)}>{uiText("上下文与引擎", "Context and engine")}</button>
+            {context && <Suspense fallback={<span role="status">{uiText("正在打开…", "Opening…")}</span>}>
               <ContextPanel item={item} sessions={sessions ?? []} projects={projects ?? []} choose={chooseContext} close={()=>configure(false)}/>
             </Suspense>}
           </>}
@@ -296,15 +297,15 @@ function Mute({id}:{id:string}) {
         show(await window.desktop.mute(id,!muted))
         selected(await window.desktop.completionSound(id))
       } catch (e) { fail(explain(e)) } finally { setBusy(false) }
-    }}>{muted ? '恢复此会话通知' : '本次运行静音此会话'}</button>}
+    }}>{muted ? uiText('恢复此会话通知', "Unmute this session") : uiText('本次运行静音此会话', "Mute session until restart")}</button>}
     {tone && <>
-      <label>完成提示音 <select disabled={busy} value={tone.selected}
+      <label>{uiText("完成提示音", "Completion sound")} <select disabled={busy} value={tone.selected}
         onChange={event=>void change(event.target.value as CompletionSound)}>
         {Object.entries(sounds).map(([key,label])=><option key={key} value={key}>{label}</option>)}
       </select></label>
       <button disabled={busy || !tone.enabled || tone.selected==='off'}
-        onClick={()=>void change(tone.selected,true)}>试听系统通知</button>
-      {!tone.enabled && <small>要试听，请开启后台完成通知和声音，并取消当前会话静音。</small>}
+        onClick={()=>void change(tone.selected,true)}>{uiText("试听系统通知", "Preview notification")}</button>
+      {!tone.enabled && <small>{uiText("要试听，请开启后台完成通知和声音，并取消当前会话静音。", "Enable background completion notifications and sound, then unmute this session.")}</small>}
     </>}
     {error && <small role="alert">{error}</small>}
   </>

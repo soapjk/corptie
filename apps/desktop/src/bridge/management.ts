@@ -1,3 +1,4 @@
+import { uiText } from './locale'
 import type { Control, Listing } from './api'
 
 export type Run = { runId: string; status: string; triggerKind?: string; scheduledFor?: string; startedAt?: string; completedAt?: string }
@@ -87,18 +88,18 @@ export function usageSummary(rows: UsageReading[]) {
     if (!reported.length || reported.some(row => row[key] === null)) return null
     return reported.reduce((a, row) => a + row[key]!, 0)
   }
-  const coverage = !turns ? '无记录' : !measured ? '未回报逐轮用量 · ' + turns + ' 轮'
-    : '已统计 ' + measured + ' / ' + turns + ' 轮'
+  const coverage = !turns ? uiText('无记录', "No records") : !measured ? uiText('未回报逐轮用量 · ', "Per-turn usage missing · ") + turns + uiText(' 轮', " turns")
+    : uiText('已统计 ', "Recorded ") + measured + ' / ' + turns + uiText(' 轮', " turns")
   return { total: sum('total'), turns, measured, coverage, partial: measured > 0 && measured < turns, sum }
 }
 
 export function syncRestriction(tree: Tree, writable: boolean) {
-  if (!writable) return '当前设备仅可查看'
-  if (tree.isMain || tree.maintenance) return '维护分支'
-  if (tree.managed) return '请在所属任务中同步'
-  if (tree.availability !== 'available' || !tree.headOid || !tree.branchName) return '分支状态不可用'
-  if (tree.dirty !== false) return tree.dirty ? '请先提交本地改动' : '工作区状态未知'
-  if (tree.behindMain === 0) return '已是最新'
+  if (!writable) return uiText('当前设备仅可查看', "Read only on this device")
+  if (tree.isMain || tree.maintenance) return uiText('维护分支', "Maintenance branch")
+  if (tree.managed) return uiText('请在所属任务中同步', "Sync in the owning task")
+  if (tree.availability !== 'available' || !tree.headOid || !tree.branchName) return uiText('分支状态不可用', "Branch status unavailable")
+  if (tree.dirty !== false) return tree.dirty ? uiText('请先提交本地改动', "Commit local changes first") : uiText('工作区状态未知', "Workspace state unknown")
+  if (tree.behindMain === 0) return uiText('已是最新', "Up to date")
   return ''
 }
 export function previewImage(v: Version) {

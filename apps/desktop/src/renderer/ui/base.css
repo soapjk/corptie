@@ -197,6 +197,7 @@ button.more {display:flex;margin:6px auto;color:var(--soft);font-size:12px}
   border: 0; overflow-wrap: anywhere; align-items: stretch;
 }
 .operation-panel { max-height: 68vh; padding: 2px; overflow: auto; overscroll-behavior: contain }
+.operation-panel .segmented { flex-wrap:wrap; min-width:0 }
 .operation-panel section { padding: 10px; border-radius: 10px; background: color-mix(in srgb, currentColor 5%, transparent) }
 .operation-panel footer, .session-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
 .operation-panel footer { justify-content: flex-end; padding-top: 6px }

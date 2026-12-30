@@ -3,7 +3,14 @@ import { pipeline } from "node:stream/promises";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
+import { isAbsolute, posix, win32 } from "node:path";
+
+export function openSshTool(name, platform=process.platform) {
+  if (!["ssh","ssh-keygen","ssh-keyscan"].includes(name)) throw new TypeError("Invalid OpenSSH tool");
+  return platform==="win32" ? win32.join(process.env.SystemRoot || "C:\\Windows","System32","OpenSSH",name+".exe") :
+    "/usr/bin/"+name;
+}
+export const emptySshConfig = process.platform==="win32" ? "none" : "/dev/null";
 import { parseWindowsHealth, windowsControlActions, windowsHostHeader, windowsHostSubsystem } from "./windowsHostProtocol.mjs";
 
 export class RemoteWorkspaceError extends Error {
@@ -159,7 +166,7 @@ while True:
   }
 
   #channel(args) {
-    const child = this.spawnProcess("/usr/bin/ssh", args, { stdio: ["pipe","pipe","pipe"], shell: false, env: sshClientEnvironment() });
+    const child = this.spawnProcess(openSshTool("ssh"), args, { windowsHide:true, stdio: ["pipe","pipe","pipe"], shell: false, env: sshClientEnvironment() });
     const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
     let diagnostic;
     child.stderr.on("data", chunk => { diagnostic ??= sshFailureCode(chunk); });
@@ -181,7 +188,7 @@ while True:
   #run(args, stdin, signal, timeoutMs, onOutput) {
     return new Promise((resolve) => {
       let child;
-      try { child = this.spawnProcess("/usr/bin/ssh", args, { stdio: ["pipe", "pipe", "pipe"], shell: false, env: sshClientEnvironment() }); }
+      try { child = this.spawnProcess(openSshTool("ssh"), args, { windowsHide:true, stdio: ["pipe", "pipe", "pipe"], shell: false, env: sshClientEnvironment() }); }
       catch (error) { logError("ssh.spawn", error, { stage: "spawn" }); resolve(notStarted("spawn_failed")); return; }
       const stdout = [];
       let bytes = 0;
@@ -279,7 +286,7 @@ export function sshConnectionArguments(connection, command) {
     "-T", "-F", connection.configPath,
     "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
     "-o", `UserKnownHostsFile=${sshConfigPath(connection.knownHostsPath)}`,
-    "-o", "GlobalKnownHostsFile=/dev/null",
+    "-o", "GlobalKnownHostsFile="+emptySshConfig,
     "-o", `HostKeyAlias=${connection.hostKeyAlias}`,
     "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no",
     "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
@@ -299,7 +306,7 @@ export function windowsHostArguments(connection, probe = false) {
 function validateConnection(connection) {
   if (!connection || typeof connection !== "object") invalid("connection");
   for (const field of ["configPath", "knownHostsPath"]) {
-    if (typeof connection[field] !== "string" || !connection[field].startsWith("/") || /[\0\r\n]/u.test(connection[field])) invalid(field);
+    if (typeof connection[field] !== "string" || (!isAbsolute(connection[field]) && !(field==="configPath" && connection[field]===emptySshConfig)) || /[\0\r\n]/u.test(connection[field])) invalid(field);
   }
   for (const field of ["hostAlias", "hostKeyAlias"]) {
     if (typeof connection[field] !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$/u.test(connection[field])) invalid(field);
@@ -326,5 +333,6 @@ export function sshClientEnvironment(environment = process.env) {
   // OpenSSH SendEnv must never export backend/Provider secrets. Keep only the
   // small local authentication/runtime environment; ForwardAgent is disabled.
   const allowed = ["PATH", "HOME", "USER", "LOGNAME", "SSH_AUTH_SOCK", "TMPDIR", "LANG", "LC_CTYPE"];
+  if (process.platform==="win32") allowed.push("SystemRoot","USERPROFILE","TEMP","TMP","ProgramData","LOCALAPPDATA");
   return Object.fromEntries(allowed.filter((key) => typeof environment[key] === "string").map((key) => [key, environment[key]]));
 }

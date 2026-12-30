@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { useRef, useState } from 'react'
 import { Check, ShieldCheck, MessageSquareText } from 'lucide-react'
 import type { Command, Message } from '../../../bridge/api'
@@ -5,9 +6,9 @@ import { validAnswers } from '../../../bridge/answers'
 import { cn, explain } from '../../ui/common'
 
 type Response = Extract<Command, { itemId: string }>
-const states = new Map(Object.entries({ submitted: '已提交', completed: '已完成', resolved: '已处理',
-  expired: '已失效', cancelled: '已取消', dispatching: '提交中', confirmed: '已确认', rejected: '已拒绝',
-  unknown: '结果待确认，请刷新会话后查看。' }))
+const states = new Map(Object.entries({ submitted: uiText('已提交', "Submitted"), completed: uiText('已完成', "Completed"), resolved: uiText('已处理', "Handled"),
+  expired: uiText('已失效', "Expired"), cancelled: uiText('已取消', "Cancelled"), dispatching: uiText('提交中', "Submitting"), confirmed: uiText('已确认', "Confirmed"), rejected: uiText('已拒绝', "Denied"),
+  unknown: uiText('结果待确认，请刷新会话后查看。', "Result unconfirmed. Refresh the session to check.") }))
 
 function useSubmission(id: string) {
   const [state, update] = useState('')
@@ -37,10 +38,10 @@ function useSubmission(id: string) {
 export function CancelQueued({ id, row, enabled }: { id: string; row: Message; enabled: boolean }) {
   const { state, error, send } = useSubmission(id)
   return <div className="queue-action">
-    <small>{states.get(state) ?? (row.userMessageStatus === 'paused' ? '排队已暂停'
-      : row.queuePosition ? '排队第 ' + row.queuePosition + ' 位' : '排队中')}</small>
+    <small>{states.get(state) ?? (row.userMessageStatus === 'paused' ? uiText('排队已暂停', "Queue paused")
+      : row.queuePosition ? uiText('排队第 ', "Queue position ") + row.queuePosition + uiText(' 位', " ") : uiText('排队中', "Queued"))}</small>
     {enabled && row.queuedMessageOperationId && !state && <button
-      onClick={() => void send({ op: 'cancelQueued', itemId: row.id })}>取消排队</button>}
+      onClick={() => void send({ op: 'cancelQueued', itemId: row.id })}>{uiText("取消排队", "Leave queue")}</button>}
     {error && <small role="alert">{error}</small>}
   </div>
 }
@@ -68,10 +69,10 @@ export function Decision({ id, row, live, collaboration }: {
       change({})
     }
   }
-  const result = status !== 'pending' ? states.get(status ?? '') ?? '此操作已不可用' : states.get(state)
+  const result = status !== 'pending' ? states.get(status ?? '') ?? uiText('此操作已不可用', "Action no longer available") : states.get(state)
   return <article className="decision">
     <h3>{input ? <MessageSquareText size={16}/> : <ShieldCheck size={16}/>}
-      {input ? '需要你的回复' : channel ? '协作请求' : '操作审批'}
+      {input ? uiText('需要你的回复', "Your reply is needed") : channel ? uiText('协作请求', "Collaboration request") : uiText('操作审批', "Action approval")}
       {result && <small role="status">{result}</small>}</h3>
     {row.text && !input?.questions.some(q => q.question === row.text) && <p className="plain">{row.text}</p>}
     {input ? <>
@@ -81,7 +82,7 @@ export function Decision({ id, row, live, collaboration }: {
           Object.hasOwn(values, q.id) ? values[q.id] : []
         return <fieldset key={q.id} disabled={disabled}>
           <legend>{q.header && <strong>{q.header} · </strong>}{q.question}
-            {multi && <small> 可多选</small>}{q.required === false && <small> 选填</small>}</legend>
+            {multi && <small> {uiText("可多选", "Select multiple")}</small>}{q.required === false && <small> {uiText("选填", "Optional")}</small>}</legend>
           {q.options?.map(o => {
             const checked = selected.includes(o.label)
             return <button key={o.label} aria-pressed={checked} onClick={() => {
@@ -94,7 +95,7 @@ export function Decision({ id, row, live, collaboration }: {
           })}
           {(!q.options || q.isOther) && status === 'pending' && !state &&
             <input aria-label={q.question} type={q.isSecret ? 'password' : 'text'} autoComplete="off"
-              placeholder={q.options ? '填写其他答案' : '输入回答'} maxLength={4000}
+              placeholder={q.options ? uiText('填写其他答案', "Other answer") : uiText('输入回答', "Enter your answer")} maxLength={4000}
               value={Object.hasOwn(other, q.id) ? other[q.id] : ''} onChange={e => {
                 edit({ ...other, [q.id]: e.target.value })
                 if (!multi && e.target.value) change({ ...values, [q.id]: [] })
@@ -102,13 +103,13 @@ export function Decision({ id, row, live, collaboration }: {
         </fieldset>
       })}
       {status === 'pending' && !state && <div className="choices">
-        <button className="primary" disabled={disabled || !validAnswers(input, answers)} onClick={() => void answer('submit')}>提交回答</button>
-        {input.canCancel && <button disabled={disabled} onClick={() => void answer('cancel')}>取消回答</button>}
+        <button className="primary" disabled={disabled || !validAnswers(input, answers)} onClick={() => void answer('submit')}>{uiText("提交回答", "Submit answer")}</button>
+        {input.canCancel && <button disabled={disabled} onClick={() => void answer('cancel')}>{uiText("取消回答", "Cancel answer")}</button>}
       </div>}
     </> : channel ? <div className="choices">
       {(['confirm','reject'] as const).map(decision => <button key={decision} disabled={disabled}
-        onClick={() => void send({ op: 'collaboration', itemId: row.id, decision })}>{decision === 'confirm' ? '确认协作' : '拒绝'}</button>)}
-      {!collaboration && <small>配对设备未开放协作确认</small>}
+        onClick={() => void send({ op: 'collaboration', itemId: row.id, decision })}>{decision === 'confirm' ? uiText('确认协作', "Confirm collaboration") : uiText('拒绝', "Reject")}</button>)}
+      {!collaboration && <small>{uiText("配对设备未开放协作确认", "Collaboration approval unavailable on paired device")}</small>}
     </div> : <div className="choices">{row.options?.map(option =>
       <button key={option.id} disabled={disabled} className={cn(choice === option.id && 'primary')}
         onClick={async () => {

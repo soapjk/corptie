@@ -1,3 +1,4 @@
-export const sounds = {default:'系统默认',message:'消息',mail:'邮件',reminder:'提醒',sms:'短信',off:'关闭'} as const
+import { uiText } from './locale'
+export const sounds = {default:uiText('系统默认', "System default"),message:uiText('消息', "Message"),mail:uiText('邮件', "Mail"),reminder:uiText('提醒', "Reminder"),sms:uiText('短信', "Text message"),off:uiText('关闭', "Off")} as const
 export type CompletionSound = keyof typeof sounds
 export type SoundChoice = {selected:CompletionSound;enabled:boolean}

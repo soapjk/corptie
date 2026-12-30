@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { useEffect, useRef, useState } from 'react'
 import { Mic, Square, X } from 'lucide-react'
 import { encodeVoice } from '../../../client/voice'
@@ -67,7 +68,7 @@ export function VoiceRecorder({ id, disabled, busy, onBusy, finish, fail }: {
       capture.recorder = recorder
       const chunks: Blob[] = []
       recorder.ondataavailable = event => chunks.push(event.data)
-      recorder.onerror = () => { if (current.current === capture) { cancel(); fail('录音失败，请检查输入设备。') } }
+      recorder.onerror = () => { if (current.current === capture) { cancel(); fail(uiText('录音失败，请检查输入设备。', "Recording failed. Check the input device.")) } }
       recorder.onstop = async () => {
         if (current.current !== capture) return
         release(capture)
@@ -75,7 +76,7 @@ export function VoiceRecorder({ id, disabled, busy, onBusy, finish, fail }: {
         try {
           const dataBase64 = await encode(new Blob(chunks, { type: recorder.mimeType }))
           if (current.current === capture) finish({ model, dataBase64 })
-        } catch { if (current.current === capture) fail('请录制 0.25 到 30 秒的语音。') }
+        } catch { if (current.current === capture) fail(uiText('请录制 0.25 到 30 秒的语音。', "Record between 0.25 and 30 seconds.")) }
         finally { if (current.current === capture) cancel() }
       }
       recorder.start()
@@ -84,12 +85,12 @@ export function VoiceRecorder({ id, disabled, busy, onBusy, finish, fail }: {
     } catch (e) {
       if (current.current !== capture) return
       cancel()
-      fail(e instanceof DOMException ? '麦克风不可用，请检查系统权限和输入设备。' : explain(e))
+      fail(e instanceof DOMException ? uiText('麦克风不可用，请检查系统权限和输入设备。', "Microphone unavailable. Check permissions and the input device.") : explain(e))
     }
   }
   return busy ? <span ref={controls} className="record-controls">
     {recording ? <button className="record-stop" onClick={() => current.current && release(current.current)}>
-      <Square size={11} fill="currentColor"/>结束录音</button> : <small role="status">处理中</small>}
-    <IconButton label="取消录音" onClick={cancel}><X size={14}/></IconButton>
-  </span> : <IconButton label="录制语音" disabled={disabled} onClick={start}><Mic size={16}/></IconButton>
+      <Square size={11} fill="currentColor"/>{uiText("结束录音", "Finish recording")}</button> : <small role="status">{uiText("处理中", "Processing")}</small>}
+    <IconButton label={uiText("取消录音", "Cancel recording")} onClick={cancel}><X size={14}/></IconButton>
+  </span> : <IconButton label={uiText("录制语音", "Record a voice message")} disabled={disabled} onClick={start}><Mic size={16}/></IconButton>
 }

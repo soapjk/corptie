@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { useRef, type ReactNode, type PointerEvent } from 'react'
 import { ChevronRight, Plus } from 'lucide-react'
 import { Badge, IconButton } from '../../ui/common'
@@ -72,9 +73,9 @@ export function ProjectGroups({ items, expanded, toggle, reorder, render, create
           onClick={e => { if (!ignore.current || e.detail === 0) toggle(p.id); ignore.current = false }}>
           <Badge project={p}/><span className="clip">{p.name}</span>
           <ProjectMarkers project={p}/><ChevronRight size={12} className="chevron" aria-hidden="true"/>
-          {!open && group.unread && <span className="unread" aria-label="有未读会话"/>}
+          {!open && group.unread && <span className="unread" aria-label={uiText("有未读会话", "Unread sessions")}/>}
         </button>
-        {create && known.has(p.id) && <IconButton label={'在「' + p.name + '」中新建会话'} onClick={() => create(p)}>
+        {create && known.has(p.id) && <IconButton label={uiText('在「', "New session in 「") + p.name + uiText('」中新建会话', "」")} onClick={() => create(p)}>
           <Plus size={14}/>
         </IconButton>}
       </div>

@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import {useOperationResult} from '../../app/Notifications'
 import {useRef,useState} from 'react'
 import type {Project,Session} from '../../../bridge/api'
@@ -9,7 +10,7 @@ type Detail = Extract<ProjectResult,{kind:'info'}>['info']
 type Preview = Extract<ProjectResult,{kind:'preview'}>['page']
 type Selected = Extract<ProjectOperation,{op:'submit'}>['selected']
 type Receipt = Extract<ProjectResult,{kind:'progress'}>['receipt']
-const state = {pending:'正在清理',deleted:'已删除',retained:'已保留',attention:'需要处理'}
+const state = {pending:uiText('正在清理', "Cleaning up"),deleted:uiText('已删除', "Deleted"),retained:uiText('已保留', "Kept"),attention:uiText('需要处理', "Needs attention")}
 type Props = {projects:Project[]; devices:Device[]; initial?:string; archive?:Session; close:()=>void; refresh:()=>void}
 
 export function ProjectSettings({projects,devices,initial,archive,close,refresh}:Props) {
@@ -19,16 +20,16 @@ export function ProjectSettings({projects,devices,initial,archive,close,refresh}
   const [discard,ask] = useState(false)
   const current = projects.find(p=>p.id===id)
   const device = devices.find(d=>d.scope===scopeOf(id ?? ''))
-  return <Modal label={archive?'清理归档会话':'项目管理'} close={()=>{if(!busy) dirty ? ask(true) : close()}}>
+  return <Modal label={archive?uiText('清理归档会话', "Clean up archived sessions"):uiText('项目管理', "Manage projects")} close={()=>{if(!busy) dirty ? ask(true) : close()}}>
     <div className="operation-panel">
-      {discard && <section><strong>放弃未保存的项目信息？</strong><footer>
-        <button onClick={()=>ask(false)}>继续编辑</button><button onClick={close}>放弃修改</button>
+      {discard && <section><strong>{uiText("放弃未保存的项目信息？", "Discard unsaved project changes?")}</strong><footer>
+        <button onClick={()=>ask(false)}>{uiText("继续编辑", "Keep editing")}</button><button onClick={close}>{uiText("放弃修改", "Discard changes")}</button>
       </footer></section>}
-      {!archive && <label>项目与设备<select value={id} disabled={busy || dirty} onChange={e=>select(e.target.value)}>
+      {!archive && <label>{uiText("项目与设备", "Project and device")}<select value={id} disabled={busy || dirty} onChange={e=>select(e.target.value)}>
         {projects.map(p=><option key={p.id} value={p.id}>{p.name} · {p.device?.name || devices.find(d=>d.scope===scopeOf(p.id))?.name}</option>)}
       </select></label>}
       {current && device ? <ProjectDetail key={current.id} device={device} project={current} archive={archive}
-        close={close} refresh={refresh} lock={lock} busy={busy || discard} mark={mark} dirty={dirty}/> : <p role="alert">项目或授权已变化，请重新选择。</p>}
+        close={close} refresh={refresh} lock={lock} busy={busy || discard} mark={mark} dirty={dirty}/> : <p role="alert">{uiText("项目或授权已变化，请重新选择。", "Project or permissions changed. Choose again.")}</p>}
     </div>
   </Modal>
 }
@@ -59,7 +60,7 @@ function ProjectDetail({project,device,archive,refresh,lock,busy,mark,dirty,clos
       if (result.kind === 'deleted') { refresh(); close(); return }
       if (result.kind === 'saved') {
         select(undefined)
-        note(action.op === 'switch' ? '已切换维护分支至 '+action.maintenance.branch : result.state ? '修复结果 · '+result.state : '项目已更新')
+        note(action.op === 'switch' ? uiText('已切换维护分支至 ', "Maintenance branch changed to ")+action.maintenance.branch : result.state ? uiText('修复结果 · ', "Repair result · ")+result.state : uiText('项目已更新', "Project updated"))
         mark(false)
         retry()
         refresh()
@@ -71,7 +72,7 @@ function ProjectDetail({project,device,archive,refresh,lock,busy,mark,dirty,clos
       const uncertain = /UNCERTAIN|CONNECTION_FAILED|INVALID_RESPONSE|TIMEOUT/.test(String(e))
       if (action.op === 'submit' && !uncertain) remember(undefined)
       if (uncertain && ['switch','deleteProject'].includes(action.op)) freeze(true)
-      fail(uncertain?'尚未确认主机处理结果，请核对原请求后再操作。':explain(e))
+      fail(uncertain?uiText('尚未确认主机处理结果，请核对原请求后再操作。', "Host result unknown. Check the original request before proceeding."):explain(e))
     } finally {inFlight.current=false;lock(false)}
   }
   if (value?.kind !== 'info') return <Status error={loadingError} retry={retry}/>
@@ -79,38 +80,38 @@ function ProjectDetail({project,device,archive,refresh,lock,busy,mark,dirty,clos
   const label = info.project.name
   return <fieldset disabled={busy}>
     <strong>{device.name} · {label}</strong>
-    {info.project.maintenanceBranch && <small>维护分支 · {info.project.maintenanceBranch}</small>}
+    {info.project.maintenanceBranch && <small>{uiText("维护分支 ·", "Maintenance branch ·")} {info.project.maintenanceBranch}</small>}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="warning">{error}</p>}
-    {unknown ? <button onClick={()=>{select(undefined);freeze(false);fail('');retry();refresh()}}>重新读取项目状态</button>
+    {unknown ? <button onClick={()=>{select(undefined);freeze(false);fail('');retry();refresh()}}>{uiText("重新读取项目状态", "Reload project status")}</button>
     : special === 'branch' ? <MaintenanceBranch call={call} run={run} cancel={()=>select(undefined)}/>
     : special === 'delete' && info.project.deletionImpact ? <>
-      <strong>删除项目「{label}」</strong>
-      <p>项目下有 {info.project.deletionImpact.tasks} 个任务会话，含 {info.project.deletionImpact.archived} 个归档会话。删除项目会移除项目记录和关联配置，此操作无法撤销。</p>
-      <label>输入完整项目名称确认<input value={confirmName} onChange={e=>typeName(e.target.value)}/></label>
-      <footer><button onClick={()=>select(undefined)}>取消</button>
+      <strong>{uiText("删除项目「", "Delete project 「")}{label}」</strong>
+      <p>{uiText("项目下有", "This project has ")} {info.project.deletionImpact.tasks} {uiText("个任务会话，含", " task sessions, including ")} {info.project.deletionImpact.archived} {uiText("个归档会话。删除项目会移除项目记录和关联配置，此操作无法撤销。", " archived. Deletion permanently removes the project record and settings.")}</p>
+      <label>{uiText("输入完整项目名称确认", "Enter the full project name to confirm")}<input value={confirmName} onChange={e=>typeName(e.target.value)}/></label>
+      <footer><button onClick={()=>select(undefined)}>{uiText("取消", "Cancel")}</button>
         <button disabled={confirmName !== label || !info.actions.delete?.available} onClick={()=>void run({op:'deleteProject',confirmed:true,
-          requestId:crypto.randomUUID(),expectedImpact:info.project.deletionImpact!.stamp,name:label})}>确认删除项目</button></footer>
+          requestId:crypto.randomUUID(),expectedImpact:info.project.deletionImpact!.stamp,name:label})}>{uiText("确认删除项目", "Confirm project deletion")}</button></footer>
     </> : pending ? <>
-      <strong>{pending.receipt?.finished?'清理已结束':'等待主机确认'} · {pending.selected.length} 项</strong>
-      <small>请求编号 {pending.requestId}</small>
+      <strong>{pending.receipt?.finished?uiText('清理已结束', "Cleanup finished"):uiText('等待主机确认', "Awaiting host confirmation")} · {pending.selected.length} {uiText("项", " items")}</strong>
+      <small>{uiText("请求编号", "Request ID")} {pending.requestId}</small>
       {pending.receipt?.items.map(row=><section key={row.logicalSessionId}>
         <strong>{pending.selected.find(t=>t.logicalSessionId===row.logicalSessionId)?.title}</strong>
         <small>{state[row.state]} · {row.logicalSessionId} {row.reason}</small>
       </section>)}
       {!pending.receipt?.finished ? <button onClick={()=>void run({op:'progress',requestId:pending.requestId,
-        owners:pending.selected.map(t=>t.logicalSessionId)})}>查询原请求进度</button> :
-        !archive && <button onClick={()=>{remember(undefined);fail('')}}>重新预检剩余会话</button>}
+        owners:pending.selected.map(t=>t.logicalSessionId)})}>{uiText("查询原请求进度", "Check original request")}</button> :
+        !archive && <button onClick={()=>{remember(undefined);fail('')}}>{uiText("重新预检剩余会话", "Check remaining sessions again")}</button>}
     </> : cleanup ? <>
-      {!archive && <button onClick={()=>{show(false);fail('')}}>返回项目信息</button>}
+      {!archive && <button onClick={()=>{show(false);fail('')}}>{uiText("返回项目信息", "Back to project")}</button>}
       <Cleanup {...{archive,label,call,run}}/>
     </> : <>
       <EditProject key={revision} {...{info,run,mark,dirty}}/>
       {info.project.maintenanceEditable && info.actions.edit.available && <button disabled={dirty}
-        onClick={()=>{select('branch');fail('');note('')}}>管理维护分支…</button>}
+        onClick={()=>{select('branch');fail('');note('')}}>{uiText("管理维护分支…", "Manage maintenance branch…")}</button>}
       {device.projectDeletion && info.project.deletionImpact && <button disabled={dirty || !info.actions.delete?.available}
-        onClick={()=>{typeName('');select('delete');fail('');note('')}}>查看项目删除影响…</button>}
-      {device.sessionCleanup && <button disabled={dirty} onClick={()=>{show(true);fail('');note('')}}>预检活动会话批量清理</button>}
+        onClick={()=>{typeName('');select('delete');fail('');note('')}}>{uiText("查看项目删除影响…", "Review deletion impact…")}</button>}
+      {device.sessionCleanup && <button disabled={dirty} onClick={()=>{show(true);fail('');note('')}}>{uiText("预检活动会话批量清理", "Review active session cleanup")}</button>}
     </>}
   </fieldset>
 }
@@ -126,19 +127,19 @@ function EditProject({info,run,mark,dirty}:{info:Detail;run:Run;mark:(on:boolean
   }
   return <>
     <fieldset disabled={repair || !info.actions.edit.available}>
-      <label>项目名称<input value={draft.name} maxLength={512} onChange={e=>edit({...draft,name:e.target.value})}/></label>
-      <label>项目说明<textarea rows={4} maxLength={16000} value={draft.description} onChange={e=>edit({...draft,description:e.target.value})}/></label>
-      <label>标签，每行一个<textarea rows={2} value={draft.tags.join('\n')}
+      <label>{uiText("项目名称", "Project name")}<input value={draft.name} maxLength={512} onChange={e=>edit({...draft,name:e.target.value})}/></label>
+      <label>{uiText("项目说明", "Project description")}<textarea rows={4} maxLength={16000} value={draft.description} onChange={e=>edit({...draft,description:e.target.value})}/></label>
+      <label>{uiText("标签，每行一个", "Tags, one per line")}<textarea rows={2} value={draft.tags.join('\n')}
         onChange={e=>edit({...draft,tags:e.target.value.split('\n')})}/></label>
-      <footer><button disabled={!dirty} onClick={()=>edit(before)}>撤销修改</button>
+      <footer><button disabled={!dirty} onClick={()=>edit(before)}>{uiText("撤销修改", "Undo changes")}</button>
         <button disabled={!dirty || !draft.name.trim() || draft.tags.length>100 || draft.tags.some(t=>t.length>128)}
           onClick={()=>void run({op:'update',before,patch:{...draft,name:draft.name.trim(),
-            tags:[...new Set(draft.tags.map(t=>t.trim()).filter(Boolean))]},requestId:crypto.randomUUID(),confirmed:true})}>保存项目信息</button></footer>
+            tags:[...new Set(draft.tags.map(t=>t.trim()).filter(Boolean))]},requestId:crypto.randomUUID(),confirmed:true})}>{uiText("保存项目信息", "Save project")}</button></footer>
     </fieldset>
     {info.actions.repairLocalState?.available && (repair ? <section>
-      <p>将由目标主机修复「{name}」的本地状态。</p>
-      <footer><button onClick={()=>ask(false)}>取消</button><button onClick={()=>void run({op:'repair',name,requestId:crypto.randomUUID(),confirmed:true})}>确认修复</button></footer>
-    </section> : <button disabled={dirty} onClick={()=>ask(true)}>修复项目本地状态</button>)}
+      <p>{uiText("将由目标主机修复「", "The host will repair local state for 「")}{name}{uiText("」的本地状态。", "」.")}</p>
+      <footer><button onClick={()=>ask(false)}>{uiText("取消", "Cancel")}</button><button onClick={()=>void run({op:'repair',name,requestId:crypto.randomUUID(),confirmed:true})}>{uiText("确认修复", "Confirm repair")}</button></footer>
+    </section> : <button disabled={dirty} onClick={()=>ask(true)}>{uiText("修复项目本地状态", "Repair project state")}</button>)}
   </>
 }
 
@@ -157,26 +158,26 @@ function Cleanup({archive,label,call,run}:{archive?:Session;label:string;call:(o
     !row.pinned && row.state==='eligible' ? [{logicalSessionId:row.logicalSessionId,sessionId:row.sessionId,stamp:row.stamp,title:row.title}] : [])
   const phrase = archive ? selected[0]?.title : label
   return <>
-    <strong>{archive?'归档会话删除预检':'活动会话批量清理预检'}</strong>
-    {!page.items.length && <p>没有可检查的会话。</p>}
+    <strong>{archive?uiText('归档会话删除预检', "Review archived session deletion"):uiText('活动会话批量清理预检', "Review active session cleanup")}</strong>
+    {!page.items.length && <p>{uiText("没有可检查的会话。", "No sessions to check.")}</p>}
     {page.items.filter(row=>!review || ids.has(row.logicalSessionId)).map(row=><section key={row.logicalSessionId}>
       <button aria-pressed={ids.has(row.logicalSessionId)} disabled={review || row.state!=='eligible' || row.pinned}
         onClick={()=>{const next=new Set(ids);if(!next.delete(row.logicalSessionId)) next.add(row.logicalSessionId);choose(next)}}>
-        {ids.has(row.logicalSessionId)?'已选 · ':''}{row.title || row.logicalSessionId}
+        {ids.has(row.logicalSessionId)?uiText('已选 · ', "Selected · "):''}{row.title || row.logicalSessionId}
       </button>
-      <small>{row.logicalSessionId} · {row.pinned?'已置顶，保留':row.reason || '可选，主机将在执行前复核'}</small>
+      <small>{row.logicalSessionId} · {row.pinned?uiText('已置顶，保留', "Pinned, retained"):row.reason || uiText('可选，主机将在执行前复核', "Eligible, subject to a final host check")}</small>
     </section>)}
     {review ? <>
-      <p className="warning">将永久删除选中的 {selected.length} 个会话及其执行记录，并按主机策略处理关联文件和专用工作树。无法撤销。</p>
-      <label>输入{archive?'会话':'项目'}名称「{phrase}」以确认<input value={typed} autoComplete="off" onChange={e=>write(e.target.value)}/></label>
-      <footer><button onClick={()=>{inspect(false);write('')}}>返回选择</button>
+      <p className="warning">{uiText("将永久删除选中的", "Permanently delete ")} {selected.length} {uiText("个会话及其执行记录，并按主机策略处理关联文件和专用工作树。无法撤销。", " sessions and their execution records. The host will handle related files and dedicated worktrees. This cannot be undone.")}</p>
+      <label>{uiText("输入", "Input")}{archive?uiText('会话', "Session"):uiText('项目', "Project")}{uiText("名称「", " name 「")}{phrase}{uiText("」以确认", "」 to confirm")}<input value={typed} autoComplete="off" onChange={e=>write(e.target.value)}/></label>
+      <footer><button onClick={()=>{inspect(false);write('')}}>{uiText("返回选择", "Back to selection")}</button>
         <button disabled={!selected.length || typed!==phrase} onClick={()=>void run({op:'submit',intent:archive?'single':'batch',name:label,
-          requestId:crypto.randomUUID(),selected,confirmed:true})}>确认永久删除所选会话</button></footer>
+          requestId:crypto.randomUUID(),selected,confirmed:true})}>{uiText("确认永久删除所选会话", "Permanently delete selected sessions")}</button></footer>
     </> : <footer>
-      {cursor && <button disabled={!!ids.size} onClick={()=>reset()}>回到第一页</button>}
-      {page.next && <button disabled={!!ids.size} onClick={()=>reset(page.next!)}>下一页</button>}
-      <button onClick={()=>reset(cursor)}>重新预检</button>
-      <button disabled={!selected.length} onClick={()=>inspect(true)}>复核所选 {selected.length} 项</button>
+      {cursor && <button disabled={!!ids.size} onClick={()=>reset()}>{uiText("回到第一页", "First page")}</button>}
+      {page.next && <button disabled={!!ids.size} onClick={()=>reset(page.next!)}>{uiText("下一页", "Next page")}</button>}
+      <button onClick={()=>reset(cursor)}>{uiText("重新预检", "Check again")}</button>
+      <button disabled={!selected.length} onClick={()=>inspect(true)}>{uiText("复核所选", "Review selected ")} {selected.length} {uiText("项", " items")}</button>
     </footer>}
   </>
 }
@@ -191,17 +192,17 @@ function MaintenanceBranch({call,run,cancel}:{call:(op:ProjectOperation)=>Promis
   const [error,fail] = useState('')
   const [version,bump] = useState(0)
   const data = useLoad(()=>call({op:'branches'}),String(version))
-  if (data.value?.kind !== 'branches') return <><Status error={data.error} retry={()=>bump(v=>v+1)}/><button onClick={cancel}>返回</button></>
+  if (data.value?.kind !== 'branches') return <><Status error={data.error} retry={()=>bump(v=>v+1)}/><button onClick={cancel}>{uiText("返回", "Back")}</button></>
   const opts = data.value.options
-  if (!opts.git) return <><p>此项目没有可用的 Git 仓库。</p><button onClick={cancel}>返回</button></>
+  if (!opts.git) return <><p>{uiText("此项目没有可用的 Git 仓库。", "No Git repository available for this project.")}</p><button onClick={cancel}>{uiText("返回", "Back")}</button></>
   if (review) {
     const {result,maintenance} = review
     return <section>
       <strong>{result.from} → {result.to}</strong>
-      <p>涉及 {result.sessionCount} 个会话、{result.planCount} 个集成计划和 {result.followCount} 个跟随项。项目讨论的工作目录可能随之更换。</p>
-      <footer><button onClick={()=>inspect(undefined)}>返回选择</button>
+      <p>{uiText("涉及", "Affects ")} {result.sessionCount} {uiText("个会话、", " sessions, ")}{result.planCount} {uiText("个集成计划和", " integration plans and ")} {result.followCount} {uiText("个跟随项。项目讨论的工作目录可能随之更换。", " linked items. The discussion folder may change.")}</p>
+      <footer><button onClick={()=>inspect(undefined)}>{uiText("返回选择", "Back to selection")}</button>
         <button onClick={()=>void run({op:'switch',previewId:result.previewId,maintenance,requestId:crypto.randomUUID(),confirmed:true})}>
-          确认{maintenance.mode === 'create' ? '创建并切换' : '切换'}维护分支</button></footer>
+          {uiText("确认", "Confirm")}{maintenance.mode === 'create' ? uiText('创建并切换', "Create and switch") : uiText('切换', "Switch")}{uiText("维护分支", "Maintenance branch")}</button></footer>
     </section>
   }
   const branches = opts.branches.filter(row=>!row.disabledReason && !opts.taskBranches?.includes(row.name))
@@ -222,15 +223,15 @@ function MaintenanceBranch({call,run,cancel}:{call:(op:ProjectOperation)=>Promis
     finally {wait(false)}
   }
   return <fieldset disabled={pending}>
-    <div className="segmented">{([['local','已有分支'],['create','新建分支'],['remote','跟踪远端']] as const).map(([key,label])=>
+    <div className="segmented">{([['local',uiText('已有分支', "Existing branch")],['create',uiText('新建分支', "New branch")],['remote',uiText('跟踪远端', "Track remote")]] as const).map(([key,label])=>
       <button key={key} aria-pressed={key===mode} onClick={()=>{choose(key);pick('');rename('');fail('')}}>{label}</button>)}</div>
-    <label>{mode === 'create' ? '起点' : '分支'}<select value={selected} onChange={e=>pick(e.target.value)}>
-      <option value="">请选择</option>
+    <label>{mode === 'create' ? uiText('起点', "Starting point") : uiText('分支', "Branch")}<select value={selected} onChange={e=>pick(e.target.value)}>
+      <option value="">{uiText("请选择", "Select")}</option>
       {(mode==='remote' ? opts.remoteBranches : branches.map(row=>row.name)).map(b=><option key={b} value={b}>{b}</option>)}
     </select></label>
-    {mode!=='local' && <label>本地分支名<input value={name} maxLength={512} onChange={e=>rename(e.target.value)}/></label>}
+    {mode!=='local' && <label>{uiText("本地分支名", "Local branch name")}<input value={name} maxLength={512} onChange={e=>rename(e.target.value)}/></label>}
     {error && <p role="alert">{error}</p>}
-    <footer><button onClick={cancel}>返回</button><button disabled={!choice || choice.branch===opts.maintenanceBranch}
-      onClick={()=>choice && void preview(choice)}>{pending ? '预检中…' : '预览影响'}</button></footer>
+    <footer><button onClick={cancel}>{uiText("返回", "Back")}</button><button disabled={!choice || choice.branch===opts.maintenanceBranch}
+      onClick={()=>choice && void preview(choice)}>{pending ? uiText('预检中…', "Checking…") : uiText('预览影响', "Preview impact")}</button></footer>
   </fieldset>
 }

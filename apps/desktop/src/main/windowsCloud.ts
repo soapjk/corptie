@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { app, dialog, safeStorage, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
@@ -159,15 +160,15 @@ export class WindowsCloud {
       const generation = this.generation
       const {devices} = directory.parse(await request(session, '/v1/devices'))
       const peers = selectedCloudDevices(devices, owner, peerIDs ?? []).map(p => approvedDevice.parse(p))
-      const choice = await dialog.showOpenDialog(win, {title:'允许浏览和绑定项目的目录',
+      const choice = await dialog.showOpenDialog(win, {title:uiText('允许浏览和绑定项目的目录', "Folders available for browsing and project binding"),
         properties:['openDirectory'], defaultPath:this.current?.active?.roots[0]?.path})
       if (choice.canceled || !choice.filePaths.length) return null
       const selected = roots.parse(await this.manage({action:'capture', path:choice.filePaths[0]}))
       const decision = await dialog.showMessageBox(win, {type:'question', defaultId:0, cancelId:0,
-        buttons:['取消','允许访问'], message:'仅允许以下设备通过云端查看本机所有项目和会话，并执行任务？',
+        buttons:[uiText('取消', "Cancel"),uiText('允许访问', "Allow access")], message:uiText('仅允许以下设备通过云端查看本机所有项目和会话，并执行任务？', "Allow only these devices to view all local projects and sessions and run tasks through Cloud?"),
         detail:peers.map(p => p.displayName + ' · ' + p.id.slice(0,8)).join('\n') +
-          '\n\n浏览与新建项目目录：' + selected[0].path +
-          '\n目录选择不限制已有项目和会话的可见性。执行工具使用当前 Windows 用户权限。未选设备的本机云端授权将撤销。'})
+          uiText('\n\n浏览与新建项目目录：', "\n\nBrowse and create projects in ") + selected[0].path +
+          uiText('\n目录选择不限制已有项目和会话的可见性。执行工具使用当前 Windows 用户权限。未选设备的本机云端授权将撤销。', "\nFolder rules do not limit visibility of existing projects or sessions. Tools use the current Windows account. Unselected devices lose cloud access to this computer.")})
       if (!decision.response) return null
       if (generation !== this.generation) throw Error('ACCOUNT_CHANGED')
       let record = this.current
