@@ -14,7 +14,7 @@ public struct ExecutionToolFields: View {
 
     nonisolated public static func supports(_ step: ConversationExecutionStep) -> Bool {
         guard let tool = step.tool, step.changeSet == nil, step.plan == nil, step.subagent == nil else { return false }
-        return tool.input?.isEmpty == false || tool.result?.isEmpty == false
+        return tool.input?.isEmpty == false || tool.result?.isEmpty == false || tool.commandOutcome == "output_not_recorded"
     }
 
     public var body: some View {
@@ -26,6 +26,9 @@ public struct ExecutionToolFields: View {
             }
             if let result = step.tool?.result, !result.isEmpty {
                 field(zh ? "输出" : "Output", result)
+            } else if step.tool?.commandOutcome == "output_not_recorded" {
+                Text(zh ? "未记录命令输出" : "Command output was not recorded")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             #if os(macOS)
             Divider()

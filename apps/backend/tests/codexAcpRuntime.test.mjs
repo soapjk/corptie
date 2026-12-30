@@ -9,6 +9,8 @@ import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProvi
 import { createProviderRuntimeRegistryComposition } from "../src/agent-provider/bootstrap/providerRuntimeRegistryComposition.mjs";
 import { createTurnExecutionProbe } from "../src/application/turnExecutionProbeComposition.mjs";
 import { createCodexSessionCommands } from "../src/adapters/codexSessionCommands.mjs";
+import { normalizeStoredItem } from "../src/store/storedTimelinePresentation.mjs";
+import { publicToolExecution } from "../src/utils/toolExecutionProjection.mjs";
 
 function fixture(request, events = []) {
   const calls = [];
@@ -50,6 +52,82 @@ test("Codex uses ACP setup, account isolation, scoped MCP, mode, and exact fork 
   assert.equal(f.calls.at(-1)[1]._meta.jetbrains.air.fork.messageId, "message");
   await f.runtime.close();
   assert.ok(f.connections.every(c => c.closed));
+});
+
+test("terminal chunks stay with their command and only the redacted final preview is published", async t => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  t.after(async () => { prompt.resolve({stopReason:"end_turn"}); await f.runtime.close(); });
+  await f.runtime.startThread({cwd:"/work"});
+  const pending = f.runtime.startTurn("session", "run");
+  await new Promise(resolve => setImmediate(resolve));
+  const options = f.connections[0].options;
+  assert.equal(options.clientCapabilities._meta.terminal_output_delta, true);
+  const notify = (id, update) => options.onUpdate({sessionId:"session",update:{
+    sessionUpdate:"tool_call_update", toolCallId:id, ...update
+  }});
+  const start = (id, command, search = false) => notify(id, { sessionUpdate:"tool_call", kind:search ? "search":"execute",
+    status:"in_progress", title:command, rawInput:{command}, content:search ? [] : [{type:"terminal", terminalId:id}] });
+  const chunk = (id, data, terminal_id=id) => notify(id, {_meta:{terminal_output_delta:{terminal_id,data}}});
+  const end = (id, code, data) => notify(id, {status:code ? "failed" : "completed", _meta:{
+    ...(data && {terminal_output_delta:{terminal_id:id,data}}),terminal_exit:{terminal_id:id,exit_code:code}
+  }});
+  const result = id => publicToolExecution(normalizeStoredItem(f.runtime.liveItemForThread("session", id)).toolExecution);
+  start("exec-a","git status");
+  await pending;
+  start("exec-b","echo hi");
+  const initial = f.events.length;
+  chunk("exec-a","token password=");
+  chunk("exec-b","你好");
+  chunk("exec-a","wrong command","exec-b");
+  chunk("exec-a","do-not-log\n");
+  assert.equal(f.events.length, initial);
+  end("exec-b",0,"\n");
+  end("exec-a",128,"fatal: not a git repository\n");
+  assert.equal(f.events.length,initial+2);
+  assert.equal(result("exec-a").exitCode,128);
+  assert.equal(result("exec-a").status,"failed");
+  assert.equal(result("exec-a").result,"token password=[REDACTED]\nfatal: not a git repository\n");
+  assert.doesNotMatch(JSON.stringify(f.events),/do-not-log|wrong command/);
+  assert.equal(result("exec-b").result,"你好\n");
+  assert.equal(result("exec-b").exitCode,0);
+  start("exec-empty","true");
+  end("exec-empty",0);
+  assert.equal(result("exec-empty").result,null);
+  start("exec-long","make");
+  for (let i=0; i<100; i++) chunk("exec-long","日志".repeat(500)+"\n");
+  end("exec-long",2,"编译失败\n");
+  assert.match(result("exec-long").result,/…[\s\S]*编译失败/);
+  assert.ok(result("exec-long").result.length<=2000);
+  chunk("exec-long","late");
+  assert.equal(f.runtime.sessions.get("session").commandOutput.size,0);
+  for (const [id,cmd,code,text,empty] of [
+    ["miss","rg -n missing Sources",1,"",true],["hit","grep hello target",0,"hello",false],
+    ["denied","rg hello private",2,"permission denied",false],["missing-output","rg test file",1,null,false],
+    ["compound","rg nothere; false",1,"",false],["unsupported","git diff",1,"",false]
+  ]) {
+    start(id,cmd,true);
+    notify(id,{status:code ? "failed":"completed", rawOutput:{exit_code:code,output:text}});
+    assert.equal(result(id).status,code && !empty ? "failed":"completed");
+    assert.equal(result(id).exitCode,code);
+    assert.equal(result(id).commandOutcome,empty ? "no_matches":undefined);
+    assert.equal(result(id).result,text || null);
+  }
+  start("exec-multi","echo ok; rg nothere");
+  end("exec-multi",1,"ok\n");
+  assert.equal(result("exec-multi").status,"failed");
+  assert.equal(result("exec-multi").result,"ok\n");
+  const historical = f.runtime.liveItemForThread("session","exec-a");
+  const raw = JSON.parse(historical.rawMetadataJSON);
+  raw.payload.aggregatedOutput = raw.payload.result = raw.toolExecution.result = historical.id;
+  delete raw.toolExecution.exitCode;
+  const row = { ...historical, rawMetadataJSON:JSON.stringify(raw), text:"$ git status\n\nexec-a" };
+  const old = normalizeStoredItem(row);
+  assert.equal(old.text,"$ git status");
+  assert.equal(publicToolExecution(old.toolExecution).commandOutcome,"output_not_recorded");
+  assert.equal(old.toolExecution.result,null);
+  assert.equal(old.status,"failed");
+  assert.equal(normalizeStoredItem({...row,id:"exec-other"}).toolExecution.result,"exec-a");
 });
 
 test("Codex prompt lifecycle carries final text, plan snapshots and exact approval choices", async () => {

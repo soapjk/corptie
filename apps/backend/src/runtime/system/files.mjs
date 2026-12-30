@@ -19,7 +19,8 @@ export function safeFiles() {
   const api = windows ? windowsLocalState(bridge) : bridge;
   const { localStateDirectory, rollbackLocalStateDirectory, writeLocalStateFile,
     openLocalStateFile, writeNewFileOpenat: writeNewFile } = api;
-  if (![localStateDirectory, rollbackLocalStateDirectory, writeLocalStateFile, openLocalStateFile, writeNewFile]
+  const streamMethods = windows ? [api.streamLocalStateFile] : [bridge.beginLocalStateFile, bridge.finishLocalStateFile];
+  if (![localStateDirectory, rollbackLocalStateDirectory, writeLocalStateFile, openLocalStateFile, writeNewFile, ...streamMethods]
     .every(fn => typeof fn === "function")) {
     throw Object.assign(new Error("Local file protection is unavailable."), {
       code: "LOCAL_STATE_NATIVE_UNAVAILABLE", status: 409, statusCode: 409
@@ -27,7 +28,21 @@ export function safeFiles() {
   }
   if (windows) deletion = api.deletion;
   return files = Object.freeze({ localStateDirectory, rollbackLocalStateDirectory,
-    writeLocalStateFile, openLocalStateFile, writeNewFile });
+    writeLocalStateFile, openLocalStateFile, writeNewFile,
+    async streamLocalStateFile(root, path, receipt, fill) {
+      if (windows) return api.streamLocalStateFile(root, path, receipt, fill);
+      const temporary = ".corptie-write-" + randomUUID();
+      const file = bridge.beginLocalStateFile(root, path, temporary, receipt);
+      let publish = false;
+      try {
+        const result = await fill(file.fd);
+        publish = true;
+        return result;
+      } finally {
+        bridge.finishLocalStateFile(root, path, temporary, receipt, file, publish);
+      }
+    }
+  });
 }
 
 // An ordinary Windows desktop user can link regular files on the same

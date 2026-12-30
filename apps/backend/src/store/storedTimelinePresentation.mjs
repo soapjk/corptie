@@ -74,6 +74,16 @@ export function normalizeStoredItem(item, provider, readOperation = null) {
       input: native.command, result: native.result ?? native.aggregatedOutput });
     if (tool?.gateway) restored.toolExecution = tool;
   }
+  // Early Codex ACP rows copied the terminal reference into both output fields.
+  // Do not infer an exit code, modify the stored event, or filter genuine output by prefix.
+  if (item.type === "commandExecution" && metadata?.provider === "codex-app-server"
+      && item.id?.startsWith("exec-") && metadata.payload?.id === item.id
+      && metadata.payload.aggregatedOutput === item.id && metadata.payload.result === item.id
+      && restored.toolExecution?.result === item.id && restored.toolExecution.exitCode == null
+      && !restored.toolExecution.gateway) {
+    restored.toolExecution = { ...restored.toolExecution, result: null, commandOutcome: "output_not_recorded" };
+    if (restored.text?.endsWith("\n\n" + item.id)) restored.text = restored.text.slice(0, -item.id.length - 2);
+  }
   const productSummary = restored.type === "agentMessage"
     && (restored.id?.startsWith("shadow-report:") || restored.id?.startsWith("coordination-summary:"));
   const event = productSummary ? coordinationEventForMessage(restored) : null;

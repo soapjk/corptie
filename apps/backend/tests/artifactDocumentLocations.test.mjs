@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertArtifactExportOutsideProjects, materializeArtifactBytes } from "../src/application/artifactMaterialization.mjs";
+import { assertArtifactExportOutsideProjects, materializeArtifactFile } from "../src/application/artifactMaterialization.mjs";
 import { ARTIFACT_RUNTIME_POLICY } from "../src/application/artifactRuntimePolicy.mjs";
 
 test("document policy covers binary deliverables and intermediate files, not just Markdown", () => {
@@ -49,6 +49,6 @@ test("linked Git Worktrees are project directories even without a registered Wor
 
 test("materialization cannot use arbitrary .corptie subdirectories as a document output", async () => {
   for (const relativePath of ["outputs/report.pdf", "report.docx", "runtime/report.pdf", "artifacts/../report.pdf", "artifacts//report.pdf"]) {
-    await assert.rejects(() => materializeArtifactBytes({ cwd: "/unused", relativePath, content: Buffer.from("test") }), { code: "ARTIFACT_PATH_INVALID" });
+    await assert.rejects(() => materializeArtifactFile({ cwd: "/unused", relativePath }), { code: "ARTIFACT_PATH_INVALID" });
   }
 });

@@ -60,8 +60,9 @@ export const artifactDynamicTools = Object.freeze([
     artifact_id: artifactId, version, path: { type: "string", minLength: 1 },
     user_message_event_id: { type: "string", minLength: 1 }, user_message_sequence: { type: "integer", minimum: 1 }
   }, ["artifact_id", "version", "path", "user_message_event_id", "user_message_sequence"]),
-  tool("corptie_artifact_materialize", "Materialize a fixed Artifact version only when a local program needs a path. Writes atomically only under the authenticated Session project's .corptie/artifacts/ managed directory, verifies SHA-256 and Git ignore status, and refuses overwrite or unsafe paths. PDF/Office documents and intermediate files must not be exported to project output/ or outputs/. Never stages or commits files.", {
+  tool("corptie_artifact_materialize", "Stream a fixed Artifact version to a working copy only when a local program needs a path. Supply content_hash when available to check SHA-256. Writes atomically only under the authenticated Session project's Git-ignored .corptie/artifacts/ managed directory and refuses overwrite or unsafe paths. Returns the path and receipt, never the file bytes. Never stages or commits files.", {
     artifact_id: artifactId, version,
+    content_hash: { type: "string", pattern: "^[a-f0-9]{64}$" },
     path: { type: "string", minLength: 1, pattern: "^artifacts/.+", description: "Must start with artifacts/, e.g. artifacts/report.pdf, within project .corptie/artifacts/. No absolute paths or parent traversal." }
   }, ["artifact_id", "version", "path"]),
   tool("corptie_artifact_stage", "Reserve a writable local file for this Session. Generate the file directly at the returned path on this host, close it, then pass only source={type:'file',file_id} to create or publish_version. Retry the same request on failure. Never read file bytes back into tool arguments. Always include idempotency_key on delivery. Requires shared host filesystem access.", {
@@ -148,7 +149,7 @@ async function executeArtifactTool(service, input, options) {
       eventId: args.user_message_event_id, sequence: args.user_message_sequence
     });
     case "corptie_artifact_materialize": return service.materialize(context, args.artifact_id, {
-      version: args.version, path: args.path
+      version: args.version, path: args.path, contentHash: args.content_hash
     });
     case "corptie_artifact_transfer": return service.transferOwnership(context, args.artifact_id, {
       expectedResourceVersion: args.expected_resource_version, scope: args.scope,

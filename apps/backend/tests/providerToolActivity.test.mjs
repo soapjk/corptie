@@ -57,6 +57,29 @@ test("Codex skips even the ingress context read and preserves a changed tool sna
   assert.deepEqual(service.tools.snapshot("session"), []);
 });
 
+test("command receipts preserve a search miss and never substitute the command itself for empty output", async () => {
+  const { common, writes } = fixture("codex-app-server");
+  let live;
+  const receiver = createCodexNotificationReceiver({...common,
+    agentProviderRegistry:{supports:() => true}, codexRuntime:{liveItemForThread:() => live}});
+  const send = (method, item) => receiver.handleCodexAppServerNotificationSafely({
+    method, params: {threadId:"native", turnId:"turn", item}
+  });
+  await send("turn/started");
+  const command = {type:"commandExecution", id:"miss", command:"rg needle src"};
+  live = mapThreadItem({id:"turn"},{...command,status:"in_progress"});
+  await send("item/started", command);
+  const done = {...command,status:"completed",exitCode:1,aggregatedOutput:"",commandOutcome:"no_matches"};
+  live = mapThreadItem({id:"turn"},done);
+  await send("item/completed",done);
+  await receiver.close();
+  const stored = publicToolExecution(JSON.parse(writes[0][0].rawMetadataJSON).toolExecution);
+  assert.equal(stored.result,null);
+  assert.equal(stored.commandOutcome,"no_matches");
+  assert.equal(stored.exitCode,1);
+  assert.equal(stored.status,"completed");
+});
+
 test("history and live tools expose only valid timings and exit codes", () => {
   const item = mapThreadItem({ id: "turn", status: "completed" }, {
     type: "commandExecution", id: "command", status: "failed", command: "git status", aggregatedOutput: "error",

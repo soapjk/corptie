@@ -2,6 +2,40 @@ import XCTest
 @testable import CorptieClientCore
 
 final class ExecutionPhaseTests: XCTestCase {
+    func testCommandOutcomeAndExitInLiveAndHistorySummaries() throws {
+        func step(_ code: Int, outcome: String? = nil, result: String? = nil) -> ConversationExecutionStep {
+            let failed = outcome != "no_matches"
+            var tool = ConversationToolExecution(schemaVersion: 1, toolId: "run", name: "Command",
+                status: failed ? "failed" : "completed", input: "rg -n pattern private", result: result)
+            tool.exitCode = code
+            tool.commandOutcome = outcome
+            return .init(id: "run", kind: .action, state: failed ? .failed : .completed, title: "Command",
+                         detail: nil, tool: tool, sourceType: "commandExecution")
+        }
+        let miss = step(1, outcome: "no_matches")
+        let error = step(2, result: "private contents\npermission denied")
+        for live in [true, false] {
+            let label = ExecutionToolLabel(action: miss, live: live, language: "zh")
+            XCTAssertEqual(label.title, "未找到匹配")
+            XCTAssertEqual(label.exitStatus, "退出码 1")
+            XCTAssertFalse(label.failed)
+            XCTAssertEqual(ExecutionToolLabel([miss][...], live: live, language: "en")?.title, "No matches")
+            let failure = try XCTUnwrap(ExecutionToolLabel([error, miss][...], live: live, language: "zh"))
+            XCTAssertTrue(failure.failed)
+            XCTAssertEqual(failure.preview, "rg · 退出码 2")
+            let single = try XCTUnwrap(ExecutionToolLabel.summary([error][...], live: live, language: "zh"))
+            XCTAssertTrue(single.isAction)
+            XCTAssertEqual(single.title, "rg")
+            XCTAssertEqual(single.preview, "退出码 2")
+            XCTAssertEqual(single.stateLabel, "失败")
+            XCTAssertEqual(ExecutionToolLabel.summary([step(1)][...], live: live, language: "en")?.preview, "Exit 1")
+            XCTAssertEqual(ExecutionToolLabel([step(1)][...], live: live, language: "en")?.preview, "rg · Exit 1")
+            let compound = tool("compound", name: "Bash", input: "echo $PATH; rg orca", state: .failed, result: "private output")
+            let group = [miss, miss, compound]
+            XCTAssertEqual(ExecutionToolLabel.summary(group[1...], live: live, language: "zh")?.preview, "命令 2")
+        }
+    }
+
     func testChecklistReceiptUsesOneSharedLabelAndNeverClearsAnotherCallFailure() throws {
         func step(_ id: String, state: ConversationExecutionStep.State, code: String? = nil,
                   recovered: Bool = false) throws -> ConversationExecutionStep {

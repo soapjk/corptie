@@ -4,10 +4,10 @@ export const fileDomainKinds = Object.freeze({ Download: "download", Export: "ex
 export function createArtifactFileDomain(store, service, authority) {
   const handlers = {
     admitArtifactFileEffect: request => runKnowledgeCommand(store, "admitArtifactFileEffect", request,
-      ({ effectId, context, artifactId, input, kind }) => {
+      ({ effectId, context, artifactId, input, kind, copied }) => {
         if (!["materialize", "promote", "export", "backup"].includes(kind)) throw new TypeError("Unsupported Artifact file effect.");
         const plan = kind === "backup" ? service.backupScopeDatabase(authority(context), input)
-          : service.fileAccessDatabase(authority(context), artifactId, input, kind);
+          : service.fileAccessDatabase(authority(context), artifactId, input, kind, kind === "materialize" ? copied : null);
         const existing = store.selectOne("SELECT payload_json FROM host_effect_outbox WHERE outbox_id=? AND topic='artifact-file-effects'", [effectId]);
         if (existing) throw Object.assign(new Error("Artifact effect is already admitted; inspect its receipt."), { code: "ARTIFACT_EFFECT_OUTCOME_UNKNOWN", outcome: "unknown" });
         store.enqueueEventOutbox({ outboxId: effectId, topic: "artifact-file-effects", eventType: "ArtifactFileEffect",

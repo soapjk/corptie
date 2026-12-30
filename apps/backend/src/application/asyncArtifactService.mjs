@@ -8,7 +8,7 @@ import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
 import { constants } from "node:fs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
-import { assertArtifactExportOutsideProjects, materializeArtifactBytes, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
+import { assertArtifactExportOutsideProjects, assertArtifactPromotionSize, materializeArtifactFile, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
 import { readDownloadChunk, readArtifactDocumentPages, verifyCreationReplay, verifyArtifactFile, readVerifiedArtifactPage, resolveArtifactLocalFile, artifactMimeTypeForFilename } from "./artifactService.mjs";
 import { AsyncChildArtifactCleanup } from "./asyncChildArtifactCleanup.mjs";
 import { artifactAuthorityDTO } from "./artifactAuthorityPort.mjs";
@@ -198,9 +198,9 @@ export class AsyncArtifactService {
     return readArtifactDocumentPages(locator, options => this.get(input, locator.artifact.artifactId, options), signal);
   }
 
-  admitFileEffect(kind, context, artifactId, input) {
+  admitFileEffect(kind, context, artifactId, input, copied) {
     const effectId = `artifact-file:${this.idFactory()}`;
-    return knowledgeCommand(this.store, "admitArtifactFileEffect", [{ effectId, kind, context, artifactId, input }], { operationId: `admit:${effectId}` });
+    return knowledgeCommand(this.store, "admitArtifactFileEffect", [{ effectId, kind, context, artifactId, input, copied }], { operationId: `admit:${effectId}` });
   }
   async verifyIntegrity(artifactId) {
     const versions = await this.store.readArtifactIntegrityVersions(artifactId), results = [];
@@ -243,14 +243,16 @@ export class AsyncArtifactService {
     } finally { this.userDownloads--; }
   }
   async materialize(contextInput, id, input = {}) {
-    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactMaterializePlan(context, id, input);
-    const bytes = await this.readVersionBytes(plan.version);
-    await artifactAuthorityDTO(contextInput);
-    const latest = await this.store.readArtifactMaterializePlan(context, id, input);
-    const { effectId } = await this.admitFileEffect("materialize", context, id, input);
-    const receipt = await materializeArtifactBytes({ cwd: latest.cwd, relativePath: input.path, content: bytes });
-    await knowledgeCommand(this.store, "commitArtifactMaterialize", [context, id, input, { ...receipt, effectId, contentHash: plan.version.contentHash, byteLength: bytes.length }]);
-    return { artifactId: id, version: plan.version.version, contentHash: plan.version.contentHash, ...receipt, auditAction: "artifact.materialized" };
+    const { cwd, version, contentHash } = await this.store.readArtifactMaterializePlan(await artifactAuthorityDTO(contextInput), id, input);
+    let context, effectId;
+    const receipt = await materializeArtifactFile({ cwd, version, contentHash, relativePath: input.path,
+      contentRoot: this.contentRoot,
+      beforePublish: async copied => {
+        context = await artifactAuthorityDTO(contextInput);
+        ({ effectId } = await this.admitFileEffect("materialize", context, id, input, copied));
+      } });
+    await knowledgeCommand(this.store, "commitArtifactMaterialize", [context, id, input, { ...receipt, effectId }]);
+    return { artifactId: id, version: version.version, ...receipt, auditAction: "artifact.materialized" };
   }
   async exportArtifact(contextInput, id, input = {}) {
     const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactExportPlan(context, id, input);
@@ -276,6 +278,7 @@ export class AsyncArtifactService {
     // Read the pinned bytes first. The database checks the exact Git intent
     // once, immediately before publication, and records it with the effect.
     const plan = await this.store.readArtifactMaterializePlan(await artifactAuthorityDTO(contextInput), id, input);
+    assertArtifactPromotionSize(plan.version);
     const bytes = await this.readVersionBytes(plan.version);
     const context = await artifactAuthorityDTO(contextInput);
     const { effectId, cwd } = await this.admitFileEffect("promote", context, id, input);

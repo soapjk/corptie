@@ -1,0 +1,21 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -35746,6 +35746,7 @@
+   const action = singleAction(item.commandActions);
+   return {
+     ...commandActionFacts(item.id, item.status, item.cwd, action ?? { type: "unknown", command: item.command }),
++    ...action?.type === "search" ? { input: { command: stripShellPrefix(item.command), cwd: item.cwd } } : {},
+     ...name === void 0 ? {} : { name }
+   };
+ }
+@@ -35778,6 +35779,9 @@
+     status: toTerminalToolStatus(item.status)
+   };
+   if (!commandUsesTerminal(item)) {
++    if (singleAction(item.commandActions)?.type === "search") {
++      return { ...facts4, opaqueResult: { exit_code: item.exitCode, output: item.aggregatedOutput } };
++    }
+     const viewedFile = singleAction(item.commandActions)?.type === "read";
+     return output2.length === 0 || viewedFile ? facts4 : { ...facts4, opaqueResult: output2 };
+   }
+

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, openSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, parse, relative, sep } from "node:path";
 import { isWindowsLocalPath } from "../utils/workspacePaths.mjs";
 
@@ -39,6 +39,10 @@ export function windowsLocalState(native) {
       if (!info || (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n)) fail();
       return { guard, info };
     }
+    function release() {
+      for (let i = guards.length - 1; i >= 0; --i) guards[i].close();
+    }
+    let result;
     try {
       let ancestor = parse(root).root;
       let pinned = pin(ancestor, true);
@@ -46,9 +50,10 @@ export function windowsLocalState(native) {
         ancestor = join(ancestor, part);
         pinned = pin(ancestor, true);
       }
-      return operation(pin, pinned.info, () => guards.pop().close());
+      result = operation(pin, pinned.info, () => guards.pop().close());
+      return result instanceof Promise ? result.finally(release) : result;
     } finally {
-      for (let i = guards.length - 1; i >= 0; --i) guards[i].close();
+      if (!(result instanceof Promise)) release();
     }
   }
 
@@ -198,6 +203,34 @@ export function windowsLocalState(native) {
         if (error.code?.startsWith("LOCAL_STATE_")) fail("ARTIFACT_PATH_UNSAFE");
         throw error;
       }
+    },
+    streamLocalStateFile(root, path, receipt, fill) {
+      return bound(root, receipt, false, async (dir, pin) => {
+        const destination = target(dir, path, pin, true);
+        if (stat(destination)) fail("ARTIFACT_DESTINATION_EXISTS");
+        const temporary = join(dirname(destination), ".new-" + randomUUID());
+        const fd = openSync(temporary, "wx", 0o600);
+        let original, publish = false;
+        try {
+          original = fstatSync(fd, { bigint: true });
+          const result = await fill(fd);
+          publish = true;
+          return result;
+        } finally {
+          closeSync(fd);
+          const { guard, info } = pin(temporary, false, true);
+          if (info.dev !== original?.dev || info.ino !== original.ino) fail("ARTIFACT_PATH_UNSAFE");
+          if (!publish) guard.remove();
+          else {
+            try { guard.moveTo(destination); }
+            catch (error) {
+              guard.remove();
+              if (stat(destination)) fail("ARTIFACT_DESTINATION_EXISTS");
+              throw error;
+            }
+          }
+        }
+      });
     },
     openLocalStateFile(root, path, receipt) {
       return bound(root, receipt, false, (dir, pin) => {
