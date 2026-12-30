@@ -174,17 +174,14 @@ public extension View {
 }
 
 public struct TaskReclaimingLabel: View {
-    public init() {}
+    private let failed: Bool
+    public init(failed: Bool) { self.failed = failed }
+    public static var failureTitle: String { String(localized: "删除失败", bundle: .module) }
 
     public var body: some View {
-        Label {
-            Text("回收中", bundle: .module)
-        } icon: {
-            Image(systemName: "archivebox")
-        }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .fixedSize()
+        Label(failed ? Self.failureTitle : String(localized: "回收中", bundle: .module),
+              systemImage: failed ? "exclamationmark.triangle" : "archivebox")
+            .font(.caption2).foregroundStyle(.secondary).fixedSize()
     }
 }
 

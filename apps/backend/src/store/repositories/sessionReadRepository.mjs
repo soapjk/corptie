@@ -9,10 +9,10 @@ import { liveProjectionSQL, sessionProjectionSelectSQL, projectedWorkerSessionId
 function visibleSessionScope(options) {
   // A fork's Provider route can exist before the history transaction publishes it.
   // Only pending reservations need the indexed fork check.
-  const published = `AND projection_logical.deletion_status IS NULL AND (projection_logical.creation_state IS NOT 'pending' OR NOT EXISTS (
+  const published = `AND (projection_logical.creation_state IS NOT 'pending' OR NOT EXISTS (
     SELECT 1 FROM session_fork_operations f WHERE f.target_session_id=sessions.id))`;
-  if (options.includeCoordinationShadows) return published;
-  return `${published} AND projection_summary.shadow_session_id IS NULL AND projection_request.shadow_session_id IS NULL`;
+  if (options.includeCoordinationShadows) return `${published} AND projection_logical.deletion_status IS NOT 'deleting'`;
+  return `${published} AND projection_logical.deletion_status IS NULL AND projection_summary.shadow_session_id IS NULL AND projection_request.shadow_session_id IS NULL`;
 }
 
 // Read projections only; database and transaction lifecycles remain owned by Store.
@@ -308,7 +308,7 @@ export class SessionReadRepository {
       shadowOwnerSessionId: (row.projection_summary_owner || row.projection_request_owner) ? row.projection_worker_session_id ?? null : null,
       sessionPurpose: (row.projection_summary_owner || row.projection_request_owner) ? "coordinationShadow" : row.processing_source ? "temporaryProcessing" : "ordinary",
       processingSource: row.processing_source ?? null,
-      ...(row.deletion_status && { deleting: true }),
+      ...(row.deletion_status && { deleting: true, deletionStatus: row.deletion_status }),
       status: displayStatus,
       executionStatus,
       executionTurn: row.projection_turn_id ? {

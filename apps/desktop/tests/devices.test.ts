@@ -274,6 +274,12 @@ test('filtered project, session, archive and search projections never collide ac
   assert.notEqual(sessions[0].workerSessionId, sessions[1].workerSessionId)
   assert.notEqual(sessions[0].id, sessions[1].id)
   assert.equal(combine(sessions, [child,sessions[0]]).length, 3)
+  for (const host of [a, { ...b, kind: 'direct' as const }]) {
+    const failed = sessionRow(host, { ...record, sessionPurpose: 'temporaryProcessing', deletionStatus: 'delete_failed' })
+    assert.equal(failed.summaryOnly, true)
+    assert.equal(failed.deletionStatus, 'delete_failed')
+    assert.equal(outline(projects, [failed], 'standard', []).listed[0].id, failed.id)
+  }
   assert.equal(sessionRow(a, record, true).summaryOnly, false)
   assert.equal(sessionRow({ ...b, kind: 'direct' }, record, true).summaryOnly, false)
   const result = searchRow(b, { id:'result', kind:'message', title:'x', snippet:'y', sessionId:record.id,

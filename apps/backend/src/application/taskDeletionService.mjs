@@ -222,10 +222,11 @@ export class TaskDeletionService {
     } : null;
     const failedRow = await this.store.readFailedWorkerSessionDeletion(workerSessionId);
     const failed = failedRow && await this.getOperation(failedRow.operation_id);
-    if (failed?.retryable && failed.input.actor?.type === actor?.type && failed.input.actor?.id === actor?.id) {
-      const sameOptions = options
-        .every(field => input[field] === undefined || input[field] === failed.input[field]);
-      if (sameOptions) requestedKey = failed.idempotencyKey;
+    const sameOptions = saved => options.every(field => input[field] === undefined || input[field] === saved[field]);
+    // Reuse an unfinished removal. A fresh request before removal gets a fresh plan.
+    if (failed?.retryable && (failed.stage !== "cleanup" || failed.result?.cleanup || failed.input.resumeCleanup || failed.input.reservation)
+        && failed.input.actor?.type === actor?.type && failed.input.actor?.id === actor?.id) {
+      if (sameOptions(failed.input)) requestedKey = failed.idempotencyKey;
       else if (failed.result?.cleanup?.removalStarted || failed.result?.cleanup?.worktreeRemoved) {
         throw coded("TASK_DELETE_IDEMPOTENCY_CONFLICT", "清理已开始，请沿原删除选项继续，不能更改资源处理范围。", 409);
       }
@@ -245,11 +246,7 @@ export class TaskDeletionService {
         if (replay.state !== "failed" || !replay.retryable) return { accepted: true, operation: replay, idempotentReplay: true };
         const original = replay.input;
         // Resume the saved intent, never adopt new disposal options under an old key.
-        for (const field of options) {
-          if (input[field] !== undefined && input[field] !== original[field]) {
-            throw coded("TASK_DELETE_IDEMPOTENCY_CONFLICT", "Deletion options changed; use a new request key.", 409);
-          }
-        }
+        if (!sameOptions(original)) throw coded("TASK_DELETE_IDEMPOTENCY_CONFLICT", "Deletion options changed; use a new request key.", 409);
         await this.inFlight.get(replay.operationId);
         const task = await this.store.getWorkerSession(workerSessionId);
         if (!task || !await this.authorize({ actor, task, operation: "delete" })) throw coded("TASK_DELETE_FORBIDDEN", "无权恢复删除。", 403);
@@ -411,8 +408,10 @@ export class TaskDeletionService {
         const plan = startupPlan ?? await this.inspect(operation.workerSessionId, actor, operationId);
         this.#assertDeletionAllowed(plan, operation.input);
         if (!target.worktreeId || plan.worktree?.worktreeId !== target.worktreeId) throw scopeChanged();
-        if (retryConflict && (plan.worktree.path !== target.path || plan.worktree.branchName !== target.branchName
-            || plan.inspection.worktree.headOid !== target.headOid)) throw scopeChanged();
+        if (retryConflict && !plan.inspection.pendingCleanup) {
+          if (plan.worktree.path !== target.path || plan.worktree.branchName !== target.branchName) throw scopeChanged();
+          if (this.backgroundProject) target.directory ??= directoryKey(await deletionDirectoryIdentity(target.path));
+        }
       }
       const result = await this.#execute(operation, resumeStage);
       operation = (await this.store.settleWorkerSessionDeletionPass(effect, {
@@ -510,7 +509,7 @@ export class TaskDeletionService {
         } catch (error) { blockers.push({ code: error.code, message: error.message }); }
         return deletionPlan(item, { status: "available", repositoryId: target.repositoryId, pendingCleanup: pending, recoveryTarget: target,
           worktree: { worktreeId: target.worktreeId, path: target.path, branchName: target.branchName,
-            headOid: target.headOid, dirty: false, mergedIntoMain: true, sessions: [] } }, [], blockers, sessionIds, associations, childIds);
+            headOid: pending.sourceHead ?? target.headOid, dirty: false, mergedIntoMain: true, sessions: [] } }, [], blockers, sessionIds, associations, childIds);
       }
     }
     if (item.deletion_worktree_removed_at) {

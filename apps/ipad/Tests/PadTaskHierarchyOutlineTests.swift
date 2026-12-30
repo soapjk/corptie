@@ -190,6 +190,7 @@ import CorptieConversation
             return task.canRequestConflictDeletion(for: current)
         }
         #expect(try eligible())
+        #expect(try eligible(["deletionStatus": "delete_failed", "lifecycleState": "done"]))
         #expect(try eligible(["deletionStatus": "delete_failed"], row: ["executionStatus": "idle"], source: "child_reclamation"))
         for state in ["running", "blocked", "queued", "starting"] {
             #expect(try !eligible(["executionStatus": state]))
@@ -243,6 +244,18 @@ import CorptieConversation
         #expect(matches("") == [sessionID])
         #expect(workspace.unreadSessionIDs.contains(sessionID))
         #expect(workspace.processingProjectIDs.isEmpty)
+        let failed = try decoder.decode(ClientWorkerSession.self, from: Data("""
+        {"id":"\(workerSessionID)","logicalSessionId":"\(workerSessionID)","projectId":"project","currentSessionId":"\(sessionID)",
+         "title":"合并冲突处理-job","lifecycleState":"done","deletionStatus":"delete_failed","executionStatus":"completed",
+         "sessionPurpose":"temporaryProcessing","processingSource":"worktree_management","updatedAt":"now"}
+        """.utf8))
+        workspace.tasks = [failed]
+        workspace.rebuildGroups()
+        let rows = PadDeviceRows(workspace: workspace, sort: .standard, searchText: "合并冲突", showingArchived: false,
+                                 archivedSessions: [], focusedProject: nil, expandedParentIDs: [])
+        let visible = try #require(rows.projectSessions.first)
+        #expect(visible.id == sessionID)
+        #expect(rows.taskMetadata[workerSessionID]?.canRequestConflictDeletion(for: visible) == true)
     }
 
     @Test func allSessionPurposesAreListedWithoutSourceOrProjectRequirements() throws {

@@ -206,6 +206,8 @@
 "交付中" = "Delivering";
 
 "回收中" = "Cleaning up";
+"删除失败" = "Deletion failed";
+"上次删除未完成，请在会话列表中重新检查" = "Deletion failed. Review this session in the session list.";
 
 "上一轮执行已结束，后续指令尚未送达。" = "Previous execution ended; the follow-up has not reached the child.";
 

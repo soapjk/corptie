@@ -142,7 +142,7 @@ export class TaskRepository {
     return this.selectAll(
       `SELECT w.*, w.logical_session_id AS id FROM logical_sessions w
        WHERE ${workerSessionSQL('w')} AND deleted_at IS NULL AND deletion_status IS NOT 'deleted' AND creation_state='ready'
-         ${includeCompleted ? "" : "AND lifecycle_state <> 'done'"}
+         ${includeCompleted ? "" : "AND (deletion_status='delete_failed' OR deletion_status IS NULL AND lifecycle_state<>'done')"}
        ORDER BY created_at ASC`
     );
   }
@@ -177,7 +177,7 @@ export class TaskRepository {
        WHERE ${visibleWorkerSessionSQL("w")}
          ${projectId ? "AND w.project_id = ?" : ""}
          ${queryTerms.length ? `AND (${queryTerms.map(() => "w.title LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
-         ${includeCompleted ? "" : "AND w.lifecycle_state <> 'done'"}
+         ${includeCompleted ? "" : "AND (w.lifecycle_state <> 'done' OR w.deletion_status='delete_failed')"}
          ${hasCursor ? `AND (
            ${completionRankSQL} > ?
            OR (${completionRankSQL} = ? AND w.updated_at < ?)

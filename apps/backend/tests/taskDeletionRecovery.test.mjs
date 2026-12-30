@@ -47,10 +47,23 @@ test('a prior cleanup cannot be replayed after the maintenance binding changed',
   assert.deepEqual(f.updates,[]);
 });
 
+test('an intact registered checkout is rechecked by Git after a failed remove', async t => {
+  const f = await fixture(t);
+  await f.git(f.path, ['commit','--allow-empty','-m','updated']);
+  await f.git(f.main, ['merge','--ff-only','task/child']);
+  assert.equal(await inspectTaskDeletionRecovery(f.manager, f.operation), null);
+  assert.deepEqual(f.updates, []);
+});
+
 test('partial Git removal preserves inode and resumes through native deletion with a branch CAS', async t => {
   const f = await fixture(t); await f.partiallyRemove();
+  f.operation.input.target.headOid = "outdated-preview";
   const recovery = await inspectTaskDeletionRecovery(f.manager, f.operation);
   assert.equal(recovery.pendingCleanup.recoveryRequired, true);
+  assert.equal(recovery.pendingCleanup.sourceHead, f.operation.result.cleanup.sourceHead);
+  const forged = {...recovery, pendingCleanup:{...recovery.pendingCleanup, sourceHead:"outdated-preview"}};
+  await assert.rejects(resumeTaskDeletionCleanup(f.manager, f.operation, forged), {code:"TASK_DELETE_SCOPE_INVALID"});
+  assert.deepEqual(f.updates, []);
   const result = await resumeTaskDeletionCleanup(f.manager, f.operation, recovery);
   assert.equal(result.worktreeRemoved, true);
   await assert.rejects(access(f.path));

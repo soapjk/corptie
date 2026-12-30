@@ -295,7 +295,12 @@ extension UnifiedConsoleView {
         if let session, session.awaitingStartupBinding {
             failedCreationMenu(session)
         } else {
-            boundTaskContextMenuContent(for: task, session: session)
+            if task.deletionStatus == nil { boundTaskContextMenuContent(for: task, session: session) }
+            Button(L10n("删除会话"), systemImage: "trash", role: .destructive) {
+                requestTaskSessionDeletion(task, session: session)
+            }
+            .disabled(!canStartSessionCleanup || pendingTaskDeletionIds.contains(task.id)
+                      || task.deletionStatus == "deleting" || taskSessionCleanup.isPending(task.id))
         }
     }
 
@@ -303,7 +308,7 @@ extension UnifiedConsoleView {
     private func boundTaskContextMenuContent(for task: CorptieWorkerSession, session: TaskSession?) -> some View {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
-        if (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
+        if session == nil || task.logicalSessionId == nil {
             Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id) }
         }
         if task.hierarchy?.canCreateChild == true {
@@ -318,20 +323,17 @@ extension UnifiedConsoleView {
         Button(L10n("重命名会话"), systemImage: "pencil") {
             if let session { sessionPendingRename = session } else { taskPendingRename = task }
         }
-        .disabled(task.deletionStatus == "deleting")
         Group {
             Button(L10n("编辑"), systemImage: "square.and.pencil") {
                 taskPendingEdit = task
             }
-            .disabled(task.deletionStatus == "deleting")
             SessionRestartMenuButton(commandState: backendClient.sessionCommandController, session: currentSession, title: L10n("重启会话"),
-                isPending: pendingTaskRestartIds.contains(task.id) || task.deletionStatus == "deleting") {
+                isPending: pendingTaskRestartIds.contains(task.id)) {
                 restartTask(task)
             }
             Button(task.archived == true ? L10n("恢复会话") : L10n("归档会话"), systemImage: "archivebox") {
                 Task { await setTaskArchived(task.archived != true, task: task) }
             }
-            .disabled(task.deletionStatus == "deleting")
             Divider()
             if let session {
                 Menu(L10n("This Session")) {
@@ -339,14 +341,9 @@ extension UnifiedConsoleView {
                         usesExplicitTargetLabels: true, showsDelete: false,
                         isRestartPending: pendingTaskRestartIds.contains(task.id) && session.id == currentSession?.id)
                 }
-                .disabled(task.deletionStatus == "deleting" || pendingTaskDeletionIds.contains(task.id))
+                .disabled(pendingTaskDeletionIds.contains(task.id))
                 Divider()
             }
-            Button(L10n("删除会话"), systemImage: "trash", role: .destructive) {
-                requestTaskSessionDeletion(task, session: session)
-            }
-            .disabled(!canStartSessionCleanup || pendingTaskDeletionIds.contains(task.id)
-                      || task.deletionStatus == "deleting" || taskSessionCleanup.isPending(task.id))
         }
     }
 

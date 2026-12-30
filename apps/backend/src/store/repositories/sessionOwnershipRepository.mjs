@@ -345,7 +345,7 @@ export class SessionOwnershipRepository {
       l.session_kind AS sessionKind,l.routing_version AS routingVersion,l.role_id AS mainAgentId,
       l.auto_title_enabled AS autoTitleEnabled,l.coordination_enabled AS coordinationEnabled,
       l.created_at AS createdAt,l.updated_at AS updatedAt,l.revision,l.ownership_revision AS ownershipRevision,
-      s.sort_at AS sortAt,l.archived,COALESCE(s.status,l.execution_status) AS executionStatus,
+      s.sort_at AS sortAt,l.archived,l.deletion_status AS deletionStatus,COALESCE(s.status,l.execution_status) AS executionStatus,
       COALESCE(binding.provider_id,s.provider) AS providerId,
       turn.turn_id AS turnId,turn.binding_id AS bindingId`;
     const source = `FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
@@ -353,10 +353,10 @@ export class SessionOwnershipRepository {
         AND binding.logical_session_id=l.logical_session_id AND binding.state='active'
       LEFT JOIN session_turns turn ON turn.rowid=${projectedTurnRowSQL("s.id")}
       WHERE l.project_id=? AND s.project_id=l.project_id AND s.session_kind='worker' AND ${visibleWorkerSessionSQL("l")}
-      AND s.deleted_at IS NULL AND l.processing_source IS NULL`;
+      AND s.deleted_at IS NULL AND (l.processing_source IS NULL OR l.deletion_status='delete_failed')`;
     const rows = this.selectAll(`SELECT ${fields} ${source}
       ${archived ? '' : 'AND l.archived=0'}
-      ${completed ? '' : "AND l.lifecycle_state<>'done'"}
+      ${completed ? '' : "AND (l.lifecycle_state<>'done' OR l.deletion_status='delete_failed')"}
       ${search && !parent ? '' : 'AND l.parent_logical_session_id IS ?'}
       ${search ? 'AND instr(lower(l.title),lower(?))>0' : ''}
       ${cursor ? 'AND (s.sort_at<? OR (s.sort_at=? AND l.logical_session_id>?))' : ''}
@@ -369,8 +369,7 @@ export class SessionOwnershipRepository {
     const ancestors = parentIds.length ? this.selectAll(`WITH RECURSIVE ancestors(id) AS (
       SELECT value FROM json_each(?)
       UNION SELECT l.parent_logical_session_id FROM logical_sessions l JOIN ancestors a ON l.logical_session_id=a.id
-      WHERE l.parent_logical_session_id IS NOT NULL AND l.project_id=? AND l.deleted_at IS NULL
-        AND ${workerSessionSQL("l")} AND l.deletion_status IS NULL)
+      WHERE l.parent_logical_session_id IS NOT NULL AND l.project_id=? AND ${visibleWorkerSessionSQL("l")})
       SELECT ${fields} ${source} AND l.logical_session_id IN (SELECT id FROM ancestors)`,
       [JSON.stringify(parentIds),projectId,projectId]).filter(row => !returned.has(row.logicalSessionId)) : [];
     const owners = new Map([...ancestors,...page].map(row => [row.logicalSessionId,row]));
@@ -381,7 +380,7 @@ export class SessionOwnershipRepository {
     const hierarchy = owners.size ? this.hierarchySummaries?.([...owners.keys()]) : null;
     const heads = readReplyHeads(this, Array.from(owners.values(), row => row.currentSessionId).filter(Boolean));
     const present = ({turnId, bindingId, ...row}) => ({ ...row, archived: Boolean(row.archived),
-      replyPreview: replyPreview(turnId ? {turnId, bindingId} : null, heads.get(row.currentSessionId)),
+      replyPreview: row.deletionStatus ? null : replyPreview(turnId ? {turnId, bindingId} : null, heads.get(row.currentSessionId)),
       hierarchy: hierarchy?.get(row.logicalSessionId) ?? null,
       autoTitleEnabled: Boolean(row.autoTitleEnabled), coordinationEnabled: Boolean(row.coordinationEnabled) });
     return { schemaVersion: 1, scope: { projectId, parentLogicalSessionId: parent,

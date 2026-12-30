@@ -354,8 +354,8 @@ struct ConsoleSessionListItem: View {
                 .accessibilityLabel(L10n("信箱有待处理消息"))
         }
         if session?.verificationPause != nil { Label(L10n("验证预算耗尽"), systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
-        if task?.deletionStatus == "deleting" {
-            TaskReclaimingLabel()
+        if let deletion = task?.deletionStatus {
+            TaskReclaimingLabel(failed: deletion == "delete_failed")
         } else if let outlineActivity {
             if outlineActivity.sessionId == nil && outlineActivity.deliveryTarget == nil { OutlineActivityLabel(activity: outlineActivity) }
         }
@@ -412,11 +412,11 @@ struct ConsoleSessionListItem: View {
         let activity = sessionActivity
         let child = inCard && position.isChild
         let outlineActivity = outlineActivity(for: activity)
-        let status = child ? (outlineActivity.map { L10n($0.title) } ?? statusText(activity)) : statusText(activity)
+        let status = task?.deletionStatus == "delete_failed" ? TaskReclaimingLabel.failureTitle : (outlineActivity.map { L10n($0.title) } ?? statusText(activity))
         ConsoleSessionLines(title: title, timestamp: session?.lastMessageAt, inProjectOutline: inProjectOutline) {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    if !child || (outlineActivity == nil && task?.deletionStatus != "deleting" && session?.verificationPause == nil) {
+                    if task?.deletionStatus == nil && (!child || (outlineActivity == nil && session?.verificationPause == nil)) {
                         TaskActivityIndicator.sessionList(activity: activity, lifecycleState: task?.lifecycleState ?? "",
                             isActive: isActive)
                             .frame(width: TaskActivityIndicator.size)
@@ -451,7 +451,7 @@ struct ConsoleSessionListItem: View {
                         Spacer(minLength: 0)
                     }
                 }
-                rowActions(task?.deletionStatus == "deleting" ? nil : outlineActivity)
+                rowActions(task?.deletionStatus == nil ? outlineActivity : nil)
                 if !child, let identity, let roleID = identity.roleID {
                     SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
                         .allowsHitTesting(false)

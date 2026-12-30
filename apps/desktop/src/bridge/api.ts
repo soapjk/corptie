@@ -11,7 +11,7 @@ export type Session = {
   sortAt?: string
   id: string; title: string; projectId?: string | null; workerSessionId?: string | null
   roleId?: string
-  unreadThrough?: number; unread?: boolean; scheduled?: number; paused?: boolean; device?: TitleDevice; summary?: string; summaryOnly?: boolean; executionStatus?: string; updatedAt?: string; sessionKind?: string; branch?: string
+  unreadThrough?: number; unread?: boolean; scheduled?: number; paused?: boolean; device?: TitleDevice; summary?: string; summaryOnly?: boolean; deletionStatus?: string; executionStatus?: string; updatedAt?: string; sessionKind?: string; branch?: string
   logicalSessionId?: string; parentLogicalSessionId?: string; sessionPurpose?: string; shadowOwnerSessionId?: string
 }
 export type SessionChange = { action: 'rename'; title: string } | { action: 'archive'; archived: boolean }

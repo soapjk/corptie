@@ -38,12 +38,8 @@ export async function inspectTaskDeletionRecovery(manager, operation) {
   const targetPath = resolve(target.path);
   const registered = records.find(record => record.path && resolve(record.path) === targetPath);
   const hasGit = await lstat(`${target.path}/.git`).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
-  if (identity && hasGit && registered && !checkpoint.worktreeRemoved) {
-    if (checkpoint.removalStarted && (await manager.gitOutput(target.path, ['rev-parse', '--verify', 'HEAD'])).trim() !== (checkpoint.sourceHead ?? target.headOid)) {
-      fail('TASK_DELETE_SCOPE_INVALID', '清理开始后工作区提交已改变，不能覆盖原删除目标。');
-    }
-    return null;
-  }
+  // An intact checkout goes through the normal live Git checks, even after a failed remove.
+  if (identity && hasGit && registered && !checkpoint.worktreeRemoved) return null;
   if (hasGit) fail('TASK_DELETE_SCOPE_INVALID', '目标目录出现新的 Git 元数据，不能按残留清理。');
   const branch = checkpoint.sourceBranch ?? target.branchName;
   const head = checkpoint.sourceHead ?? target.headOid;
@@ -70,13 +66,13 @@ export async function inspectTaskDeletionRecovery(manager, operation) {
 // Git removal can leave a partial tree without a .git link. A matching
 // inode cannot prove that the remaining files are still disposable. Compare
 // against the frozen commit using a private index, never the parent's index.
-async function assertResidualFilesSafe(manager, mainPath, { target, actor }) {
+async function assertResidualFilesSafe(manager, mainPath, { target, actor }, sourceHead) {
   const directory = await mkdtemp(join(tmpdir(), 'corptie-recovery-'));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: join(directory, 'index'), GIT_OPTIONAL_LOCKS: '0' };
     const git = args => manager.execFile('git', ['-C', mainPath, '--work-tree', target.path,
       '-c', 'core.fsmonitor=false', '-c', 'core.sparseCheckout=false', ...args], { env, encoding: 'utf8' });
-    await git(['read-tree', target.headOid]);
+    await git(['read-tree', sourceHead]);
     const { stdout } = await git(['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all',
       ...(actor?.type === 'conflict_cleanup' ? [] : ['--ignored']), '--ignore-submodules=none']);
     // X is the difference from the maintenance branch. Y compares this
@@ -93,10 +89,11 @@ async function assertResidualFilesSafe(manager, mainPath, { target, actor }) {
 export async function resumeTaskDeletionCleanup(manager, operation, recovery) {
   const target = operation.input.target;
   const cleanup = recovery.pendingCleanup;
+  const checkpoint = operation.result?.cleanup ?? operation.input.resumeCleanup;
   if (!operation.workerSessionId || operation.workerSessionId!==target?.workerSessionId
       || !cleanup?.recoveryRequired || cleanup.sourceWorktreeId!==target.worktreeId
       || cleanup.sourcePath!==target.path || cleanup.sourceBranch!==target.branchName
-      || cleanup.sourceHead!==target.headOid) fail('TASK_DELETE_SCOPE_INVALID','清理回执不属于原会话或工作区。');
+      || cleanup.sourceHead!==(checkpoint?.sourceHead ?? target.headOid)) fail('TASK_DELETE_SCOPE_INVALID','清理回执不属于原会话或工作区。');
   await manager.store.updateWorkerSessionDeletionOperation(operation.operationId, { stage: 'worktree_recovery', result: { ...operation.result, cleanup } });
   await manager.store.readWorkerSessionDeletionRecoveryScope(target);
   await assertTaskWorktree(manager.store, target.repositoryId, { ...target, branchName: cleanup.sourceBranch });
@@ -106,7 +103,7 @@ export async function resumeTaskDeletionCleanup(manager, operation, recovery) {
     if (!cleanup.directoryIdentity || !identityKeys.every(key => current[key] === cleanup.directoryIdentity[key])) fail('TASK_DELETE_SCOPE_INVALID', '清理前目录身份发生变化。');
     const input = operation.input;
     if (!(isTaskDeletionUser(input.actor) && input.mode === 'force' && input.acknowledgeDataLoss === true))
-      await assertResidualFilesSafe(manager, recovery.mainPath, input);
+      await assertResidualFilesSafe(manager, recovery.mainPath, input, cleanup.sourceHead);
     const git = await lstat(`${target.path}/.git`).catch(error => { if (error.code !== 'ENOENT') throw error; });
     if (git) fail('TASK_DELETE_SCOPE_INVALID','清理前出现新的 Git 元数据。');
     // Existing native openat/O_NOFOLLOW implementation rejects link/mount races.

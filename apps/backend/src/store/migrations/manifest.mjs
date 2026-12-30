@@ -38,4 +38,6 @@ export const migrations = Object.freeze([
     sha256: "c147929f2d217041892291ff40fa77ad5e0648b0bee3e44450bb037312f581f0", load: () => require("./versions/0062-completed-session-cleanup.mjs") }),
   Object.freeze({ version: 63, id: "session-list-shadows", file: "./versions/0063-session-list-shadows.mjs",
     sha256: "7d7a95dd01ad5c8462482d7a8641b39013c33bc940cfd6e486c690d1d420238d", load: () => require("./versions/0063-session-list-shadows.mjs") }),
+  Object.freeze({ version: 64, id: "failed-session-list", file: "./versions/0064-failed-session-list.mjs",
+    sha256: "23ffc1e65d95c380e104ea0f4185df406cb5cf4ea66222850744e5e2affeaa79", load: () => require("./versions/0064-failed-session-list.mjs") }),
 ]);

@@ -44,6 +44,7 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
     case "RELATED_SESSIONS", "SHARED_WITH_ACTIVE_TASK": "有关联会话或子任务"
     case "TASK_BACKGROUND_WORK_RUNNING", "TASK_BACKGROUND_STOP_INCOMPLETE": "后台进程仍在使用工作区"
     case "TASK_BACKGROUND_IDENTITY_UNPROVEN", "TASK_BACKGROUND_INSPECTION_FAILED": "无法核实工作区的后台进程"
+    case "DELETE_FAILED": String(localized: "上次删除未完成，请在会话列表中重新检查", bundle: .module)
     case "RESOURCE_BUSY": "会话资源正在使用，请稍后再试"
     case "ACTIVE_WORKTREE_INTEGRATION_JOB": "工作区正在合入或同步，请等待作业结束"
     case "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS": "请先完成工作区中的 Git 操作或解决冲突"

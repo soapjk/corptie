@@ -173,6 +173,7 @@ extension UnifiedConsoleView {
     }
 
     func openTask(_ task: CorptieWorkerSession, session: TaskSession?) {
+        if task.deletionStatus == "delete_failed" { return requestTaskSessionDeletion(task, session: session) }
         if let session {
             SessionSwitchTrace.shared.begin(sessionID: session.id, eventTimestamp: NSApp.currentEvent?.timestamp)
         }

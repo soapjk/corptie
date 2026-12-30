@@ -19,6 +19,12 @@ struct CorptieControlStyleTests {
         #expect(!TaskDeletionConfirmationPolicy.isCodeRisk(code))
     }
 
+    @Test func failedDeletionPointsToReviewInsteadOfWaitingForBusyResources() {
+        let reason = taskSessionCleanupReason("DELETE_FAILED")
+        #expect(reason.contains("会话列表") || reason.contains("session list"))
+        #expect(reason != taskSessionCleanupReason("RESOURCE_BUSY"))
+    }
+
     @Test func deletionOptionsOnlyAppearForVisibleControlsOrCascadeNotice() {
         for codes in [[], ["TASK_DELETE_SCOPE_INVALID"], ["WORKTREE_LOCKED", "MAIN_WORKTREE"]] {
             #expect(!TaskDeletionOptionVisibility(blockerCodes: codes, childCount: 0).hasContent)

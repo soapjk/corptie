@@ -1,3 +1,4 @@
+import * as failedInventory from "../src/store/migrations/versions/0064-failed-session-list.mjs";
 import * as shadowInventory from "../src/store/migrations/versions/0063-session-list-shadows.mjs";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from 'node:assert/strict';
@@ -297,27 +298,43 @@ test("active thread lookup uses the bound provider and skips archived sessions",
   assert.equal(await f.store.hasProviderActiveThread("other"), false);
 });
 
-test("deletion removes both rows and history from desktop and device sync even when cleanup fails", async t => {
+test("failed conflict cleanup restores the directory row on both streams without restoring history or dispatch", async t => {
   const f = await clientProjectionFixture(t);
   const session = f.addSession(), other = f.addSession("session:other");
+  // Imported completed workers have a matching completion authorization.
+  f.seed.db.run(`INSERT INTO session_completion_authorizations
+    (operation_id,worker_session_id,project_id,source_type,nonce,validated_at)
+    VALUES ('completion:merge',?,?,'ui_confirmation','nonce:merge',CURRENT_TIMESTAMP)`,[session.id,f.project.id]);
+  f.seed.db.run(`UPDATE logical_sessions SET processing_source='worktree_management', processing_job_id='job:merge',
+    title='session:merge', lifecycle_state='done', completion_operation_id='completion:merge'
+    WHERE logical_session_id=?`,[session.id]);
   const before = await f.store.readClientStateRevision();
+  failedInventory.apply(f.seed.db);
+  assert.equal(await f.store.readClientStateRevision(),before);
   const summaries = await f.store.readSessionSyncSummaries(f.project.id, null);
   for (const state of ["deleting", "delete_failed"]) {
     f.seed.markWorkerSessionDeletion(session.id, state);
+    const failed = state === "delete_failed";
     const desktop = (await f.store.readClientControlPlaneSnapshot({})).state;
     for (const snapshot of [desktop, await f.store.readClientInventorySnapshot()]) {
-      assert.deepEqual(snapshot.sessions.map(s => s.id), [other.id]);
-      assert.deepEqual(snapshot.workerSessions.map(s => s.id), [other.id]);
+      for (const rows of [snapshot.sessions,snapshot.workerSessions]) {
+        assert.deepEqual(rows.map(s=>s.id).sort(), failed ? [other.id,session.id].sort() : [other.id]);
+        const row = rows.find(s=>s.id===session.id);
+        if (failed) {
+          assert.equal(row.deletionStatus, state);
+          assert.equal(row.sessionPurpose, "temporaryProcessing");
+        }
+      }
     }
     for (const delta of [await f.store.readClientControlPlaneChanges(before, {}), await f.store.readClientInventoryChanges(before)]) {
       for (const kind of ["sessions", "workerSessions"]) {
-        assert.ok(delta.deletes[kind].includes(session.id), kind);
-        assert.ok(!delta.upserts[kind].some(s => s.id === session.id));
+        assert.equal(delta.deletes[kind].includes(session.id), !failed, kind);
+        assert.equal(delta.upserts[kind].find(s => s.id === session.id)?.deletionStatus, failed ? state : undefined);
       }
     }
     for (const hierarchy of [await f.store.readOwnedSessionHierarchyPage(f.project.id, []),
       await f.store.readOwnedSessionHierarchyPage(f.project.id, [["q","session"]])]) {
-      assert.ok(!hierarchy.workerSessions.some(row => row.id === session.id));
+      assert.equal(hierarchy.workerSessions.find(row => row.id === session.id)?.deletionStatus, failed ? state : undefined);
     }
     assert.deepEqual((await f.store.readSessionSyncHeads([session.id], [])).sessions, []);
     const changes = await f.store.readSessionSyncSummaries(f.project.id, summaries.revision);
@@ -330,7 +347,18 @@ test("deletion removes both rows and history from desktop and device sync even w
     assert.equal(await f.store.readOrdinaryMessageScope(session.id, false), false);
     assert.equal((await f.store.getWorkerSession(session.id)).deletion_status, state);
     assert.equal((await f.store.getSession(session.id)).deleting, true);
+    if (failed) {
+      const [row] = await f.store.readSessionCleanupCandidates(f.project.id,[{workerSessionId:session.id}],"","completed","manual");
+      assert.equal(row.reason, "DELETE_FAILED");
+    }
   }
+  const checkpoint = await f.store.readClientStateRevision();
+  failedInventory.apply(f.seed.db);
+  assert.ok(failedInventory.verify(f.seed.db));
+  const resumed = await f.store.readClientInventoryChanges(checkpoint);
+  assert.equal(resumed.reset, true);
+  assert.equal(resumed.upserts.sessions.find(s=>s.id===session.id).deletionStatus, "delete_failed");
+  assert.equal((await f.store.readClientControlPlaneChanges(checkpoint, {})).snapshotRequired, true);
 });
 
 test("mobile inventory resumes at the committed revision and removes an archived session", async t => {

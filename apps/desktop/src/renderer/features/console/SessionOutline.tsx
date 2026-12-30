@@ -53,7 +53,7 @@ const Row = memo(function Row({ row, selected, project, card, choose, depth, exp
       {!project && !row.projectId && row.device && <ProjectMarkers device={row.device}/>}
       {!!row.scheduled && <Clock size={12} aria-label={'自动化 ' + row.scheduled + ' 项'}/>}
       {row.unread && !selected && <span className="unread" aria-label="未读"/>}
-      {row.summaryOnly ? <span className="session-status">只读</span> :
+      {row.summaryOnly ? <span className="session-status">{row.deletionStatus === 'delete_failed' ? '删除失败' : '只读'}</span> :
         state ? <span className={cn('session-status', status)}>{state}</span> :
         !compact && <time>{relative(row.updatedAt)}</time>}
     </button>

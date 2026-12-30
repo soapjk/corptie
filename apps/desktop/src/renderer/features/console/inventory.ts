@@ -15,7 +15,7 @@ export function sessionRow(d: Device, row: Session, archived = false): Session {
   return { ...row, id: scoped(d.scope, row.id), projectId: key(row.projectId), workerSessionId: key(row.workerSessionId),
     logicalSessionId: key(row.logicalSessionId), parentLogicalSessionId: key(row.parentLogicalSessionId),
     shadowOwnerSessionId: key(row.shadowOwnerSessionId), roleId: key(row.roleId),
-    device: titleDevice(d), summaryOnly: !!d.readOnly || d.messages === false }
+    device: titleDevice(d), summaryOnly: row.deletionStatus === 'delete_failed' || !!d.readOnly || d.messages === false }
 }
 export function searchRow(d: Device, row: Hit): Hit {
   const project = row.kind === 'project' || row.kind === 'work'

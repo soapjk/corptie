@@ -343,7 +343,7 @@ export class TaskHierarchyRepository {
     const rows = this.selectAll(`SELECT w.*,logical_session_id AS id,${rank} AS completion_rank FROM logical_sessions w
       WHERE project_id=? AND ${active}
       ${mode === "roots" ? "AND parent_logical_session_id IS NULL" : mode === "children" ? "AND parent_logical_session_id=?" : ""}
-      ${!includeCompleted ? "AND lifecycle_state<>'done'" : ""}
+      ${!includeCompleted ? "AND (lifecycle_state<>'done' OR deletion_status='delete_failed')" : ""}
       ${!includeArchived ? "AND archived=0" : ""}
       ${terms.length ? `AND (${terms.map(() => "title LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
       ${after ? `AND (${rank}>? OR (${rank}=? AND updated_at<?) OR (${rank}=? AND updated_at=? AND logical_session_id<?))` : ""}

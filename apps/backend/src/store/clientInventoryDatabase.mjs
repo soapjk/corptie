@@ -47,6 +47,7 @@ const projectors = {
     };
   },
   sessions: (row, _store, context) => ({ id: row.id, title: row.title, projectId: row.projectId ?? null,
+    ...(row.deletionStatus && {deletionStatus:row.deletionStatus}),
     providerId: row.external?.provider ?? null,
     ...(typeof row.agentId === "string" && row.agentId.length > 0 ? { roleId: row.agentId } : {}),
     ...(typeof row.logicalSessionId === "string" && row.logicalSessionId.length <= 512
@@ -153,7 +154,7 @@ export class ClientInventoryDatabase {
       for (const item of items) {
         const head = byID.get(item.id);
         item.syncRevision = head.revision;
-        item.replyPreview = replyPreview(item.executionTurn, head);
+        item.replyPreview = item.deletionStatus ? null : replyPreview(item.executionTurn, head);
       }
     }
     return items;

@@ -53,7 +53,7 @@ test("host cleans up after 30 minutes of inactivity without clients and publishe
   assert.equal(f.starts[0].actor.type,"project_cleanup");
   assert.equal(f.starts[0].actor.workerSessionId,id);
   assert.equal(f.starts[0].value.intent,"completed");
-  assert.notEqual(f.starts[0].actor.proof,f.item.stamp);
+  assert.equal(f.starts[0].actor.proof,f.item.stamp);
   const notices=await f.notices(mac);
   assert.equal(notices[0].kind,"cleanup");
   assert.deepEqual(await f.notices(phone),notices);
@@ -124,7 +124,7 @@ test("a scan processes every approved session and skips failures and manual-only
   await f.step(0);
   assert.deepEqual(f.starts.map(r=>r.actor.workerSessionId),[ids[0],ids[2],ids[4],ids[5]]);
   assert.equal(inspections,ids.length);
-  assert.ok(f.service.windows.get(ids[1]).selection);
+  assert.ok(f.service.windows.get(ids[1]).proof);
   assert.equal((await f.notices()).find(n=>n.kind==="cleanupFailed").reason,"TASK_DELETE_FAILED");
 });
 
@@ -187,13 +187,15 @@ test("manual selections use the host's result, recheck Git and authorization at 
   await f.step(10);
   f.tree.headOid="456";
   await submit("changed-head");
-  assert.equal(row.reason,"WORKSPACE_CHANGED");
+  assert.equal(row.reason,undefined);
+  assert.equal(f.starts.length,1);
+  f.item.stamp="b".repeat(64);
   await f.step(10);
   await submit("stale-selection");
   assert.equal(row.reason,"CLEANUP_SCOPE_CHANGED");
-  assert.equal(f.starts.length,0);
-  await submit("manual-request",(await f.page()).stamp);
   assert.equal(f.starts.length,1);
+  await submit("manual-request",(await f.page()).stamp);
+  assert.equal(f.starts.length,2);
   assert.equal(f.starts[0].actor.id,phone.id);
 });
 
@@ -233,7 +235,7 @@ test("startup reviews once without advancing and subsequent preview pages never 
   assert.equal(prepared.state,"eligible");
   assert.equal(prepared.recommendCleanup,true);
   assert.equal(prepared.stamp,waiting.stamp);
-  assert.notEqual(prepared.stamp,f.item.stamp);
+  assert.equal(prepared.stamp,f.item.stamp);
   for (const actor of [mac,phone,mac]) assert.equal((await f.page(actor)).stamp,prepared.stamp);
   await f.step(2);
   assert.equal(inspections,1);
@@ -250,7 +252,7 @@ test("changed conversation, expired Git results and provider failures prevent st
   f.item.lastActivityAt=-60*60_000;
   await f.service.tick();
   const w=f.service.windows.get(id);
-  assert.equal((await f.page()).stamp,w.selection);
+  assert.equal((await f.page()).stamp,w.proof);
   f.item.stamp="b".repeat(64);
   assert.equal((await f.page()).stamp,null);
   f.item.stamp=w.proof;

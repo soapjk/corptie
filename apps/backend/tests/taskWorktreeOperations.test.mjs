@@ -80,7 +80,7 @@ test("reclamation removes before retiring routes and emits the completed operati
 
 test("deletion uses only an admitted target and leaves route retirement to erasure", async () => {
   const f = fixture();
-  const target = {workerSessionId:f.task.id,repositoryId:"repository:one",worktreeId:"tree:one"};
+  const target = {workerSessionId:f.task.id,repositoryId:"repository:one",worktreeId:"tree:one",directory:"1/2/3/4"};
   const input = {workerSessionId:f.task.id, operationId:"delete:one", target};
   for (const change of [{operationId:null}, {workerSessionId:"another"}, {target:{...target,worktreeId:null}},
     {target:{...target,repositoryId:null}}]) {
@@ -91,7 +91,7 @@ test("deletion uses only an admitted target and leaves route retirement to erasu
     await f.operations.removeWorkerSessionDeletionWorktree({...input,force});
     assert.deepEqual(f.calls.splice(0), [["remove", {
       repositoryId: target.repositoryId, workingDirectory: "/repository", projectGitBinding:undefined,
-      sourceWorktreeId: target.worktreeId, taskDeletionOperationId:input.operationId,
+      sourceWorktreeId: target.worktreeId, taskDeletionOperationId:input.operationId, taskDeletionDirectory:target.directory,
       deleteBranch:true, safeOnly:!force, forceDeleteUnmerged:force, acknowledgeIrrecoverable:force
     }]]);
   }

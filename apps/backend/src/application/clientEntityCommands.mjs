@@ -111,6 +111,7 @@ export async function clientWorkerSessionManagement(api, identity, workerSession
 // A cleanup receipt can contain host paths and Git output. Expose only the reason for retaining the Session.
 function conflictCleanupReason(code) {
   switch (code) {
+    case "TASK_DELETE_SCOPE_INVALID": return "上次回收未能确认原工作区和分支，请核对本次检查结果。";
     case "CONFLICT_CLEANUP_WORKTREE_CHANGED": return "无法确认原冲突工作区可安全移除，请检查分支和未提交修改。";
     case "CONFLICT_CLEANUP_BUSY":
     case "SESSION_BUSY": return "自动回收时会话仍有待处理的操作。";

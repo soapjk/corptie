@@ -210,7 +210,7 @@ export function createClientProjectionDomain(store) {
   readClientControlPlaneSnapshot(input={}){const {projection}=context(input);return {revision:store.stateRevision(),state:projection.controlPlaneSnapshot()};},
   readClientControlPlaneChanges(after,input={}){const projection=entityProjection(input);return new ClientStateDatabase({store,snapshot:()=>context(input).projection.controlPlaneSnapshot(),readEntity:projection.readControlPlaneEntity}).changesAfter(after);},
   readClientControlPlaneEntity(type,id,input={}){return entityProjection(input).readControlPlaneEntity(type,id);},
-  readClientWorkerSessionProjection(id,input={}){const task=store.getWorkerSession(id);return task && !task.deletion_status?context(input,[]).projection.presentWorkerSessionForClient(task):null;},
+  readClientWorkerSessionProjection(id,input={}){const task=store.getWorkerSession(id);return task && task.deletion_status!=="deleting"?context(input,[]).projection.presentWorkerSessionForClient(task):null;},
   readClientReadinessSnapshots(ids,input={}){
    if(!Array.isArray(ids)||ids.length>200)fail('CLIENT_PROJECTION_BATCH_INVALID','Readiness batch exceeds 200 Sessions.');
    const sessions=idsOf(ids).map(id=>store.getSession(id)).filter(Boolean),read=context(input,sessions);

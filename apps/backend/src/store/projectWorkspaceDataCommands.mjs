@@ -408,7 +408,8 @@ export const projectWorkspaceDataHandlers={
   }
   if (inspection && pending.length === 1 && task?.deletion_status === "deleting" && !task.deletion_worktree_removed_at
       && canInspectInterruptedDeletion(operation) && inspection.attempt === operation.attempt
-      && inspection.updatedAt === operation.updatedAt && isDeepStrictEqual(inspection.target, operation.input.target)) {
+      && inspection.updatedAt === operation.updatedAt && inspection.target?.headOid
+      && isDeepStrictEqual(inspection.target, {...operation.input.target, headOid:inspection.target.headOid})) {
     const claim = JSON.parse(old.payload_json);
     if (claim.effectId === old.outbox_id && claim.claimId && claim.outcome === "executing"
         && matchesDeletionScope(store, operation)) {
