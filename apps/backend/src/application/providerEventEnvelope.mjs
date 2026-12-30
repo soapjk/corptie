@@ -333,6 +333,7 @@ function openClackyProjectedItem(event) {
       createdAt: optionalText(event.created_at ?? event.occurred_at),
       text: providerSafeToolText(event.result ?? event.error ?? event.content ?? event.input) };
     return { ...item, rawMetadataJSON: withToolExecutionMetadata(null, toolExecutionForItem(item, {
+      native: { type: item.type, tool: event.name ?? event.tool, providerGateway: true },
       input: event.input ?? event.arguments, result: event.result ?? event.error
     })) };
   }

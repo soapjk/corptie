@@ -28,6 +28,13 @@ public struct ExecutionToolLabel: Equatable, Sendable {
             duration = value
         }
         if let code = step.tool?.exitCode { exitStatus = zh ? "退出码 \(code)" : "Exit \(code)" }
+        if let checklist = step.tool?.checklist {
+            title = Self.checklistTitle(checklist, state: step.state, running: running, zh: zh)
+            symbol = "checklist"
+            preview = checklist.errorCode
+            if failed { stateLabel = nil }
+            return
+        }
         var target: String?
         var verb: String
         var icon: String
@@ -69,6 +76,28 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         title = verb
         symbol = icon
         preview = target
+    }
+
+    private static func checklistTitle(_ data: ConversationToolExecution.Checklist,
+                                       state: ConversationExecutionStep.State, running: Bool, zh: Bool) -> String {
+        let read = data.action == "get"
+        if running { return read ? (zh ? "正在读取清单" : "Reading checklist") : (zh ? "正在更新清单" : "Updating checklist") }
+        if state == .failed {
+            switch data.errorCode {
+            case "CHECKLIST_RESPONSE_LOST": return zh ? "清单更新待确认" : "Checklist update unconfirmed"
+            case "CHECKLIST_ITEM_NOT_FOUND": return zh ? "清单事项不存在" : "Checklist item not found"
+            case "CHECKLIST_NOT_FOUND": return zh ? "找不到目标清单" : "Checklist not found"
+            case "CHECKLIST_PREREQUISITES_PENDING": return zh ? "清单前置事项未完成" : "Checklist prerequisites pending"
+            case "CHECKLIST_FIXED_SCOPE": return zh ? "固定清单不能改动范围或顺序" : "Checklist scope and order are fixed"
+            default: return read ? (zh ? "清单读取失败" : "Checklist read failed") : (zh ? "清单更新失败" : "Checklist update failed")
+            }
+        }
+        guard state == .completed else { return zh ? "执行清单" : "Checklist" }
+        var text = read ? (zh ? "已读取清单" : "Read checklist")
+            : (data.unchanged == true ? (zh ? "清单无变化" : "Checklist unchanged") : (zh ? "已更新清单" : "Updated checklist"))
+        if data.previousErrorCode != nil { text += zh ? " · 已恢复" : " · Recovered" }
+        if let done = data.completedCount, let total = data.totalSteps { text += " · \(done)/\(total)" }
+        return text
     }
 
     public init(earlier: String) {
@@ -153,8 +182,14 @@ public struct ExecutionToolLabel: Equatable, Sendable {
             action = running ? (zh ? "正在" + name : "Running " + name)
                 : (step.state == .completed && zh ? "已" + name : name)
         case .collaborate, .plan, .other:
-            icon = step.subagent != nil ? "person.2" : "list.bullet"
-            action = String(step.title.prefix(80))
+            if let checklist = step.tool?.checklist {
+                icon = "checklist"
+                action = Self.checklistTitle(checklist, state: step.state, running: running, zh: zh)
+                sample = checklist.errorCode
+            } else {
+                icon = step.subagent != nil ? "person.2" : "list.bullet"
+                action = String(step.title.prefix(80))
+            }
         }
         if multiple {
             let count = steps.lazy.filter(\.isToolCall).count
@@ -170,8 +205,8 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         }
         if let failure {
             icon = "exclamationmark.circle"
-            if active != nil || category != .command { action += zh ? " · 有调用失败" : " · Failed" }
-            if active == nil {
+            if active != nil || (category != .command && step.tool?.checklist == nil) { action += zh ? " · 有调用失败" : " · Failed" }
+            if active == nil, step.tool?.checklist == nil {
                 let reason = failure.tool?.result ?? failure.detail
                 sample = reason.flatMap { text in
                     let line = text.prefix(120).split(whereSeparator: \.isNewline).first

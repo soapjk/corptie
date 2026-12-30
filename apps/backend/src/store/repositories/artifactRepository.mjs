@@ -127,7 +127,7 @@ export class ArtifactRepository {
       [JSON.stringify(pins)]);
   }
 
-  listArtifactsByProject(projectId, { includeRevoked = false, limit = null, offset = 0, query = null, forBackup = false } = {}) {
+  listArtifactsByProject(projectId, { includeRevoked = false, limit = null, offset = 0, query = null, forBackup = false, createdBefore } = {}) {
     const pagination = limit == null ? "" : "LIMIT ? OFFSET ?";
     const patterns = typeof query === "string"
       ? query.trim().split(/\s+/u).filter(Boolean).slice(0, 8)
@@ -136,8 +136,10 @@ export class ArtifactRepository {
       `SELECT * FROM artifacts WHERE project_id = ? ${includeRevoked ? "" : "AND status <> 'revoked'"}
        ${forBackup ? "" : "AND (scope <> 'session' OR bound_session_id IS NOT NULL OR retained_after_deletion=1)"}
        ${patterns.length ? `AND (${patterns.map(() => "title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
-       ORDER BY updated_at DESC, artifact_id ${pagination}`,
-      [projectId, ...patterns.flatMap((pattern) => [pattern, pattern]), ...(limit == null ? [] : [limit, offset])]
+       ${createdBefore ? "AND (created_at, artifact_id) < (?, ?)" : ""}
+       ORDER BY ${createdBefore === undefined ? "updated_at DESC, artifact_id" : "created_at DESC, artifact_id DESC"} ${pagination}`,
+      [projectId, ...patterns.flatMap((pattern) => [pattern, pattern]),
+        ...(createdBefore ? [createdBefore.createdAt, createdBefore.id] : []), ...(limit == null ? [] : [limit, offset])]
     ).map(artifactFromRow);
   }
 
@@ -159,13 +161,16 @@ export class ArtifactRepository {
   }
 
   listArtifactsReferencedBySession(sessionId, options = {}) {
-    const { limit = 101, offset = 0 } = options;
+    const { limit = 101, offset = 0, createdBefore } = options;
     const { clause, args } = sessionGrantScope(sessionId, options);
     return this.selectAll(`SELECT DISTINCT a.* FROM artifacts a
       JOIN artifact_references r ON r.artifact_id=a.artifact_id
       WHERE ${clause}
-      ORDER BY a.updated_at DESC,a.artifact_id ${limit == null ? "" : "LIMIT ? OFFSET ?"}`,
-      limit == null ? args : [...args,limit,offset]).map(artifactFromRow);
+      ${createdBefore ? "AND (a.created_at,a.artifact_id) < (?,?)" : ""}
+      ORDER BY ${createdBefore === undefined ? "a.updated_at DESC,a.artifact_id" : "a.created_at DESC,a.artifact_id DESC"}
+      ${limit == null ? "" : "LIMIT ? OFFSET ?"}`,
+      [...args, ...(createdBefore ? [createdBefore.createdAt, createdBefore.id] : []),
+        ...(limit == null ? [] : [limit,offset])]).map(artifactFromRow);
   }
 
   countArtifactsReferencedBySession(sessionId, options = {}) {

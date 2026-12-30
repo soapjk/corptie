@@ -117,7 +117,7 @@ test("all authenticated Session kinds discover and read another Project without 
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("cursors bind target and revision; revoked artifacts disappear", async () => {
+test("cursors bind caller, target and filters while revoked artifacts disappear immediately", async () => {
   const f = await fixture();
   try {
     const metadata = { sessionId: "session:project" };
@@ -128,9 +128,13 @@ test("cursors bind target and revision; revoked artifacts disappear", async () =
       arguments: { target_project_id: "work:a", cursor: page.nextCursor } }),
     { code: "CONTEXT_CURSOR_INVALID" });
     f.store.updateArtifact("artifact:relay", { status: "revoked" });
-    await assert.rejects(() => f.catalog.execute({ tool: "corptie_context_search", metadata,
-      arguments: { target_project_id: "work:b", cursor: page.nextCursor } }),
-    { code: "CONTEXT_CURSOR_STALE" });
+    const more = { target_project_id: "work:b", cursor: page.nextCursor };
+    const next = await f.catalog.execute({tool:"corptie_context_search",metadata,arguments:more});
+    assert.ok(next.items.every(item => item.resourceId !== "artifact:relay"));
+    await assert.rejects(f.catalog.execute({tool:"corptie_context_search", metadata,arguments:{...more,query:"change"}}),
+      {code:"CONTEXT_CURSOR_INVALID"});
+    await assert.rejects(f.catalog.execute({tool:"corptie_context_search",metadata:{sessionId:"session:assistant"},arguments:more}),
+      {code:"CONTEXT_CURSOR_INVALID"});
     await assert.rejects(() => f.catalog.execute({ tool: "corptie_context_read", metadata,
       arguments: { target_type: "artifact", target_id: "artifact:relay" } }),
     { code: "CONTEXT_RESOURCE_REVOKED" });
@@ -140,7 +144,7 @@ test("cursors bind target and revision; revoked artifacts disappear", async () =
 test("persistent message pages can expand a truncated message without exposing tool records", async () => {
   const f = await fixture();
   try {
-    const longText = "远程连接".repeat(1000);
+    const longText = "远程连🐾".repeat(1000);
     f.store.upsertTimelineItemProjection("session:target", {
       id: "msg:3", turnId: "turn:2", turnStatus: "completed", type: "agentMessage",
       title: "Agent", text: longText, status: "completed", createdAt: "2026-10-01T00:00:03Z"
@@ -157,12 +161,25 @@ test("persistent message pages can expand a truncated message without exposing t
     assert.equal(next.items[0].id, "msg:2");
     const part = await f.catalog.execute({ tool: "corptie_context_read", metadata,
       arguments: { target_type: "session", target_id: "session:target", section: "message", item_id: "msg:3" } });
-    assert.equal(part.item.text.length, 2000);
+    assert.equal(Array.from(part.item.text).length, 2000);
+    assert.equal(part.item.contentTag,undefined);
     assert.ok(part.nextCursor);
+    f.store.upsertTimelineItemProjection("session:target", {
+      id:"msg:4",turnId:"turn:3",turnStatus:"completed",type:"agentMessage",title:"Agent",
+      text:"Other activity",status:"completed",createdAt:"2026-10-01T00:00:04Z"
+    });
     const rest = await f.catalog.execute({ tool: "corptie_context_read", metadata,
       arguments: { target_type: "session", target_id: "session:target", section: "message",
         item_id: "msg:3", cursor: part.nextCursor } });
     assert.equal(part.item.text + rest.item.text, longText);
+    assert.equal(rest.nextCursor,null);
+    f.store.upsertTimelineItemProjection("session:target", {
+      id:"msg:3",turnId:"turn:2",turnStatus:"completed",type:"agentMessage",title:"Agent",
+      text:longText.replace("远","新"),status:"completed",createdAt:"2026-10-01T00:00:03Z"
+    });
+    await assert.rejects(f.catalog.execute({tool:"corptie_context_read",metadata,arguments:{
+      target_type:"session",target_id:"session:target",section:"message",item_id:"msg:3",cursor:part.nextCursor
+    }}),{code:"CONTEXT_CURSOR_STALE"});
     await assert.rejects(() => f.catalog.execute({ tool: "corptie_context_read", metadata,
       arguments: { target_type: "session", target_id: "session:target", section: "message",
         item_id: "tool:1" } }), { code: "CONTEXT_RESOURCE_NOT_FOUND" });
@@ -208,4 +225,49 @@ test("large Project results stay page-bounded and continue without loading the w
     assert.equal(second.items.length, 10);
     assert.notEqual(second.items[0].resourceId, first.items[0].resourceId);
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("checklist pages stay on item IDs after a reorder, and section mistakes fail before the read",async t=>{
+  const f=await fixture();
+  t.after(async()=>{await f.store.close();await rm(f.directory,{recursive:true,force:true});});
+  const metadata={sessionId:"session:assistant"};
+  const read=args=>f.catalog.execute({tool:"corptie_context_read",metadata,arguments:args});
+  const target={target_type:"workerSession",target_id:"session:target",section:"checklist",limit:1};
+  const steps=["a","b","c"].map(stepId=>({stepId,text:stepId,status:"pending"}));
+  const save=()=>f.store.records.executionChecklistPlans.save({workerSessionId:"session:target",
+    logicalSessionId:"session:target",planId:"p",instructionId:"i",createdAt:"2026-10-01T00:00:00Z",
+    updatedAt:"2026-10-01T01:00:00Z",steps});
+  save();
+  const first=await read(target);
+  const [moved]=steps.splice(1,1);
+  moved.status="completed";
+  steps.unshift(moved);
+  save();
+  const second=await read({...target,cursor:first.nextCursor});
+  const last=await read({...target,cursor:second.nextCursor});
+  const items=[...first.items,...second.items,...last.items];
+  assert.deepEqual(items.map(item=>item.stepId).sort(),["a","b","c"]);
+  assert.equal(items.find(item=>item.stepId==="b").status,"completed");
+  assert.equal(last.nextCursor,null);
+  assert.ok(items.every(item=>!Object.hasOwn(item,"page_key")));
+  await assert.rejects(read({...target,target_type:"session"}),{code:"TOOL_ARGUMENT_SCHEMA_INVALID"});
+  await assert.rejects(read({...target,limit:11}),{code:"TOOL_ARGUMENT_SCHEMA_INVALID"});
+  await assert.rejects(read({...target,target_id:"missing"}),{code:"CONTEXT_RESOURCE_NOT_FOUND"});
+});
+
+test("artifact keyset ignores new uploads, title edits and unrelated project activity", async t=>{
+  const f=await fixture();
+  t.after(async()=>{await f.store.close();await rm(f.directory,{recursive:true,force:true});});
+  const create=(id,day)=>f.store.createArtifactMetadata({artifactId:id,projectId:"work:b",title:id,
+    summary:"test",visibility:"project_private",scope:"project",actorId:"agent:reader",createdAt:day});
+  create("artifact:next","2026-11-01T00:00:00Z");
+  const page=cursor=>f.catalog.execute({tool:"corptie_context_search",metadata:{sessionId:"session:assistant"},
+    arguments:{target_project_id:"work:b",resource_types:["artifact"],limit:1,...(cursor&&{cursor})}});
+  const first=await page();
+  assert.equal(first.items[0].resourceId,"artifact:next");
+  create("artifact:new","2026-12-01T00:00:00Z");
+  f.store.updateArtifact("artifact:relay",{title:"Changed"});
+  const second=await page(first.nextCursor);
+  assert.deepEqual(second.items.map(item=>item.resourceId),["artifact:relay"]);
+  assert.equal(second.nextCursor,null);
 });

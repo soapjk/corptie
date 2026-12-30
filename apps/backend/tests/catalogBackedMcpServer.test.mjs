@@ -48,3 +48,38 @@ test("only gateway names may cross the connection and failed calls are never rep
   assert.equal(JSON.parse(result.content[0].text).code, "SESSION_TOOL_SCOPE_REQUIRED");
   assert.equal(sent, 1);
 });
+
+test("only checklist writes receive a host identity and a lost response stops after one dispatch", async t=>{
+  const calls=[];
+  const client=await linked(t,async (_,body)=>{
+    calls.push(body);
+    if(body.invocationId) throw Object.assign(new Error("lost receipt"),{code:"BACKEND_UNAVAILABLE"});
+    return {};
+  });
+  const request=args=>client.callTool({name:"corptie_tool_call",
+    arguments:{tool:"corptie_execution_checklist_manage",arguments:args}});
+  await request({action:"get"});
+  assert.ok(!Object.hasOwn(calls[0],"invocationId"));
+  const change={action:"add",planId:"p",steps:[{text:"one"}]};
+  const response=await request(change);
+  assert.equal(JSON.parse(response.content[0].text).code,"CHECKLIST_RESPONSE_LOST");
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].invocationId);
+  await request(change);
+  assert.equal(calls.length,3);
+  assert.notEqual(calls[1].invocationId,calls[2].invocationId);
+});
+
+test("empty HTTP success cannot confirm a checklist write, and business denials remain explicit",async t=>{
+  const responses=[{}, {error:"Invalid response"}, {effect:"applied",checklist:{planId:"p"}}];
+  const client=await linked(t,async ()=>{
+    if(responses.length) return responses.shift();
+    throw Object.assign(new Error("missing"),{code:"CHECKLIST_ITEM_NOT_FOUND"});
+  });
+  const request=()=>client.callTool({name:"corptie_tool_call",arguments:{
+    tool:"corptie_execution_checklist_manage",arguments:{action:"close",planId:"p"}
+  }});
+  for (let i=0;i<2;i++) assert.equal(JSON.parse((await request()).content[0].text).code,"CHECKLIST_RESPONSE_LOST");
+  assert.equal((await request()).structuredContent.checklist.planId,"p");
+  assert.equal(JSON.parse((await request()).content[0].text).code,"CHECKLIST_ITEM_NOT_FOUND");
+});

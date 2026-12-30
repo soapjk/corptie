@@ -2,6 +2,36 @@ import XCTest
 @testable import CorptieClientCore
 
 final class ExecutionPhaseTests: XCTestCase {
+    func testChecklistReceiptUsesOneSharedLabelAndNeverClearsAnotherCallFailure() throws {
+        func step(_ id: String, state: ConversationExecutionStep.State, code: String? = nil,
+                  recovered: Bool = false) throws -> ConversationExecutionStep {
+            var tool = ConversationToolExecution(schemaVersion: 1, toolId: id, name: "corptie_execution_checklist_manage",
+                status: code == nil ? "completed" : "failed", input: nil, result: code)
+            tool.checklist = .init(action: "status", completedCount: 2, totalSteps: 4, errorCode: code,
+                previousErrorCode: recovered ? "CHECKLIST_RESPONSE_LOST" : nil)
+            let decoded = try JSONDecoder().decode(ConversationToolExecution.self, from: JSONEncoder().encode(tool))
+            return .init(id: id, kind: .action, state: state, title: "Command", detail: nil,
+                tool: decoded, sourceType: "commandExecution")
+        }
+        let success = try step("good", state: .completed)
+        let failed = try step("bad", state: .failed, code: "CHECKLIST_ITEM_NOT_FOUND")
+        let lost = try step("lost", state: .failed, code: "CHECKLIST_RESPONSE_LOST")
+        let recovered = try step("ok", state: .completed, recovered: true)
+        XCTAssertEqual(success.phaseCategory, .plan)
+        XCTAssertFalse(success.isCommand)
+        XCTAssertEqual(ExecutionToolLabel(action: success, live: false, language: "zh").title, "已更新清单 · 2/4")
+        XCTAssertEqual(ExecutionToolLabel(action: lost, live: false, language: "zh").title, "清单更新待确认")
+        XCTAssertEqual(ExecutionToolLabel(action: recovered, live: false, language: "zh").title, "已更新清单 · 已恢复 · 2/4")
+        let summary = try XCTUnwrap(ExecutionToolLabel.summary([failed, success, recovered][...], live: false, language: "zh"))
+        XCTAssertTrue(summary.failed)
+        XCTAssertTrue(summary.title.contains("清单事项不存在"))
+        XCTAssertEqual(summary.preview, "CHECKLIST_ITEM_NOT_FOUND")
+        let command = ConversationExecutionStep(id: "shell", kind: .action, state: .failed,
+            title: "corptie_execution_checklist_manage", detail: nil, sourceType: "commandExecution")
+        XCTAssertTrue(command.isCommand)
+        XCTAssertEqual(ExecutionPhase.project([success, command, recovered]).map(\.category), [.plan, .command, .plan])
+    }
+
     func testInlineCommandGroupDoesNotExposeCommandLinesOrKeepFinishedActionRunning() throws {
         let command = "export PATH=/private/bin; run-check"
         var steps = (0..<15).map { i in
@@ -115,6 +145,32 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertNil(label?.preview)
         let malformed = tool("mcp", name: "ctc.corptie_tool_call", input: #"{"tool":"partial"#)
         XCTAssertEqual(ExecutionToolLabel([malformed][...], live: true, language: "zh")?.title, "已调用工具")
+    }
+
+    func testWrappedHostToolsNeverInflateCommandCountInLongRuns() throws {
+        let steps = (0..<512).map { index -> ConversationExecutionStep in
+            let shell = index.isMultiple(of: 2)
+            var item = ConversationToolExecution(schemaVersion: 1, toolId: String(index),
+                name: shell ? "Command" : "corptie_project_list", status: "completed",
+                input: nil, result: String(repeating: "x", count: 2000))
+            item.gateway = !shell
+            return .init(id: item.toolId, kind: .action, state: .completed, title: "Command", detail: nil,
+                         tool: item, sourceType: "commandExecution")
+        }
+        let phases = ExecutionPhase.project(steps)
+        XCTAssertEqual(steps.filter(\.isCommand).count, 256)
+        XCTAssertEqual(ExecutionToolLabel(action: steps[1], live: false, language: "zh").title, "查询项目")
+        let initial = ExecutionPhaseDisclosure(phases: phases)
+        let compact = ExecutionPhaseSections(steps: steps, phases: phases, layout: .tools,
+            disclosure: initial, live: false, language: "zh", compact: true)
+        XCTAssertEqual(compact.count, 1)
+        XCTAssertEqual(compact[0].members, steps.indices)
+        XCTAssertTrue(compact[0].visibleSteps.isEmpty)
+        var state = initial
+        state.toggle("item/255")
+        let desktop = ExecutionPhaseSections(steps: steps, phases: phases, layout: .tools,
+            disclosure: state, live: false, language: "zh")
+        XCTAssertEqual(desktop.flatMap(\.visibleSteps), [255])
     }
 
     func testSingleCallOpensDirectlyAndGroupOnlyMountsSelectedDetails() {

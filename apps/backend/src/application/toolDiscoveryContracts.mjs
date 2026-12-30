@@ -262,13 +262,13 @@ function exampleForSchema(schema, propertyName = null) {
   const type = Array.isArray(schema?.type) ? schema.type.find((value) => value !== "null") : schema?.type;
   if (type === "object" || schema?.properties) {
     const result = {};
-    addRequired(result, schema, propertyName);
+    addRequired(result, schema);
     const minimumProperties = Math.max(0, schema.minProperties ?? 0);
     for (const [name, property] of Object.entries(schema.properties ?? {})) {
       if (Object.keys(result).length >= minimumProperties) break;
       if (!Object.hasOwn(result, name)) result[name] = exampleForSchema(property, name);
     }
-    for (const rule of schema.allOf ?? []) applyRule(result, rule);
+    for (const rule of schema.allOf ?? []) applyRule(result, rule, schema);
     return result;
   }
   if (type === "array") {
@@ -280,29 +280,32 @@ function exampleForSchema(schema, propertyName = null) {
   return value.padEnd(schema.minLength ?? 0, "x").slice(0, schema.maxLength ?? Infinity);
 }
 
-function addRequired(target, schema) {
+function addRequired(target, schema, parent) {
   for (const name of schema.required ?? []) {
-    if (!Object.hasOwn(target, name)) target[name] = exampleForSchema(schema.properties?.[name] ?? {}, name);
+    if (!Object.hasOwn(target, name)) target[name] = exampleForSchema({ ...parent?.properties?.[name], ...schema.properties?.[name] }, name);
   }
 }
 
-function applyRule(target, rule) {
+function applyRule(target, rule, parent) {
   if (rule.if) {
-    if (matchesSimple(target, rule.if)) addRequired(target, rule.then ?? {});
-    else addRequired(target, rule.else ?? {});
-    const branch = (matchesSimple(target, rule.if) ? rule.then : rule.else)?.oneOf?.[0];
-    if (branch) addRequired(target, branch);
+    const selected = matchesSimple(target, rule.if) ? rule.then : rule.else;
+    if (!selected) return;
+    addRequired(target, selected, parent);
+    const branch = selected.oneOf?.[0] ?? selected.anyOf?.[0];
+    if (branch) addRequired(target, branch, parent);
     return;
   }
   const branch = rule.oneOf?.[0] ?? rule.anyOf?.[0];
-  if (branch) addRequired(target, branch);
-  addRequired(target, rule);
+  if (branch) addRequired(target, branch, parent);
+  addRequired(target, rule, parent);
 }
 
 function matchesSimple(value, schema) {
   for (const name of schema.required ?? []) if (!Object.hasOwn(value, name)) return false;
   for (const [name, property] of Object.entries(schema.properties ?? {})) {
+    if (!Object.hasOwn(value, name)) continue;
     if (property.const !== undefined && value[name] !== property.const) return false;
+    if (property.enum && !property.enum.includes(value[name])) return false;
   }
   return true;
 }

@@ -108,6 +108,7 @@ export class SessionReadRepository {
     const queryTerms = typeof options.query === "string"
       ? options.query.trim().split(/\s+/u).filter(Boolean).slice(0, 8)
         .map((term) => `%${term.replaceAll("%", "\\%").replaceAll("_", "\\_")}%`) : [];
+    const sortColumn = options.orderByCreation ? "sessions.created_at" : "sessions.sort_at";
     const hasCursor = typeof cursor?.sortAt === "string" && cursor.sortAt.length > 0
       && typeof cursor.id === "string" && cursor.id.length > 0 && !Object.hasOwn(cursor, "updatedAt");
     if (cursor && !hasCursor) throw Object.assign(new Error("Invalid Session cursor."), {
@@ -125,10 +126,10 @@ export class SessionReadRepository {
          ${queryTerms.length ? `AND (${queryTerms.map(() => "COALESCE(projection_logical.title,sessions.title) LIKE ? ESCAPE '\\' OR sessions.summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
          ${sessionKind ? "AND sessions.session_kind = ?" : ""}
          ${hasCursor ? `AND (
-           sessions.sort_at < ?
-           OR (sessions.sort_at = ? AND sessions.id > ?)
+           ${sortColumn} < ?
+           OR (${sortColumn} = ? AND sessions.id > ?)
          )` : ""}
-       ORDER BY sessions.sort_at DESC, sessions.id ASC
+       ORDER BY ${sortColumn} DESC, sessions.id ASC
        LIMIT ?`,
       [
         ...(includeArchived ? [] : [archived]),
@@ -149,7 +150,7 @@ export class SessionReadRepository {
       items,
       hasMore,
       nextCursor: hasMore && tail
-        ? { sortAt: tail.sortAt, id: tail.id }
+        ? { sortAt: options.orderByCreation ? tail.createdAt : tail.sortAt, id: tail.id }
         : null
     };
   }

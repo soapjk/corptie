@@ -36,7 +36,7 @@ const scheduledSessionTaskManageTool = Object.freeze({
       additionalProperties: false,
       properties: {
         action: { type: "string", enum: ["create", "get", "list", "update", "pause", "resume", "cancel", "run"], description: "Operation to perform on a 计划任务." },
-        automation_id: { type: "string", minLength: 1, description: "Required except for create and list." },
+        automation_id: { type: "string", minLength: 1, description: "Use automation_id from create or list. Required for all operations targeting one Automation." },
         logical_session_id: { type: "string", minLength: 1, description: "Optional target logical Session. Create defaults to the calling Agent's current logical Session. Never pass a Provider thread id." },
         name: { type: "string", minLength: 1, maxLength: 120 },
         message: {
@@ -99,7 +99,7 @@ const scheduledSessionTaskManageTool = Object.freeze({
           type: "object",
           additionalProperties: false,
           properties: {
-            script: { type: "string", minLength: 1, description: "Read-only shell condition. Exit 0 means satisfied; non-zero means keep polling. Remote checks are limited to /usr/bin/ssh with BatchMode=yes, a 1-60 second ConnectTimeout, and one quoted test -f/-e absolute path command." },
+            script: { type: "string", minLength: 1, description: "Read-only shell condition, for example test -f /absolute/path. Do not redirect, launch a process or mutate files. Exit 0 means satisfied; non-zero means keep polling. Remote checks are limited to /usr/bin/ssh with BatchMode=yes, a 1-60 second ConnectTimeout, and one quoted test -f/-e absolute path command." },
             check_interval_seconds: { type: "integer", minimum: 1, maximum: 86400, description: "Seconds between checks; defaults to 5." },
             timeout_seconds: { type: "integer", minimum: 1, maximum: 300, description: "Maximum duration of each check; defaults to 30." },
             working_directory: { type: "string", minLength: 1, description: "Optional absolute working directory." }
@@ -138,7 +138,7 @@ const automationToolActions = Object.freeze({
   corptie_automations_run_now: "run"
 });
 const automationActionTools = [
-  ["corptie_automations_get", "get", "Get one authorized Automation with Run stages, action results, routing data, and audit history."],
+  ["corptie_automations_get", "get", "Get one authorized Automation by automation_id with Run stages, action results, routing data, and audit history."],
   ["corptie_automations_pause", "pause", "Pause an authorized Automation."],
   ["corptie_automations_resume", "resume", "Resume an authorized Automation that is in an error state."],
   ["corptie_automations_cancel", "cancel", "Cancel an authorized Automation while preserving its audit history."],
@@ -147,6 +147,7 @@ const automationActionTools = [
   type: "function",
   name,
   description,
+  ...(action === "get" && { executionEffect: "read" }),
   deferLoading: false,
   inputSchema: {
     type: "object",
@@ -176,6 +177,7 @@ export const scheduledSessionTaskDynamicTools = Object.freeze([
   Object.freeze({
     type: "function",
     name: "corptie_automations_list",
+    executionEffect: "read",
     description: "List Automations for this authenticated logical Session by default, optionally filtering by status.",
     deferLoading: false,
     inputSchema: {

@@ -41,7 +41,7 @@ public struct ExecutionPhase: Identifiable, Sendable {
             if step.state == .running { phases[last].current = step.title }
             if step.state == .failed {
                 phases[last].failures += 1
-                phases[last].failureReason = String((step.tool?.result ?? step.detail ?? step.title).prefix(100))
+                phases[last].failureReason = step.tool?.checklist?.errorCode ?? String((step.tool?.result ?? step.detail ?? step.title).prefix(100))
             }
         }
         return phases
@@ -49,6 +49,9 @@ public struct ExecutionPhase: Identifiable, Sendable {
 
     public func label(first: ConversationExecutionStep, language: String) -> String {
         let zh = language.hasPrefix("zh")
+        if range.count == 1, first.tool?.checklist != nil {
+            return ExecutionToolLabel(action: first, live: true, language: language).title
+        }
         let showTitle = range.count == 1 && category != .command
         var parts = [showTitle ? first.title : category.label(chinese: zh)]
         if range.count > 1 { parts.append(zh ? "\(range.count) 步" : "\(range.count) steps") }
@@ -72,6 +75,7 @@ extension ConversationExecutionStep {
             return plan.steps.first(where: { $0.status == "inProgress" })?.text
                 ?? plan.steps.first(where: { $0.status == "pending" })?.text
         }
+        if tool?.checklist != nil { return nil }
         switch phaseCategory {
         case .command, .think: return nil
         default: return title
@@ -95,7 +99,8 @@ extension ConversationExecutionStep {
     var phaseCategory: ExecutionPhase.Category {
         if subagent != nil { return .collaborate }
         if changeSet != nil { return .edit }
-        if plan != nil { return .plan }
+        if plan != nil || tool?.checklist != nil { return .plan }
+        if let tool, tool.gateway == true { return tool.name == "corptie_verification" ? .verify : .tool(tool.name) }
         if sourceType == "commandExecution" { return .command }
         switch toolName {
         case "read", "read_file", "grep", "glob", "search", "web_search", "corptie_project_code_read", "corptie_project_code_search": return .read

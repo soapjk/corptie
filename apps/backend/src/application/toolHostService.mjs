@@ -53,7 +53,7 @@ export class ToolHostService {
 
   discoveryContext(input = {}, { compact = false } = {}) {
     if (compact) return { contextKey: "tool-discovery", contextReusable: true,
-      prompt: "<corptie_tool_discovery>Use this Session’s Corptie MCP gateway. Search corptie_tool_catalog_search for unfamiliar capabilities or arguments; follow its contract for domain load and corptie_tool_call. Call known tools directly. A child TaskSession cannot create another child. Confirm an uncertain write before retrying.</corptie_tool_discovery>" };
+      prompt: "<corptie_tool_discovery>Use the fully qualified Corptie MCP gateway names from this Session’s live inventory. Use corptie_tool_catalog_search for unfamiliar tools or arguments and follow its domain contract. Call known tools via corptie_tool_call. A child TaskSession cannot create another child. Check uncertain writes without resending.</corptie_tool_discovery>" };
     const domains = [...this.catalog.domains(input, this.usesFixedGateway(input.providerId) ? { surface: "restricted_gateway" } : {})].map(([domainId, entries]) => ({
       domainId, canonicalToolNames: entries.map(entry => entry.canonicalName),
       aliases: domainDiscoveryProfile(domainId).aliases
@@ -218,8 +218,10 @@ export class ToolHostService {
     const canonical = input.tool === TOOL_RESTRICTED_GATEWAY ? input.arguments?.tool : input.tool;
     const discovery = input.tool === TOOL_CATALOG_SEARCH || input.tool === TOOL_DOMAIN_LOAD;
     const firstRunGuide = input.tool === TOOL_RESTRICTED_GATEWAY && canonical === FIRST_RUN_GUIDE_TOOL;
+    const checklistRead = canonical === "corptie_execution_checklist_manage"
+      && (input.tool === TOOL_RESTRICTED_GATEWAY ? input.arguments.arguments : input.arguments)?.action === "get";
     if (this.assertExecutionAllowed) await this.assertExecutionAllowed({ ...input,
-      executionEffect: discovery || firstRunGuide ? "read" : this.catalog.entry(canonical)?.executionEffect ?? "write" });
+      executionEffect: discovery || firstRunGuide || checklistRead ? "read" : this.catalog.entry(canonical)?.executionEffect ?? "write" });
     const current = await input.context?.revalidate();
     if (current) input = { ...input, metadata: current.metadata, context: current };
     if (input.providerId && this.registry.resolveId && !this.registry.resolveId(input.providerId)) {
@@ -231,7 +233,7 @@ export class ToolHostService {
       throw toolError("SESSION_TOOL_FORBIDDEN", "The current Provider no longer supports the gateway.", 403);
     }
     if (fixed && !discovery && input.tool !== TOOL_RESTRICTED_GATEWAY) {
-      throw toolError("GATEWAY_MCP_REQUIRED", "Use corptie_tool_call on the active MCP connection.", 403);
+      throw toolError("GATEWAY_MCP_REQUIRED", "Use the fully qualified corptie_tool_call on the active MCP connection. Put the canonical operation in tool.", 403);
     }
     input.signal?.throwIfAborted();
     if (firstRunGuide) {

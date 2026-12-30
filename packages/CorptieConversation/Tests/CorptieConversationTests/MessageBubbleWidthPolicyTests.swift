@@ -170,6 +170,43 @@ struct MessageBubbleWidthPolicyTests {
         try writePreview(host, to: path)
     }
 
+    @Test @MainActor func checklistActionsFitTheSameRowAndOnlyExpandTheSelectedDetail() throws {
+        _ = NSApplication.shared
+        let states = ["", "CHECKLIST_ITEM_NOT_FOUND", "CHECKLIST_RESPONSE_LOST", ""]
+        let steps = try states.enumerated().map { index, code in
+            var checklist: [String: Any] = ["action": "status", "completedCount": 2, "totalSteps": 4]
+            if !code.isEmpty { checklist["errorCode"] = code }
+            if index == 3 { checklist["previousErrorCode"] = "CHECKLIST_RESPONSE_LOST" }
+            let data: [String: Any] = ["schemaVersion": 1, "toolId": String(index),
+                "name": "corptie_execution_checklist_manage", "gateway": true, "checklist": checklist,
+                "input": "status", "result": code.isEmpty ? "检查已完成" : code,
+                "status": code.isEmpty ? "completed" : "failed"]
+            let tool = try JSONDecoder().decode(ConversationToolExecution.self, from: JSONSerialization.data(withJSONObject: data))
+            return ConversationExecutionStep(id: String(index), kind: .action,
+                state: code.isEmpty ? .completed : .failed, title: "Command", detail: nil, tool: tool, sourceType: "commandExecution")
+        }
+        let phases = ExecutionPhase.project(steps)
+        let closed = ExecutionPhaseDisclosure(phases: phases)
+        var open = closed
+        open.toggle("item/1")
+        for width: CGFloat in [300, 480] {
+            for scheme in [ColorScheme.light, .dark] {
+                func size(_ state: ExecutionPhaseDisclosure) -> CGSize {
+                    let list = ExecutionPhaseList(steps: steps, phases: phases, layout: .tools, live: false,
+                        phaseState: state, languageCode: "zh", failureDetail: nil, changePhases: { _ in }) { step in
+                        ExecutionToolFields(step: step)
+                    }.frame(width: width).environment(\.colorScheme, scheme)
+                    return NSHostingView(rootView: list).fittingSize
+                }
+                let collapsed = size(closed), expanded = size(open)
+                #expect(abs(collapsed.width - width) < 1 && abs(expanded.width - width) < 1)
+                #expect(collapsed.height >= 4 * 26 && collapsed.height < 4 * 28)
+                #expect(expanded.height > collapsed.height)
+                #expect(size(closed) == collapsed)
+            }
+        }
+    }
+
     @Test @MainActor func compactCommandActionsExpandInlineWithoutMountingEveryOutput() throws {
         _ = NSApplication.shared
         let commands = [

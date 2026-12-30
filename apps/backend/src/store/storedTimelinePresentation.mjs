@@ -1,3 +1,4 @@
+import { toolExecutionForItem } from "../utils/toolExecutionProjection.mjs";
 import { subagentActivityForItem } from "../adapters/subagentActivityProjection.mjs";
 import { parseJson } from "./storedJson.mjs";
 import { boundedUnicodeText } from "../utils/unicodeText.mjs";
@@ -63,6 +64,16 @@ export function normalizeStoredItem(item, provider, readOperation = null) {
   let restored = metadata && typeof metadata === "object" && !Array.isArray(metadata)
     ? { ...metadata, ...item }
     : item;
+  // Older ACP records may have a trustworthy native tool descriptor even
+  // when their original preview only contained the wrapper command.
+  if (item.type === "commandExecution" && !restored.toolExecution?.gateway
+      && metadata?.provider === "codex-app-server" && typeof metadata.payload?.tool === "string"
+      && metadata.payload.tool.includes("corptie_tool_")) {
+    const native = metadata.payload;
+    const tool = toolExecutionForItem(item, { native, metrics: native,
+      input: native.command, result: native.result ?? native.aggregatedOutput });
+    if (tool?.gateway) restored.toolExecution = tool;
+  }
   const productSummary = restored.type === "agentMessage"
     && (restored.id?.startsWith("shadow-report:") || restored.id?.startsWith("coordination-summary:"));
   const event = productSummary ? coordinationEventForMessage(restored) : null;

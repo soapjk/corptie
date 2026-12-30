@@ -170,7 +170,8 @@ export class TaskRepository {
     const hasCursor = Number.isInteger(cursor?.completionRank)
       && typeof cursor?.updatedAt === "string"
       && typeof cursor?.id === "string";
-    const completionRankSQL = "CASE WHEN w.lifecycle_state = 'done' THEN 1 ELSE 0 END";
+    const sortColumn = options.orderByCreation ? "w.created_at" : "w.updated_at";
+    const completionRankSQL = options.orderByCreation ? "CAST(0 AS INTEGER)" : "CASE WHEN w.lifecycle_state = 'done' THEN 1 ELSE 0 END";
     const rows = this.selectAll(
       `SELECT w.*, w.logical_session_id AS id, ${completionRankSQL} AS completion_rank
        FROM logical_sessions AS w
@@ -180,10 +181,10 @@ export class TaskRepository {
          ${includeCompleted ? "" : "AND (w.lifecycle_state <> 'done' OR w.deletion_status='delete_failed')"}
          ${hasCursor ? `AND (
            ${completionRankSQL} > ?
-           OR (${completionRankSQL} = ? AND w.updated_at < ?)
-           OR (${completionRankSQL} = ? AND w.updated_at = ? AND w.logical_session_id < ?)
+           OR (${completionRankSQL} = ? AND ${sortColumn} < ?)
+           OR (${completionRankSQL} = ? AND ${sortColumn} = ? AND w.logical_session_id < ?)
          )` : ""}
-       ORDER BY completion_rank ASC, w.updated_at DESC, w.logical_session_id DESC
+       ORDER BY completion_rank ASC, ${sortColumn} DESC, w.logical_session_id DESC
        LIMIT ?`,
       [
         ...(projectId ? [projectId] : []),
@@ -205,7 +206,7 @@ export class TaskRepository {
       hasMore,
       nextCursor: hasMore && tailRow ? {
         completionRank: Number(tailRow.completion_rank),
-        updatedAt: tailRow.updated_at,
+        updatedAt: options.orderByCreation ? tailRow.created_at : tailRow.updated_at,
         id: tailRow.id
       } : null
     };

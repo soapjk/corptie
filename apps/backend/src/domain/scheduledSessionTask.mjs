@@ -126,7 +126,11 @@ export function validateScheduledSessionTaskPatch(input = {}, task, options = {}
     misfirePolicy: Object.hasOwn(input, "misfirePolicy") ? input.misfirePolicy : task.policySpec?.misfire,
     condition: Object.hasOwn(input, "condition") ? input.condition : task.conditionSpec,
     process: Object.hasOwn(input, "process") ? input.process : task.processSpec,
-    actions: Object.hasOwn(input, "actions") ? input.actions : task.actions,
+    // A persisted message action was derived from the old top-level message.
+    // Rebuild it from the patch, retaining only stored supplemental effects.
+    actions: Object.hasOwn(input, "actions") ? input.actions
+      : Object.hasOwn(input, "message") ? task.actions?.filter(action => action.type !== "queueSessionMessage")
+        : task.actions,
     maxRetries: Object.hasOwn(input, "maxRetries") ? input.maxRetries : task.maxRetries,
     maxConcurrentRuns: Object.hasOwn(input, "maxConcurrentRuns") ? input.maxConcurrentRuns : task.policySpec?.maxConcurrentRuns,
     maxCatchUpRuns: Object.hasOwn(input, "maxCatchUpRuns") ? input.maxCatchUpRuns : task.policySpec?.maxCatchUpRuns,

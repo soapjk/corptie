@@ -152,3 +152,75 @@ test("failed result writes do not swallow a terminal receipt or retry uncertain 
   ]);
   assert.deepEqual(calls, ["turn.started","batch","turn.completed"]);
 });
+
+const checklistRequest = {
+  type:"commandExecution",tool:"mcp.ctc-362a7dd62ffb.corptie_tool_call",
+  command:"mcp.ctc-362a7dd62ffb.corptie_tool_call",
+  arguments:{server:"ctc-362a7dd62ffb",tool:"corptie_tool_call",arguments:{
+    tool:"corptie_execution_checklist_manage",arguments:{action:"status",planId:"p",itemId:"i",status:"completed"}}}
+};
+const envelope = body => ({result:{content:[{type:"text",text:JSON.stringify(body)}]},error:null});
+const success = {checklist:{completedCount:2},totalSteps:4,effect:"applied"};
+
+test("structured gateway metadata alone classifies a wrapped command, including historical business errors",async ()=>{
+  const {normalizeStoredItem} = await import("../src/store/storedTimelinePresentation.mjs");
+  const project = native => mapThreadItem({id:"turn",status:"completed"},{id:"tool",status:"completed",...native});
+  const get = item => publicToolExecution(JSON.parse(item.rawMetadataJSON).toolExecution);
+  const result = envelope({code:"CHECKLIST_ITEM_NOT_FOUND",error:"missing"});
+  const item = project({...checklistRequest,result});
+  assert.equal(get(item).name,"corptie_execution_checklist_manage");
+  assert.equal(get(item).status,"failed");
+  assert.equal(get(item).checklist.errorCode,"CHECKLIST_ITEM_NOT_FOUND");
+  const metadata = JSON.parse(item.rawMetadataJSON);
+  delete metadata.toolExecution.checklist;
+  delete metadata.toolExecution.gateway;
+  const old = normalizeStoredItem({...item,rawMetadataJSON:JSON.stringify(metadata)},"codex-app-server");
+  assert.equal(old.toolExecution.checklist.errorCode,"CHECKLIST_ITEM_NOT_FOUND");
+  const bash = project({type:"commandExecution",command:checklistRequest.command,aggregatedOutput:JSON.stringify(result)});
+  assert.equal(get(bash).checklist,undefined);
+  const foreign = project({...checklistRequest,tool:"mcp.other.corptie_tool_call",result});
+  assert.equal(get(foreign).checklist,undefined);
+  const mcp = project({type:"mcpToolCall",server:"ctc-362a7dd62ffb",tool:"corptie_tool_call",
+    arguments:checklistRequest.arguments.arguments,result:{structuredContent:success}});
+  assert.deepEqual(get(mcp).checklist,{action:"status",completedCount:2,totalSteps:4});
+  assert.equal(publicToolExecution({...get(mcp),checklist:{...get(mcp).checklist,secret:"private",previousErrorCode:"BAD"}})
+    .checklist.previousErrorCode,undefined);
+});
+
+test("only the matching checklist receipt can settle a lost response in one Turn", async ()=>{
+  const {common,writes}=fixture("codex-app-server");
+  const receiver=createCodexNotificationReceiver({...common,agentProviderRegistry:{supports:()=>true},
+    codexRuntime:{liveItemForThread:()=>null}});
+  const send=(method,item)=>receiver.handleCodexAppServerNotificationSafely({method,params:{threadId:"native",turnId:"turn",item}});
+  await send("turn/started");
+  const complete=(id,status,body)=>send("item/completed",{...checklistRequest,id,status,result:envelope(body)});
+  await complete("a","failed",{code:"CHECKLIST_RESPONSE_LOST"});
+  await complete("b","completed",success);
+  await complete("a","completed",success);
+  await complete("a","completed",{...success,replayed:true});
+  await receiver.close();
+  const results=writes.flat().map(item=>publicToolExecution(JSON.parse(item.rawMetadataJSON).toolExecution));
+  assert.deepEqual(results.map(item=>item.toolId),["a","b","a"]);
+  assert.equal(results[0].status,"failed");
+  assert.equal(results[1].checklist.previousErrorCode,undefined);
+  assert.equal(results[2].status,"completed");
+  assert.equal(results[2].checklist.previousErrorCode,"CHECKLIST_RESPONSE_LOST");
+  assert.match(results[2].result,/CHECKLIST_RESPONSE_LOST/);
+});
+
+test("Codex ACP catalog and business operations use structured host names without inspecting nested arguments",()=>{
+  const server="ctc-362a7dd62ffb";
+  for(const [operation,args,name] of [
+    ["corptie_tool_domain_load",{domain_id:"context-read"},"corptie_tool_domain_load"],
+    ["corptie_tool_catalog_search",{intent:"project"},"corptie_tool_catalog_search"],
+    ["corptie_tool_call",{tool:"corptie_project_list",arguments:{tool:"corptie_execution_checklist_manage"}},"corptie_project_list"]
+  ]){
+    const item=mapThreadItem({id:"turn",status:"completed"},{type:"commandExecution",id:"wrapped",status:"completed",
+      tool:"mcp."+server+"."+operation,command:"mcp."+server+"."+operation,
+      arguments:{server,tool:operation,arguments:args},result:envelope({ok:true})});
+    const projected=publicToolExecution(JSON.parse(item.rawMetadataJSON).toolExecution);
+    assert.equal(projected.name,name);
+    assert.equal(projected.gateway,true);
+    assert.equal(projected.checklist,undefined);
+  }
+});

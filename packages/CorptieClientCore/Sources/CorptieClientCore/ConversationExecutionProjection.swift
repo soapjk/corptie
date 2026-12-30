@@ -94,6 +94,17 @@ public struct ConversationToolExecution: Codable, Sendable, Hashable {
     public let result: String?
     public var durationMs: Int? = nil
     public var exitCode: Int? = nil
+    public var checklist: Checklist? = nil
+    public var gateway: Bool? = nil
+
+    public struct Checklist: Codable, Sendable, Hashable {
+        public let action: String
+        public var completedCount: Int?
+        public var totalSteps: Int?
+        public var errorCode: String?
+        public var previousErrorCode: String?
+        public var unchanged: Bool?
+    }
 }
 
 /// Read-only file-change summary; actions remain separate Provider capabilities.
@@ -351,6 +362,8 @@ public enum ConversationExecutionProjection {
         runningTurn: Bool
     ) -> ConversationExecutionStep.State {
         let toolStatus = item.toolExecution.flatMap { $0.schemaVersion == 1 ? $0.status : nil }
+        // A gateway can finish transport successfully while reporting a business error.
+        if item.toolExecution?.schemaVersion == 1, item.toolExecution?.checklist?.errorCode != nil { return .failed }
         let status = normalized(item.status ?? toolStatus ?? "")
         switch status {
         case "completed", "complete", "success", "succeeded": return .completed
