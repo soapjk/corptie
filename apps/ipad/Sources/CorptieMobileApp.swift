@@ -768,13 +768,19 @@ struct ConversationView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        phoneConversationTitle(title: info.title, session: info.session,
-                                               scheduled: info.scheduled, showInfo: onOpenDetail)
-                            .disabled(!connection.canWriteWorkspace)
+                        phoneConversationTitle(title: info.title, session: info.session, scheduled: info.scheduled)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        phoneConversationActions(title: info.title, showInfo: onOpenDetail)
-                            .disabled(!connection.canWriteWorkspace)
+                        Button(action: onOpenDetail) {
+                            Image(systemName: "info.circle").font(.body.weight(.semibold))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.corptieCircle)
+                        .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+                        .accessibilityLabel("打开会话信息")
+                        .accessibilityIdentifier("conversation-open-detail")
+                        .disabled(!connection.canWriteWorkspace)
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
@@ -1353,10 +1359,7 @@ struct ConversationView: View {
                 .accessibilityLabel("返回项目")
                 .accessibilityIdentifier("conversation-back")
             }
-            Button {
-                UIPasteboard.general.string = title
-                feedback = PadBriefFeedback(PadL10n("标题已复制"))
-            } label: {
+            conversationTitleButton(title) {
                 Text(title)
                     .font(.system(size: 16, weight: .semibold))
                     .lineLimit(1)
@@ -1364,12 +1367,7 @@ struct ConversationView: View {
                     .truncationMode(.tail)
                     .multilineTextAlignment(.leading)
                     .frame(minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
-            .accessibilityLabel("复制标题：\(title)")
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("conversation-task-title")
             PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
                               capabilities: workspace.capabilities,
                               queuePaused: workspace.messageQueue.pausedGeneration != nil)
@@ -1395,10 +1393,9 @@ struct ConversationView: View {
         .padding(.horizontal, onBack == nil ? 16 : 4)
     }
 
-    private func phoneConversationTitle(title: String, session: ClientSession?, scheduled: Bool,
-                                        showInfo: @escaping () -> Void) -> some View {
+    private func phoneConversationTitle(title: String, session: ClientSession?, scheduled: Bool) -> some View {
         VStack(spacing: 0) {
-            Button(action: showInfo) {
+            conversationTitleButton(title) {
                 HStack(spacing: 5) {
                     Text(title).font(PadPhoneTypography.navigationTitle).lineLimit(1)
                         .truncationMode(.tail)
@@ -1408,11 +1405,6 @@ struct ConversationView: View {
                     }
                 }.frame(maxWidth: .infinity)
             }
-            .buttonStyle(.corptieInline)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("conversation-open-detail")
-            .accessibilityHint("打开会话信息")
-            .contextMenu { copyTitleButton(title) }
             HStack(spacing: 5) {
                 if let id = session?.projectId, let project = workspace.projects.first(where: { $0.id == id }) {
                     ProjectTitleLabel(project.projectTitle).lineLimit(1)
@@ -1425,27 +1417,22 @@ struct ConversationView: View {
                     .layoutPriority(1)
             }
             .font(PadPhoneTypography.navigationSubtitle).foregroundStyle(.secondary)
+            .disabled(!connection.canWriteWorkspace)
         }
         .frame(maxWidth: .infinity, minHeight: 44)
     }
 
-    private func phoneConversationActions(title: String, showInfo: @escaping () -> Void) -> some View {
-        Menu {
-            Button("会话信息", systemImage: "info.circle", action: showInfo)
-            copyTitleButton(title)
-        } label: {
-            Image(systemName: "ellipsis").font(.body.weight(.semibold))
-                .frame(width: 44, height: 44).background(Color(uiColor: .secondarySystemBackground), in: Circle())
-        }
-        .corptieIconMenuStyle()
-        .accessibilityLabel("会话操作").accessibilityIdentifier("conversation-actions")
-    }
-
-    private func copyTitleButton(_ title: String) -> some View {
-        Button("复制标题", systemImage: "doc.on.doc") {
+    private func conversationTitleButton<Label: View>(_ title: String, @ViewBuilder label: () -> Label) -> some View {
+        Button {
             UIPasteboard.general.string = title
             feedback = PadBriefFeedback(PadL10n("标题已复制"))
+        } label: {
+            label().contentShape(Rectangle())
         }
+        .buttonStyle(.corptieInline)
+        .accessibilityHint("复制标题")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("conversation-task-title")
     }
 
     private var canStopCurrentSession: Bool {

@@ -210,7 +210,7 @@ final class StandardTimelineFixtureTests: XCTestCase {
         let app = try open()
         let timeline = app.collectionViews["conversation-timeline"].firstMatch
         let root = app.buttons["standard-fixture-open"]
-        let title = app.buttons["conversation-open-detail"]
+        let title = app.buttons["conversation-task-title"]
         XCTAssertTrue(title.isHittable)
         XCTAssertFalse(root.exists)
         let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.4))
