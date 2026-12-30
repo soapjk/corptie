@@ -56,6 +56,12 @@ private struct OutlineFixture: View {
         guard let url = request.url else { throw ClientConnectionError.invalidResponse }
         let body: String
         switch (request.httpMethod, url.path) {
+        case ("GET", "/client/v1/projects/create"):
+            body = #"{"directoryBrowsing":true,"directoryRoots":["F:/projects/sample"]}"#
+        case ("POST", "/client/v1/projects/browse-directory"):
+            body = #"{"path":"F:/projects/sample","directories":[]}"#
+        case ("POST", "/client/v1/projects/git/options"):
+            body = #"{"schemaVersion":1,"git":false,"defaultName":"sample","branches":[],"remoteBranches":[],"remotes":[]}"#
         case ("GET", "/client/v1/projects/project:device-1/worker-sessions"):
             body = """
                 {"schemaVersion":1,"sourceSessionId":"","project":{"id":"project:device-1","name":"项目 1"},

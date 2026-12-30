@@ -65,7 +65,8 @@ struct PadInspectorEditor: View {
                         }
                         submit(result); dismiss()
                     }
-                    .buttonStyle(.corptiePrimary)
+                    .buttonStyle(.corptieContainer)
+                    .fontWeight(.semibold)
                 }
             }
         }

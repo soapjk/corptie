@@ -201,7 +201,7 @@ struct PadCreateProjectSheet: View {
                             DeviceBadge(id: PadWorkspaceDevice.key(host.serverID), icon: host.currentHostIcon, side: 20)
                         }.lineLimit(1)
                     }
-                    .corptieIconMenuStyle().corptieFormRow()
+                    .menuStyle(.button).corptieFormRow()
                     .disabled(onCreated == nil || connection.additionalHost)
                     if loading { ProgressView("正在加载创建选项…") }
                     if let error {
@@ -217,7 +217,7 @@ struct PadCreateProjectSheet: View {
                     }
                 }
                 .disabled(journal.isBusy || submitted)
-                if let gitSource {
+                if let gitSource, gitState.showsFields(for: gitSource) {
                     ProjectGitCreationFields(source: gitSource, state: $gitState) {
                         guard host.connected, journal.matches(host), self.gitSource == gitSource else {
                             throw ClientConnectionError.invalidCredential
@@ -245,7 +245,9 @@ struct PadCreateProjectSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline).disabled(journal.submitting) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("创建") { create() }.buttonStyle(.corptiePrimary)
+                    Button("创建") { create() }
+                        .buttonStyle(.corptieContainer)
+                        .fontWeight(.semibold)
                         .disabled(!canCreate)
                 }
             }
@@ -539,7 +541,8 @@ struct PadEditProjectSheet: View {
                             }
                         }
                     }
-                    .buttonStyle(.corptiePrimary)
+                    .buttonStyle(.corptieContainer)
+                    .fontWeight(.semibold)
                     .disabled(submitting || commands.isBusy || !connection.connected || !connection.networkAvailable
                         || !commands.matches(connection) || !EntityTitlePolicy.isValid(name)
                         || (automation.change == nil && name.trimmingCharacters(in: .whitespacesAndNewlines) == project.name
@@ -613,7 +616,8 @@ struct PadRenameTaskSheet: View {
                             }
                         }
                     }
-                    .buttonStyle(.corptiePrimary)
+                    .buttonStyle(.corptieContainer)
+                    .fontWeight(.semibold)
                     .disabled(submitting || commands.isBusy || (title != (session?.title ?? task.title) && !EntityTitlePolicy.isValid(title)))
                 }
             }
@@ -723,7 +727,8 @@ struct PadEditTaskSheet: View {
                             }
                         }
                     }
-                    .buttonStyle(.corptiePrimary)
+                    .buttonStyle(.corptieContainer)
+                    .fontWeight(.semibold)
                     .disabled(submitting || commands.isBusy || (title != (detailDefinition?["title"].text ?? task.title) && !EntityTitlePolicy.isValid(title))
                         || !detailHasChanges || detailDefinition != nil && management?.actions.edit.available != true)
                 }

@@ -105,9 +105,15 @@ struct AccountProfileEditor: View {
         } else {
             Button(action: save) {
                 Text("保存", bundle: .module).fontWeight(.semibold)
+                    #if os(macOS)
                     .padding(.horizontal, 5).padding(.vertical, 3)
+                    #endif
             }
+            #if os(iOS)
+            .buttonStyle(.corptieContainer)
+            #else
             .buttonStyle(.corptiePrimary)
+            #endif
             .keyboardShortcut(.defaultAction)
             .disabled(processing || store.phase != .ready || !displayName.hasValidChange(from: profile, picture: picture))
             .accessibilityIdentifier("account.profile.save")
