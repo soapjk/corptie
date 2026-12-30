@@ -541,12 +541,14 @@ struct ConsoleWindowSplitView<Sidebar: View, Detail: View>: NSViewControllerRepr
     let mode: ConsoleNavigationMode
     let isActive: Bool
     let sharedSidebar: MainSidebar?
+    let preferredDetailWidth: CGFloat?
     let sidebar: () -> Sidebar
     let detail: () -> Detail
 
-    init(mode: ConsoleNavigationMode, isActive: Bool, sharedSidebar: MainSidebar? = nil,
+    init(mode: ConsoleNavigationMode, isActive: Bool, sharedSidebar: MainSidebar? = nil, preferredDetailWidth: CGFloat? = nil,
          @ViewBuilder sidebar: @escaping () -> Sidebar, @ViewBuilder detail: @escaping () -> Detail) {
         self.sharedSidebar = sharedSidebar
+        self.preferredDetailWidth = preferredDetailWidth
         self.mode = mode
         self.isActive = isActive
         self.sidebar = sidebar
@@ -556,11 +558,13 @@ struct ConsoleWindowSplitView<Sidebar: View, Detail: View>: NSViewControllerRepr
     func makeNSViewController(context: Context) -> ConsoleSplitController<ConsolePaneContent<Sidebar>, ConsolePaneContent<Detail>> {
         let controller = ConsoleSplitController(mode: mode, sidebar: ConsolePaneContent(content: sidebar, columnRole: .sidebar), detail: ConsolePaneContent(content: detail))
         controller.sharedSidebar = sharedSidebar
+        controller.preferredDetailWidth = preferredDetailWidth
         sharedSidebar?.controller = controller
         return controller
     }
 
     func updateNSViewController(_ controller: ConsoleSplitController<ConsolePaneContent<Sidebar>, ConsolePaneContent<Detail>>, context: Context) {
+        controller.preferredDetailWidth = preferredDetailWidth
         controller.update(mode: mode, isActive: isActive, sidebar: ConsolePaneContent(content: sidebar, columnRole: .sidebar), detail: ConsolePaneContent(content: detail))
     }
 
@@ -659,6 +663,17 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     private let sidebarController: ConsolePaneController<Sidebar>
     private let detailController: ConsolePaneController<Detail>
     weak var sharedSidebar: MainSidebar?
+    var preferredDetailWidth: CGFloat? {
+        didSet {
+            if oldValue != preferredDetailWidth, isViewLoaded {
+                lastAdaptiveWidth = nil
+                scheduleSidebarLayout()
+            }
+        }
+    }
+    private var lastAdaptiveWidth: CGFloat?
+    private var temporarilyCollapsed = false
+    private var pendingSidebarLayout = false
     private var mode: ConsoleNavigationMode
     private var isActive = true
     private(set) var contentUpdateCount = 0
@@ -730,8 +745,9 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         collapseObservation = sidebar.observe(\.isCollapsed, options: [.initial, .new]) { [weak self] _, change in
             let collapsed = change.newValue ?? false
             MainActor.assumeIsolated {
-                self?.sharedSidebar?.synchronize(collapsed)
-                self?.updateWindowMinimumSize()
+                guard let self else { return }
+                self.sharedSidebar?.synchronize(collapsed, persist: !self.temporarilyCollapsed)
+                self.updateWindowMinimumSize()
             }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(dividerTrackingDidEnd(_:)),
@@ -780,6 +796,38 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
             restoredWidth = true
             restoreWidth()
         }
+        scheduleSidebarLayout()
+    }
+
+    // Only the window's width or the selected page changes the adaptive mode.
+    // Divider tracking and the user's explicit toggle always take precedence.
+    private func scheduleSidebarLayout() {
+        guard sharedSidebar != nil, preferredDetailWidth != nil || temporarilyCollapsed,
+              !pendingSidebarLayout, splitView.bounds.width > 0,
+              lastAdaptiveWidth != splitView.bounds.width,
+              !ConsoleNativeSplitView.isResizing(view) else { return }
+        pendingSidebarLayout = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingSidebarLayout = false
+            self.applySidebarLayout()
+        }
+    }
+
+    private func applySidebarLayout() {
+        let width = splitView.bounds.width
+        guard isActive, width > 0, let item = splitViewItems.first, projectColumnAnimationTarget == nil,
+              !ConsoleNativeSplitView.isResizing(view), lastAdaptiveWidth != width else { return }
+        lastAdaptiveWidth = width
+        guard !item.isCollapsed || temporarilyCollapsed else { return }
+        let floor = MainWindowMinimumSizePolicy.transcriptMinimumWidth + 2 * MainWindowPageLayoutMetrics.outerPadding
+        let shouldCollapse = width < heldProjectWidth + splitView.dividerThickness + (preferredDetailWidth ?? floor)
+        guard shouldCollapse != temporarilyCollapsed else { return }
+        // Keep the existing split item and leave the saved user preference alone.
+        temporarilyCollapsed = true
+        item.isCollapsed = shouldCollapse
+        temporarilyCollapsed = shouldCollapse
+        if !shouldCollapse { restoreWidth() }
     }
 
     func update(mode: ConsoleNavigationMode, isActive: Bool, sidebar: Sidebar, detail: Detail) {
@@ -836,6 +884,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     @objc private func liveResizeDidEnd(_ note: Notification) {
         guard (note.object as? NSWindow) === view.window else { return }
         sidebarController.unfreezeAfterLiveResize()
+        scheduleSidebarLayout()
         if isActive { updateWindowMinimumSize() }
         applyPendingRoots()
     }
@@ -861,6 +910,8 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     func setProjectColumnCollapsed(_ collapsed: Bool) {
         guard isActive, isViewLoaded, let item = splitViewItems.first,
               (projectColumnAnimationTarget ?? item.isCollapsed) != collapsed else { return }
+        temporarilyCollapsed = false
+        lastAdaptiveWidth = splitView.bounds.width
         // A reversal must not persist a partly expanded sidebar as its width.
         if sharedSidebar == nil, collapsed, projectColumnAnimationTarget == nil { saveWidth() }
         projectColumnAnimationGeneration += 1

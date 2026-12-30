@@ -10,6 +10,7 @@ struct ManagedRepository: Identifiable, Decodable, Equatable, Sendable {
     let mainPath: String?
     let availability: String
     let worktreeCount: Int
+    var workspaceId: String? = nil
     var worktreeEntries: [ManagedWorktreeEntry]? = nil
 }
 

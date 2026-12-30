@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CorptieClientCore
 import SwiftUI
 import Foundation
@@ -60,6 +61,36 @@ struct WorktreeManagementLoadingTests {
     }
 
     @MainActor
+    @Test func remoteProgressOnlyFetchesTheSelectedJobFromItsOwnRoute() async throws {
+        let principal = UUID(), hostID = UUID()
+        let scope = ClientWorkspaceScope(hostID: hostID, principalID: principal)
+        let grant = ClientSharedHost(hostId: hostID, name: "Mac", scope: "workspace", principalId: principal)
+        let job = #"{"id":"integration","repositoryId":"r","status":"running","phase":"merging","planFingerprint":"f","createdAt":"00","updatedAt":"01","plan":{"repositoryId":"r","mainWorktreeId":"wt","mainPath":"/r","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[]},"progress":{"completed":0,"total":3,"fraction":0},"audit":[]}"#
+        let next = job.replacingOccurrences(of: #""updatedAt":"01""#, with: #""updatedAt":"02""#)
+            .replacingOccurrences(of: #""completed":0"#, with: #""completed":1"#)
+        let base = BackendTransport(endpoint: try BackendEndpoint(#require(URL(string: "http://127.0.0.1"))),
+            data: { request in
+                let url = try #require(request.url)
+                #expect(url.path == "/client/v1/hosts/\(hostID.uuidString.lowercased())/api/client/v1/worktrees/jobs/integration")
+                #expect(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == principal.uuidString.lowercased())
+                return (Data("{\"job\":\(next)}".utf8),
+                        try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let client = WorktreeManagementClient(remote: try base.workspaceTransport(to: grant))
+        client.selection.repositoryId = "r"
+        #expect(await client.receiveJobEvent("{\"payload\":{\"job\":\(job)}}"))
+        await client.receiveRemoteUpdate(scope: .init(hostID: hostID, principalID: UUID()), repositoryID: "r")
+        await client.receiveRemoteUpdate(scope: scope, repositoryID: "other")
+        client.accessIsCurrent = { false }
+        await client.receiveRemoteUpdate(scope: scope, repositoryID: "r")
+        #expect(client.visibleJob?.progress.completed == 0)
+        client.accessIsCurrent = { true }
+        await client.receiveRemoteUpdate(scope: scope, repositoryID: "r")
+        #expect(client.visibleJob?.progress.completed == 1)
+        #expect(client.errorMessage == nil)
+    }
+
+    @MainActor
     @Test func mergeSelectionReadsChangedSourcesWhenOpened() async throws {
         let main = Self.worktree("wt:main", branch: "main", isMain: true)
         let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one", worktrees: [main])], includesBranches: true)
@@ -101,6 +132,7 @@ struct WorktreeManagementLoadingTests {
         }
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one") > before)
         #expect(client.job?.status == "completed")
+        #expect(client.visibleJobID == nil)
         #expect(client.detail?.inventory.worktrees.last?.mergedIntoMain == true)
     }
 
@@ -513,7 +545,9 @@ struct WorktreeManagementLoadingTests {
             root.layoutSubtreeIfNeeded()
             let scroll = try #require(panes(sidebar.slot).first, "No sidebar list for \(tab)")
             let thumb = try #require(scroll.verticalScroller as? ProjectOutlineThinScroller, "\(tab)")
-            #expect(scroll.scrollerStyle == .overlay && scroll.autohidesScrollers)
+            let nativeOutline = scroll.documentView is NSOutlineView && !(scroll is ProjectOutlineScrollView)
+            #expect(scroll.scrollerStyle == (nativeOutline ? NSScroller.preferredScrollerStyle : .overlay))
+            #expect(scroll.autohidesScrollers)
             #expect(thumb.controlSize == .small)
             #expect(scroll.scrollerInsets.right == ProjectNavigationScrollStyle.trailingClearance)
             if let previous = thumbs[tab] { #expect(thumb === previous) }
@@ -523,7 +557,8 @@ struct WorktreeManagementLoadingTests {
                 let branches = try #require(panes(page).first { (($0.documentView as? NSTableView)?.numberOfRows ?? 0) >= 100 })
                 for list in [scroll, branches] {
                     let indicator = try #require(list.verticalScroller as? ProjectOutlineThinScroller)
-                    #expect(indicator.controlSize == .small && list.scrollerStyle == .overlay)
+                    #expect(indicator.controlSize == .small)
+                    #expect(list.scrollerStyle == NSScroller.preferredScrollerStyle)
                     #expect((list.documentView?.bounds.height ?? 0) > list.contentView.bounds.height)
                     let origin = list.contentView.bounds.origin
                     list.contentView.scroll(to: NSPoint(x: origin.x, y: origin.y + 120))
@@ -531,10 +566,73 @@ struct WorktreeManagementLoadingTests {
                     #expect(list.contentView.bounds.origin.y > origin.y)
                     #expect(list.verticalScroller === indicator)
                 }
+                if firstPass {
+                    try await checkMergeProgress(client: client, panes: [scroll, branches], root: root)
+                }
             }
         }
         #expect(client.selection.repositoryId == "repository:one")
         #expect(client.selection.worktreeId == "wt:main")
+    }
+
+    @MainActor
+    private func checkMergeProgress(client: WorktreeManagementClient, panes: [NSScrollView], root: NSView) async throws {
+        func event(_ step: Int) -> String {
+            let timestamp = String(format: "%02d", step)
+            return #"""
+            {"payload":{"job":{"id":"job:progress","repositoryId":"repository:one","status":"running","phase":"merging",
+            "planFingerprint":"f","createdAt":"00","updatedAt":"\#(timestamp)",
+            "plan":{"repositoryId":"repository:one","mainWorktreeId":"wt:main","mainPath":"/tmp/one",
+            "inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[]},
+            "progress":{"completed":\#(step),"total":13,"fraction":\#(Double(step) / 13)},"audit":[]}}}
+            """#
+        }
+        #expect(await client.receiveJobEvent(event(0)))
+        try await Task.sleep(for: .milliseconds(40))
+        root.layoutSubtreeIfNeeded()
+        #expect(client.visibleJobID == "job:progress")
+        let frames = panes.map { $0.contentView.bounds }
+        let thumbs = panes.map(\.verticalScroller)
+        let styles = panes.map(\.scrollerStyle)
+        var resizeCount = 0
+        var sharedUpdates = 0
+        var subscriptions = Set<AnyCancellable>()
+        client.objectWillChange.sink { sharedUpdates += 1 }.store(in: &subscriptions)
+        for (index, pane) in panes.enumerated() {
+            let clip = pane.contentView
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: clip)
+                .sink { _ in
+                    if clip.bounds.width != frames[index].width { resizeCount += 1 }
+                }
+                .store(in: &subscriptions)
+        }
+        for step in 1...12 {
+            #expect(await client.receiveJobEvent(event(step)))
+            try await Task.sleep(for: .milliseconds(17))
+            root.layoutSubtreeIfNeeded()
+            #expect(client.visibleJob?.progress.completed == step)
+            for (index, pane) in panes.enumerated() {
+                #expect(pane.scrollerStyle == styles[index])
+                #expect(pane.verticalScroller === thumbs[index])
+                #expect(pane.contentView.bounds == frames[index])
+            }
+        }
+        withExtendedLifetime(subscriptions) {
+            #expect(sharedUpdates == 0)
+            #expect(resizeCount == 0)
+        }
+    }
+
+    @MainActor
+    private func element(_ identifier: String, in view: NSObject) -> NSObject? {
+        if view.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
+           view.value(forKey: "accessibilityIdentifier") as? String == identifier { return view }
+        guard view.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return nil }
+        for child in view.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
+            if let match = element(identifier, in: child) { return match }
+        }
+        return nil
     }
 
     @MainActor
@@ -551,18 +649,27 @@ struct WorktreeManagementLoadingTests {
         let sidebar = TabSidebarState(tab: .worktrees)
         let chrome = MainSidebar(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
         chrome.setAnimationTarget(true)
-        let view = WorktreeManagementView(router: router, directory: DesktopProjectDirectory(), client: client, sidebar: chrome).environmentObject(router).environmentObject(sidebar)
+        let view = WorktreeManagementView(router: router, directory: DesktopProjectDirectory(), client: client, sidebar: chrome)
+            .environmentObject(router).environmentObject(sidebar).environment(\.accessibilityEnabled, true)
         let host = NSHostingView(rootView: view)
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 1300, height: 850), styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         window.contentView = host
+        // AppKit only exposes the interactive accessibility hierarchy of an
+        // ordered window. Keep this fixture off screen and behind other windows.
+        window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         let cases: [(String, CGFloat, CGFloat, NSAppearance.Name)] = [
             ("wide-light", 1300, 850, .aqua), ("short-light", 1000, 500, .aqua),
             ("medium-light", 850, 1000, .aqua), ("compact-dark", 600, 650, .darkAqua),
             ("selected-light", 1168, 900, .aqua), ("selected-dark", 1168, 900, .darkAqua),
-            ("selected-compact", 592, 878, .darkAqua), ("selected-minimum", 360, 480, .aqua)
+            ("selected-compact", 592, 878, .darkAqua), ("selected-minimum", 360, 480, .aqua),
+            ("selected-restored", 1168, 900, .aqua)
         ]
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
+        }
+        var originalList: NSScrollView?
         for (name, width, height, appearance) in cases {
             let expectedID = name.hasPrefix("selected-") ? "wt:feature" : "wt:main"
             if expectedID == "wt:feature" { client.selectWorktree(expectedID) }
@@ -581,11 +688,22 @@ struct WorktreeManagementLoadingTests {
                 #expect(client.selectedWorktree?.associations.first?.title == "双端工作台与账号界面改版")
             }
             #expect(window.defaultButtonCell == nil)
+            let panes = scrollViews(in: host)
+            let scroll = try #require(panes.first { (($0.documentView as? NSTableView)?.numberOfRows ?? 0) >= 200 })
+            let details = try #require(panes.first { !($0.documentView is NSTableView) && $0.bounds.height > 80 })
+            if let originalList { #expect(scroll === originalList) } else { originalList = scroll }
+            let listRect = scroll.convert(scroll.bounds, to: host)
+            let detailRect = details.convert(details.bounds, to: host)
+            #expect(listRect.height >= 72)
+            #expect(!listRect.intersects(detailRect))
+            if width < WorktreeLayoutMode.sideBySideWidth {
+                #expect(abs(listRect.midX - detailRect.midX) < 4)
+                #expect(listRect.width >= width - 32)
+            } else {
+                #expect(listRect.maxX <= detailRect.minX)
+                #expect(detailRect.width >= 420)
+            }
             if width > 1000 {
-                func scrollViews(in view: NSView) -> [NSScrollView] {
-                    (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
-                }
-                let scroll = try #require(scrollViews(in: host).first { ($0.documentView?.bounds.height ?? 0) > $0.contentView.bounds.height + 50 })
                 let requestsBeforeScroll = recorder.requestCount
                 let initialOrigin = scroll.contentView.bounds.origin
                 let target = min(initialOrigin.y + 300, (scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.height)
@@ -598,6 +716,19 @@ struct WorktreeManagementLoadingTests {
                 #expect(recorder.requestCount == requestsBeforeScroll)
             }
             try capture(host, name: name)
+            if name == "selected-minimum" {
+                for collapsed in [true, false] {
+                    let button = try #require(element("worktree.toggle-details", in: host))
+                    let pressed = (button as AnyObject).accessibilityPerformPress?()
+                    try #require(pressed == true)
+                    try await Task.sleep(for: .milliseconds(80))
+                    host.layoutSubtreeIfNeeded()
+                    #expect(scrollViews(in: host).contains { $0 === scroll })
+                    #expect(client.selection.worktreeId == expectedID)
+                    if collapsed { #expect(scroll.bounds.height >= listRect.height + 160) }
+                    else { #expect(abs(scroll.bounds.height - listRect.height) < 1) }
+                }
+            }
         }
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one/worktrees/wt:main/delete") == 0)
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one/worktrees/wt:feature/actions/commit") == 0)

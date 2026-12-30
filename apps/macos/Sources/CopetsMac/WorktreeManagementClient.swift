@@ -1,6 +1,14 @@
 import Foundation
 import CorptieClientCore
 import OSLog
+import Observation
+
+// Job events can arrive many times per second. Only views reading this
+// snapshot should redraw on progress, including the active review sheets.
+@MainActor @Observable
+private final class WorktreeJobState {
+    var snapshot: WorktreeIntegrationJob?
+}
 
 @MainActor
 final class WorktreeManagementClient: ObservableObject {
@@ -9,12 +17,20 @@ final class WorktreeManagementClient: ObservableObject {
     @Published private(set) var repositories: [ManagedRepository] = []
     @Published private(set) var detail: ManagedRepositoryDetail?
     @Published private(set) var repositoryStatus: RepositoryDevelopmentServiceStatus?
-    @Published private(set) var job: WorktreeIntegrationJob?
+    private let jobState = WorktreeJobState()
+    @Published private(set) var visibleJobID: String?
+    private(set) var job: WorktreeIntegrationJob? {
+        get { jobState.snapshot }
+        set {
+            jobState.snapshot = newValue
+            let id = visibleJob?.id
+            if visibleJobID != id { visibleJobID = id }
+        }
+    }
     var visibleJob: WorktreeIntegrationJob? {
         guard let job, !["completed", "canceled"].contains(job.status) else { return nil }
         return job
     }
-    @Published private(set) var jobPollingGeneration: UInt = 0
     // Candidate review changes only at direct prepare/confirm boundaries; it is never polled.
     @Published private(set) var candidateReview = WorktreeIntegrationCandidateReviewState.empty
     @Published private(set) var individualPreparationError: String?
@@ -81,9 +97,6 @@ final class WorktreeManagementClient: ObservableObject {
     var candidateRefreshDiff: WorktreeIntegrationCandidateDiff? { candidateReview.refreshDiff }
     var candidatePreparationError: String? { candidateReview.preparationError }
     var canRetryCandidatePreparation: Bool { lastBranchSelection != nil || lastCandidatePreparationBody != nil }
-    var jobPollingTaskID: String? {
-        job.map { "\($0.id):\(jobPollingGeneration)" }
-    }
 
     func complete(_ event: OperationNotificationEvent) {
         guard let scope = remote?.workspaceScope else {
@@ -180,6 +193,19 @@ final class WorktreeManagementClient: ObservableObject {
             return
         }
         await loadRepository(repositoryId, force: true)
+    }
+
+    // Paired hosts signal that a snapshot changed. Check the current selection
+    // after debouncing so a late event cannot refresh a different repository.
+    func receiveRemoteUpdate(scope: ClientWorkspaceScope, repositoryID: String?) async {
+        guard remote?.workspaceScope == scope, accessIsCurrent?() != false, !isLoading, !isMutating else { return }
+        guard let repositoryID else {
+            await loadRepositories(forceSelectedReload: true, presentsLoadingState: false)
+            return
+        }
+        guard selection.repositoryId == repositoryID else { return }
+        if job?.shouldPoll == true { await pollJob() }
+        else { await refreshSelected() }
     }
 
     func receiveBranchChange(repositoryID: String) async {
@@ -1412,10 +1438,7 @@ final class WorktreeManagementClient: ObservableObject {
 
     private func applyJob(_ nextJob: WorktreeIntegrationJob?) {
         guard !rejectsJobSnapshot(nextJob) else { return }
-        let shouldRestartPolling = nextJob?.shouldPoll == true
-            && (job?.id != nextJob?.id || job?.shouldPoll != true)
         job = nextJob
-        if shouldRestartPolling { jobPollingGeneration &+= 1 }
     }
 
     private func rejectsJobSnapshot(_ next: WorktreeIntegrationJob?) -> Bool {

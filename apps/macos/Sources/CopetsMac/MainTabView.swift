@@ -409,7 +409,9 @@ struct MainWindowContentView: View {
 
     var body: some View {
         let selection = Binding(get: { selectionState.selectedTab }, set: { router.selectFromNavigationRail($0) })
-        ConsoleWindowSplitView(mode: .sessionList, isActive: true, sharedSidebar: MainSidebar.shared) {
+        ConsoleWindowSplitView(mode: .sessionList, isActive: true, sharedSidebar: MainSidebar.shared,
+                               preferredDetailWidth: selectionState.selectedTab == .worktrees
+                                   ? WorktreeLayoutMode.sideBySideWidth : nil) {
             MainSidebarSlot(controller: sidebar)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(WorkbenchStyle.sidebarColor)

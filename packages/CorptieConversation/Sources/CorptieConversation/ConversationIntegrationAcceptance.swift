@@ -103,16 +103,9 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
             }
             .frame(minHeight: 44)
             .accessibilityHint(status?.parentTaskTitle ?? "")
-            Rectangle().fill(.quaternary).frame(width: 1, height: 18).padding(.leading, 12)
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.triangle.merge")
-                    .font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 24)
-                Text(localize("目标分支")).font(.body.weight(.medium))
-                Text(verbatim: target).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).help(target)
-                Spacer(minLength: 0)
-                actions(status).lineLimit(2)
-            }
-            .frame(minHeight: 36)
+            actions(status)
+                .padding(.top, 12)
+                .accessibilityHint(localize("目标分支") + " " + target)
         }
     }
 

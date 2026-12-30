@@ -5,11 +5,12 @@ import CorptieConversation
 /// Keep the two column headers level when the window controls move over the content.
 struct WorktreeColumnHeader<Content: View>: View {
     @ObservedObject var sidebar: MainSidebar
+    var reserveWindowControls = true
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         VStack(spacing: 0) {
-            if sidebar.requestedCollapse {
+            if reserveWindowControls && sidebar.requestedCollapse {
                 // Reserve the same strip as MainSidebarHeading, even at the minimum window width.
                 Color.clear.frame(height: MainWindowLayoutMetrics.titlebarHeight)
             }
@@ -33,7 +34,7 @@ struct WorktreeOverviewGroup<Actions: View, Content: View>: View {
                 Text(title).font(WorkbenchTypography.font(for: .conversationTitle).weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 6)
-                actions().controlSize(.small)
+                actions()
             }
             Divider()
             content()
@@ -42,18 +43,35 @@ struct WorktreeOverviewGroup<Actions: View, Content: View>: View {
     }
 }
 
+/// The shared control styles supply 3 pt of vertical padding on each edge.
+/// Keep the full action name accessible when a long ref has to truncate.
+struct WorktreeActionLabel: View {
+    let title: String
+    let symbol: String
+    var height: CGFloat = 44
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Label(title, systemImage: symbol).fixedSize()
+            Text(verbatim: title).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center)
+        }
+        .font(.body.weight(.medium))
+        .frame(maxWidth: .infinity, minHeight: height - 6)
+        .accessibilityLabel(title)
+        .help(title)
+    }
+}
+
 struct WorktreeRepositoryRow: View {
     let repository: ManagedRepository
     let selected: Bool
+    var icon = ConsoleProjectIconSource(avatar: nil, root: nil)
 
     var body: some View {
         let path = repository.mainPath ?? repository.path
         let available = repository.availability == "available"
         HStack(spacing: 12) {
-            Image(systemName: selected ? "folder.fill" : "folder")
-                .foregroundStyle(selected ? CorptiePalette.primaryText : CorptiePalette.mutedText)
-                .frame(width: 18)
-                .accessibilityHidden(true)
+            ConsoleProjectIcon(source: icon, isExpanded: selected)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: repository.name)
                     .font(WorkbenchTypography.font(for: .navigation).weight(selected ? .semibold : .regular))
@@ -72,7 +90,7 @@ struct WorktreeRepositoryRow: View {
                 .foregroundStyle(CorptiePalette.mutedText)
                 .accessibilityLabel(L10nFormat("%d Worktrees", repository.worktreeCount))
         }
-        .frame(minHeight: 35)
+        .frame(minHeight: 40)
         .padding(.horizontal, 10)
         .padding(.vertical, available ? 0 : 6)
         .contentShape(Rectangle())
@@ -107,11 +125,15 @@ struct WorktreeDetailHeading: View {
             .accessibilityAddTraits(.isHeader)
             .help(title)
 
-            Text(verbatim: tree.path)
-                .font(WorkbenchTypography.font(for: .conversationMetadata))
-                .foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle)
-                .textSelection(.enabled).help(tree.path)
+            HStack(spacing: 6) {
+                Text(verbatim: tree.path)
+                    .font(WorkbenchTypography.font(for: .conversationMetadata))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled).help(tree.path)
+                CopyTextButton(text: tree.path, isVisible: true)
+                    .accessibilityLabel(L10n("Copy Path")).help(L10n("Copy Path"))
+            }
         }
     }
 }
@@ -165,7 +187,6 @@ struct WorktreeChangeSummary<Actions: View>: View {
 
 struct WorktreeGitFacts: View {
     let tree: ManagedWorktree
-    let mainBranch: String?
     let availability: String
     let operation: String
 
@@ -186,10 +207,6 @@ struct WorktreeGitFacts: View {
     }
 
     private var commits: some View {
-        let comparison = tree.hierarchy?.comparison
-        let target = comparison?.branchName ?? (tree.hierarchy?.role == "child" ? L10n("父分支") : mainBranch)
-        let ahead = comparison == nil ? tree.aheadOfMain : comparison?.ahead
-        let behind = comparison == nil ? tree.behindMain : comparison?.behind
         return VStack(alignment: .leading, spacing: 12) {
             fact(L10n("Current commit")) {
                 if let head = tree.headOid, !head.isEmpty {
@@ -199,12 +216,6 @@ struct WorktreeGitFacts: View {
                         .accessibilityLabel(L10n("Copy full commit hash"))
                 } else {
                     Text("—")
-                }
-            }
-            if !tree.isMaintenanceRoot || comparison != nil {
-                fact(target.map { L10nFormat("Relative to %@", $0) } ?? L10n("Branch relation")) {
-                    Text(L10nFormat("%@ ahead, %@ behind", ahead.map(String.init) ?? "—", behind.map(String.init) ?? "—"))
-                        .monospacedDigit().textSelection(.enabled)
                 }
             }
         }

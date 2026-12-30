@@ -46,7 +46,7 @@ import Testing
         }
     }
 
-    @Test func attachedOutlineRestoresOverlayOutsideDisclosureLayout() async throws {
+    @Test func attachedOutlineRetainsSystemGutterAfterDeferredLayout() async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 200),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -65,7 +65,7 @@ import Testing
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
         }
-        #expect(scroll.scrollerStyle == .overlay)
+        #expect(scroll.scrollerStyle == .legacy)
         #expect(thumb.controlSize == .small)
         #expect(scroll.verticalScroller === thumb)
     }

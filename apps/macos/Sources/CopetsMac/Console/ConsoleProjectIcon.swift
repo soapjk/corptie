@@ -9,6 +9,15 @@ import SwiftUI
 struct ConsoleProjectIconSource: Hashable {
     let avatar: String?
     let root: String?
+
+    static func workspaceRoots(repositories: [GitRepository], workspaces: [WorkspaceResource]) -> [String: String] {
+        var roots: [String: String] = [:]
+        for repository in repositories { roots[repository.workspaceId] = repository.path }
+        for workspace in workspaces {
+            roots[workspace.workspaceId] = workspace.location == nil ? workspace.rootPath : nil
+        }
+        return roots
+    }
 }
 
 actor ConsoleProjectIconLoader {

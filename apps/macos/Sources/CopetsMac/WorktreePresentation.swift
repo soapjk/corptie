@@ -7,16 +7,50 @@ import SwiftUI
 enum WorktreeLayoutMode: Equatable {
     case compact, twoColumns, threeColumns
 
+    static let sideBySideWidth: CGFloat = 320 + 1 + 420
+
+    static func listWidth(preferred: CGFloat, available: CGFloat) -> CGFloat {
+        min(max(320, preferred), 520, max(320, available - 421))
+    }
+
+    static func listHeight(available: CGFloat, collapsed: Bool) -> CGFloat {
+        if collapsed { return max(0, available - 55) }
+        return available < 640 ? 258 : min(390, max(252, (available * 0.42).rounded()))
+    }
+
     func resized(to width: CGFloat) -> Self {
         guard width.isFinite else { return self }
         switch self {
         case .compact:
             return width >= 994 ? .threeColumns : width >= 764 ? .twoColumns : .compact
         case .twoColumns:
-            return width < 740 ? .compact : width >= 994 ? .threeColumns : .twoColumns
+            return width < Self.sideBySideWidth ? .compact : width >= 994 ? .threeColumns : .twoColumns
         case .threeColumns:
-            return width < 740 ? .compact : width < 970 ? .twoColumns : .threeColumns
+            return width < Self.sideBySideWidth ? .compact : width < 970 ? .twoColumns : .threeColumns
         }
+    }
+}
+
+/// Indexed once per workspace inventory change, never by scanning projects in a row.
+struct WorktreeProjectIcons: Equatable {
+    private var sources: [String: ConsoleProjectIconSource] = [:]
+
+    init(projects: [Project] = [], repositories: [GitRepository] = [], workspaces: [WorkspaceResource] = []) {
+        let roots = ConsoleProjectIconSource.workspaceRoots(repositories: repositories, workspaces: workspaces)
+        for workspace in workspaces {
+            sources[workspace.id] = .init(avatar: nil, root: roots[workspace.id])
+        }
+        for project in projects.reversed() {
+            let id = project.workspaceId
+            sources[id] = .init(avatar: project.avatarPath, root: roots[id])
+        }
+    }
+
+    func source(for repository: ManagedRepository?, local: Bool) -> ConsoleProjectIconSource {
+        // A paired device's paths are never valid inputs for the local icon loader.
+        guard local, let repository else { return .init(avatar: nil, root: nil) }
+        if let id = repository.workspaceId, let source = sources[id] { return source }
+        return .init(avatar: nil, root: repository.mainPath ?? repository.path)
     }
 }
 
