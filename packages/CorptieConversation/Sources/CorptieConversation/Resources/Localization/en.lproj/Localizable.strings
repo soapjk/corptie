@@ -1216,6 +1216,9 @@
 "%lld 秒后删除" = "Deleting in %lld s";
 "撤销本批" = "Undo batch";
 "正在清理任务会话…" = "Cleaning up task sessions…";
+"正在处理删除请求…" = "Processing deletion…";
+"正在核对删除结果…" = "Checking deletion status…";
+"已删除，正在同步…" = "Deleted, syncing…";
 "没有匹配的任务会话" = "No matching task sessions";
 "暂无推荐清理的会话，可手动勾选下方项目。" = "No recommendations yet. You can select sessions below.";
 "清理已完成会话" = "Clean Up Completed Sessions";

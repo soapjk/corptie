@@ -551,8 +551,8 @@ private struct ConsoleSessionLines<Status: View>: View {
 extension View {
     func taskSessionCleanupRow(_ cleanup: TaskSessionCleanup, workerSessionID: String?, sessionID: String?,
                                title: String, timestamp: String? = nil) -> some View {
-        taskSessionCleanupRow(cleanup, workerSessionID: workerSessionID, sessionID: sessionID, title: title) { undo in
-            ConsoleSessionLines(title: title, timestamp: timestamp, pending: true) { undo }
+        taskSessionCleanupRow(cleanup, workerSessionID: workerSessionID, sessionID: sessionID, title: title) { status in
+            ConsoleSessionLines(title: title, timestamp: timestamp, pending: true) { status }
         }
     }
 }

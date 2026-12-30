@@ -1,11 +1,60 @@
 import SwiftUI
 import XCTest
 import AppKit
-import CorptieClientCore
+@testable import CorptieClientCore
 import CorptieConversation
 @testable import CorptieMac
 
 final class SessionListRowStyleTests: XCTestCase {
+    @MainActor
+    func testDeletionStatusStaysVisibleAfterUndoAndClearsWhenRetained() async throws {
+        let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
+        let item = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data(
+            #"{"workerSessionId":"one","logicalSessionId":"one","sessionId":"s","state":"eligible","stamp":"checked"}"#.utf8))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let client = TaskSessionCleanupClient { body, _ in
+            guard let id = body?.requestId else {
+                return .init(requestId: nil, items: [item], next: nil, finished: nil)
+            }
+            for await _ in gate { break }
+            return .init(requestId: id, items: [item.retained("RESOURCE_BUSY")], next: nil, finished: true)
+        }
+        let probe = NSView()
+        let row = ConsoleSessionListItem(title: "已完成的会话", isUnread: false, isActive: false, onOpen: {})
+            .taskSessionCleanupRow(cleanup, workerSessionID: item.id, sessionID: item.sessionId, title: "已完成的会话") { status in
+                status.background(RowBoundsProbe(view: probe))
+            }
+        let host = NSHostingView(rootView: row)
+        let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 260, height: 44),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertNil(probe.superview)
+        XCTAssertTrue(cleanup.begin(projectId: "p", selected: [item], open: { client }, protected: { _ in [] },
+                                    review: { _ in XCTFail("Unexpected risk review"); return false }, completed: { _ in }))
+        for _ in 0..<100 where cleanup.notices.first?.phase != .processing {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(cleanup.rowState(workerSessionID: item.id, sessionID: item.sessionId), .processing)
+        XCTAssertNil(cleanup.undoWindow(workerSessionID: item.id, sessionID: item.sessionId))
+        for width: CGFloat in [160, 300] {
+            window.setContentSize(.init(width: width, height: 44))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(probe.isDescendant(of: host))
+            XCTAssertGreaterThan(probe.bounds.width, 0)
+            XCTAssertLessThanOrEqual(probe.bounds.width, width)
+            XCTAssertEqual(host.fittingSize.height, 44, accuracy: 0.5)
+        }
+        release.yield(())
+        for _ in 0..<100 where cleanup.isPending(item.id) { try await Task.sleep(for: .milliseconds(5)) }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(cleanup.isPending(item.id))
+        XCTAssertFalse(probe.isDescendant(of: host))
+    }
+
     @MainActor
     func testInlineUndoOnlyTheStatusButtonCancels() throws {
         _ = NSApplication.shared

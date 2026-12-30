@@ -70,7 +70,7 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
 public extension View {
     func taskSessionCleanupRow<Pending: View>(
         _ cleanup: TaskSessionCleanup, workerSessionID: String?, sessionID: String?, title: String,
-        @ViewBuilder pending: @escaping (TaskSessionCleanupUndo) -> Pending
+        @ViewBuilder pending: @escaping (TaskSessionCleanupStatus) -> Pending
     ) -> some View {
         modifier(CleanupRow(cleanup: cleanup, workerSessionID: workerSessionID, sessionID: sessionID, title: title, pending: pending))
     }
@@ -81,10 +81,10 @@ private struct CleanupRow<Pending: View>: ViewModifier {
     let workerSessionID: String?
     let sessionID: String?
     let title: String
-    let pending: (TaskSessionCleanupUndo) -> Pending
+    let pending: (TaskSessionCleanupStatus) -> Pending
 
     func body(content: Content) -> some View {
-        if let window = cleanup.undoWindow(workerSessionID: workerSessionID, sessionID: sessionID) {
+        if let state = cleanup.rowState(workerSessionID: workerSessionID, sessionID: sessionID) {
             // Preserve the exact height of variable-size cards and nested rows.
             content
                 .disabled(true)
@@ -93,8 +93,7 @@ private struct CleanupRow<Pending: View>: ViewModifier {
                 .hidden()
                 .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 9))
                 .overlay(alignment: .leading) {
-                    pending(TaskSessionCleanupUndo(cleanup: cleanup, window: window, title: title))
-                        .id(window.requestID)
+                    pending(TaskSessionCleanupStatus(cleanup: cleanup, state: state, title: title))
                 }
         } else {
             content
@@ -102,7 +101,36 @@ private struct CleanupRow<Pending: View>: ViewModifier {
     }
 }
 
-public struct TaskSessionCleanupUndo: View {
+public struct TaskSessionCleanupStatus: View {
+    let cleanup: TaskSessionCleanup
+    let state: TaskSessionCleanup.RowState
+    let title: String
+
+    public var body: some View {
+        switch state {
+        case .undo(let window):
+            TaskSessionCleanupUndo(cleanup: cleanup, window: window, title: title)
+                .id(window.requestID)
+        case .processing:
+            status(Text("正在处理删除请求…", bundle: .module))
+        case .reconciling:
+            status(Text("正在核对删除结果…", bundle: .module))
+        case .syncing:
+            status(Text("已删除，正在同步…", bundle: .module))
+        }
+    }
+
+    private func status(_ message: Text) -> some View {
+        message
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityValue(message)
+    }
+}
+
+private struct TaskSessionCleanupUndo: View {
     let cleanup: TaskSessionCleanup
     let window: TaskSessionCleanup.UndoWindow
     let title: String
@@ -110,7 +138,7 @@ public struct TaskSessionCleanupUndo: View {
     @Environment(\.colorScheme) private var scheme
     @State private var expired = false
 
-    public var body: some View {
+    var body: some View {
         let batch = cleanup.canUndoBatch(window)
         let ink: Color = scheme == .dark ? .black : .white
         let fill = Color(white: scheme == .dark ? 0.97 : 0.13)

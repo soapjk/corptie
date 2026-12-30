@@ -248,7 +248,7 @@ extension UnifiedConsoleView {
             rowView.contextMenu {
                 taskContextMenuContent(for: task, session: session)
             }
-            .taskSessionCleanupRow(taskSessionCleanup, workerSessionID: task.id, sessionID: session?.id,
+            .taskSessionCleanupRow(taskSessionCleanup, workerSessionID: task.id, sessionID: session?.id ?? task.currentSessionId,
                                    title: session?.title ?? task.title, timestamp: session?.lastMessageAt)
         } else {
             rowView
