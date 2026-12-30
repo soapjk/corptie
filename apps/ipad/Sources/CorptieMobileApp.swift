@@ -284,12 +284,7 @@ struct WorkspaceView: View {
                     PadConversationCreationPage(primary: connection, primaryWorkspace: workspace,
                         primaryAvatars: projectAvatars,
                         workbench: workbench, target: $creationTarget, parent: creationParent,
-                        projectID: $creationProjectID, preset: chatPreset, close: { creationTarget = nil },
-                        open: { device, id in
-                            guard let source = workbench.source(for: device) else { return }
-                            creationTarget = nil
-                            select(source, id, compact: !wide)
-                        })
+                        projectID: $creationProjectID, preset: chatPreset, close: { creationTarget = nil })
                         .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             bottomInset(safeArea: geometry.safeAreaInsets.bottom)
@@ -300,7 +295,7 @@ struct WorkspaceView: View {
             .background {
                 ForEach(workbench.devices) { source in
                     if !source.isPrimary {
-                        PadDeviceRuntime(source: source, gateway: connection, workbench: workbench)
+                        PadDeviceRuntime(source: source, gateway: connection, primary: workspace, workbench: workbench)
                     }
                     PadDeviceActions(source: source, workspace: source.workspace, primary: workspace, workbench: workbench,
                         expandedProjectIDs: $expandedProjectIDs, open: { id in
@@ -677,11 +672,6 @@ private struct PadDeviceActions: View {
         }
         .onChange(of: workspace.pushedReceiptRevision) {
             guard let receipt = workspace.pushedReceipt else { return }
-            if !source.isPrimary {
-                for item in primary.creations {
-                    item.acceptPushed(receipt, on: connection, in: primary)
-                }
-            }
             commands.acceptPushed(receipt)
             journals.chats.acceptPushed(receipt)
         }

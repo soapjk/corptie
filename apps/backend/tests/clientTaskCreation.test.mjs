@@ -336,6 +336,45 @@ test("a paired user can create the first task without a synthetic source session
   } finally { await f.close(); }
 });
 
+test("same-project creations can finish out of order with independent receipts and first messages", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const messages = [];
+  const operations = [];
+  f.taskCreation.create = async (_source, { taskInput, operationID }) => {
+    operations.push(operationID);
+    if (taskInput.title === "First") {
+      started.resolve();
+      await release.promise;
+    }
+    const id = "session:" + taskInput.title;
+    return { session: createdWorker(id, taskInput), logicalSessionId: id };
+  };
+  const api = f.make({ admitReliableMessage: async (id, message) => {
+    messages.push([id, message.text]);
+    return { accepted: true };
+  } });
+  const create = title => api.createProjectWorkerSession(identity, input.projectId,
+    { ...input, title, requestId: "create_" + title, initialMessage: { text: "for " + title } }, () => identity);
+  const first = create("First");
+  try {
+    await started.promise;
+    const second = await create("Second");
+    assert.equal(second.workerSessionResult.sessionId, "session:Second");
+    assert.equal((await create("First")).status, "dispatching");
+    assert.deepEqual(messages, [["session:Second", "for Second"]]);
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await first).workerSessionResult.sessionId, "session:First");
+  assert.equal((await create("Second")).workerSessionResult.sessionId, "session:Second");
+  assert.equal(operations.length, 2);
+  assert.notEqual(operations[0], operations[1]);
+  assert.deepEqual(messages, [["session:Second", "for Second"], ["session:First", "for First"]]);
+});
+
 test("project task creation rejects forged actors, changed grants and missing roles", async () => {
   const f = await fixture();
   try {

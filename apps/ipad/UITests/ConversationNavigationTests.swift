@@ -1187,6 +1187,36 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testProjectAllowsTwoCreationsBeforeEitherReceiptArrives() {
+        let app = launchOutline()
+        let project = app.buttons["project-header-project:fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        if project.value as? String == "已展开" { project.tap() }
+        project.tap()
+
+        let create = app.buttons["project-outline-create"]
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outline-creation-"))
+        for text in ["first request", "second request"] {
+            create.tap()
+            let title = app.staticTexts["conversation-creation-title"]
+            XCTAssertTrue(title.waitForExistence(timeout: 3))
+            XCTAssertTrue(title.label.contains("示例项目"))
+            let input = app.descendants(matching: .any)["conversation-composer-input"].firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 3))
+            input.tap()
+            input.typeText(text)
+            let send = app.buttons["发送"]
+            XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+            send.tap()
+            XCTAssertTrue(create.waitForExistence(timeout: 3))
+            XCTAssertTrue(rows.firstMatch.label.contains(text))
+        }
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertTrue(rows.element(boundBy: 1).label.contains("first request"))
+        XCTAssertTrue(rows.allElementsBoundByIndex.allSatisfy { $0.label.contains("创建中") })
+    }
+
+    @MainActor
     func testCreationAppearsBeforeReceiptAndAllowsSwitchingSessions() throws {
         let app = launchOutline()
         app.buttons["project-outline-create"].tap()

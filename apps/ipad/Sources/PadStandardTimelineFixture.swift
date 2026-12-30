@@ -71,9 +71,14 @@ private struct OutlineFixture: View {
         case ("GET", "/client/v1/projects/project:fixture/worker-sessions"):
             body = """
                 {"schemaVersion":1,"sourceSessionId":"","project":{"id":"project:fixture","name":"示例项目"},
-                 "agents":[{"id":"role","name":"Role"}],
-                 "providers":[{"id":"local","name":"Local","available":true}],"defaultProviderId":"local"}
+                 "agents":[{"id":"role","name":"Role"}],"defaultRoleId":"role",
+                 "providers":[{"id":"local","name":"Local","available":true,"supportsModels":false}],
+                 "defaultProviderId":"local","models":[]}
                 """
+        case ("POST", "/client/v1/projects/project:fixture/worker-sessions"):
+            // Keep the first row in flight while the user submits another task.
+            try await Task.sleep(for: .seconds(30))
+            throw ClientServiceFailure(statusCode: 409, code: "INVALID_TASK_CREATION")
         case ("GET", "/client/v1/chats/create"):
             body = """
                 {"schemaVersion":1,"agents":[{"id":"other","name":"Default"},{"id":"role","name":"Role"},{"id":"created","name":"MeetingBot"}],
@@ -355,7 +360,7 @@ private struct CreationComposerFixture: View {
         PadConversationCreationPage(primary: model.connection, primaryWorkspace: model.workspace,
             primaryAvatars: avatars,
             workbench: nil, target: .constant(nil), parent: nil,
-            projectID: .constant(task ? "fixture-project" : nil), close: {}, open: { _, _ in })
+            projectID: .constant(task ? "fixture-project" : nil), close: {})
             .environment(\.compactCreationControls, UIDevice.current.userInterfaceIdiom == .phone)
     }
 }

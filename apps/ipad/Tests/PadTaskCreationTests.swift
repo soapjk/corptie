@@ -60,7 +60,7 @@ struct PadTaskCreationTests {
                 bearerToken: "fixture", configuration: session)
             device = PadConnection(transportOverride: transport, credentials: .init(serverId: "server:a",
                 deviceId: "mobile", accessToken: "fixture", refreshToken: "fixture",
-                accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
+                accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude), defaults: defaults)
             device.serverID = "server:a"
             device.address = "https://creation.invalid"
             device.connected = true
@@ -76,13 +76,24 @@ struct PadTaskCreationTests {
             await task.loadOptions(device)
         }
 
-        func item(chat: Bool = false, primary: PadConnection? = nil) throws -> PadConversationCreation {
+        func newComposer(in list: PadWorkspace, primary: PadConnection? = nil) async -> PadTaskCreationState {
+            let form = list.newTaskComposer(projectID: task.projectID, primary: primary ?? device, connection: device,
+                                            remoteWorkspace: primary == nil ? nil : workspace, projectName: "Project",
+                                            defaults: defaults)
+            form.draft.title = "另一个任务"
+            await form.loadOptions(device)
+            return form
+        }
+
+        func item(chat: Bool = false, primary: PadConnection? = nil, form: PadTaskCreationState? = nil,
+                  prompt: String = "第一条消息") throws -> PadConversationCreation {
+            let task = form ?? self.task
             let provider = ClientCatalogProvider(task: try #require(task.options?.providers.first))
             return PadConversationCreation(primary: primary ?? device, connection: device,
                 remoteWorkspace: primary == nil ? nil : workspace, commands: commands, task: chat ? nil : task,
                 projectName: chat ? nil : "Project", chatRole: "agent:a", model: nil,
                 configuration: .init(provider: provider, permission: nil, selection: .init(providerId: provider.id)),
-                prompt: "第一条消息", images: [.init(fileName: "draft.png", data: Data([1, 2, 3]))])
+                prompt: prompt, images: [.init(fileName: "draft.png", data: Data([1, 2, 3]))])
         }
 
         func cleanup() {
@@ -195,6 +206,125 @@ struct PadTaskCreationTests {
         workspace.rebuildGroups()
         #expect(workspace.creations.isEmpty)
         #expect(workspace.sessionsByID.count == 1 && workspace.selection == "session:other")
+    }
+
+    @Test func secondProjectSubmissionFinishesWhileFirstPostIsStillInFlight() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        CreationProtocol.mode = "held"
+        let first = try f.item()
+        try #require(f.workspace.startCreation(first))
+        #expect(!f.workspace.startCreation(first))
+        for _ in 0..<1000 where !CreationProtocol.hasHeldReply {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        defer { CreationProtocol.releaseReply() }
+        try #require(CreationProtocol.hasHeldReply)
+        let firstID = try #require(f.task.pending?.input.requestId)
+        let form = await f.newComposer(in: f.workspace)
+        #expect(form.canSubmit && form.pending == nil && form.result == nil)
+        #expect(f.workspace.creations.count == 1 && CreationProtocol.reads == 0)
+        CreationProtocol.mode = "completed"
+        let second = try f.item(form: form, prompt: "第二条消息")
+        try #require(f.workspace.startCreation(second))
+        await second.waitForCurrentAttempt()
+        #expect(f.workspace.creations.map(\.title) == ["第二条消息", "第一条消息"])
+        #expect(second.phase == .ready && second.receipt?.sessionID == "session:new")
+        #expect(second.receipt?.requestID != firstID)
+        #expect(first.phase == .creating && first.prompt == "第一条消息" && first.images.count == 1)
+        let secondBody = try #require(try JSONSerialization.jsonObject(with: CreationProtocol.payload) as? [String: Any])
+        #expect((secondBody["initialMessage"] as? [String: Any])?["text"] as? String == "第二条消息")
+        let restored = PadTaskCreationState(projectID: f.task.projectID, connection: f.device, defaults: f.defaults)
+        #expect(restored.pending?.input.requestId == firstID && restored.result == nil)
+        CreationProtocol.releaseReply()
+        await first.waitForCurrentAttempt()
+        #expect(first.phase == .ready && first.receipt?.requestID == firstID)
+        #expect(first.receipt?.sessionID == "session:first" && second.receipt?.sessionID == "session:new")
+        #expect(CreationProtocol.posts == 2 && CreationProtocol.reads == 0)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
+        f.workspace.sessions = [try padBoundSession("session:new", logicalID: "logical:new",
+            workerSessionID: "logical:new", projectID: "project:a")]
+        f.workspace.rebuildGroups()
+        #expect(f.workspace.creations.count == 1 && f.workspace.creations.first === first)
+    }
+
+    @Test func retryAndRejectionAffectOnlyTheirOwnProjectRequest() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        CreationProtocol.mode = "unknown"
+        let first = try f.item()
+        try #require(f.workspace.startCreation(first))
+        await first.waitForCurrentAttempt()
+        let id = try #require(first.task?.pending?.input.requestId)
+        CreationProtocol.mode = "rejected"
+        let form = await f.newComposer(in: f.workspace)
+        let second = try f.item(form: form, prompt: "重试这条")
+        try #require(f.workspace.startCreation(second))
+        await second.waitForCurrentAttempt()
+        #expect(second.phase == .rejected && second.prompt == "重试这条")
+        #expect(form.recoveries(on: f.device, excluding: []).map { $0.pending?.input.requestId } == [id])
+        CreationProtocol.mode = "completed"
+        second.resume(in: f.workspace)
+        await second.waitForCurrentAttempt()
+        #expect(second.phase == .ready && first.phase == .checkNeeded)
+        #expect(first.prompt == "第一条消息" && first.receipt == nil)
+        #expect(form.recoveries(on: f.device, excluding: []).map { $0.pending?.input.requestId } == [id])
+        #expect(CreationProtocol.posts == 3 && CreationProtocol.reads == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func restartRecoversEveryOutstandingRequestWithoutBlockingOrReplaying(remote: Bool) async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        let gateway = remote ? PadConnection() : nil
+        gateway?.serverID = "gateway"
+        let original = remote ? PadWorkspace(defaults: f.defaults) : f.workspace
+        CreationProtocol.mode = "unknown"
+        let first = try f.item(primary: gateway)
+        try #require(original.startCreation(first))
+        await first.waitForCurrentAttempt()
+        let another = await f.newComposer(in: original, primary: gateway)
+        let second = try f.item(primary: gateway, form: another, prompt: "第二条消息")
+        try #require(original.startCreation(second))
+        await second.waitForCurrentAttempt()
+        let firstID = try #require(first.task?.pending?.input.requestId)
+        let secondID = try #require(second.task?.pending?.input.requestId)
+        #expect(firstID != secondID && CreationProtocol.reads == 0)
+        let key = try #require(f.defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("taskCreation:") })
+        let journal = String(decoding: try #require(f.defaults.data(forKey: key)), as: UTF8.self)
+        #expect(!journal.contains("第一条消息") && !journal.contains("第二条消息") && !journal.contains("draft.png"))
+
+        let restored = PadWorkspace(defaults: f.defaults)
+        restored.realtimeConnected = true
+        let composer = await f.newComposer(in: restored, primary: gateway)
+        #expect(composer.canSubmit && composer.pending == nil)
+        try #require(restored.creations.count == 2)
+        for item in restored.creations {
+            await item.waitForCurrentAttempt()
+            #expect(item.receiptOnly && item.phase == .checkNeeded && !item.canStart(in: restored))
+        }
+        _ = await f.newComposer(in: restored, primary: gateway)
+        #expect(restored.creations.count == 2 && CreationProtocol.reads == 2)
+        let a = try #require(restored.creations.first { $0.task?.pending?.input.requestId == firstID })
+        let b = try #require(restored.creations.first { $0.task?.pending?.input.requestId == secondID })
+        let completed = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data("""
+        {"schemaVersion":1,"requestId":"\(secondID)","kind":"create_worker_session","status":"completed","sessionId":"",
+         "updatedAt":"now","workerSessionResult":{"workerSessionId":"logical:second","sessionId":"session:second","projectId":"project:a"}}
+        """.utf8))
+        let rejected = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data("""
+        {"schemaVersion":1,"requestId":"\(firstID)","kind":"create_worker_session","status":"rejected","sessionId":"",
+         "updatedAt":"now","errorCode":"INVALID_TASK_CREATION"}
+        """.utf8))
+        restored.acceptCreationReceipt(completed, on: PadConnection())
+        #expect(a.phase == .checkNeeded && b.phase == .checkNeeded)
+        restored.acceptCreationReceipt(completed, on: f.device)
+        restored.acceptCreationReceipt(rejected, on: f.device)
+        await a.waitForCurrentAttempt()
+        await b.waitForCurrentAttempt()
+        #expect(b.phase == .ready && b.receipt?.sessionID == "session:second")
+        #expect(a.phase == .failed && a.retryTitle == nil && a.receipt == nil)
+        #expect(composer.recoveries(on: f.device, excluding: []).isEmpty)
+        #expect(composer.canSubmit && CreationProtocol.posts == 2 && CreationProtocol.reads == 2)
     }
 
     @Test func matchingPushResumesAnUnconfirmedCreationButNeverPostsAgain() async throws {
@@ -539,6 +669,40 @@ struct PadTaskCreationTests {
         #expect(CreationProtocol.posts == 1)
     }
 
+    @Test func migratedPendingRequestDoesNotClaimTheComposerOrEraseANewerDraft() async throws {
+        let (saved, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        saved.flush()
+        let key = try #require(defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("taskCreation:") })
+        let legacy = #"""
+        {"draft":{"title":"Saved","roleID":"agent:a","providerID":"provider:a","model":"","reasoning":""},
+         "pending":{"sourceSessionID":"","input":{"requestId":"old_request","projectId":"project:a",
+             "title":"Saved","mainAgentId":"agent:a","providerId":"provider:a"}}}
+        """#
+        defaults.set(Data(legacy.utf8), forKey: key)
+        let composer = PadTaskCreationState(projectID: "project:a", connection: connection,
+                                            defaults: defaults, forConversation: true)
+        #expect(composer.pending == nil && !composer.restoreDetailsIfAvailable())
+        let bytes = try #require(defaults.data(forKey: key))
+        let migrated = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(migrated["pending"] == nil && migrated["requests"] != nil)
+        let old = try #require(composer.recoveries(on: connection, excluding: []).first)
+        #expect(old.pending?.input.requestId == "old_request")
+        composer.draft.title = "New"
+        await composer.loadOptions(connection)
+        CreationProtocol.mode = "unknown"
+        await composer.submit(connection)
+        let newID = try #require(composer.pending?.input.requestId)
+        saved.draft.title = "Edited"
+        saved.flush()
+        CreationProtocol.mode = "completed"
+        await old.reconcile(connection)
+        let restored = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
+        #expect(restored.pending?.input.requestId == newID && restored.draft.title == "Edited")
+        #expect(old.result?.sessionId == "session:new")
+        #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 1)
+    }
+
     @Test func restoringLegacyDraftAndReceiptKeepsTheOriginalRequestAndRuntimeRow() async throws {
         let (state, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -813,13 +977,18 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var modeValue = "completed"
     nonisolated(unsafe) private static var postCount = 0
     nonisolated(unsafe) private static var readCount = 0
-    nonisolated(unsafe) private static var requestID = ""
+    nonisolated(unsafe) private static var heldReply: (@Sendable () -> Void)?
+    static var hasHeldReply: Bool { lock.withLock { heldReply != nil } }
+    static func releaseReply() {
+        let reply = lock.withLock { let value = heldReply; heldReply = nil; return value }
+        reply?()
+    }
     nonisolated(unsafe) private static var postBody = Data()
     static var payload: Data { lock.withLock { postBody } }
     static var mode: String { get { lock.withLock { modeValue } } set { lock.withLock { modeValue = newValue } } }
     static var posts: Int { lock.withLock { postCount } }
     static var reads: Int { lock.withLock { readCount } }
-    static func reset() { lock.withLock { modeValue = "completed"; postCount = 0; readCount = 0; requestID = "" } }
+    static func reset() { lock.withLock { modeValue = "completed"; postCount = 0; readCount = 0 } }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -849,6 +1018,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
                 "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": []])
             return
         }
+        let requestID: String
         if request.httpMethod == "POST" {
             var data = request.httpBody ?? Data()
             if let stream = request.httpBodyStream {
@@ -858,32 +1028,38 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             #expect(body?["priority"] == nil)
-            Self.lock.withLock { Self.postCount += 1; Self.postBody = data; Self.requestID = body?["requestId"] as? String ?? "" }
-        } else { Self.lock.withLock { Self.readCount += 1 } }
+            requestID = body?["requestId"] as? String ?? ""
+            Self.lock.withLock { Self.postCount += 1; Self.postBody = data }
+        } else {
+            requestID = request.url!.lastPathComponent
+            Self.lock.withLock { Self.readCount += 1 }
+        }
         let mode = Self.mode
         if mode == "timeout" { client?.urlProtocol(self, didFailWithError: URLError(.timedOut)); return }
         if mode == "admissionFailed" {
-            respond(200, ["schemaVersion": 1, "requestId": Self.lock.withLock { Self.requestID }, "sessionId": "",
+            respond(200, ["schemaVersion": 1, "requestId": requestID, "sessionId": "",
                 "kind": direct ? "create_worker_session" : "chat_create", "status": "failed", "errorCode": "SESSION_BUSY", "updatedAt": "now"])
             return
         }
         if mode == "rejected" { respond(401, ["code": "INVALID_CREDENTIAL"]); return }
         if path.hasSuffix("/chats/create") {
-            respond(200, ["schemaVersion": 1, "requestId": Self.lock.withLock { Self.requestID }, "sessionId": "",
+            respond(200, ["schemaVersion": 1, "requestId": requestID, "sessionId": "",
                 "kind": "chat_create", "status": "completed", "updatedAt": "now",
                 "entityResult": ["sessionId": "session:chat", "logicalSessionId": "logical:chat"]])
             return
         }
         let reply: @Sendable () -> Void = { [self] in
-            let id = mode == "mismatch" ? "other-request" : Self.lock.withLock { Self.requestID }
+            let id = mode == "mismatch" ? "other-request" : requestID
+            let suffix = mode == "held" ? "first" : "new"
             let recovered = mode == "directReceipt" || request.httpMethod == "GET"
             let resultKey = recovered ? "workerSessionResult" : "taskResult"
             respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": direct || recovered ? "" : "session:a",
                 "kind": recovered ? "create_worker_session" : "create_task",
                 "status": mode == "unknown" ? "unknown" : "completed", "updatedAt": "now",
-                resultKey: ["workerSessionId": "logical:new", "sessionId": "session:new", "projectId": "project:a", "logicalSessionId": "logical:new"]])
+                resultKey: ["workerSessionId": "logical:\(suffix)", "sessionId": "session:\(suffix)", "projectId": "project:a", "logicalSessionId": "logical:\(suffix)"]])
         }
-        if mode == "delayed" { DispatchQueue.global().asyncAfter(deadline: .now() + 0.15, execute: reply) }
+        if mode == "held" { Self.lock.withLock { Self.heldReply = reply } }
+        else if mode == "delayed" { DispatchQueue.global().asyncAfter(deadline: .now() + 0.15, execute: reply) }
         else { reply() }
     }
     private func respond(_ status: Int, _ value: [String: Any]) {

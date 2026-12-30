@@ -63,8 +63,9 @@ struct PadConversationCreationReceipt {
         owner = outcome.result?.logicalSessionId
     }
 
-    @MainActor init?(task: PadTaskCreationState) {
-        guard !task.recoveryBlocked, let result = task.result, let pending = task.pending, pending.sourceSessionID.isEmpty,
+    @MainActor init?(task: PadTaskCreationState, receiptOnly: Bool = false) {
+        guard !task.recoveryBlocked, let result = task.result, let pending = task.pending,
+              pending.sourceSessionID.isEmpty || receiptOnly,
               let logicalID = try? ClientSessionOwnershipContract.requireLogicalID(result.workerSessionId),
               result.projectId == pending.input.projectId, !result.sessionId.isEmpty else { return nil }
         requestID = pending.input.requestId
@@ -73,7 +74,7 @@ struct PadConversationCreationReceipt {
     }
 }
 
-struct PadTaskDraft: Codable {
+struct PadTaskDraft: Codable, Equatable {
     var parentWorkerSessionId: String?
     var title = ""
     var roleID = ""
@@ -105,10 +106,38 @@ final class PadTaskCreationState {
         let sourceSessionID: String
         let input: ClientWorkerSessionCreation
     }
-    private struct Record: Codable {
-        let draft: PadTaskDraft
-        let pending: Pending?
+    private struct Entry: Codable {
+        let pending: Pending
         let result: ClientWorkerSessionCreationResult?
+    }
+    // A project has one saved draft, but each submitted request owns its receipt.
+    // Pending entries come first. Keep only the last success for reopening.
+    private struct Record: Codable {
+        var draft = PadTaskDraft()
+        var requests: [Entry] = []
+        var needsMigration = false
+
+        private enum CodingKeys: CodingKey { case draft, requests }
+        private enum LegacyKeys: CodingKey { case pending, result }
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            draft = try values.decode(PadTaskDraft.self, forKey: .draft)
+            if values.contains(.requests) {
+                requests = try values.decode([Entry].self, forKey: .requests)
+            } else {
+                let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+                let result = try legacy.decodeIfPresent(ClientWorkerSessionCreationResult.self, forKey: .result)
+                if let pending = try legacy.decodeIfPresent(Pending.self, forKey: .pending) {
+                    requests = [Entry(pending: pending, result: result)]
+                } else if result != nil {
+                    throw ClientConnectionError.invalidResponse
+                }
+                needsMigration = true
+            }
+        }
     }
     let projectID: String
     private let serverID: String
@@ -138,38 +167,81 @@ final class PadTaskCreationState {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var optionsGeneration = 0
 
-    init(projectID: String, connection: PadConnection, defaults: UserDefaults = .standard,
-         forConversation: Bool = false) {
+    private init(projectID: String, connection: PadConnection, defaults: UserDefaults, storageKey: String) {
         self.projectID = projectID
         notifications = connection.operationNotifications
         notificationScope = connection.operationScope
         serverID = connection.serverID; address = connection.address; deviceID = connection.deviceID
         self.defaults = defaults
-        let keyData = try! JSONEncoder().encode([serverID, address, deviceID ?? "", projectID])
-        storageKey = "taskCreation:" + SHA256.hash(data: keyData).map { String(format: "%02x", $0) }.joined()
-        if let data = defaults.data(forKey: storageKey) {
-            if let record = try? JSONDecoder().decode(Record.self, from: data) {
-                draft = record.draft; pending = record.pending; result = record.result
-                if let parent = record.pending?.input.parentWorkerSessionId,
-                   (try? ClientSessionOwnershipContract.requireLogicalID(parent)) == nil {
-                    recoveryBlocked = true
-                    notice = "旧请求的父会话无法确认，已在本机保留请求和草稿。"
-                }
-            } else {
-                recoveryBlocked = true
-                notice = "无法读取本地创建记录。为避免重复创建，已停止提交，请保留记录并检查。"
-            }
+        self.storageKey = storageKey
+    }
+
+    convenience init(projectID: String, connection: PadConnection, defaults: UserDefaults = .standard,
+                     forConversation: Bool = false) {
+        let keyData = try! JSONEncoder().encode([connection.serverID, connection.address, connection.deviceID ?? "", projectID])
+        let key = "taskCreation:" + SHA256.hash(data: keyData).map { String(format: "%02x", $0) }.joined()
+        self.init(projectID: projectID, connection: connection, defaults: defaults, storageKey: key)
+        guard let record = readRecord() else { return }
+        // A new composer must not adopt another submission, even after a restart.
+        let saved = record.requests.first
+        if forConversation { preservedTaskDraft = record.draft }
+        // Keep historical runtime-only rows readable without granting write authority.
+        if !forConversation || recoveryBlocked || (saved?.result != nil && saved?.result?.workerSessionId == nil) {
+            draft = record.draft
+            pending = saved?.pending
+            result = saved?.result
+            saveTask?.cancel()
         }
-        if forConversation {
-            preservedTaskDraft = draft
-            if pending == nil { draft = PadTaskDraft() }
+        if record.needsMigration && !recoveryBlocked { _ = writeRecord(record) }
+    }
+
+    private func readRecord() -> Record? {
+        guard !recoveryBlocked else { return nil }
+        guard let stored = defaults.object(forKey: storageKey) else { return Record() }
+        guard let data = stored as? Data, let record = try? JSONDecoder().decode(Record.self, from: data),
+              Set(record.requests.map { $0.pending.input.requestId }).count == record.requests.count,
+              record.requests.allSatisfy({ !$0.pending.input.requestId.isEmpty && $0.pending.input.projectId == projectID
+                  && ($0.result == nil || $0.result?.projectId == projectID) }) else {
+            recoveryBlocked = true
+            notice = "无法读取本地创建记录。为避免重复创建，已停止提交，请保留记录并检查。"
+            return nil
+        }
+        if record.requests.contains(where: { entry in
+            guard let parent = entry.pending.input.parentWorkerSessionId else { return false }
+            return (try? ClientSessionOwnershipContract.requireLogicalID(parent)) == nil
+        }) {
+            recoveryBlocked = true
+            notice = "旧请求的父会话无法确认，已在本机保留请求和草稿。"
+        }
+        return record
+    }
+
+    private func writeRecord(_ record: Record) -> Bool {
+        guard !recoveryBlocked, !record.requests.contains(where: { $0.result != nil && $0.result?.workerSessionId == nil }),
+              let data = try? JSONEncoder().encode(record) else { return false }
+        defaults.set(data, forKey: storageKey)
+        return true
+    }
+
+    func recoveries(on connection: PadConnection, excluding owned: Set<String>) -> [PadTaskCreationState] {
+        guard matches(connection), let record = readRecord(), !recoveryBlocked else { return [] }
+        return record.requests.compactMap { entry in
+            guard entry.result == nil, !owned.contains(entry.pending.input.requestId) else { return nil }
+            let state = PadTaskCreationState(projectID: projectID, connection: connection,
+                                             defaults: defaults, storageKey: storageKey)
+            state.preservedTaskDraft = record.draft
+            state.pending = entry.pending
+            return state
         }
     }
 
     func restoreDetailsIfAvailable() -> Bool {
         guard pending == nil, let saved = preservedTaskDraft,
               saved.title.utf16.count <= 512, EntityTitlePolicy.isValid(saved.title),
-              saved.parentWorkerSessionId == draft.parentWorkerSessionId else { return false }
+              saved.parentWorkerSessionId == draft.parentWorkerSessionId,
+              let record = readRecord(), record.draft == saved,
+              !record.requests.contains(where: { $0.result == nil && $0.pending.input.title == saved.title
+                  && $0.pending.input.parentWorkerSessionId == saved.parentWorkerSessionId }) else { return false }
         draft = saved
         return true
     }
@@ -315,19 +387,23 @@ final class PadTaskCreationState {
                 return
             }
             pending = Pending(sourceSessionID: "", input: input)
-            flush()
+            guard flush() else {
+                pending = nil
+                if notice.isEmpty { notice = "无法保存创建记录，未提交请求。" }
+                return
+            }
             let receipt = try await api.createProjectWorkerSession(input, initialMessage: initialMessage)
-            guard matches(connection) else { return }
+            guard matches(connection), pending?.input.requestId == input.requestId else { return }
             accept(receipt)
         } catch {
-            guard matches(connection), result == nil else { return }
+            guard matches(connection), result == nil, failedWorkerSessionID == nil, !submissionFailed else { return }
             // Only codes guaranteed to precede dispatch permit another submission.
             let rejectedCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_CREATION", "INVALID_MESSAGE", "INVALID_CONFIGURATION", "BODY_TOO_LARGE",
                 "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "AGENT_NOT_ASSIGNABLE",
                 "AGENT_NOT_FOUND", "SOURCE_SESSION_CHANGED", "SOURCE_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE",
                 "PROVIDER_CAPABILITY_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
             if let error = error as? ClientServiceFailure, rejectedCodes.contains(error.code) {
-                pending = nil; flush()
+                clearRequest()
                 notice = initialMessage == nil ? PadConnection.explain(error) : ClientCreationMessage.failureDescription(error)
             } else if initialMessage != nil {
                 notice = ClientCreationMessage.failureDescription(error)
@@ -338,18 +414,20 @@ final class PadTaskCreationState {
     }
 
     func reconcile(_ connection: PadConnection) async {
-        guard !recoveryBlocked, matches(connection), let pending, result == nil, !checking else { return }
+        guard !recoveryBlocked, matches(connection), let pending, result == nil, failedWorkerSessionID == nil,
+              !submitting, !checking else { return }
         checking = true
         defer { checking = false }
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            guard matches(connection), !Task.isCancelled else { return }
+            guard matches(connection), !Task.isCancelled, self.pending?.input.requestId == pending.input.requestId else { return }
             let receipt = try await api.receipt(requestId: pending.input.requestId)
-            guard matches(connection), !Task.isCancelled else { return }
+            guard matches(connection), !Task.isCancelled, self.pending?.input.requestId == pending.input.requestId else { return }
             reconciliationDenied = false
             accept(receipt)
         } catch {
-            guard matches(connection), !Task.isCancelled else { return }
+            guard matches(connection), !Task.isCancelled, self.pending?.input.requestId == pending.input.requestId,
+                  result == nil, failedWorkerSessionID == nil else { return }
             if let failure = error as? ClientServiceFailure, failure.code == "INVALID_CREDENTIAL" {
                 reconciliationDenied = true
             }
@@ -365,12 +443,12 @@ final class PadTaskCreationState {
     }
 
     private func accept(_ receipt: ClientCommandReceipt) {
-        guard result == nil else { return }
+        guard result == nil, failedWorkerSessionID == nil else { return }
         guard let pending, receipt.matchesWorkerSessionCreation(pending.input, sourceSessionID: pending.sourceSessionID) else {
             notice = "创建回执不匹配，已保留原请求。"; return
         }
         if receipt.status == "rejected" {
-            self.pending = nil; flush()
+            clearRequest()
             notice = ClientCreationMessage.failureDescription(code: receipt.errorCode)
             return
         }
@@ -382,8 +460,7 @@ final class PadTaskCreationState {
         }
         if receipt.status == "failed" {
             submissionFailed = true
-            self.pending = nil
-            flush()
+            clearRequest()
             notice = ClientCreationMessage.failureDescription(code: receipt.errorCode)
             return
         }
@@ -391,10 +468,6 @@ final class PadTaskCreationState {
             notifications.complete(.init(id: "environment:\(receipt.requestId)", category: .environment,
                 outcome: .succeeded, name: "Environment preparation", sessionID: value.sessionId),
                 expectedScope: notificationScope)
-            if preservedTaskDraft?.parentWorkerSessionId == pending.input.parentWorkerSessionId,
-               preservedTaskDraft?.title == pending.input.title {
-                preservedTaskDraft = PadTaskDraft()
-            }
             result = value; notice = "会话已创建。"; flush()
         } else {
             notice = receipt.status == "dispatching" ? "正在创建 会话…" : "创建结果尚未确认；请核对已有会话，不要重复提交。"
@@ -403,8 +476,8 @@ final class PadTaskCreationState {
 
     func startAnother() {
         guard result != nil, !submitting else { return }
-        result = nil; pending = nil; draft = PadTaskDraft(); baseOptions = nil; options = nil
-        browsedOptions = nil; notice = ""; flush()
+        draft = PadTaskDraft(); baseOptions = nil; options = nil
+        browsedOptions = nil; notice = ""; clearRequest()
     }
 
     func acceptRecovered(workerSessionId: String, sessionId: String) {
@@ -413,13 +486,42 @@ final class PadTaskCreationState {
         failedWorkerSessionID = nil; notice = "会话已创建。"; flush()
     }
 
-    func flush() {
+    private func clearRequest() {
+        let id = pending?.input.requestId
+        pending = nil
+        result = nil
+        persist(removing: id)
+    }
+
+    @discardableResult
+    func flush() -> Bool { persist(removing: nil) }
+
+    // MainActor serializes this read/modify/write, never the network operation.
+    // Always merge into the latest record so a late reply cannot erase a sibling.
+    @discardableResult
+    private func persist(removing requestID: String?) -> Bool {
         saveTask?.cancel(); saveTask = nil
-        if let result, result.workerSessionId == nil { return }
-        guard !recoveryBlocked, let data = try? JSONEncoder().encode(
-            Record(draft: preservedTaskDraft ?? draft, pending: pending, result: result)
-        ) else { return }
-        defaults.set(data, forKey: storageKey)
+        guard var next = readRecord(), !recoveryBlocked else { return false }
+        if preservedTaskDraft == nil { next.draft = draft }
+        if let id = requestID ?? pending?.input.requestId {
+            next.requests.removeAll { $0.pending.input.requestId == id }
+        }
+        if let pending {
+            let entry = Entry(pending: pending, result: result)
+            if result == nil {
+                next.requests.insert(entry, at: 0)
+            } else {
+                next.requests.removeAll { $0.result != nil }
+                next.requests.append(entry)
+                if let saved = preservedTaskDraft, saved == next.draft,
+                   saved.parentWorkerSessionId == pending.input.parentWorkerSessionId,
+                   saved.title == pending.input.title {
+                    next.draft = PadTaskDraft()
+                    preservedTaskDraft = next.draft
+                }
+            }
+        }
+        return writeRecord(next)
     }
 
     private func scheduleSave() {

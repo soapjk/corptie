@@ -2,8 +2,6 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-private struct PadTaskStartupRecoveryRoute: Identifiable { let id: String }
-
 private struct PadCreationProjectLogo: View {
     let project: ClientProject
     let size: CGFloat
@@ -39,7 +37,6 @@ struct PadConversationCreationPage: View {
     @Binding var projectID: String?
     var preset: PadChatPreset? = nil
     let close: () -> Void
-    let open: (PadConnection, String) -> Void
 
     @State private var prompt = ""
     @State private var images: [ClientDraftImage] = []
@@ -59,7 +56,6 @@ struct PadConversationCreationPage: View {
     @State private var importer = PadComposerAttachmentImporter()
     @State private var attachmentIssue = ""
     @State private var addingProject = false
-    @State private var recoveryTask: PadTaskStartupRecoveryRoute?
     @State private var loadRevision = 0
     @State private var roleRevision = 0
     @State private var refreshingRoles = false
@@ -187,22 +183,10 @@ struct PadConversationCreationPage: View {
             guard roleRevision > 0, loadedScope == scope, deviceReady, !submitted, !loading else { return }
             await refreshRoles()
         }
-        .onChange(of: workspace.pushedReceiptRevision) {
-            if let receipt = workspace.pushedReceipt { taskState?.acceptPushed(receipt) }
-        }
         .sheet(isPresented: $addingProject) {
             PadCreateProjectSheet(connection: primary, commands: primary.projectCommands(),
                                   initialHost: connection, devices: sources) { device, id, name in
                 select(device, id, name)
-            }
-        }
-        .sheet(item: $recoveryTask) { target in
-            if let state = taskState {
-                ConversationTaskStartupRecovery(workerSessionId: target.id, api: {
-                    ClientSessionStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: state.recoverySourceSessionID, logicalSessionID: state.failedWorkerSessionID)
-                }, openSession: { id in state.acceptRecovered(workerSessionId: target.id, sessionId: id); recoveryTask = nil
-                    if !submitted { open(connection, id) }
-                }, openParent: { parent in if let id = workspace.sessionIDByWorkerSessionID[parent] { open(connection, id) } })
             }
         }
         .modifier(attachmentPicker)
@@ -305,13 +289,6 @@ struct PadConversationCreationPage: View {
         if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
         if loading {
             ProgressView()
-        } else if !submitted, let id = taskState?.result?.sessionId {
-            Button("打开已创建的会话") { open(connection, id) }.buttonStyle(.corptieActionRow)
-        } else if let id = taskState?.failedWorkerSessionID {
-            Button("启动状态与恢复") { recoveryTask = .init(id: id) }.buttonStyle(.corptieActionRow)
-        } else if deviceReady, let state = taskState, state.pending != nil, state.result == nil {
-            Button("核对创建结果") { Task { await state.reconcile(connection) } }.buttonStyle(.corptieActionRow)
-                .disabled(state.checking)
         } else if deviceReady, projectID == nil, let request = commands.chats.pending?.requestID,
                   !primaryWorkspace.creations.contains(where: { $0.ownsChatRequest(request) }) {
             Button("核对创建结果") { Task { await commands.chats.reconcile(connection) } }.buttonStyle(.corptieActionRow)
@@ -505,18 +482,10 @@ struct PadConversationCreationPage: View {
                 guard device.connected else { issue = "无法连接设备。" + device.lanConnectionNotice; return }
             }
             if let projectID {
-                guard !primaryWorkspace.hasUnresolvedCreation(on: device, projectID: projectID) else {
-                    issue = "此项目有会话正在创建，可在列表中查看进度。"
-                    return
-                }
-                let state = PadTaskCreationState(projectID: projectID, connection: device, forConversation: true)
+                let state = primaryWorkspace.newTaskComposer(projectID: projectID, primary: primary, connection: device,
+                    remoteWorkspace: remoteWorkspace, projectName: project?.displayName ?? selectedTitle?.plainText)
                 taskState = state
-                if state.pending != nil, state.result == nil {
-                    await state.reconcile(device)
-                    guard !Task.isCancelled, device === connection, state === taskState else { return }
-                }
-                if state.result != nil { state.startAnother() }
-                guard state.pending == nil else { return }
+                guard !state.recoveryBlocked else { return }
                 state.selectParent(parent)
                 if !state.restoreDetailsIfAvailable() {
                     state.draft.title = "新任务_" + UUID().uuidString.prefix(6)
@@ -582,7 +551,7 @@ struct PadConversationCreationPage: View {
             configuration: .init(provider: provider, permission: permission, selection: selection),
             prompt: prompt, images: images)
         guard primaryWorkspace.startCreation(item) else {
-            issue = "暂时无法提交，请检查连接和列表中的创建进度。"
+            issue = destinationIssue ?? PadL10n("创建目标已变化，请重新选择。")
             return
         }
         submitted = true
