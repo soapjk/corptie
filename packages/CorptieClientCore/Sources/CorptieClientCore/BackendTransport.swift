@@ -164,7 +164,7 @@ public final class BackendTransport: Sendable {
     private let pairingOnly: Bool
     private let dataHandler: DataHandler?
     private let byteHandler: ByteHandler?
-    private let hostSyncSocketFactory: (@Sendable (UUID) async throws -> any SessionSyncSocket)?
+    private let hostSyncSocketFactory: (@Sendable (UUID, UUID?) async throws -> any SessionSyncSocket)?
     private let syncSocketFactory: SessionSyncClient.SocketFactory?
     private let sessionSyncCache: SessionSyncCache?
     let modelCatalogs = ClientComposerCatalogs()
@@ -193,7 +193,7 @@ public final class BackendTransport: Sendable {
     }
 
     @_spi(AuthenticatedRelay) public func openSessionSyncSocket(relayPeerID: UUID?, targetHostID: UUID? = nil, targetPrincipalID: UUID? = nil) async throws -> any SessionSyncSocket {
-        if let targetHostID, let hostSyncSocketFactory { return try await hostSyncSocketFactory(targetHostID) }
+        if let targetHostID, let hostSyncSocketFactory { return try await hostSyncSocketFactory(targetHostID, targetPrincipalID) }
         if targetHostID != nil && session == nil { throw ClientConnectionError.outsideEndpoint }
         let path = targetHostID.map { ["client", "v1", "hosts", $0.uuidString.lowercased(), "api", "session-sync"] } ?? ["api", "session-sync"]
         var request = try prepare(endpoint.request(path: path))
@@ -258,7 +258,7 @@ public final class BackendTransport: Sendable {
     /// receives a normal BackendTransport and every URL remains origin-bound.
     public init(endpoint: BackendEndpoint, data: @escaping DataHandler, bytes: @escaping ByteHandler,
                 sessionSyncSocket: SessionSyncClient.SocketFactory? = nil,
-                hostSyncSocket: (@Sendable (UUID) async throws -> any SessionSyncSocket)? = nil, sessionSyncCache: SessionSyncCache? = nil,
+                hostSyncSocket: (@Sendable (UUID, UUID?) async throws -> any SessionSyncSocket)? = nil, sessionSyncCache: SessionSyncCache? = nil,
                 workspaceScope: ClientWorkspaceScope? = nil, workspaceGateway: BackendTransport? = nil) {
         self.endpoint = endpoint
         self.workspaceScope = workspaceScope

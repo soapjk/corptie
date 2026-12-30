@@ -93,6 +93,7 @@ struct UnifiedConsoleView: View {
     @State var showNewSessionCreation = false
     @State var isCreatingProject = false
     @State var isCreatingBot = false
+    @State private var remoteBotSource: DesktopManagementSource?
     @State var choosingBotHost = false
     @State var createdBotID: String?
     @State var creationFocus: ConsoleCreationFocus?
@@ -308,6 +309,16 @@ struct UnifiedConsoleView: View {
         } message: {
             Text(creationIssue ?? "")
         }
+        .sheet(item: $remoteBotSource) { source in
+            RemoteRoleSheet(source: source, created: { id in
+                guard let scope = source.route.scope else { return }
+                let key = BotChatKey(roleID: id, workspace: scope)
+                outlineExpansionPreferences.setAssistantExpanded(true)
+                setChatGroup(key.outlineID, expanded: true)
+                creationFocus = .bot(key)
+                createdBotID = key.outlineID
+            })
+        }
         .sheet(isPresented: $isCreatingBot) {
             RoleCreateView { role in
                 let key = BotChatKey(roleID: role.roleId)
@@ -323,9 +334,8 @@ struct UnifiedConsoleView: View {
                     if canCreateBotChat { isCreatingBot = true }
                 }.disabled(!canCreateBotChat)
             }
-            // The workspace relay does not grant host management rights.
-            ForEach(deviceProjects.visibleHosts) { host in
-                Button(host.label + " · " + L10n("无 BOT 管理权限")) {}.disabled(true)
+            ForEach(deviceProjects.managementSources.filter { !$0.route.local }) { source in
+                Button(source.name) { remoteBotSource = source }.disabled(!source.route.ready || !canCreateBotChat)
             }
             Button(L10n("取消"), role: .cancel) {}
         }

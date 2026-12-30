@@ -10,7 +10,7 @@ import { projectTaskDeletionNotification } from "./worktreeIntegrationJobService
 import { createHash } from "node:crypto";
 import { ensureReliableMessageSchema, acceptReliableMessage, reliableReceipt, validImages } from "./clientReliableMessages.mjs";
 import { ClientImageUploads, imageUploadPolicy } from "./clientImageUploads.mjs";
-import { deviceError } from "./clientDeviceAuthority.mjs";
+import { deviceError, isTrustedClient } from "./clientDeviceAuthority.mjs";
 import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
 import { clientCommandPrincipalKey } from "./clientCommandPrincipal.mjs";
 import { validateSessionCommand, sessionCommandNeedsConfirmation } from "../commands/sessionCommandCatalog.mjs";
@@ -22,20 +22,9 @@ import { clientWorkerSessionManagement, clientWorkerSessionDeletionPlan, clientP
 import { clientProjectLocalState } from "./clientEntityCommands.mjs";
 import { validateInteractionAnswers } from "./interactionInput.mjs";
 
-// Both markers are issued by the gateway after authentication, never by request bodies.
-function isSessionOwner(identity) {
-  return identity?.desktopOwner === true || identity?.sshWorkspace === true;
-}
-
 function sameSessionOwner(identity, fresh) {
-  return isSessionOwner(fresh) && fresh.deviceId === identity.deviceId && fresh.serverId === identity.serverId
-    && fresh.sshWorkspace === identity.sshWorkspace;
-}
-
-// A paired device can change the selected Session's preset. It does not
-// acquire workspace ownership or the other owner-only operations.
-function canEditPermissions(identity) {
-  return isSessionOwner(identity) || identity?.pairedDevice === true;
+  return isTrustedClient(fresh) && fresh.deviceId === identity.deviceId && fresh.serverId === identity.serverId
+    && fresh.sshWorkspace === identity.sshWorkspace && fresh.pairedDevice === identity.pairedDevice;
 }
 
 function commandResultKey(kind) {
@@ -176,7 +165,7 @@ export class ClientSessionAPI {
   }
 
   async ownerOperation(identity, id, resource, action, input, authenticate) {
-    if (!isSessionOwner(identity)) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+    if (!isTrustedClient(identity)) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
     if (!resource || resource.length > 512 || /[\/\\\x00-\x1f]/.test(resource)) throw deviceError("INVALID_RESOURCE_ID", 400);
     const { sessionId, logicalSessionId, routingVersion } = await this.session(id);
     const authorize = () => {
@@ -635,7 +624,7 @@ export class ClientSessionAPI {
   }
 
   async capabilities(identity, sessionId, { workspace = false } = {}) {
-    const includeWorkspace = workspace && isSessionOwner(identity) && Boolean(this.composer?.providers);
+    const includeWorkspace = workspace && isTrustedClient(identity) && Boolean(this.composer?.providers);
     const resolved = await this.session(sessionId, includeWorkspace ? { includeRoleName: true } : undefined);
     sessionId = resolved.sessionId;
     const readiness = this.readiness ? await this.readiness(resolved.session) : null;
@@ -782,26 +771,25 @@ export class ClientSessionAPI {
     const { sessionId, session } = resolved;
     if (!this.composer) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (browseProvider !== null) {
-      if (!isSessionOwner(identity) || !this.composer.models || !this.composer.switchProvider || input !== null
+      if (!isTrustedClient(identity) || !this.composer.models || !this.composer.switchProvider || input !== null
           || resolved.logicalSessionId !== id || !this.composer.providers().some(p =>
             p.id === browseProvider && p.available && p.supportsModels)) throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
     }
     if (input !== null) {
-      if (isSessionOwner(identity) && !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+      if (isTrustedClient(identity) && !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
       if (!input || Array.isArray(input) || typeof input !== "object") throw deviceError("INVALID_CONFIGURATION", 400);
       if (Object.hasOwn(input, "permissions")) {
-        if (!canEditPermissions(identity) || !authenticate || !this.composer.writable || !this.composer.updatePermissions)
+        if (!isTrustedClient(identity) || !authenticate || !this.composer.writable || !this.composer.updatePermissions)
           throw deviceError("CAPABILITY_UNSUPPORTED", 403);
-        if (!isSessionOwner(identity) && ["coordinationShadow", "temporaryProcessing"].includes(session.sessionPurpose))
+        if (["coordinationShadow", "temporaryProcessing"].includes(session.sessionPurpose))
           throw deviceError("SESSION_KIND_UNSUPPORTED", 409);
         const { permissions, expectedRoutingVersion } = input;
-        if (Object.keys(input).length !== 2 || !validPermissions(permissions, { presetOnly: !isSessionOwner(identity) }))
+        if (Object.keys(input).length !== 2 || !validPermissions(permissions))
           throw deviceError("INVALID_CONFIGURATION", 400);
         if (id !== resolved.logicalSessionId || !Number.isSafeInteger(expectedRoutingVersion)
             || expectedRoutingVersion !== resolved.routingVersion) throw deviceError("STALE_SESSION_ROUTE", 409);
         const fresh = authenticate();
-        if (!canEditPermissions(fresh) || fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId
-            || fresh.pairedDevice !== identity.pairedDevice || fresh.sshWorkspace !== identity.sshWorkspace) {
+        if (!sameSessionOwner(identity, fresh)) {
           throw deviceError("DEVICE_AUTH_CHANGED", 403);
         }
         return this.applyPermissions({ schemaVersion: 1, logicalSessionId: id, sessionId, routingVersion: expectedRoutingVersion },
@@ -810,8 +798,11 @@ export class ClientSessionAPI {
       const keys = Object.keys(input).filter(key => key !== "expectedRoutingVersion");
       if (keys.length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
       const [key] = keys;
-      if (isSessionOwner(identity) || key === "switchProvider" || Object.hasOwn(input, "expectedRoutingVersion")) {
-        if (!isSessionOwner(identity) || !authenticate || !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+      // A forwarded mobile request uses the same wire format as a direct one.
+      // Provider changes and explicit owner versions must still match the exact route.
+      const versioned = identity.desktopOwner || key === "switchProvider" || Object.hasOwn(input, "expectedRoutingVersion");
+      if (versioned) {
+        if (!isTrustedClient(identity) || !authenticate || !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
         if (resolved.logicalSessionId !== id || !Number.isSafeInteger(input.expectedRoutingVersion)
             || input.expectedRoutingVersion !== resolved.routingVersion) throw deviceError("STALE_SESSION_ROUTE", 409);
         if (key === "switchProvider") {
@@ -823,11 +814,10 @@ export class ClientSessionAPI {
           || !input[key].trim() || input[key].length > 256) throw deviceError("INVALID_CONFIGURATION", 400);
       const action = (await this.actions(session))[fields[key]];
       if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
-      if (isSessionOwner(identity)) {
-        const fresh = authenticate?.();
-        if (!sameSessionOwner(identity, fresh)) {
-          throw deviceError("DEVICE_AUTH_CHANGED", 403);
-        }
+      if (isTrustedClient(identity) && !sameSessionOwner(identity, authenticate?.())) {
+        throw deviceError("DEVICE_AUTH_CHANGED", 403);
+      }
+      if (versioned || (isTrustedClient(identity) && resolved.logicalSessionId && Number.isSafeInteger(resolved.routingVersion))) {
         await this.composer.update(sessionId, key, input[key], { expectedRoutingVersion: resolved.routingVersion,
           expectedLogicalSessionId: resolved.logicalSessionId });
       } else await this.composer.update(sessionId, key, input[key]);
@@ -842,7 +832,7 @@ export class ClientSessionAPI {
     const current = input === null ? resolved : await this.session(sessionId);
     const actions = actionsBefore ?? await this.actions(current.session);
     return { schemaVersion: 1, sessionId, modelCatalogScope: initialScope === scope ? scope ?? null : null,
-      ...(isSessionOwner(identity) && { providerId: catalog.providerId, routingVersion: current.routingVersion }),
+      ...(isTrustedClient(identity) && { providerId: catalog.providerId, routingVersion: current.routingVersion }),
       defaultModel: catalog.defaultModel ?? null, defaultReasoningLevel: catalog.defaultReasoningLevel ?? null,
       currentModel: catalog.currentModel ?? null,
       currentReasoningLevel: catalog.currentReasoningLevel ?? null,
@@ -1047,7 +1037,7 @@ export class ClientSessionAPI {
 
   async interactionTarget(identity, id, authenticate) {
     const fresh = authenticate();
-    if (!canEditPermissions(identity) || !canEditPermissions(fresh)
+    if (!isTrustedClient(identity) || !isTrustedClient(fresh)
         || fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId)
       throw deviceError("ACCESS_DENIED",403);
     const target = await this.session(id);

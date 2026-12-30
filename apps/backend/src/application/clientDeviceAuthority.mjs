@@ -8,7 +8,7 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const validToken = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 const validCloudId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const mobileIcon = value => value === "iphone" || value === "ipad" ? value : undefined;
-const deviceStoreVersion = 3;
+const deviceStoreVersion = 4;
 const unchanged = Symbol("unchanged");
 export const deviceError = (code, status = 401) => Object.assign(new Error(code), { code, status });
 
@@ -53,6 +53,12 @@ function verifyDeviceKey(proof, purpose, serverId, challenge) {
   return createHash("sha256").update(raw).digest("hex");
 }
 
+// These markers are issued by the authenticated client gateway. Keep route
+// identities distinct for revocation and auditing.
+export function isTrustedClient(identity) {
+  return identity?.desktopOwner === true || identity?.pairedDevice === true || identity?.sshWorkspace === true;
+}
+
 /** Canonical user actor for an authenticated paired device; never a Session identity. */
 export function pairedDeviceActor(identity) {
   return { type: "user", id: `user:paired-device:${identity.deviceId}` };
@@ -77,10 +83,10 @@ export class ClientDeviceAuthority {
     try {
       if (!(await lstat(file)).isFile()) throw deviceError("INVALID_AUTH_STORE", 500);
       this.state = JSON.parse(await readFile(file, "utf8"));
-      if (![1, 2, deviceStoreVersion].includes(this.state.version) || typeof this.state.serverId !== "string" || !Array.isArray(this.state.devices)) {
+      if (![1, 2, 3, deviceStoreVersion].includes(this.state.version) || typeof this.state.serverId !== "string" || !Array.isArray(this.state.devices)) {
         throw deviceError("INVALID_AUTH_STORE", 500);
       }
-      if (existingGrantsOnly && this.state.version !== deviceStoreVersion) throw deviceError("HOST_UPGRADE_REQUIRED", 409);
+      if (existingGrantsOnly && this.state.version < 3) throw deviceError("HOST_UPGRADE_REQUIRED", 409);
       restoreWorkspaceGrants(this.state, this.now);
       if (existingGrantsOnly) return;
       // Older timed routes can have a stale key after a rejected enrollment.
@@ -89,24 +95,22 @@ export class ClientDeviceAuthority {
         if (share.scope === "workspace" && Number.isFinite(share.expires)) delete share.principalId;
         if (share.scope === "workspace") delete share.expires;
       }
-      if (this.state.version === 1) {
-        // An old grant for one target never implies access to all workspaces.
-        // change() queues removed keys for release on the original host.
+      if (this.state.version < deviceStoreVersion) {
+        // Preserve pairings, peer identities and revocations. Pre-v2 shares were
+        // scoped to individual destinations and cannot represent live routes.
         await this.change(state => {
-          state.version = deviceStoreVersion;
+          if (state.version === 1) {
+            state.hostReadGrants = (state.hostReadGrants ?? []).filter(g => g.scope === "workspace");
+            state.hostShares = (state.hostShares ?? []).filter(s =>
+              s.deviceId === state.serverId && s.scope === "workspace");
+          }
           for (const device of state.devices) {
             delete device.permissions;
             delete device.remoteAccess;
+            delete device.workspaceFiles;
           }
-          state.hostReadGrants = (state.hostReadGrants ?? []).filter(g => g.scope === "workspace");
-          state.hostShares = (state.hostShares ?? []).filter(s =>
-            s.deviceId === state.serverId && s.scope === "workspace");
+          state.version = deviceStoreVersion;
         });
-      } else if (this.state.version === 2) {
-        // v2 kept icons only in memory. Preserve every identity and grant;
-        // authenticated connections or the account directory fill missing icons.
-        this.state.version = deviceStoreVersion;
-        await this.save(this.state);
       }
       await chmod(file, 0o600);
     } catch (error) {
@@ -142,13 +146,11 @@ export class ClientDeviceAuthority {
       const result = action(next);
       if (result === unchanged) return;
       for (const device of next.devices) if (device.revoked) {
-        delete device.remoteAccess;
-        delete device.workspaceFiles;
         delete device.deviceIcon;
       }
       if (next.hostShares) {
         next.hostShares = next.hostShares.filter(share => share.deviceId === next.serverId
-          || next.devices.some(d => d.id === share.deviceId && d.remoteAccess && !d.revoked));
+          || next.devices.some(d => d.id === share.deviceId && !d.revoked));
       }
       const previous = this.state.hostShares ?? [];
       const outstanding = (next.pendingHostReleases ?? []).filter(s => validHostGrant(s, this.now));
@@ -226,7 +228,6 @@ export class ClientDeviceAuthority {
           device = { id: randomUUID(), createdAt: this.now(), revoked: false };
           state.devices.push(device);
         }
-        delete device.workspaceFiles;
         device.name = item.name;
         this.linkDevice(state, device, item.deviceKey, item.deviceIcon);
         device.refreshExpiresAt = this.now() + 30 * 86400_000;
@@ -262,7 +263,6 @@ export class ClientDeviceAuthority {
     }
     device.deviceKey = key;
     const peers = state.devices.filter(d => !d.revoked && d.deviceKey === key);
-    if (peers.some(d => d.remoteAccess)) for (const peer of peers) peer.remoteAccess = true;
     recordIcon(peers, report);
   }
 
@@ -272,33 +272,6 @@ export class ClientDeviceAuthority {
       const current = state.hostShares?.find(s => s.key === route.key);
       if (!current || current.deviceIcon === icon) return unchanged;
       recordHostIcon(state.hostShares, current, icon);
-    });
-  }
-
-  setWorkspaceFiles(input) {
-    if (!input || typeof input.deviceId !== "string" || typeof input.enabled !== "boolean" ||
-        Object.keys(input).length !== 2) throw deviceError("INVALID_WORKSPACE_FILE_GRANT", 400);
-    return this.change(state => {
-      const device = state.devices.find(d => d.id === input.deviceId && !d.revoked);
-      if (!device) throw deviceError("DEVICE_REVOKED", 403);
-      // Grant one authenticated registration, never all routes reporting the same device key.
-      if (input.enabled) device.workspaceFiles = true;
-      else delete device.workspaceFiles;
-    });
-  }
-
-  setRemoteAccess(input) {
-    if (!input || typeof input.deviceId !== "string" || typeof input.enabled !== "boolean"
-        || Object.keys(input).length !== 2) throw deviceError("INVALID_REMOTE_ACCESS", 400);
-    return this.change(state => {
-      const device = state.devices.find(d => d.id === input.deviceId && !d.revoked);
-      if (!device) throw deviceError("DEVICE_REVOKED", 403);
-      for (const peer of state.devices) {
-        if (!peer.revoked && (peer === device || (device.deviceKey && peer.deviceKey === device.deviceKey))) {
-          peer.remoteAccess = input.enabled;
-        }
-      }
-      return { enabled: input.enabled };
     });
   }
 
@@ -340,7 +313,7 @@ export class ClientDeviceAuthority {
     });
   }
 
-  // Only a trusted local relay or the desktop approval flow may register a Cloud peer.
+  // Only a trusted local relay may register a Cloud peer.
   // Keep its identity shared with LAN grants without rotating their credentials.
   registerCloudRelayPeer({ cloudDeviceId, name, deviceIcon: icon }) {
     if (!validCloudId(cloudDeviceId)
@@ -474,8 +447,12 @@ export class ClientDeviceAuthority {
     return { deviceId: device.id, name: device.name, serverId: this.state.serverId };
   }
 
+  workspaceGrant(deviceId) {
+    return this.state.hostReadGrants?.find(g => g.scope === "workspace" && g.principalId === deviceId);
+  }
+
   messageGrantRevision(deviceId) {
-    const delegated = this.state.hostReadGrants?.find(g => g.principalId === deviceId && g.scope === "workspace");
+    const delegated = this.workspaceGrant(deviceId);
     if (delegated) {
       if (!delegated.keyHash) throw deviceError("DEVICE_REVOKED", 403);
       return delegated.revision;
@@ -487,8 +464,13 @@ export class ClientDeviceAuthority {
   }
 
   canDeliverScheduledMessage(deviceId) {
+    if (!deviceId) return false;
+    if (deviceId === "desktop-session-sync") return true;
+    const grant = this.workspaceGrant(deviceId);
+    if (grant) return Boolean(grant.keyHash);
     const device = this.state.devices.find(item => item.id === deviceId);
-    return Boolean(device && !device.revoked && device.refreshExpiresAt > this.now());
+    // Cloud membership and SSH enrollment are revoked independently of LAN token rotation.
+    return Boolean(device && !device.revoked && (device.authSource === "cloud_account" || device.refreshExpiresAt > this.now()));
   }
 
   async revoke(id) {
@@ -518,8 +500,8 @@ export class ClientDeviceAuthority {
   }
 
   list() {
-    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, deviceIcon, workspaceFiles, remoteAccess = false, authSource = "local_pairing" }) =>
-      ({ id, name, createdAt, revoked, authSource, remoteAccess, ...(workspaceFiles === true && !revoked && { workspaceFiles }), ...(deviceKey && { deviceKey }),
+    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, deviceIcon, authSource = "local_pairing" }) =>
+      ({ id, name, createdAt, revoked, authSource, ...(deviceKey && { deviceKey }),
         ...(cloudDeviceId && { cloudDeviceId }),
         ...(deviceIcon && !revoked && { deviceIcon }) })),
       pending: [...this.pending].filter(([, p]) => p.expiresAt > this.now() && p.status === "pending")

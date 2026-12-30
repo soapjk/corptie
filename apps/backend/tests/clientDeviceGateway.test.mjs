@@ -3,7 +3,7 @@ import test from "node:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import https from "node:https";
 import http from "node:http";
@@ -38,30 +38,21 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
     return a.exchange(claim);
   }
   const first = await pair();
-  await a.setWorkspaceFiles({ deviceId: first.deviceId, enabled: true });
-  assert.equal(a.list().devices.find(d => d.id === first.deviceId).workspaceFiles, true);
   assert.equal((await pair()).deviceId, first.deviceId);
   assert.equal(a.list().devices.find(d => d.id === first.deviceId).workspaceFiles, undefined);
   const peer = await a.registerCloudRelayPeer({ cloudDeviceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "iPhone" });
   assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), false);
-  assert.throws(() => a.setRemoteAccess({ deviceId: first.deviceId, enabled: "true" }), { code: "INVALID_REMOTE_ACCESS" });
-  assert.throws(() => a.setRemoteAccess({ deviceId: first.deviceId, enabled: true, code: "old" }), { code: "INVALID_REMOTE_ACCESS" });
-  await a.setRemoteAccess({ deviceId: first.deviceId, enabled: true });
-  await a.setWorkspaceFiles({ deviceId: first.deviceId, enabled: true });
-  assert.equal(a.list().devices.find(d => d.id === peer.deviceId).workspaceFiles, undefined);
-  assert.throws(() => a.setWorkspaceFiles({ deviceId: first.deviceId, enabled: true, root: "/" }),
-    { code: "INVALID_WORKSPACE_FILE_GRANT" });
-  assert.equal(a.list().devices.find(d => d.id === peer.deviceId).remoteAccess, false);
+  assert.ok(a.list().devices.every(d => !Object.hasOwn(d, "remoteAccess") && !Object.hasOwn(d, "workspaceFiles")));
   const directory = [{ id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", deviceIcon: "ipad" }];
   await a.syncCloudDevices(directory);
   assert.equal(a.list().devices.find(d => d.id === first.deviceId).deviceIcon, undefined);
   assert.throws(() => a.bindDeviceKey(peer.deviceId, proof("bind", first.deviceId), "iphone"), { code: "INVALID_DEVICE_PROOF" });
   assert.equal(a.list().devices.find(d => d.id === peer.deviceId).deviceIcon, "ipad");
   await a.bindDeviceKey(peer.deviceId, proof("bind", peer.deviceId));
-  assert.ok(a.list().devices.every(d => d.remoteAccess && d.deviceIcon === "ipad"));
+  assert.ok(a.list().devices.every(d => d.deviceIcon === "ipad"));
   const binding = proof("bind", first.deviceId);
   await a.bindDeviceKey(first.deviceId, binding, "iphone");
-  assert.ok(a.list().devices.every(d => d.remoteAccess && d.deviceIcon === "iphone"));
+  assert.ok(a.list().devices.every(d => d.deviceIcon === "iphone"));
   const saved = a.state;
   await a.bindDeviceKey(first.deviceId, binding, "iphone");
   await a.bindDeviceKey(first.deviceId, binding, "../bad.svg");
@@ -70,9 +61,7 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
   assert.equal(a.state, saved);
   const reopened = new ClientDeviceAuthority(join(f.dir, "auth"));
   await reopened.initialize();
-  assert.ok(reopened.list().devices.every(d => d.remoteAccess && d.deviceIcon === "iphone"));
-  await a.setRemoteAccess({ deviceId: peer.deviceId, enabled: false });
-  assert.ok(a.list().devices.every(d => !d.remoteAccess));
+  assert.ok(reopened.list().devices.every(d => d.deviceIcon === "iphone"));
   assert.notEqual(peer.deviceId, first.deviceId);
   assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), true);
   assert.equal(a.list().devices.find(d => d.id === peer.deviceId).cloudDeviceId, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
@@ -83,7 +72,6 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
   assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), false);
   assert.equal(a.list().devices.find(d => d.id === first.deviceId).deviceIcon, undefined);
   assert.equal(a.list().devices.find(d => d.id === peer.deviceId).deviceIcon, "iphone");
-  await assert.rejects(a.setRemoteAccess({ deviceId: first.deviceId, enabled: true }), { code: "DEVICE_REVOKED" });
   assert.notEqual((await pair()).deviceId, first.deviceId);
   assert.equal(a.list().devices.filter(d => d.authSource === "local_pairing").length, 1);
 });
@@ -154,6 +142,7 @@ test("authenticated relay peer shares LAN identity without rotating tokens; forg
   try {
     const a = f.authority, cloudDeviceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const registered = await a.registerCloudRelayPeer({ cloudDeviceId, name: "Phone" });
+    assert.equal(a.canDeliverScheduledMessage(registered.deviceId), true, "Cloud login needs no separate LAN pairing");
     const grant = await a.issueCloudGrant({ cloudDeviceId, name: "Phone" });
     assert.equal(registered.deviceId, grant.deviceId);
     assert.equal((await a.registerCloudRelayPeer({ cloudDeviceId, name: "Phone" })).deviceId, grant.deviceId);
@@ -177,6 +166,7 @@ test("authenticated relay peer shares LAN identity without rotating tokens; forg
     await a.revokeCloudDevice(cloudDeviceId);
     assert.throws(() => gateway.authenticateRequest(request(a.adminToken)), { code: "DEVICE_REVOKED" });
     assert.throws(() => a.messageGrantRevision(grant.deviceId), { code: "DEVICE_REVOKED" });
+    assert.equal(a.canDeliverScheduledMessage(grant.deviceId), false);
     await a.registerCloudRelayPeer({ cloudDeviceId, name: "Phone" });
     assert.notEqual(a.messageGrantRevision(grant.deviceId), originalRevision);
   } finally { await f.close(); }
@@ -213,14 +203,41 @@ test("legacy per-feature grants are removed and never exposed after restart", as
     await writeFile(file, JSON.stringify(state));
     const restored = new ClientDeviceAuthority(join(f.dir, "auth"));
     await restored.initialize();
-    assert.equal(restored.state.version, 3);
-    assert.equal(restored.list().devices[0].remoteAccess, false);
+    assert.equal(restored.state.version, 4);
+    assert.equal(restored.list().devices[0].remoteAccess, undefined);
     assert.deepEqual(restored.state.hostShares.map(s => s.key), ["desktop"]);
     assert.deepEqual(restored.state.pendingHostReleases.map(s => s.key), ["legacy"]);
     assert.equal(restored.list().devices[0].permissions, undefined);
     assert.equal(JSON.parse(await readFile(file, "utf8")).devices[0].permissions, undefined);
     assert.equal(restored.authenticate(creds.accessToken).deviceId, creds.deviceId);
   } finally { await f.close(); }
+});
+
+test("v3 pairings keep their principals, credentials and revocations independent of old switches", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const a = f.authority;
+  const paired = [];
+  for (const name of ["Phone", "Tablet", "Removed"]) {
+    const invite = a.invite();
+    const claim = a.claim({ ...invite, name });
+    a.approve(invite.pairingId, true);
+    paired.push(await a.exchange(claim));
+  }
+  await a.revoke(paired[2].deviceId);
+  const file = join(f.dir, "auth", "devices.json");
+  const original = JSON.parse(await readFile(file, "utf8"));
+  const legacy = { ...original, version: 3, devices: original.devices.map((device, i) => ({
+    ...device, workspaceFiles: i !== 0, remoteAccess: i !== 1
+  })) };
+  await writeFile(file, JSON.stringify(legacy));
+  const restored = new ClientDeviceAuthority(join(f.dir, "auth"));
+  await restored.initialize();
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), original);
+  for (const { deviceId, accessToken } of paired.slice(0, 2)) {
+    assert.equal(restored.authenticate(accessToken).deviceId, deviceId);
+  }
+  assert.throws(() => restored.authenticate(paired[2].accessToken), { code: "INVALID_CREDENTIAL" });
 });
 
 test("v2 migration retains grants and credentials, then a verified reconnect fills the missing model", async t => {
@@ -230,7 +247,6 @@ test("v2 migration retains grants and credentials, then a verified reconnect fil
   const claim = f.authority.claim({ ...invite, name: "iPhone" });
   f.authority.approve(invite.pairingId, true);
   const credentials = await f.authority.exchange(claim);
-  await f.authority.setRemoteAccess({ deviceId: credentials.deviceId, enabled: true });
   const file = join(f.dir, "auth", "devices.json");
   const original = JSON.parse(await readFile(file, "utf8"));
   await writeFile(file, JSON.stringify({ ...original, version: 2 }));
@@ -244,7 +260,7 @@ test("v2 migration retains grants and credentials, then a verified reconnect fil
   const reopened = new ClientDeviceAuthority(join(f.dir, "auth"));
   await reopened.initialize();
   assert.equal(reopened.authenticate(credentials.accessToken).deviceId, credentials.deviceId);
-  assert.equal(reopened.list().devices[0].remoteAccess, true);
+  assert.equal(reopened.list().devices[0].remoteAccess, undefined);
   assert.equal(reopened.list().devices[0].deviceIcon, "ipad");
 });
 
@@ -895,7 +911,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const browse = await call(browsePath, { method: "POST", token: creds.accessToken, value: {} });
     assert.equal(browse.status, 200);
     assert.ok(browse.body.directories.includes("auth"));
-    assert.equal(browse.body.parent, null);
+    assert.equal(browse.body.parent, dirname(settings.body.roots[0]));
     assert.equal((await call(newProjectPath)).status, 401);
     assert.equal((await call(newProjectPath, { token: creds.accessToken })).body.agents[0].id, "agent:test");
     const newProject = await call(newProjectPath, { token: creds.accessToken, method: "POST", value: { requestId: "project_create_1", name: "Project" } });
@@ -1132,6 +1148,9 @@ test("Windows Cloud requires a locally approved peer for requests, subscriptions
     assert.throws(() => check("/client/v1/me"), {code:"HOST_ACCESS_DENIED"});
     gateway.windowsCloudPeers.add(peer);
     assert.equal(check("/client/v1/projects").cloudWorkspace, true);
+    for (const path of ["resources", "settings/roles/bot", "control/automations", "worktrees/repositories"]) {
+      assert.equal(check("/client/v1/" + path).pairedDevice, true);
+    }
     assert.equal(check("/api/session-sync").desktopOwner, undefined);
     assert.throws(() => check("/client/v1/host-grants/owner-endpoint"), {code:"HOST_ACCESS_DENIED"});
     const recheck = gateway.creationAuthenticator(request("/client/v1/projects"));

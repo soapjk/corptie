@@ -4,27 +4,26 @@ import { z } from 'zod'
 import { handshake, routingVersion } from './relayProtocol'
 import { RelayBackend, type LocalEndpoint } from './relayBackend'
 
-export const approvedDevice = z.object({
+export const relayDevice = z.object({
   id:z.uuid(), publicKey:z.string().length(44), displayName:z.string().min(1).max(80)
 })
-export type ApprovedDevice = z.infer<typeof approvedDevice>
+export type RelayDevice = z.infer<typeof relayDevice>
 const control = z.object({
   type:z.enum(['ready','incoming','disconnected','device_revoked','account_revoked']),
   deviceId:z.uuid().optional(), connectionId:z.uuid().optional(),
-  protocolVersion:z.number().optional(), peer:approvedDevice.optional()
+  protocolVersion:z.number().optional(), peer:relayDevice.optional()
 })
 type PeerChannel = {
-  peer: string
+  peer: RelayDevice
   exchange?: ReturnType<typeof handshake>
   cipher?: ReturnType<ReturnType<typeof handshake>['complete']>
   backend?: RelayBackend
 }
 
 export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId: string,
-  key: KeyObject, devices: ApprovedDevice[], onReady: () => void, onRevoked: (id?: string) => void,
+  key: KeyObject, register: (peer: RelayDevice) => Promise<void>, onReady: () => void, onRevoked: (id?: string) => void,
   onUse?: () => void, onUpdate?: (target: 'client' | 'cloud') => void) {
   const channels = new Map<string, PeerChannel>()
-  const peers = new Map(devices.map(peer => [peer.id, peer]))
   let ready = false
   const deadline = setTimeout(() => socket.terminate(), 15000)
   function drop(id: string, notify = false) {
@@ -60,16 +59,14 @@ export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId:
         }
         const id = message.connectionId
         if (message.type === 'incoming' && id && message.peer) {
-          const approved = peers.get(message.peer.id)
-          if (!approved || approved.publicKey !== message.peer.publicKey || channels.size >= 64) return drop(id, true)
-          const exchange = handshake(id, key, Buffer.from(approved.publicKey,'base64'))
-          channels.set(id, {peer: approved.id, exchange})
-          socket.send(exchange.hello)
+          const peer = message.peer
+          if (peer.id === hostId || channels.has(id) || channels.size >= 64) return drop(id, true)
+          const exchange = handshake(id, key, Buffer.from(peer.publicKey,'base64'))
+          channels.set(id, {peer, exchange})
         } else if (message.type === 'disconnected' && id) drop(id)
         else if (message.type === 'device_revoked' && message.deviceId) {
           const removed = message.deviceId.toLowerCase()
-          if (!peers.delete(removed)) return
-          for (const [connection, channel] of channels) if (channel.peer === removed) drop(connection)
+          for (const [connection, channel] of channels) if (channel.peer.id === removed) drop(connection)
           onRevoked(removed)
         } else if (message.type === 'account_revoked') {
           clear()
@@ -84,14 +81,21 @@ export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId:
       if (!channel) return
       try {
         if (channel.exchange) {
-          const cipher = channel.exchange.complete(data)
+          const exchange = channel.exchange
+          const cipher = exchange.complete(data)
           channel.exchange = undefined
           channel.cipher = cipher
-          channel.backend = new RelayBackend(endpoint, channel.peer, payload => {
+          // Cloud binds the peer to the signed-in account. Complete the authenticated
+          // exchange before creating local state, then release our hello to the client.
+          void register(channel.peer).then(() => {
             if (channels.get(id) !== channel || socket.readyState !== WebSocket.OPEN) return
-            if (!payload.length || socket.bufferedAmount > 4 * 1024 * 1024) return drop(id, true)
-            socket.send(cipher.seal(payload))
-          }, onUse)
+            channel.backend = new RelayBackend(endpoint, channel.peer.id, payload => {
+              if (channels.get(id) !== channel || socket.readyState !== WebSocket.OPEN) return
+              if (!payload.length || socket.bufferedAmount > 4 * 1024 * 1024) return drop(id, true)
+              socket.send(cipher.seal(payload))
+            }, onUse)
+            socket.send(exchange.hello)
+          }).catch(() => drop(id, true))
         } else {
           channel.backend!.accept(channel.cipher!.open(data))
         }

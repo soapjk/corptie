@@ -156,10 +156,9 @@ private struct DesktopAccountPage: View {
             notice: cloud.accountNotice,
             retry: retryRestore, needsLogin: cloud.needsLogin, recovery: cloud.accountState.recovery,
             directoryState: cloud.accountDirectory,
-            refreshDevices: { Task { await cloud.loadAccountDevicesIfNeeded(force: true) } },
+            refreshDevices: { Task { await cloud.refreshAccountDevices() } },
             refreshProfile: { Task { await cloud.refreshAccountProfile() } })
             .accessibilityIdentifier("settings.account.page")
-            .task(id: cloud.signedIn && !cloud.enabled) { await cloud.loadAccountDevicesIfNeeded() }
     }
 }
 
@@ -197,8 +196,11 @@ struct SettingsView: View {
     @State private var providerOnline = BackendClient.shared.isOnline
     @State private var sources = AppStateStore.shared.deviceProjects.managementSources
     private var includesLocal: Bool { sources.contains { $0.route.local } }
-    private var localUnavailable: Bool {
-        !includesLocal && [.memory, .proxy, .gateway].contains(selectedTab)
+    @State private var settingsTarget: String?
+    private var usesDeviceSettings: Bool { [.memory, .proxy, .gateway].contains(selectedTab) }
+    private var selectedSource: DesktopManagementSource? {
+        if sources.count == 1 { return sources.first }
+        return sources.first { $0.key == (settingsTarget ?? "local") }
     }
     @State private var managedEngine: String?
     @State private var archivedSessionPendingDeletion: TaskSession?
@@ -248,7 +250,7 @@ struct SettingsView: View {
         }
         .mainSidebar(.settings, configuration: MainSidebarConfiguration(
             placeholder: L10n("搜索设置"), identifier: "settings.search", text: $categoryQuery,
-            loadsDeviceProjects: [.archivedSessions, .roles, .provider, .tokenUsage].contains(selectedTab)
+            loadsDeviceProjects: usesDeviceSettings || [.archivedSessions, .roles, .provider, .tokenUsage].contains(selectedTab)
         )) { settingsCategories }
         .accessibilityIdentifier("settings.page")
         .onReceive(backendClient.appState.deviceProjects.managementSourceUpdates) { next in
@@ -282,13 +284,13 @@ struct SettingsView: View {
             // A focused owner/message is a one-shot deep link, matching the
             // retired Memory tab: leaving the page clears it.
             if previous == .memory, tab != .memory { memoryNavigation.focus = nil }
-            if tab == .gateway {
-                Task {
-                    await feishuStore.loadFeishuBots()
-                    await feishuStore.loadFeishuProfiles()
-                    selectDefaultFeishuProfileIfNeeded()
-                }
-            }
+        }
+        .task(id: selectedTab == .gateway && selectedSource?.route.local == true) {
+            guard selectedTab == .gateway, selectedSource?.route.local == true else { return }
+            await feishuStore.loadFeishuBots()
+            await feishuStore.loadFeishuProfiles()
+            guard !Task.isCancelled else { return }
+            selectDefaultFeishuProfileIfNeeded()
         }
         .sheet(
             isPresented: Binding(
@@ -448,19 +450,51 @@ struct SettingsView: View {
         // first visible form or fetch them on every settings entry.
     }
 
-    private func settingsDetail(compact: Bool, inset: CGFloat) -> some View {
-        Group {
-            if localUnavailable {
-                ContentUnavailableView(L10n("当前连接未授权此项设置"), systemImage: "lock")
-            } else {
-            switch selectedTab {
-            case .account, .roles, .memory:
-                embeddedManagementPage
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            default:
-                settingsForm(compact: compact, inset: inset)
+    @ViewBuilder private func settingsDetail(compact: Bool, inset: CGFloat) -> some View {
+        if usesDeviceSettings {
+            VStack(spacing: 8) {
+                if sources.count > 1 {
+                    CorptiePicker(L10n("设备"), selection: Binding(
+                        get: { selectedSource?.key ?? "" }, set: { settingsTarget = $0 }
+                    )) {
+                        Text(L10n("选择设备")).tag("")
+                        ForEach(sources) { source in Text(source.name).tag(source.key) }
+                    }
+                    .padding(.horizontal, inset)
+                }
+                if let source = selectedSource {
+                    if source.route.local {
+                        localSettingsDetail(compact: compact, inset: inset)
+                    } else if source.route.ready {
+                        let active = appSelection.selectedTab == .settings
+                        NavigationStack {
+                            if selectedTab == .memory {
+                                DeviceMemorySettings(connection: source, active: active)
+                            } else {
+                                DeviceConnectionSettings(connection: source, showsProxy: selectedTab == .proxy, active: active)
+                            }
+                        }
+                        .id([source.key, selectedTab.titleKey])
+                        .formStyle(.grouped)
+                    } else {
+                        ContentUnavailableView(source.issue ?? L10n("设备未连接"), systemImage: "desktopcomputer")
+                    }
+                } else {
+                    ContentUnavailableView(L10n("选择设备"), systemImage: "desktopcomputer")
+                }
             }
-            }
+        } else {
+            localSettingsDetail(compact: compact, inset: inset)
+        }
+    }
+
+    @ViewBuilder private func localSettingsDetail(compact: Bool, inset: CGFloat) -> some View {
+        switch selectedTab {
+        case .account, .roles, .memory:
+            embeddedManagementPage
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        default:
+            settingsForm(compact: compact, inset: inset)
         }
     }
 

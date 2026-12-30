@@ -43,7 +43,7 @@ export class Stream implements Channel {
   private actions = denied
   private live = false
   private stopped = false
-  private socket?: WebSocket
+  private socket?: Awaited<ReturnType<Connection['socket']>>
   private timer?: NodeJS.Timeout
   private watchdog?: NodeJS.Timeout
   private delay = 800
@@ -187,7 +187,7 @@ export class Stream implements Channel {
   }
   private async open() {
     if (this.stopped) return
-    let ws: WebSocket
+    let ws: Awaited<ReturnType<Connection['socket']>>
     try { ws = await this.connection.socket() }
     catch (e) { return e instanceof Error && e.message === 'AUTH_REQUIRED' ? this.revoke() : this.retry() }
     ws.on('error', () => ws.terminate())
@@ -204,18 +204,18 @@ export class Stream implements Channel {
     const subscribe = (full: boolean) => send({ type: 'subscribe', scope: 'session', subscriptionId,
       sessionId: this.id, messageQueue: true, live: true, afterRevision: full ? undefined : this.state.revision })
     ws.on('open', () => { resetWatch(); send({ type: 'hello', version: 1, interactionVersion: 1 }) })
-    ws.on('close', (_, reason) => {
+    ws.on('close', (_: number, reason: Buffer) => {
       clearTimeout(this.watchdog)
       if (reason.toString() === 'PROTOCOL_UNSUPPORTED') return this.unsupported()
       this.retry()
     })
-    ws.on('unexpected-response', (_, response) => {
+    ws.on('unexpected-response', (_: object, response: import('node:http').IncomingMessage) => {
       response.resume()
       if (response.statusCode === 426) return this.unsupported()
       if ([401, 403].includes(response.statusCode ?? 0)) this.revoke()
       ws.terminate()
     })
-    ws.on('message', bytes => {
+    ws.on('message', (bytes: WebSocket.RawData) => {
       if (this.stopped) return
       try {
         let f: Envelope = envelope.parse(JSON.parse(bytes.toString()))

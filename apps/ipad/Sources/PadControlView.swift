@@ -43,7 +43,7 @@ struct PadControlView: View {
     }
     var body: some View {
         if let workbench, let kind = tab.resources.first, tab == .automations || tab == .worktrees {
-            let scope = PadPhoneControlScope(devices: workbench.devices, kind: kind)
+            let scope = PadPhoneControlScope(devices: workbench.devices)
             Group {
                 if tab == .worktrees && isPhone { phoneRepositories(scope) }
                 else { controlPages(scope) }
@@ -63,9 +63,8 @@ struct PadControlView: View {
                 PadHostProjectWorkspace(connection: target.source.connection, project: nil,
                                         hostName: target.source.device.name, initialSession: target.id)
             }
-        } else if !connection.supportsHostManagement {
-            ContentUnavailableView("当前转接路径不支持\(tab.title)", systemImage: "desktopcomputer",
-                                   description: Text("请直连该主机后查看。"))
+        } else if !connection.canOperate {
+            ContentUnavailableView("此连接仅供浏览目录", systemImage: "folder")
         } else {
             controlPages(nil)
         }
@@ -77,7 +76,7 @@ struct PadControlView: View {
         }
         if let first = scope.restricted.first {
             let name = scope.restricted.count == 1 ? first.name : "\(scope.restricted.count) 台设备"
-            Text("\(name) 的转接路径不提供\(tab.title)，请直连该主机后查看。")
+            Text("\(name) 仅供浏览目录。")
                 .font(.footnote).foregroundStyle(.secondary)
                 .lineLimit(3)
         }
@@ -405,7 +404,7 @@ struct PadControlView: View {
                     let scope = target.resourceDeviceScope
                     Section("执行记录") {
                         DeviceAutomationActions(item: item, api: {
-                            guard target.connected, target.supportsAutomationList, target.resourceDeviceScope == scope,
+                            guard target.connected, target.resourceDeviceScope == scope,
                                   workbench?.source(for: target) != nil || workbench == nil else {
                                 throw ClientConnectionError.invalidCredential
                             }

@@ -23,8 +23,6 @@ struct ClientDeviceInventory: Decodable {
         let activeRoute: String?
         let deviceKey: String?
         var cloudDeviceId: UUID? = nil
-        var remoteAccess: Bool? = nil
-        var workspaceFiles: Bool? = nil
         let createdAt: Double?
         let authSource: String
         var connectionRoutes: [DeviceConnectionRoute] {
@@ -272,8 +270,7 @@ struct ClientDevicesSettingsView: View {
                         Task {
                             await refresh()
                             await loadHosts()
-                            if cloud.enabled { await cloud.refreshDeviceDirectory() }
-                            else { await cloud.loadAccountDevicesIfNeeded(force: true) }
+                            await cloud.refreshDeviceDirectory()
                         }
                     } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.corptieInline).help(L10n("刷新设备"))
@@ -281,7 +278,7 @@ struct ClientDevicesSettingsView: View {
                 }
             } footer: {
                 if !groups.isEmpty {
-                    Text(L10n("开启“操作其他设备”后，该设备可按这台 Mac 的权限读写当前和以后连接的远程主机，直到你关闭开关。"))
+                    Text(L10n("可信设备可管理本机和本机已连接的远程主机，包括资源、工作区文件和设置。只批准你信任的设备。"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -306,7 +303,7 @@ struct ClientDevicesSettingsView: View {
                 }
             }
         }
-        .task { await cloud.restore(); await cloud.loadAccountDevicesIfNeeded() }
+        .task { await cloud.restore() }
         .task(id: invite?.pairingId) {
             guard let invite else { return }
             while !Task.isCancelled && Date().timeIntervalSince1970 * 1000 < invite.expiresAt {
@@ -342,7 +339,7 @@ struct ClientDevicesSettingsView: View {
             }
         } message: {
             Text("\(confirmation?.name ?? "")\n\(confirmation?.id ?? "")\n" +
-                 (confirmation?.revoke == true ? "设备将失去访问权限，现有连接也会关闭。" : "仅批准你正在配对的设备。批准后，该设备可以使用客户端提供的全部功能。"))
+                 (confirmation?.revoke == true ? "设备将失去访问权限，现有连接也会关闭。" : L10n("可信设备可管理本机和本机已连接的远程主机，包括资源、工作区文件和设置。只批准你信任的设备。")))
         }
         .alert(L10n("移除 Cloud 设备？"), isPresented: Binding(
             get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
@@ -358,17 +355,9 @@ struct ClientDevicesSettingsView: View {
     }
 
     private func peerRow(_ group: ClientDeviceInventory.DeviceGroup, sameName: Bool) -> some View {
-        PairedDeviceRow(group: group, sameName: sameName, icon: group.icon(in: cloud.activeMobileDevices),
-                        busy: busy, setRemoteAccess: { enabled in
-            Task { await setDeviceAccess(action: "remote-access", deviceID: group.routes[0].id, enabled: enabled) }
-        }) {
+        PairedDeviceRow(group: group, sameName: sameName, icon: group.icon(in: cloud.activeAccountClients)) {
             ForEach(group.routes) { item in
-                Toggle(item.authSource == "cloud_account" ? L10n("允许通过 Cloud 读取所有任务会话的工作区文件") :
-                    L10n("允许通过局域网读取所有任务会话的工作区文件"), isOn: Binding(
-                    get: { item.workspaceFiles == true },
-                    set: { enabled in Task { await setDeviceAccess(action: "workspace-files", deviceID: item.id, enabled: enabled) } }
-                )).disabled(busy)
-                if let id = item.cloudDeviceId, let device = cloud.activeMobileDevices[id] {
+                if let id = item.cloudDeviceId, let device = cloud.activeAccountClients[id] {
                     Button(L10n("移除账号设备…"), role: .destructive) { cloudRevocation = device }
                         .disabled(cloud.busy || cloud.restoring)
                 } else {
@@ -378,14 +367,6 @@ struct ClientDevicesSettingsView: View {
                     }
                 }
             }
-        }
-    }
-
-    private func setDeviceAccess(action: String, deviceID: String, enabled: Bool) async {
-        await perform { root in
-            let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: action,
-                body: ["deviceId": deviceID, "enabled": enabled])
-            inventory = try JSONDecoder().decode(ClientDeviceInventory.self, from: data)
         }
     }
 
@@ -421,7 +402,7 @@ struct ClientDevicesSettingsView: View {
         } else if !canShare {
             L10n("先登录 Corptie Cloud")
         } else {
-            cloud.enabled ? (cloud.connected ? L10n("远程连接在线") : cloud.status) : L10n("让同账号设备访问本机")
+            cloud.connected ? L10n("远程连接在线") : cloud.status
         }
         return DeviceAdditionButtons([
             .init(.ssh, title: L10n("添加 SSH 主机"), detail: L10n("输入命令或选择 Host")) {
@@ -436,9 +417,8 @@ struct ClientDevicesSettingsView: View {
                 case .unavailable: break
                 }
             },
-            .init(.cloud, title: L10n("Cloud 共享"), detail: cloudDetail,
-                  enabled: !cloud.busy && !cloud.restoring,
-                  isOn: canShare ? Binding(get: { cloud.enabled }, set: { cloud.setEnabled($0) }) : nil) {
+            .init(.cloud, title: L10n("我的账号"), detail: cloudDetail,
+                  enabled: !cloud.busy && !cloud.restoring) {
                 AppTabRouter.shared.openAccount()
             }
         ])
@@ -565,45 +545,15 @@ struct PairedDeviceRow<Actions: View>: View {
     let group: ClientDeviceInventory.DeviceGroup
     let sameName: Bool
     let icon: DeviceIcon?
-    let busy: Bool
-    let setRemoteAccess: @MainActor (Bool) -> Void
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         let active = group.routes.contains { $0.activeRoute != nil }
         let status = active ? L10n("正在访问本机") : L10n("已授权")
         let detail = sameName ? status + " · " + String(group.id.prefix(8)) : status
-        let device = ConnectedDeviceRow(group.name, status: detail,
+        ConnectedDeviceRow(group.name, status: detail,
             badge: DeviceBadge(id: group.id, icon: icon), routes: group.routes.flatMap(\.connectionRoutes),
             state: active ? .online : nil, direction: .incoming, actions: actions)
-        let access = accessControl
-
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                device
-                access
-            }
-            VStack(alignment: .trailing, spacing: 6) {
-                device
-                access
-            }
-        }
-    }
-
-    private var accessControl: some View {
-        let title = L10n("操作其他设备")
-        // A grouped Form reserves row-wide spacing between a Toggle's label and switch.
-        return HStack(spacing: 6) {
-            Text(title).accessibilityHidden(true)
-            Toggle(title, isOn: Binding(
-                get: { group.routes.contains { $0.remoteAccess == true } },
-                set: setRemoteAccess
-            ))
-            .labelsHidden().toggleStyle(.switch).controlSize(.small)
-            .accessibilityLabel(L10nFormat("允许 %@ 操作其他设备", group.name))
-        }
-        .fixedSize()
-        .disabled(busy)
     }
 }
 
@@ -632,9 +582,6 @@ struct SavedSSHDeviceRow: View {
                     direction: mutual ? .mutual : .outgoing) {
                     Button(L10n("设备详情")) { details.toggle() }
                     Button(L10n("管理 SSH 连接…"), action: manage)
-                    if !connected && !connecting && directory.intent(host) == .automatic {
-                        Button(L10n("停止自动连接")) { directory.disconnect(host) }
-                    }
                 }
                 if stopped && upgrade.canStart {
                     Button {

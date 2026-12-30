@@ -70,7 +70,7 @@ struct PairingHelp: View {
             VStack(alignment: .leading, spacing: 23) {
                 PairingSheetTitle(text: "连接帮助")
                 instruction("使用 Corptie Cloud", icon: "icloud",
-                            detail: "在 Mac 上登录并开启远程连接。在这里登录同一账号，选择这台 Mac。")
+                            detail: "在电脑和本机登录同一账号，在线后会自动连接。")
                 instruction("通过局域网配对", icon: "qrcode.viewfinder",
                             detail: "让两台设备接入同一局域网。打开 Mac 上的「设备接入」，扫码并在 Mac 上批准配对。")
                 PairingAction(title: "知道了", primary: true) { dismiss() }

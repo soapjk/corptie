@@ -779,7 +779,6 @@ public struct ClientSessionAPI: Sendable {
     public func capabilities(sessionId: String, includeWorkspace: Bool = false) async throws -> ClientSessionCapabilities {
         var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "capabilities"])
         if includeWorkspace {
-            guard transport.workspaceScope != nil || transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
             request.setValue("application/json; profile=corptie-workspace-session", forHTTPHeaderField: "Accept")
         }
         return try await read(request)
@@ -889,7 +888,6 @@ public struct ClientSessionAPI: Sendable {
     /// Reconcile only that exact pair. A failed mutation is never automatically retried.
     public func workspaceComposer(owner: String, sessionID: String, provider: String, version: Int?, browsing: Bool = false,
                                   setting: ClientHostSessionSetting? = nil) async throws -> ClientComposerConfiguration {
-        guard transport.workspaceScope != nil || transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
         let id = try ClientSessionOwnershipContract.requireLogicalID(owner)
         guard let version else {
             throw ClientServiceFailure(statusCode: 409, code: "SESSION_OWNERSHIP_UPGRADE_REQUIRED",
@@ -945,7 +943,6 @@ public struct ClientSessionAPI: Sendable {
 
     public func switchWorkspaceProvider(owner: String, sessionID: String, version: Int,
                                         to provider: String) async throws -> ProviderSwitchStatus {
-        guard transport.workspaceScope != nil || transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
         let result = try await sessionUpdate(owner: owner, sessionID: sessionID, version: version,
             fields: ["switchProvider": .object(["providerId": .string(provider), "confirmed": .bool(true)])])
         guard result.providerId == provider, let status = result.status else { throw ClientConnectionError.invalidResponse }

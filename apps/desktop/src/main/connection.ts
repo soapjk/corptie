@@ -1,6 +1,7 @@
 import { X509Certificate } from 'node:crypto'
 import { request, type RequestOptions } from 'node:https'
-import { request as loopbackRequest } from 'node:http'
+import { request as loopbackRequest, type IncomingMessage } from 'node:http'
+import type { RelayClient, RelayResponse } from './relayClient'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import WebSocket from 'ws'
@@ -64,13 +65,23 @@ export class Connection {
   constructor(readonly origin: string, private readonly tls: ReturnType<typeof decodeInvite>['tls'],
     private readonly relay?: { gateway: Connection; grant: Grant }) {}
   private desktop?: { serverId: string; token: string }
+  private cloud?: RelayClient
+  private cloudServer?: string
+  static async fromCloud(origin: string, relay: RelayClient, registration: string) {
+    const connection = new Connection(origin, {})
+    connection.cloud = relay
+    const identity = z.object({serverId:z.uuid(), deviceId:z.uuid(), cloudHostID:z.uuid()}).parse(await connection.call('me'))
+    if (identity.cloudHostID.toLowerCase() !== registration.toLowerCase()) throw Error('IDENTITY_MISMATCH')
+    connection.cloudServer = identity.serverId.toLowerCase()
+    return connection
+  }
   static local(port: number, serverId: string, secret: string) {
     const connection = new Connection('http://127.0.0.1:' + z.int().min(1).max(65535).parse(port), {})
     connection.desktop = { serverId: identifier.parse(serverId), token: token.parse(secret) }
     return connection
   }
   get local(): boolean { return !!this.desktop || !!this.relay?.gateway.desktop }
-  get serverID() { return this.desktop?.serverId ?? this.auth?.serverId }
+  get serverID() { return this.cloudServer ?? this.desktop?.serverId ?? this.auth?.serverId }
   get targetServerID() { return this.relay?.grant.hostId ?? this.serverID }
   async discover() {
     const id = this.serverID
@@ -87,7 +98,7 @@ export class Connection {
     return { ...(this.local && { 'X-Corptie-Local-Client': 'desktop' }),
       ...(principal && { 'X-Corptie-Host-Principal': principal }) }
   }
-  close() { this.controller.abort(); this.auth = this.desktop = undefined }
+  close() { this.controller.abort(); this.cloud?.close(); this.auth = this.desktop = undefined }
   private json(path: string, body?: unknown, access?: string) {
     return this.read(path, body, access, bytes => JSON.parse(bytes.toString('utf8')) as unknown)
   }
@@ -123,14 +134,13 @@ export class Connection {
       throw new Error('CAPABILITY_UNSUPPORTED')
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
     return new Promise((resolve, reject) => {
-      const req = (this.local ? loopbackRequest : request)(this.origin + this.prefix + '/client/v1/' + path, {
-        ...this.tls, agent: false,
-        signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(20000)]),
-        method: method ?? (payload ? 'POST' : 'GET'),
-        headers: { ...this.principalHeader, Accept: format === 'document' ? '*/*' : format === 'audio' ? 'audio/wav' : format ? 'image/png,image/jpeg,image/webp,image/gif' : 'application/json',
-          ...(payload && { 'Content-Type': 'application/json', 'Content-Length': payload.length }),
-          ...(access && { Authorization: 'Bearer ' + access }) }
-      }, res => {
+      const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(20000)])
+      const verb = method ?? (payload ? 'POST' : 'GET')
+      const headers: Record<string,string> = { ...this.principalHeader, Accept: format === 'document' ? '*/*' : format === 'audio' ? 'audio/wav' : format ? 'image/png,image/jpeg,image/webp,image/gif' : 'application/json',
+        ...(payload && { 'Content-Type': 'application/json' }),
+        ...(this.cloud && path === 'me' && { 'x-corptie-route-info': '1' }),
+        ...(access && { Authorization: 'Bearer ' + access }) }
+      const receive = (res: IncomingMessage | RelayResponse) => {
         const parts: Buffer[] = []
         let size = 0
         res.on('data', (buf: Buffer) => {
@@ -155,7 +165,12 @@ export class Connection {
             } else resolve(decode(bytes, res.headers['content-type'] ?? ''))
           } catch { reject(new Error('INVALID_RESPONSE')) }
         })
-      })
+      }
+      if (this.cloud) return this.cloud.request('/client/v1/' + path, verb, headers, payload, signal, receive, reject)
+      const req = (this.local ? loopbackRequest : request)(this.origin + this.prefix + '/client/v1/' + path, {
+        ...this.tls, agent: false, signal, method: verb,
+        headers: { ...headers, ...(payload && { 'Content-Length': payload.length }) }
+      }, receive)
       req.on('error', reject)
       req.end(payload)
     })
@@ -176,6 +191,7 @@ export class Connection {
   private async access(): Promise<string> {
     if (this.controller.signal.aborted) throw new Error('TARGET_CHANGED')
     if (this.relay) return this.relay.gateway.access()
+    if (this.cloud) return ""
     if (this.desktop) return this.desktop.token
     const old = this.auth
     if (!old || this.controller.signal.aborted) throw new Error('AUTH_REQUIRED')
@@ -200,10 +216,8 @@ export class Connection {
     if (this.relay && !this.relay.grant.principalId) throw new Error('CAPABILITY_UNSUPPORTED')
     const authorization = 'Bearer ' + await this.access()
     return new Promise<void>((resolve, reject) => {
-      const req = (this.local ? loopbackRequest : request)(this.origin + this.prefix + '/client/v1/events', {
-        ...this.tls, agent: false, signal: AbortSignal.any([signal, this.controller.signal]),
-        headers: { ...this.principalHeader, Authorization: authorization, Accept: 'text/event-stream' }
-      }, res => {
+      const combined = AbortSignal.any([signal, this.controller.signal])
+      const receive = (res: IncomingMessage | RelayResponse) => {
         res.on('error', reject)
         if (res.statusCode !== 200 || !res.headers['content-type']?.startsWith('text/event-stream')) {
           res.destroy()
@@ -229,7 +243,12 @@ export class Connection {
           if (buffer.length > 256 * 1024) res.destroy(new Error('RESPONSE_TOO_LARGE'))
         })
         res.on('end', resolve)
-      })
+      }
+      if (this.cloud) return this.cloud.request('/client/v1/events', 'GET', {accept:'text/event-stream'}, undefined, combined, receive, reject)
+      const req = (this.local ? loopbackRequest : request)(this.origin + this.prefix + '/client/v1/events', {
+        ...this.tls, agent: false, signal: combined,
+        headers: { ...this.principalHeader, Authorization: authorization, Accept: 'text/event-stream' }
+      }, receive)
       req.on('error', reject)
       req.setTimeout(35000, () => req.destroy(new Error('OFFLINE')))
       req.end()
@@ -239,6 +258,7 @@ export class Connection {
     if (this.relay && !this.relay.grant.principalId) throw new Error('CAPABILITY_UNSUPPORTED')
     const authorization = 'Bearer ' + await this.access()
     if (this.controller.signal.aborted) throw new Error('TARGET_CHANGED')
+    if (this.cloud) return this.cloud.socket()
     return new WebSocket(this.origin.replace(/^http/, 'ws') + (this.relay ? this.prefix + '/session-sync' : '/api/session-sync'), 'corptie.session.v1', {
       ...this.tls, headers: { authorization, ...this.principalHeader }, handshakeTimeout: 10000, maxPayload: 10 * 1024 * 1024,
       perMessageDeflate: false, followRedirects: false

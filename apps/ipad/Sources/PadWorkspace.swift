@@ -42,12 +42,6 @@ struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
         if case .relay(let host) = route { return host.canOperate }
         return true
     }
-    var supportsManagement: Bool {
-        if case .relay = route { return false }
-        if case .cloud = route { return false }
-        return true
-    }
-
     var relayGrant: ClientSharedHost? {
         switch route {
         case .current, .cloud: nil

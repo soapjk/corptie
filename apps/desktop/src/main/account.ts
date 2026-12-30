@@ -51,17 +51,13 @@ function profile(value: User) {
     picture: value.image && (publicPicture(value.image) || thumbnail(value.image)) ? value.image : '' }
 }
 
-// Resolve explicit selections against the fresh directory in the main process.
-// Neither names nor key material supplied by the renderer can authorize a device.
-export function selectedCloudDevices<T extends {id: string; relay?: {client?: string[]}; accountId: string; revokedAt: string | null}>(
-  devices: T[], owner: string, ids: string[]
-): T[] {
-  const chosen = new Set(ids)
-  if (!chosen.size) throw Error('CLOUD_NO_PEERS')
-  const approved = devices.filter(d => d.accountId === owner && d.revokedAt === null &&
-    d.relay?.client?.includes('approval') && chosen.has(d.id))
-  if (chosen.size !== ids.length || approved.length !== ids.length) throw Error('DEVICE_CHANGED')
-  return approved
+export function onlineAccountHosts<T extends {
+  id:string; accountId:string; revokedAt:string | null; hostOnline?:boolean; relay?:z.infer<typeof relayAccess>
+}>(devices: T[], owner: string, id: string) {
+  const current = devices.find(d => d.id === id && d.accountId === owner && !d.revokedAt)
+  if (!current?.relay?.host) throw Error('ACCOUNT_EXPIRED')
+  return devices.filter(d => d.accountId === owner && d.id !== id && !d.revokedAt &&
+    d.hostOnline !== false && d.relay?.host && current.relay?.client?.includes(d.relay.host))
 }
 
 // Only the trusted main process supplies this transport. The device login is

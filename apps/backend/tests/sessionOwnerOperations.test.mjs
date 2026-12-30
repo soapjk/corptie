@@ -41,7 +41,8 @@ function fixture(identity = desktop) {
   return { dispatch, gateway, sessionAPI, calls };
 }
 
-for (const identity of [desktop, remote]) {
+for (const identity of [desktop, remote, { deviceId: "phone", pairedDevice: true, serverId: "target" },
+  { deviceId: "cloud", pairedDevice: true, cloudWorkspace: true, serverId: "target" }]) {
   test(identity.deviceId + " uses one owner-bound route for withdrawal, restoration, review and undo", async () => {
     const { dispatch, calls } = fixture(identity);
     assert.equal((await dispatch(withdraw)).body.status, "withdrawn");

@@ -68,9 +68,12 @@ public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
         public let client: [String]?
     }
     public private(set) var relay: RelayAccess? = nil
+    // Older directories omit presence. In that case the relay resolves reachability.
+    public private(set) var hostOnline: Bool? = nil
+    public var isReachableHost: Bool { isDesktopHost && revokedAt == nil && hostOnline != false }
     public var isAccountHost: Bool { relay?.host == "account" }
-    public var requiresHostApproval: Bool { relay?.host == "approval" }
-    public var isDesktopHost: Bool { isAccountHost || requiresHostApproval }
+    public var usesWorkspaceRelay: Bool { relay?.host == "approval" }
+    public var isDesktopHost: Bool { isAccountHost || usesWorkspaceRelay }
     public var canAccessAccountHosts: Bool { relay?.client?.contains("account") == true }
 
     public let id: UUID

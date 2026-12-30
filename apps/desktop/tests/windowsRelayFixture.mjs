@@ -44,7 +44,7 @@ await authority.initialize()
 const {deviceId} = await authority.registerCloudRelayPeer({cloudDeviceId:peer.id, name:peer.displayName})
 const serverId = authority.state.serverId
 const gateway = new ClientDeviceGateway(authority)
-gateway.windowsCloudPeers = new Set([peer.id])
+gateway.windowsCloudPeers = new Set()
 gateway.cloudHostID = target.id
 function check(req) {
   assert.equal(req.headers.authorization, 'Bearer ' + authority.adminToken)
@@ -86,7 +86,12 @@ const port = await listen(server)
 const local = {port:await listen(backend), token:authority.adminToken}
 const socket = new WebSocket('ws://127.0.0.1:' + port + '/v1/relay?role=host&deviceId=' + target.id,
   {origin:'http://127.0.0.1',headers:{Cookie:'test=windows-fixture'}})
-serveWindows(socket, local, target.id, hostKey, [peer], () => {
+serveWindows(socket, local, target.id, hostKey, async incoming => {
+  assert.equal(incoming.id, peer.id)
+  assert.equal(incoming.publicKey, peer.publicKey)
+  await authority.registerCloudRelayPeer({cloudDeviceId:incoming.id, name:incoming.displayName})
+  gateway.windowsCloudPeers.add(incoming.id)
+}, () => {
   process.stdout.write(JSON.stringify({port, target:{...target, createdAt:0, updatedAt:0, lastSeenAt:0}, serverId, deviceId}) + '\n')
 }, () => assert.fail('unexpected revocation'))
 setTimeout(() => process.exit(1), 20000).unref()

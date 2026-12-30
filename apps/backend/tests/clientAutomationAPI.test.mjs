@@ -29,7 +29,7 @@ function fixture() {
   }, async receipt(identity, requestId) {
     return receipts.get(identity.deviceId + ":" + requestId);
   } };
-  const device = { deviceId: "paired-1", serverId: "server" };
+  const device = { deviceId: "paired-1", serverId: "server", pairedDevice: true };
   const gateway = Object.assign(Object.create(ClientDeviceGateway.prototype), {
     sessionAPI: api, readAPI: {}, controlAPI: {}, sockets: new Map(), resourceWritesAllowed: true, detailWritesAllowed: true,
     authenticateRequest: () => device

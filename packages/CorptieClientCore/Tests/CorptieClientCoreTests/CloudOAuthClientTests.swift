@@ -17,7 +17,7 @@ struct CloudOAuthClientTests {
             #expect(!(BackendTransport.serviceFailure(body, status: status) is ClientUpdateRequired))
         }
         let unknown = try JSONDecoder().decode(CloudDevice.self, from: Data(#"{"id":"11111111-1111-1111-1111-111111111111","kind":"future","deviceIcon":"new","relay":{"host":"approval"},"displayName":"Test","publicKeyAlgorithm":"X25519","publicKey":"fixture","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0}"#.utf8))
-        #expect(unknown.isDesktopHost && unknown.requiresHostApproval && unknown.displayIcon == .computer)
+        #expect(unknown.isDesktopHost && unknown.usesWorkspaceRelay && unknown.displayIcon == .computer)
     }
 
     private let endpoint = try! BackendEndpoint(URL(string: "https://cloud.example.test")!)

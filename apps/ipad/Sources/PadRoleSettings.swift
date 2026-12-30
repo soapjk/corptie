@@ -110,7 +110,7 @@ struct PadRoleSettings: View {
             else { Label("新建 BOT", systemImage: "plus").font(.subheadline) }
         }
         .buttonStyle(.corptieInline)
-        .disabled(!connection.canWriteWorkspace || !connection.supportsHostManagement ||
+        .disabled(!connection.canWriteWorkspace ||
                   connection.inventoryScope == nil || workspace.realtimeReconnectFailed)
         .accessibilityLabel("新建 BOT")
         .accessibilityIdentifier("settings.roles.create")
@@ -182,7 +182,7 @@ struct PadRoleSettings: View {
                 } label: { Label("技能库", systemImage: "square.stack.3d.up") }
                 Spacer()
                 NavigationLink {
-                    PadMCPSettings(connection: connection, active: active)
+                    DeviceMCPSettings(connection: connection, active: active)
                 } label: { Label("管理 MCP", systemImage: "wrench.and.screwdriver") }
             }
             .buttonStyle(.corptieInline)
@@ -228,7 +228,7 @@ private struct PadRoleDetail: View {
     @State private var failure: String?
 
     var body: some View {
-        PadSettingsRemote(connection: connection, active: active, revision: revision,
+        DeviceSettingsRemote(connection: connection, active: active, revision: revision,
                           load: { try await $0.role(id) }) { role in
             VStack(spacing: 0) {
                 HStack(spacing: 16) {
@@ -270,11 +270,11 @@ private struct PadRoleDetail: View {
                             } label: { link("BOT 技能", "square.stack.3d.up", role.skillIds.count) }
                             Divider()
                             NavigationLink {
-                                PadMCPSettings(connection: connection, active: active, role: role) { didSave(id) }
+                                DeviceMCPSettings(connection: connection, active: active, role: role) { didSave(id) }
                             } label: { link("关联的 MCP", "wrench.and.screwdriver", role.mcpIds.count) }
                             Divider()
                             NavigationLink {
-                                PadMemorySettings(connection: connection, active: active, roleID: id)
+                                DeviceMemorySettings(connection: connection, active: active, roleID: id)
                                     .navigationTitle("BOT 记忆")
                             } label: { link("BOT 记忆", "brain.head.profile", nil) }
                             Divider()
@@ -345,7 +345,7 @@ private struct PadRoleDetail: View {
             do {
                 try await connection.settingsAPI().deleteRole(role)
                 didDelete()
-            } catch { failure = PadSettingsError.message(error, writing: true) }
+            } catch { failure = DeviceSettingsError.message(error, writing: true) }
         }
     }
 }
@@ -391,7 +391,7 @@ struct PadRoleCreationSheet: View {
                     }
                 }
                 Group {
-                    PadRoleFields(draft: $draft)
+                    DeviceRoleFields(draft: $draft) { id, ref in PadRoleAvatar(roleID: id, reference: ref, size: 44) }
                     Section {
                         NavigationLink {
                             skillPicker
@@ -497,71 +497,7 @@ struct PadRoleCreationSheet: View {
                 dismiss()
             } catch {
                 if target.completed { failure = PadL10n("BOT 已创建，请在原设备上查看。") }
-                else if target.unresolved == nil { failure = PadL10n(PadSettingsError.message(error, writing: true)) }
-            }
-        }
-    }
-}
-
-private struct PadRoleFields: View {
-    @Binding var draft: ClientRoleDraft
-    var role: ClientRoleSettings?
-
-    var body: some View {
-        Section("基本信息") {
-            LabeledContent("名称") {
-                TextField("输入 BOT 名称", text: $draft.name)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .accessibilityIdentifier("role-editor-name")
-                if draft.name.isEmpty { Text("必填").font(.footnote).foregroundStyle(.secondary) }
-            }
-            if !draft.name.isEmpty && !EntityTitlePolicy.isValid(draft.name) {
-                Text(PadL10n(EntityTitlePolicy.guidance)).font(.footnote).foregroundStyle(.red)
-            }
-            LabeledContent("职责描述") {
-                TextField("选填", text: $draft.description, axis: .vertical).lineLimit(1...5)
-                    .accessibilityIdentifier("role-editor-description")
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                LabeledContent("头像") { Text("选填").font(.footnote).foregroundStyle(.secondary) }
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(BuiltinRoleAvatarCatalog.ids, id: \.self) { id in
-                            let ref = BuiltinRoleAvatarCatalog.reference(for: id)
-                            let selected = (draft.avatarReference ?? role?.avatarReference) == ref
-                            Button { draft.avatarReference = ref } label: {
-                                PadRoleAvatar(roleID: id, reference: ref, size: 44)
-                                    .overlay {
-                                        if selected { Circle().stroke(.primary, lineWidth: 2).padding(-2) }
-                                    }
-                                    .overlay(alignment: .bottomTrailing) {
-                                        if selected {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .foregroundStyle(.primary, Color(uiColor: .systemBackground))
-                                        }
-                                    }
-                            }
-                            .buttonStyle(.corptieInline)
-                            .accessibilityLabel("头像 \(id)")
-                            .accessibilityIdentifier("role-avatar-" + id)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                    }
-                    .padding(4)
-                }
-                .scrollIndicators(.hidden)
-            }
-        }
-        Section {
-            TextField("描述它的工作方式和回复格式", text: $draft.systemPrompt, axis: .vertical)
-                .lineLimit(5...)
-                .accessibilityLabel("系统提示词")
-                .accessibilityIdentifier("role-editor-prompt")
-        } header: {
-            HStack {
-                Text("系统提示词")
-                Spacer()
-                Text("选填")
+                else if target.unresolved == nil { failure = PadL10n(DeviceSettingsError.message(error, writing: true)) }
             }
         }
     }
@@ -592,7 +528,7 @@ private struct PadRoleEditor: View {
         Form {
             if let failure { Text(failure).foregroundStyle(.red) }
             if !connection.connected { Text("连接中断，已保留草稿。").foregroundStyle(.secondary) }
-            if !skillsOnly { PadRoleFields(draft: $draft, role: role) }
+            if !skillsOnly { DeviceRoleFields(draft: $draft, role: role) { id, ref in PadRoleAvatar(roleID: id, reference: ref, size: 44) } }
             Section("BOT 技能") {
                 PadSkillCatalog(store: store, connection: connection, selection: $draft.skillIds)
             }
@@ -620,7 +556,7 @@ private struct PadRoleEditor: View {
                 let id = try await connection.settingsAPI().saveRole(draft, id: role.id)
                 didSave(id)
                 dismiss()
-            } catch { failure = PadSettingsError.message(error, writing: true) }
+            } catch { failure = DeviceSettingsError.message(error, writing: true) }
         }
     }
 }

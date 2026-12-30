@@ -533,16 +533,15 @@ private struct PadResidentTabPage: View {
             let scope = device.resourceDeviceScope
             let key = source.directoryOnly == nil ? scope : "directory:" + source.device.id
             guard seen.insert(key).inserted else { return nil }
-            let issue = source.directoryOnly != nil ? "当前授权仅可浏览目录" :
-                (!device.supportsHostManagement ? "当前连接未授权资源管理" : (!device.connected ? "设备未连接" : nil))
+            let issue = source.directoryOnly != nil ? "此连接仅供浏览目录" : (!device.connected ? "设备未连接" : nil)
             return ResourceDevice(key: key, name: source.titleDevice.name, badge: source.titleDevice, issue: issue,
                 projects: source.workspace.projects.map { ($0.id, $0.displayName) },
                 api: {
-                    guard workbench.contains(source), source.directoryOnly == nil, device.supportsHostManagement,
+                    guard workbench.contains(source), source.directoryOnly == nil,
                           device.resourceDeviceScope == scope,
                           device.connected else { throw ClientConnectionError.invalidCredential }
                     let transport = try await device.transport()
-                    guard workbench.contains(source), device.resourceDeviceScope == scope else { throw ClientConnectionError.invalidCredential }
+                    guard workbench.contains(source), device.connected, device.resourceDeviceScope == scope else { throw ClientConnectionError.invalidCredential }
                     return ClientResourceAPI(transport: transport, route: .pairedDevice)
                 }, openSession: { id in
                     guard device.resourceDeviceScope == scope else { return }
@@ -947,7 +946,7 @@ private struct PadSettingsView: View {
     @State private var settingsSource: UUID?
 
     @ViewBuilder private func hostSettings(_ tab: PadSettingsTab) -> some View {
-        let available = selectedDevices.filter { $0.directoryOnly == nil && $0.connection.supportsHostManagement }
+        let available = selectedDevices.filter { $0.directoryOnly == nil }
         let target = selectedDevices.count == 1 ? available.first : available.first { $0.id == settingsSource }
         VStack(alignment: .leading, spacing: 8) {
             if selectedDevices.count > 1 {
@@ -973,12 +972,12 @@ private struct PadSettingsView: View {
                             target.controls.setRolesVisible(visible, connection: device)
                         }
                         .onDisappear { target.controls.setRolesVisible(false, connection: device) }
-                    case .memory: PadMemorySettings(connection: device, active: visibleSettings == .memory)
-                    default: PadConnectionSettings(connection: device, section: tab, active: visibleSettings == tab)
+                    case .memory: DeviceMemorySettings(connection: device, active: visibleSettings == .memory)
+                    default: DeviceConnectionSettings(connection: device, showsProxy: tab == .proxy, active: visibleSettings == tab)
                     }
                 }.id([target.id.uuidString, device.resourceDeviceScope, tab.rawValue])
             } else {
-                ContentUnavailableView(available.isEmpty ? "当前连接未授权此项设置" :
+                ContentUnavailableView(available.isEmpty && !selectedDevices.isEmpty ? "此连接仅供浏览目录" :
                     target == nil ? "选择设备" : "设备未连接", systemImage: "desktopcomputer")
             }
         }
@@ -1325,16 +1324,16 @@ struct PadDeviceSettingsView: View {
 
     private var cloudDetail: String {
         if connection.accountDirectory == .registrationRequiresLogin || profile.requiresProfileLogin {
-            return PadL10n("重新登录后选择主机")
+            return PadL10n("重新登录后自动连接")
         }
         return switch connection.cloudAccountState {
         case .credentialAvailable: PadL10n("刷新设备列表")
-        case .signedOut: PadL10n("登录后选择主机")
-        case .reauthenticationRequired: PadL10n("重新登录后选择主机")
+        case .signedOut: PadL10n("登录后自动连接")
+        case .reauthenticationRequired: PadL10n("重新登录后自动连接")
         case .restoring: PadL10n("正在恢复账号…")
         case .storageUnavailable: PadL10n("重试读取账号凭据")
         case .temporarilyUnavailable: PadL10n("暂时无法验证登录状态")
-        case .authenticated: connection.deviceScope != nil ? PadL10n("同一账号下的电脑") : PadL10n("选择同一账号下的电脑")
+        case .authenticated: PadL10n("同一账号下的电脑")
         }
     }
 
@@ -1386,19 +1385,20 @@ private struct PadCloudConnectionSheet: View {
                     Text("设备列表暂未刷新，请重试。").foregroundStyle(.secondary)
                 } else if macs.isEmpty && !connection.busy && connection.accountDirectory == .ready {
                     ContentUnavailableView("没有可连接的主机", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
-                                           description: Text("请在 Mac 或 Windows 上登录同一账号并开启远程连接。"))
+                                           description: Text("在 Mac 或 Windows 上登录同一账号后会自动连接。"))
                 }
                 CloudDeviceRows(macs, connected: connectedID) { mac, duplicate in
-                    let connected = connectedID == mac.id
+                    let connected = connectedID == mac.id || connection.cloudHosts[mac.id]?.connected == true
+                    let status = connected ? PadL10n("已连接") : (mac.isReachableHost ? PadL10n("通过 Cloud 连接") : PadL10n("已离线"))
                     let name = duplicate
                         ? mac.displayName + " · " + String(mac.id.uuidString.prefix(8)) : mac.displayName
                     Button { selectedMac = mac } label: {
-                        ConnectedDeviceRow(name, status: connected ? "当前连接 · Cloud" : "通过 Cloud 连接",
+                        ConnectedDeviceRow(name, status: status,
                                            state: connected ? .online : nil, hasActions: false) { EmptyView() }
                             .frame(minHeight: 44)
                     }
                     .buttonStyle(.corptieRow)
-                    .disabled(connected || !connection.canSelectCloudHost)
+                    .disabled(connected || !mac.isReachableHost || !connection.canSelectCloudHost)
                     .accessibilityIdentifier("devices.cloud.connect.\(mac.id.uuidString)")
                 }
                 if connection.busy { ProgressView("正在处理 Cloud 连接…") }
@@ -1415,7 +1415,7 @@ private struct PadCloudConnectionSheet: View {
                 }
             }.disabled(connection.busy || selectedMac != nil)
         }
-        .navigationTitle("选择 Mac")
+        .navigationTitle("同一账号下的电脑")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: selectedMac?.id) {
             guard let mac = selectedMac, !Task.isCancelled else { return }
@@ -1547,12 +1547,12 @@ private struct PadDeviceDetails: View {
                     if let issue = connection.alternateRouteIssue {
                         Text(issue).foregroundStyle(.secondary)
                     }
-                    if !connection.usesWindowsCloud && connection.linkedCloudMacID != nil {
+                    if !connection.usesDirectCloudWorkspace && connection.linkedCloudMacID != nil {
                         LabeledContent(connection.usesCloudRoute ? "局域网" : "Cloud",
                             value: connection.usesCloudRoute && connection.lanRouteUnreachable ? PadL10n("当前网络不可达") : PadL10n("已关联"))
                     } else if connection.canSelectCloudHost && !connection.usesCloudRoute {
                         LabeledContent("Cloud", value: PadL10n("尚未关联"))
-                        Text("请在 Mac 上开启 Cloud 共享。").font(.footnote).foregroundStyle(.secondary)
+                        Text("请确认 Mac 已登录同一账号并在线。").font(.footnote).foregroundStyle(.secondary)
                         if connection.availableCloudHosts.contains(where: { $0.isAccountHost }) {
                             DisclosureGroup("关联已有主机") {
                                 ForEach(connection.availableCloudHosts.filter { $0.isAccountHost }, id: \.id) { mac in
@@ -1587,11 +1587,21 @@ private struct PadDeviceDetails: View {
                             disconnected()
                         }.buttonStyle(.corptieRow).disabled(connection.busy)
                     }
-                case .cloud:
+                case .cloud(let id):
                     LabeledContent("连接方式", value: "Cloud")
+                    if let target = connection.cloudHosts[id], target.connected, target.serverID == host.id {
+                        ProjectDirectorySettingsSection {
+                            guard connection.cloudHosts[id] === target, target.connected, target.serverID == host.id else {
+                                throw ClientConnectionError.invalidCredential
+                            }
+                            return try ClientSessionAPI(transport: await target.transport())
+                        }.id(target.automationNotificationScope)
+                    }
                 case .paired(let id, let relay):
                     PadPairedHostDetails(serverID: id, address: host.name)
-                    if let relay { relayActions(relay) }
+                    if let relay {
+                        relayActions(relay, showSettings: !PadPairedHosts.shared.session(id: id, address: host.name).connected)
+                    }
                 case .relay(let shared):
                     relayActions(shared)
                 }
@@ -1645,8 +1655,13 @@ private struct PadDeviceDetails: View {
         }
     }
 
-    @ViewBuilder private func relayActions(_ host: ClientSharedHost) -> some View {
+    @ViewBuilder private func relayActions(_ host: ClientSharedHost, showSettings: Bool = true) -> some View {
         if connection.sharedHosts.contains(where: host.sameRoute) {
+            if showSettings && host.canOperate {
+                ProjectDirectorySettingsSection {
+                    try ClientSessionAPI(transport: await connection.directoryTransport(to: host))
+                }.id(host.principalId)
+            }
             Section("转接") {
                 Button("经网关浏览目录") { sharedDirectory = host }.buttonStyle(.corptieRow)
             }
@@ -1657,7 +1672,7 @@ private struct PadDeviceDetails: View {
         Section("Cloud") {
             LabeledContent("设备编号", value: registration.id.uuidString)
             if !device.isLocal, registration.id != connection.cloudCurrentDeviceID {
-                if registration.isDesktopHost, connection.canSelectCloudHost,
+                if registration.isReachableHost, connection.canSelectCloudHost, connection.cloudHosts[registration.id] == nil,
                    registration.id != connection.connectedCloudMacID || !workspace.realtimeConnected {
                     Button("通过 Cloud 连接") {
                         Task {

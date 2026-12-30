@@ -6,6 +6,8 @@ import test from 'node:test'
 import { deviceKey, handshake, publicBytes, restoreKey, serializeKey } from '../src/main/relayProtocol'
 import WebSocket, { WebSocketServer } from 'ws'
 import { serveWindows } from '../src/main/windowsRelay'
+import { RelayClient } from '../src/main/relayClient'
+import { Connection } from '../src/main/connection'
 import { RelayBackend } from '../src/main/relayBackend'
 
 test('Windows and client roles authenticate the pinned keys and exchange sequenced frames', () => {
@@ -84,7 +86,7 @@ test('only a valid ready message identifies the outdated relay endpoint', {timeo
     const outcomes:string[] = []
     server.once('connection', peer => peer.send(JSON.stringify({type:'ready',deviceId:id,protocolVersion:version})))
     const socket = new WebSocket('ws://127.0.0.1:' + address.port)
-    serveWindows(socket, {port:1,token:'fixture'}, id, deviceKey(), [], () => assert.fail('unexpected ready'),
+    serveWindows(socket, {port:1,token:'fixture'}, id, deviceKey(), async () => assert.fail(), () => assert.fail('unexpected ready'),
       () => assert.fail('unexpected revoke'), undefined, who => outcomes.push(who))
     await once(socket,'close')
     assert.deepEqual(outcomes, target ? [target] : [])
@@ -107,4 +109,87 @@ test('only a 426 rejection becomes an encrypted sync upgrade notice', {timeout:5
     assert.deepEqual(JSON.parse((await reply).toString()), {kind:'syncClose',id,...(status === 426 && {status})})
     channel.close()
   }
+})
+
+test('Windows connects directly to another desktop with automatic enrollment, HTTP, events and sync', {timeout:10000}, async t => {
+  const id = randomUUID(), target = randomUUID(), serverId = randomUUID(), deviceId = randomUUID()
+  const key = deviceKey(), hostKey = deviceKey(), channel = randomUUID()
+  let enrolled = '', writes = 0
+  const backend = createServer((req,res) => {
+    assert.equal(req.headers['x-corptie-relay-cloud-device-id'], enrolled)
+    if (req.url === '/client/v1/me') {
+      assert.equal(req.headers['x-corptie-route-info'],'1')
+      return res.end(JSON.stringify({serverId, deviceId, cloudHostID:target.toUpperCase()}))
+    }
+    if (req.url === '/client/v1/events') {
+      res.setHeader('content-type','text/event-stream')
+      return res.end('data: {"schemaVersion":1,"inventory":true}\n\n')
+    }
+    assert.equal(req.method, 'POST')
+    writes++
+    const parts: Buffer[] = []
+    req.on('data', data => parts.push(data))
+    req.on('end', () => res.end(Buffer.concat(parts)))
+  })
+  const sync = new WebSocketServer({server:backend, path:'/api/session-sync'})
+  sync.on('connection', socket => socket.on('message', bytes => socket.send(bytes.toString())))
+  backend.listen(0,'127.0.0.1')
+  await once(backend,'listening')
+  const address = backend.address()
+  if (!address || typeof address === 'string') throw Error('missing listener')
+  const hub = new WebSocketServer({port:0,host:'127.0.0.1'})
+  await once(hub,'listening')
+  const local = hub.address()
+  if (!local || typeof local === 'string') throw Error('missing hub')
+  const url = 'ws://127.0.0.1:' + local.port
+  const peers = new Map<string, WebSocket>()
+  t.after(() => {
+    for (const ws of [...hub.clients, ...sync.clients]) ws.terminate()
+    hub.close()
+    sync.close()
+    backend.close()
+  })
+  hub.on('connection', (socket, req) => {
+    const host = req.url === '/host'
+    peers.set(host ? 'host' : 'client',socket)
+    socket.on('message', (data,binary) => {
+      const other = peers.get(host ? 'client' : 'host')!
+      if (binary) return other.send(data)
+      const m = JSON.parse(data.toString())
+      if (m.type !== 'connect') return
+      assert.equal(m.targetDeviceId,target)
+      socket.send(JSON.stringify({type:'connected', requestId:m.requestId, connectionId:channel,
+        peer:{id:target, publicKey:publicBytes(hostKey).toString('base64'), authEpoch:2}}))
+      other.send(JSON.stringify({type:'incoming', connectionId:channel,
+        peer:{id, publicKey:publicBytes(key).toString('base64'), displayName:'Desktop'}}))
+    })
+    socket.send(JSON.stringify({type:'ready',protocolVersion:2,deviceId:host ? target : id}))
+  })
+  const host = new WebSocket(url + '/host')
+  await new Promise<void>(resolve => {
+    serveWindows(host, {port:address.port, token:'local'}, target, hostKey,
+      async peer => { assert.equal(peer.id, id); enrolled = peer.id }, resolve, () => {})
+  })
+  const socket = new WebSocket(url + '/client')
+  const relay = await RelayClient.connect(socket,id,key,{id:target,publicKey:publicBytes(hostKey).toString('base64'),authEpoch:2},()=>{})
+  const connection = await Connection.fromCloud(url,relay,target)
+  assert.equal(connection.serverID,serverId)
+  const body = {message:'test'.repeat(10000)}
+  assert.deepEqual(await connection.call('chats/create',body),body)
+  assert.equal(writes,1)
+  let updates = 0
+  await connection.inventoryEvents(new AbortController().signal, () => { updates++ })
+  assert.equal(updates,1)
+  const stream = await connection.socket()
+  await once(stream,'open')
+  const echoed = once(stream,'message')
+  stream.send(JSON.stringify(body))
+  assert.deepEqual(JSON.parse((await echoed)[0].toString()),body)
+  const closed = once(stream,'close')
+  peers.get('client')!.send(JSON.stringify({type:'device_revoked',deviceId:target}))
+  await closed
+  await assert.rejects(connection.call('chats/create',body),/OFFLINE/)
+  assert.equal(writes,1)
+  connection.close()
+  host.terminate()
 })

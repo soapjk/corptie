@@ -18,8 +18,8 @@ const responseHeaders = new Set(['content-type','content-length','content-encodi
 type Upload = { start: Packet; limit: number; bytes: number; parts: Buffer[] }
 type Stream = { socket: WebSocket; ready: boolean; bytes: number; parts: Buffer[]; queued: string[] }
 
-// One authenticated connection. No URLs, credentials, proxy destinations or host
-// management calls are taken from the peer. The backend applies workspacePath too.
+// One authenticated connection. No URLs, credentials, proxy destinations or device
+// enrollment calls are taken from the peer. The backend applies workspacePath too.
 export class RelayBackend {
   private requests = new Map<string, ClientRequest>()
   private streams = new Map<string, Stream>()

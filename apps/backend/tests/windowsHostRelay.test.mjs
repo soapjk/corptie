@@ -139,7 +139,8 @@ async function exercise(t, useSSH, execution = false) {
         },
         createProjectWorkerSession(identity, projectId, input, authenticate) {
           assert.equal(authenticate().deviceId, identity.deviceId);
-          assert.equal(identity.workspaceOwner, true);
+          assert.equal(identity.sshWorkspace, true);
+          assert.equal(identity.desktopOwner, undefined);
           return { projectId, title: input.title, principal: identity.deviceId };
         },
         reliableMessage(identity, id, input, authenticate) {

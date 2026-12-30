@@ -96,7 +96,7 @@ enum ProjectDevice: Identifiable, Equatable {
 
     var isCloud: Bool { if case .cloud = self { return true }; return false }
 
-    var requiresExplicitConnection: Bool {
+    var isConfiguredSSH: Bool {
         if case .configured = self { return true }
         return false
     }
@@ -156,7 +156,7 @@ enum ProjectDevice: Identifiable, Equatable {
         let registered = Set(connections.map(\.id))
         // Prefer the saved route for enrolled devices so an expired grant can be renewed.
         return (shared.filter { !registered.contains($0.connectionId ?? "") }.map(Self.shared)
-            + connections.map(Self.configured) + CloudRemoteAccessController.shared.windowsHosts.map(Self.cloud)).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+            + connections.map(Self.configured) + CloudRemoteAccessController.shared.onlineHosts.map(Self.cloud)).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
     }
 
     @MainActor func connect() async throws -> BackendTransport {

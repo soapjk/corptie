@@ -133,7 +133,7 @@ export class ClientEventStream {
 
   attachV2(response, authenticate, { route = null, sessionId = null, stateRevision = 0, timelineRevision = 0,
     completeInventory = false, timelineRevisions = {}, backgroundTimelineLimit = null, timelineCoalescing = false, operationNotifications = false,
-    quickMessageNotifications = false, automationNotifications = false, automationCursor = null, workspaceOnly = false } = {}) {
+    quickMessageNotifications = false, automationNotifications = false, automationCursor = null } = {}) {
     const identity = authenticate();
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store, no-transform", "x-accel-buffering": "no" });
@@ -150,10 +150,9 @@ export class ClientEventStream {
       version: 2,
       route,
       completeInventory,
-      workspaceOnly,
-      operationNotifications: !workspaceOnly && operationNotifications,
-      quickMessageNotifications: !workspaceOnly && quickMessageNotifications,
-      automationNotifications: !workspaceOnly && automationNotifications,
+      operationNotifications,
+      quickMessageNotifications,
+      automationNotifications,
       automationCursor,
       automationRecovery: true,
       closed: false,
@@ -209,7 +208,7 @@ export class ClientEventStream {
     this.clients.add(client);
     response.once("close", close);
     client.write("stream-ready", { schemaVersion: 2, pushPayloads: true,
-      ...(!workspaceOnly && this.automationNotifications ? { automationNotifications: true } : {}),
+      ...(this.automationNotifications ? { automationNotifications: true } : {}),
       backgroundTimelines: true, eventRecovery: "server-snapshot" });
     this.#enqueue(client, async () => {
       if (client.operationNotifications && this.operationNotices) {
@@ -398,20 +397,13 @@ export class ClientEventStream {
   }
 
   async #pushControl(client, kinds = ["agents", "skills", "repositories", "automations"]) {
-    if (client.workspaceOnly) {
-      if (!this.controlPage || !client.completeInventory || !kinds.includes("agents")) return;
-      client.authenticate();
-      const page = await this.controlPage("agents", true);
-      client.authenticate();
-      await client.waitForWritable(client.write("control-page", page));
-      return;
-    }
     const identity = client.authenticate();
     if (client.automationNotifications && this.automationNotifications) {
       let batch;
       do {
         batch = await this.automationNotifications(identity, client.automationCursor);
         if (!batch || client.closed) break;
+        client.authenticate();
         const wrote = client.write("automation-notifications", { ...batch, recovery: client.automationRecovery });
         await client.waitForWritable(wrote);
         client.automationCursor = batch.cursor;
@@ -423,6 +415,7 @@ export class ClientEventStream {
       for (const kind of kinds) {
         if (client.closed) return;
         const page = await this.controlPage(kind);
+        client.authenticate();
         await client.waitForWritable(client.write("control-page", page));
       }
       return;
@@ -430,6 +423,7 @@ export class ClientEventStream {
     if (!this.controlSnapshot) return;
     const snapshot = await this.controlSnapshot(identity);
     if (snapshot) {
+      client.authenticate();
       const wrote = client.write("control-snapshot", snapshot);
       await client.waitForWritable(wrote);
     }

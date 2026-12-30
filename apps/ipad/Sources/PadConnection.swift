@@ -262,7 +262,7 @@ final class PadConnection {
         didSet { if cloudTargetMacID == nil { directCloudScope = nil } }
     }
     private var directCloudScope: ClientWorkspaceScope?
-    var usesWindowsCloud: Bool { directCloudScope != nil }
+    var usesDirectCloudWorkspace: Bool { directCloudScope != nil }
     private static let recoveryLog = Logger(subsystem: "com.corptie.mobile", category: "ConnectionRecovery")
     var address = "" {
         didSet { if oldValue != address { retireDetailBusinessOwner() } }
@@ -279,11 +279,54 @@ final class PadConnection {
     @ObservationIgnored private var hostDiscovery: [UUID: Task<Void, Never>] = [:]
     private(set) var cloudHosts: [UUID: PadConnection] = [:]
 
-    private func connectFirstWindowsHost() async {
-        guard !additionalHost, !connected, !manuallyDisconnected, disconnectedHost == nil,
-              availableCloudHosts.count == 1, let host = availableCloudHosts.first,
-              host.requiresHostApproval, !paused(host.id), canSelectCloudHost else { return }
-        if !(await connectTarget(to: host)) { scheduleStartupRetry() }
+    private func connectAccountHosts() async {
+        guard !additionalHost, !manuallyDisconnected, disconnectedHost == nil, canSelectCloudHost else { return }
+        if connected { reconcileCloudHosts(); return }
+        let auth = cloudAuthGeneration
+        let preferred = defaults.string(forKey: "cloudHostID").flatMap(UUID.init(uuidString:))
+        var hosts = availableCloudHosts.filter(\.isReachableHost)
+        if let index = hosts.firstIndex(where: { $0.id == preferred }) {
+            hosts.insert(hosts.remove(at: index), at: 0)
+        }
+        for host in hosts {
+            guard !Task.isCancelled, !connected, auth == cloudAuthGeneration, !manuallyDisconnected,
+                  canSelectCloudHost else { return }
+            if await connectTarget(to: host) { return }
+        }
+    }
+
+    func observeAccountHosts() async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            guard networkAvailable, !busy, !restoringConnection, !signingOutCloud else { continue }
+            if accountDirectory == .unavailable && cloudUpdate == nil {
+                await refreshCloudDevices(reportSuccess: false)
+                continue
+            }
+            guard canSelectCloudHost else { continue }
+            let auth = cloudAuthGeneration
+            do {
+                let config = try Self.cloudConfiguration()
+                let login = try await validCloudCredential(config)
+                let list = try await cloudAPI(config, login.tokens.accessToken).list()
+                guard !Task.isCancelled, auth == cloudAuthGeneration, !busy, canSelectCloudHost else { continue }
+                let latest = list.filter { !removedCloudDeviceIDs.contains($0.id) }
+                if let current = cloudPrincipalMacID, !latest.contains(where: { $0.id == current && $0.revokedAt == nil }) {
+                    retireCloudMac(current)
+                }
+                if latest != cloudDevices { cloudDevices = latest }
+                else if connected { reconcileCloudHosts() }
+                if !connected && !manuallyDisconnected && startupRetry == nil && targetUpdate == nil && availableCloudHosts.contains(where: \.isReachableHost) {
+                    busy = true
+                    await connectAccountHosts()
+                    busy = false
+                }
+            } catch {
+                if auth == cloudAuthGeneration && CloudDeviceManagement.loginExpired(error) {
+                    recordCloudAuthFailure(error)
+                }
+            }
+        }
     }
 
     private func clearCloudHosts(except active: Set<UUID> = []) {
@@ -304,11 +347,11 @@ final class PadConnection {
         guard connected, let cloudCredential, accountDirectory == .ready, cloudAccountState == .authenticated,
               !signingOutCloud else { clearCloudHosts(); return }
         let candidates = availableCloudHosts.filter {
-            $0.requiresHostApproval && $0.id != cloudTargetMacID && !paused($0.id)
+            $0.isReachableHost && $0.id != linkedCloudMacID
         }
         clearCloudHosts(except: Set(candidates.map(\.id)))
         for host in candidates {
-            if let session = cloudHosts[host.id] {
+            if let session = cloudHosts[host.id], session.connected {
                 session.address = host.displayName
                 session.connectedCloudMacName = host.displayName
                 continue
@@ -326,8 +369,8 @@ final class PadConnection {
                 do {
                     try await other.connectCloudImpl(to: host)
                     guard !Task.isCancelled, generation == self.cloudAuthGeneration,
-                          self.connected, self.cloudTargetMacID != host.id,
-                          self.availableCloudHosts.contains(where: { $0.id == host.id && $0.publicKey == host.publicKey })
+                          self.connected, self.linkedCloudMacID != host.id,
+                          self.availableCloudHosts.contains(where: { $0.id == host.id && $0.isReachableHost && $0.publicKey == host.publicKey && $0.authEpoch == host.authEpoch })
                     else { other.invalidateRealtimeTransport(); return }
                     other.restoringConnection = false
                     self.cloudHosts[host.id] = other
@@ -361,7 +404,7 @@ final class PadConnection {
     func icon(for device: PadWorkspaceDevice) -> DeviceIcon {
         switch device.route {
         case .current: currentHostIcon
-        case .cloud: .windows
+        case .cloud(let id): availableCloudHosts.first { $0.id == id }?.displayIcon ?? .computer
         case .paired(_, let fallback): pairedHosts.icon(for: device.id) ?? fallback?.deviceIcon ?? .computer
         case .relay(let host): host.deviceIcon ?? .computer
         }
@@ -501,9 +544,24 @@ final class PadConnection {
     @ObservationIgnored private var pairingOrigin: (address: String, server: String, saved: Bool)?
     private(set) var disconnectedHost: PadPairingTarget?
     var streamInterrupted = false
+    private var routeAvailable: Bool { connected && networkAvailable && recoveryBlockedMessage == nil }
     var canWriteWorkspace: Bool {
-        connected && networkAvailable && recoveryBlockedMessage == nil && !streamInterrupted
-            && (relayHost == nil || (relayHost?.canOperate == true && relayGateway?.canWriteWorkspace == true))
+        guard routeAvailable, !streamInterrupted, canOperate else { return false }
+        // The gateway's own project stream is independent of the target's stream.
+        guard let host = relayHost else { return true }
+        return relayGateway?.hasRoute(to: host, scope: relayScope) == true
+    }
+
+    private func hasRoute(to host: ClientSharedHost, scope: String?) -> Bool {
+        routeAvailable && automationNotificationScope == scope && sharedHosts.contains(where: host.sameRoute)
+    }
+
+    func directoryTransport(to host: ClientSharedHost) async throws -> BackendTransport {
+        let scope = automationNotificationScope
+        guard hasRoute(to: host, scope: scope) else { throw ClientConnectionError.invalidCredential }
+        let base = try await transport()
+        guard hasRoute(to: host, scope: scope) else { throw ClientConnectionError.invalidCredential }
+        return host.canOperate ? try base.workspaceTransport(to: host) : base.readOnlyTransport(to: host)
     }
     var connected = false {
         didSet {
@@ -537,6 +595,14 @@ final class PadConnection {
     var cloudDevices: [CloudDevice] = [] {
         didSet {
             let current = cloudCurrentDeviceID
+            if !cloudHosts.isEmpty || !hostDiscovery.isEmpty {
+                let unchanged = cloudDevices.filter { device in
+                    device.isReachableHost && oldValue.contains {
+                        $0.id == device.id && $0.publicKey == device.publicKey && $0.authEpoch == device.authEpoch
+                    }
+                }
+                clearCloudHosts(except: Set(unchanged.map(\.id)))
+            }
             availableCloudHosts = cloudDevices.filter { $0.isDesktopHost && $0.revokedAt == nil && $0.id != current }
             if let current, accountDirectory == .ready {
                 let authorized = Set(availableCloudHosts.map(\.id))
@@ -693,9 +759,8 @@ final class PadConnection {
     }
     @ObservationIgnored private weak var relayGateway: PadConnection?
     private var relayHost: ClientSharedHost?
-    // Workspace-only relays do not expose the host's management API.
-    var supportsHostManagement: Bool { relayHost == nil && !usesWindowsCloud }
-    var supportsAutomationList: Bool { supportsHostManagement }
+    var isRelayed: Bool { relayHost != nil }
+    var canOperate: Bool { relayHost?.canOperate ?? true }
     private var relayScope: String?
     private var relayParentTransport: BackendTransport?
     var deviceID: String? { relayHost?.principalId?.uuidString.lowercased() ?? directCloudScope?.principalID.uuidString.lowercased() ?? credentials?.deviceId }
@@ -1395,16 +1460,18 @@ final class PadConnection {
         defer { restoringConnection = false }
         await restoreCloudConnection()
         if connected { return }
-        if !connected, failedCloudTarget?.requiresHostApproval == true { scheduleStartupRetry(); return }
+        if !connected, failedCloudTarget?.usesWorkspaceRelay == true { scheduleStartupRetry(); return }
         guard !connected, !address.isEmpty, !serverID.isEmpty else { return }
-        if paused() { manuallyDisconnected = true; return }
+        if paused() { await connectAccountHosts(); return }
         if defaults.string(forKey: "connectionMode") != "cloud" {
             await reconnect(automatic: true)
+            if !connected { await connectAccountHosts() }
         } else if cloudAccountNeedsRecovery, let owner = cloudCurrentDeviceID,
                   let id = defaults.string(forKey: "cloudHostID").flatMap(UUID.init(uuidString:)),
                   routePreferences.links(for: owner)[PadWorkspaceDevice.key(serverID)]?.registration == id {
             await reconnect(automatic: true, localOnly: true)
         }
+        if !connected && canSelectCloudHost && failedCloudTarget == nil { await connectAccountHosts() }
         scheduleStartupRetry()
     }
 
@@ -1421,7 +1488,7 @@ final class PadConnection {
                 guard let self, self.serverID == expected, !self.connected, !self.paused(),
                       !self.signingOutCloud, self.targetUpdate == nil, self.recoveryBlockedMessage == nil, self.alternateRouteIssue == nil else { return }
                 guard !self.busy, self.networkAvailable else { continue }
-                if let mac = self.failedCloudTarget, self.canSelectCloudHost, (self.savedLinkID == mac.id || mac.requiresHostApproval) {
+                if let mac = self.failedCloudTarget, self.canSelectCloudHost, (self.savedLinkID == mac.id || mac.usesWorkspaceRelay) {
                     _ = await self.connectTarget(to: mac)
                 } else if self.lanRouteUnreachable {
                     await self.reconnect(automatic: true)
@@ -1487,14 +1554,14 @@ final class PadConnection {
             if let priorTarget {
                 guard let mac = availableCloudHosts.first(where: { $0.id == priorTarget }) else {
                     retireCloudMac(priorTarget)
-                    cloudNotice = "当前账号无法访问原主机，请重新选择设备。"
+                    await connectAccountHosts()
                     return
                 }
                 _ = await connectTarget(to: mac)
                 return
             }
             if connected { await discoverCloudRoute() }
-            else { await connectFirstWindowsHost() }
+            else { await connectAccountHosts() }
         } catch {
             if !cloudAccountNeedsRecovery && !cloudNeedsLogin { cloudNotice = Self.explainCloudSignIn(error) }
         }
@@ -1521,7 +1588,7 @@ final class PadConnection {
                 return true
             } catch is CancellationError { return false }
             catch {
-                cloudNotice = PadL10n("无法确认是同一台主机。请核对设备并确认 Mac 已开启 Cloud 共享。")
+                cloudNotice = PadL10n("无法确认是同一台主机。请核对设备和登录账号。")
                 return false
             }
         }
@@ -1563,9 +1630,9 @@ final class PadConnection {
             let credential = try await validCloudCredential(configuration)
             guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else { return false }
             if connected && !usesCloudRoute { await discoverCloudRoute() }
-            else if !connected, !hasSavedPairing, failedCloudTarget == nil { await connectFirstWindowsHost() }
+            else if !connected { await connectAccountHosts() }
             if reportSuccess {
-                cloudNotice = availableCloudHosts.isEmpty ? PadL10n("还没有可连接的主机。") : PadL10n("设备列表已更新，请选择要连接的主机。")
+                cloudNotice = availableCloudHosts.isEmpty ? PadL10n("还没有可连接的主机。") : PadL10n("设备列表已更新。")
             }
             return true
         }
@@ -1657,7 +1724,6 @@ final class PadConnection {
         credentials = nil
         endpoint = nil
         claim = nil
-        // Retain account credentials and independent LAN pairing, but require an explicit new connection.
         recoveryRevision += 1
     }
 
@@ -1688,7 +1754,7 @@ final class PadConnection {
             let remoteServerID: String
             let pairing: (BackendEndpoint, DeviceCredentials)?
             let direct: ClientWorkspaceScope?
-            if mac.requiresHostApproval {
+            if additionalHost || mac.usesWorkspaceRelay || (mac.hostOnline == true && !linkOnly && saved == nil && !hasSavedPairing) {
                 guard !linkOnly, saved == nil else { throw CredentialVaultError.invalidIdentity }
                 let scope = try await relay.workspaceIdentity(for: mac)
                 remoteServerID = scope.hostID.uuidString.lowercased()
@@ -1902,17 +1968,14 @@ final class PadConnection {
                 return
             }
             cloudNotice = ""
-            if !connected, disconnectedHost == nil, defaults.string(forKey: "connectionMode") == "cloud" {
+            if !connected, disconnectedHost == nil {
+                let mode = defaults.string(forKey: "connectionMode")
                 let remembered = defaults.string(forKey: "cloudHostID").flatMap(UUID.init(uuidString:))
-                if paused(remembered) { manuallyDisconnected = true; return }
-                if let mac = availableCloudHosts.first(where: { $0.id == remembered }) {
-                    if savedLinkID == mac.id, !busy {
-                        await reconnect(automatic: true)
-                        guard !connected, !Task.isCancelled, !manuallyDisconnected, generation == cloudAuthGeneration,
-                              !hasSavedPairing else { return }
-                    }
-                    _ = await connectTarget(to: mac)
-                } else if remembered == nil { await connectFirstWindowsHost() }
+                if mode == "cloud", let remembered, savedLinkID == remembered, !busy, !paused(remembered) {
+                    await reconnect(automatic: true)
+                    guard !connected, !Task.isCancelled, !manuallyDisconnected, generation == cloudAuthGeneration else { return }
+                }
+                if mode == "cloud" || serverID.isEmpty || address.isEmpty { await connectAccountHosts() }
             } else if connected && !usesCloudRoute {
                 await discoverCloudRoute()
             }
@@ -2450,10 +2513,9 @@ final class PadConnection {
     // Background reads and the event stream share one token rotation, never parallel refreshes.
     func transport() async throws -> BackendTransport {
         if let host = relayHost {
-            guard let gateway = relayGateway, gateway.connected, gateway.automationNotificationScope == relayScope,
-                  gateway.sharedHosts.contains(where: host.sameRoute) else { throw ClientConnectionError.invalidCredential }
+            guard let gateway = relayGateway, gateway.hasRoute(to: host, scope: relayScope) else { throw ClientConnectionError.invalidCredential }
             let base = try await gateway.transport()
-            guard gateway.automationNotificationScope == relayScope, gateway.sharedHosts.contains(where: host.sameRoute) else { throw ClientConnectionError.invalidCredential }
+            guard gateway.hasRoute(to: host, scope: relayScope) else { throw ClientConnectionError.invalidCredential }
             if relayParentTransport === base, let cachedTransport { return cachedTransport }
             let routed = try base.workspaceTransport(to: host)
             cachedTransport = routed

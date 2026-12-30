@@ -162,6 +162,12 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.ok(!(await api.list(new URLSearchParams({ projectId: "work:a" }))).items.some(row => row.id === item.id));
       const page = await api.read(identity, item.id, new URLSearchParams({ version: "1", ...(chat.versions[0].contentHash && { hash: chat.versions[0].contentHash }), readId: "independent-read" }));
       assert.equal(page.content, "independent bytes");
+      assert.equal(item.retainedAfterDeletion, undefined);
+      store.db.run("UPDATE artifacts SET bound_session_id=NULL, retained_after_deletion=1 WHERE artifact_id=?", [item.id]);
+      const retained = (await api.list(new URLSearchParams())).items.find(row => row.id === item.id);
+      assert.equal(retained.retainedAfterDeletion, true);
+      assert.equal(retained.owner.id, null);
+      assert.ok(!retained.capabilities.includes("publish"));
     });
     await t.test("fixed reads, export integrity and revoke reauthorization", async () => {
       const detail = await api.detail(identity, created.artifactId, 1), old = detail.versions.find(v => v.version === 1);

@@ -120,7 +120,7 @@ struct ClientDevicesSettingsTests {
         directory.disconnect(host)
         directory.backendReady(host)
         await Task.yield()
-        #expect(directory.intent(host) == .disconnected)
+        #expect(directory.manuallyDisconnected(host))
         #expect(directory.pages[host.id] == nil)
         #expect(directory.connection(to: .configured(host)) == nil)
     }
@@ -164,8 +164,7 @@ struct ClientDevicesSettingsTests {
         let buttons = DeviceAdditionButtons([
             .init(.ssh, title: "添加 SSH 主机", detail: "输入命令或选择 Host") { invocations += 1 },
             .init(.lan, title: "局域网配对", detail: "显示二维码供移动端扫描") { invocations += 1 },
-            .init(.cloud, title: "Cloud 共享", detail: String(repeating: "正在恢复远程连接", count: 6),
-                  isOn: .constant(true)) { invocations += 1 }
+            .init(.cloud, title: "我的账号", detail: String(repeating: "正在恢复远程连接", count: 6)) { invocations += 1 }
         ])
         for scheme in [ColorScheme.light, .dark] {
             let host = NSHostingController(rootView: buttons.environment(\.colorScheme, scheme))
@@ -191,7 +190,7 @@ struct ClientDevicesSettingsTests {
         {"devices":[
           {"id":"lan","name":"Phone","authSource":"local_pairing","revoked":false,"deviceKey":"paired"},
           {"id":"relay","name":"Phone","authSource":"cloud_account","revoked":false,
-           "deviceKey":"paired","remoteAccess":true,"cloudDeviceId":"\(cloud)","activeRoute":"cloud"},
+           "deviceKey":"paired","cloudDeviceId":"\(cloud)","activeRoute":"cloud"},
           {"id":"other","name":"Phone","authSource":"local_pairing","revoked":false},
           {"id":"old","name":"Phone","authSource":"local_pairing","revoked":true,"deviceKey":"paired"}
         ],"pending":[]}
@@ -201,8 +200,6 @@ struct ClientDevicesSettingsTests {
         let linked = try #require(groups.first)
         #expect(linked.routes.map(\.id) == ["lan", "relay"])
         #expect(linked.routes.compactMap(\.cloudDeviceId) == [cloud])
-        #expect(linked.routes.contains { $0.remoteAccess == true })
-        #expect(!groups[1].routes.contains { $0.remoteAccess == true })
         #expect(linked.routes.compactMap(\.activeRoute) == ["cloud"])
     }
 
@@ -223,9 +220,9 @@ struct ClientDevicesSettingsTests {
             entry(mac, ["kind": "mac", "relay": ["host": "account"], "deviceIcon": "mac-mini"])
         ])
         let devices = try JSONDecoder().decode([CloudDevice].self, from: data)
-        let active = CloudRemoteAccessController.mobileDirectory(devices)
+        let active = CloudRemoteAccessController.accountClients(devices)
         #expect(Set(active.keys) == Set([phone, tablet, untyped]))
-        let body = CloudRemoteAccessController.mobileSyncBody(active)
+        let body = CloudRemoteAccessController.clientSyncBody(active)
         let entries = try #require(body["activeCloudDevices"])
         #expect(entries.count == 3)
         #expect(entries.contains(["id": phone.uuidString.lowercased(), "deviceIcon": "iphone"]))
@@ -272,12 +269,10 @@ struct ClientDevicesSettingsTests {
             .init(id: "lan", name: name, revoked: false, activeRoute: nil, deviceKey: "paired",
                   createdAt: nil, authSource: "local_pairing"),
             .init(id: "cloud", name: name, revoked: false, activeRoute: nil, deviceKey: "paired",
-                  remoteAccess: true, createdAt: nil, authSource: "cloud_account")
+                  createdAt: nil, authSource: "cloud_account")
         ])
-        var changes: [Bool] = []
         var textFrames: [CGRect] = []
-        let row = PairedDeviceRow(group: group, sameName: false, icon: name == "iPad" ? .ipad : .iphone,
-                                  busy: false, setRemoteAccess: { changes.append($0) }) {
+        let row = PairedDeviceRow(group: group, sameName: false, icon: name == "iPad" ? .ipad : .iphone) {
             Button("Remove") { Issue.record("Resizing must not invoke menu actions") }
         }
         .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
@@ -311,31 +306,11 @@ struct ClientDevicesSettingsTests {
             content.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(60))
             content.layoutSubtreeIfNeeded()
-            let controls = switches(in: content)
-            try #require(controls.count == 1)
-            let toggle = controls[0]
-            let control = toggle.convert(toggle.bounds, to: content)
+            #expect(switches(in: content).isEmpty)
             let title = try #require(textFrames.first)
-            let permission = try #require(textFrames.last)
             #expect(abs(title.width - fullWidth) <= 1, "Form at \(width): \(textFrames)")
-            #expect(control.width > 0 && control.maxX <= width && toggle.isEnabled && toggle.state == .on)
-            if width == 640 {
-                #expect(abs(title.midY - permission.midY) < 2 && permission.minX > width / 2)
-            } else {
-                #expect(title.maxY < permission.minY)
-            }
+            #expect(title.maxX <= width)
         }
-        #expect(changes.isEmpty)
-        let toggle = try #require(switches(in: content).first)
-        let point = toggle.convert(NSPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: nil)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-            window.sendEvent(event)
-        }
-        try await Task.sleep(for: .milliseconds(60))
-        #expect(changes == [false])
     }
 
     @MainActor @Test func longPairedDeviceNameFitsDuringResize() {
@@ -343,8 +318,7 @@ struct ClientDevicesSettingsTests {
             .init(id: "lan", name: String(repeating: "办公室的 iPad Pro ", count: 10), revoked: false,
                   activeRoute: "lan", deviceKey: nil, createdAt: nil, authSource: "local_pairing")
         ])
-        let row = PairedDeviceRow(group: group, sameName: true, icon: .ipad, busy: true,
-                                  setRemoteAccess: { _ in Issue.record("Unexpected permission change") }) {
+        let row = PairedDeviceRow(group: group, sameName: true, icon: .ipad) {
             Button("Remove") {}
         }
         let host = NSHostingController(rootView: row)
@@ -372,12 +346,11 @@ struct ClientDevicesSettingsTests {
         #expect(!view.contains("showAdd") && !view.contains("showSharing"))
         #expect(!view.contains("showRegistrations") && !view.contains("host-read-invite"))
         #expect(view.contains("ProjectDirectorySettingsSection("))
-        #expect(view.contains("isOn: canShare ? Binding("))
+        #expect(!view.contains("cloud.setEnabled") && view.contains("AppTabRouter.shared.openAccount()"))
         #expect(view.contains("关闭局域网接入"))
-        #expect(view.contains("操作其他设备"))
-        #expect(view.contains("action: \"remote-access\""))
-        #expect(view.contains("action: \"workspace-files\", deviceID: item.id"))
-        #expect(view.contains("item.workspaceFiles == true"))
+        #expect(view.contains("可信设备可管理本机和本机已连接的远程主机"))
+        #expect(!view.contains("remote-access") && !view.contains("workspace-files"))
+        #expect(view.contains("撤销 Cloud 访问") && view.contains("撤销局域网访问"))
         #expect(view.contains("selectedSSHConnection = nil"))
         #expect(view.contains("guard endpoint.isLoopback"))
         #expect(view.contains("BackendTransport(endpoint: endpoint, bearerToken: secret)"))
@@ -389,7 +362,7 @@ struct ClientDevicesSettingsTests {
         #expect(view.contains("cloudRevocation = device"))
         #expect(view.contains("撤销局域网访问…"))
         #expect(view.contains("action: \"revoke\", body: [\"deviceId\": id]"))
-        #expect(view.contains("客户端提供的全部功能"))
+        #expect(view.contains("包括资源、工作区文件和设置。只批准你信任的设备。"))
         #expect(!view.contains("availablePermissions"))
         #expect(!view.contains("expectedPermissions"))
         #expect(!view.contains("device-permission-"))

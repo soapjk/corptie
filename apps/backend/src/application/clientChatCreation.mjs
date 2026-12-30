@@ -1,6 +1,6 @@
 import { creationRoles, requireAvailableRole } from "./creationRoles.mjs";
 import { validPermissions } from "../contracts/sessionPermissions.mjs";
-import { deviceError } from "./clientDeviceAuthority.mjs";
+import { deviceError, isTrustedClient } from "./clientDeviceAuthority.mjs";
 import { executeClientCommand } from "./clientEntityCommands.mjs";
 import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 
@@ -23,7 +23,7 @@ export async function createClientChat(api, identity, input, revalidateIdentity)
       || ["title", "agentId", "providerId"].some(key => typeof input[key] !== "string"
         || !input[key].trim() || input[key].length > 512)) throw deviceError("INVALID_CHAT_CREATION", 400);
   if (input.model != null && (typeof input.model !== "string" || input.model.length > 200 || /[\r\n\0]/.test(input.model))) throw deviceError("INVALID_CHAT_CREATION", 400);
-  if (input.permissions !== undefined && !validPermissions(input.permissions, { presetOnly: identity.kind !== "local_user" && identity.sshWorkspace !== true }))
+  if (input.permissions !== undefined && !validPermissions(input.permissions, { presetOnly: identity.kind !== "local_user" && !isTrustedClient(identity) }))
     throw deviceError("INVALID_CHAT_CREATION", 400);
   validateEntityName(input.title, "title", "Chat");
   const submit = input.initialMessage === undefined ? null : api.prepareCreationMessage(identity, input, revalidateIdentity);

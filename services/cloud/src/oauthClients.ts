@@ -39,9 +39,9 @@ export const nativeApplications: readonly (NativeOAuthClientInput & { relay: Rel
   { clientId: "corptie-ios", name: "Corptie for iPhone and iPad",
     redirectUris: ["corptie://oauth/callback"], relay: { client: ["account", "approval"] } },
   { clientId: "corptie-windows", name: "Corptie for Windows",
-    redirectUris: ["corptie://oauth/callback"], relay: { host: "approval" } },
+    redirectUris: ["corptie://oauth/callback"], relay: { host: "approval", client: ["account", "approval"] } },
   { clientId: "corptie-macos", name: "Corptie for macOS",
-    redirectUris: ["corptie://oauth/callback"], relay: { host: "account", client: ["approval"] } }
+    redirectUris: ["corptie://oauth/callback"], relay: { host: "account", client: ["account", "approval"] } }
 ];
 
 export const nativeClient = (id: string | null | undefined) =>

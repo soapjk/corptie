@@ -73,23 +73,33 @@ async function fixture() {
     close: async () => { await store.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 
-test("automation is owner-scoped and included in command replay identity",async t=>{
+test("trusted connections share automation management and keep independent command receipts",async t=>{
   const f=await fixture();
   t.after(f.close);
   const calls=[];
   const api=f.make({ entityCommands: { updateProject:async (...args)=>{calls.push(args);return f.store.getProject(args[0]);} } });
   const settings={autoCleanupSessions:true,autoAdvanceSessions:false,revision:0};
   const request={requestId:"settings_request_1",sessionAutomation:settings};
-  for (const denied of [{...projects,sshWorkspace:true},{...projects,resourceWritesAllowed:false},{deviceId:"cloud-relay-connector"}]) {
+  const peers = [
+    { deviceId: "ssh:peer", sshWorkspace: true },
+    { deviceId: "cloud:peer", pairedDevice: true, cloudWorkspace: true },
+    { deviceId: "lan:peer", pairedDevice: true }
+  ];
+  for (const denied of [...peers.map(peer => ({ ...peer, resourceWritesAllowed: false })), {deviceId:"cloud-relay-connector"}]) {
     assert.equal((await api.projectManagement(denied,"work:test")).actions.manageAutomation.available,false);
     await assert.rejects(api.projectCommand(denied,"work:test","update",request),{code:"HOST_OPERATION_UNAVAILABLE"});
   }
   for(const invalid of [null,{}, {...settings,extra:true},{...settings,autoCleanupSessions:"true"},{...settings,revision:-1}])
     await assert.rejects(api.projectCommand(projects,"work:test","update",{...request,sessionAutomation:invalid}),{code:"INVALID_SESSION_AUTOMATION"});
-  await api.projectCommand(projects,"work:test","update",request);
-  await api.projectCommand(projects,"work:test","update",request);
-  assert.deepEqual(calls,[["work:test",{},settings]]);
-  await assert.rejects(api.projectCommand(projects,"work:test","update",{...request,sessionAutomation:{...settings,autoAdvanceSessions:true}}));
+  for (const peer of peers) {
+    assert.equal((await api.projectManagement(peer, "work:test")).actions.manageAutomation.available, true);
+    await api.projectCommand(peer, "work:test", "update", request);
+    await api.projectCommand(peer, "work:test", "update", request);
+    await assert.rejects(api.projectCommand(peer, "work:test", "update", {
+      ...request, sessionAutomation: { ...settings, autoAdvanceSessions: true }
+    }), { code: "IDEMPOTENCY_CONFLICT" });
+  }
+  assert.deepEqual(calls, peers.map(() => ["work:test", {}, settings]));
 });
 
 test("Project creation shares services, rejects retired fields and returns replay-safe receipts", async () => {
@@ -301,9 +311,9 @@ test("commands dispatch through shared services once, replay receipts and classi
     const updated = await api.projectCommand(projects, "work:test", "update", { requestId: "req_work_tags", tags: [" remote ", "remote"] });
     assert.equal(updated.status, "completed");
     assert.deepEqual((await api.projectManagement(projects, "work:test")).project.tags, ["remote"]);
-    const shared = await api.projectManagement({ ...projects, sshWorkspace:true, workspaceOwner:false }, "work:test");
-    assert.equal(shared.actions.delete.available, false);
-    assert.equal(shared.actions.repairLocalState, undefined);
+    const shared = await api.projectManagement({ ...projects, sshWorkspace: true }, "work:test");
+    assert.deepEqual(shared.actions, (await api.projectManagement(projects, "work:test")).actions);
+    assert.equal(shared.actions.delete.available, true);
     await assert.rejects(api.projectCommand(projects, "work:test", "update", { requestId: "req_work_bad_tags", tags: [123] }),
       { code:"INVALID_PROJECT_COMMAND" });
     f.store.db.run("UPDATE logical_sessions SET deletion_status='deleting' WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);

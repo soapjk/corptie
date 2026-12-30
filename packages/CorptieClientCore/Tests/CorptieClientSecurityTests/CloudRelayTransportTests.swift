@@ -141,6 +141,27 @@ struct CloudRelayTransportTests {
         #expect(probe.value(forHTTPHeaderField: "X-Corptie-Route-Info") == "1")
         #expect(probe.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == nil)
     }
+    @Test func forwardedRequestsAndSyncKeepTheSameTargetUnderTheAuthenticatedPeer() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
+        let channel = RelayLoopbackChannel()
+        let client = CloudRelayHTTPClient(endpoint: endpoint, channel: channel)
+        let peer = UUID(), principal = UUID(), id = UUID()
+        let host = ClientSharedHost(hostId: id, name: "Server", scope: "workspace", principalId: principal)
+        let transport = try client.transport().workspaceTransport(to: host)
+        _ = try await transport.data(for: endpoint.request(path: ["client", "v1", "resources"]))
+        let socket = try await transport.openSessionSyncSocket()
+        let requests = await channel.requests
+        try #require(requests.count == 2)
+        let local = try CloudRelayMacAgent.localRequest(requests[0], peerID: peer, endpoint: endpoint)
+        #expect(local.url?.path == "/client/v1/hosts/" + id.uuidString.lowercased() + "/api/client/v1/resources")
+        #expect(local.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == principal.uuidString.lowercased())
+        #expect(local.value(forHTTPHeaderField: "X-Corptie-Relay-Cloud-Device-Id") == peer.uuidString.lowercased())
+        #expect(requests[1].kind == .hostSyncOpen)
+        #expect(requests[1].body == Data(id.uuidString.utf8))
+        #expect(try requests[1].targetPrincipal() == principal)
+        socket.close()
+        await client.close()
+    }
     @Test func unansweredRelayRequestHasDeadlineAndDoesNotReplayMutation() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
         let channel = SilentRelayChannel(sendHead: false)
@@ -343,6 +364,7 @@ private actor RelayLoopbackChannel: CloudRelaySecureChannel {
             } else { uploads[message.id] = upload }
             return
         }
+        if message.kind == .hostSyncOpen { requests.append(message); return }
         if message.kind == .syncData {
             enqueue(plaintext)
             return

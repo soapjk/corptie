@@ -247,7 +247,8 @@ async function dispatch(
   }
   if (url.pathname === "/v1/devices" && request.method === "GET") {
     const principal = await dependencies.resolvePrincipal(request, ["devices:read"]);
-    return json(200, { devices: devices.listForAccount(principal.accountId) });
+    const online = relay.onlineHosts(principal.accountId);
+    return json(200, { devices: devices.listForAccount(principal.accountId).map(device => relay.withPresence(device, online)) });
   }
   if (url.pathname === "/v1/devices" && request.method === "POST") {
     const principal = await dependencies.resolvePrincipal(request, ["devices:write"]);
@@ -256,9 +257,10 @@ async function dispatch(
       const result = devices.renew(principal.accountId, principal.authorizationSessionId, input);
       if (result.challenge) return json(200, { challenge: result.challenge });
       if (result.transferred) relay.disconnectDevice(principal.accountId, result.device.id);
-      return json(200, { device: result.device });
+      return json(200, { device: relay.withPresence(result.device) });
     }
-    return json(201, { device: devices.register(principal.accountId, principal.authorizationSessionId, input) });
+    const device = devices.register(principal.accountId, principal.authorizationSessionId, input);
+    return json(201, { device: relay.withPresence(device) });
   }
   // An account-only desktop login may never have enabled host sharing.
   if (url.pathname === "/v1/account/authorization" && request.method === "DELETE") {

@@ -8,7 +8,7 @@ import { usePages } from '../management/Panel'
 type Context = { host: Host; revision: number; retry: () => void }
 type Write = (action: PreferenceAction, saved?: (id: string) => void) => Promise<void>
 type Editor = { busy: boolean; save: Write }
-type Section = 'roles' | 'mcps' | 'proxy' | 'gateway' | 'memory'
+export type Section = 'roles' | 'mcps' | 'proxy' | 'gateway' | 'memory'
 
 function useWrite({ host, retry }: Context) {
   const [busy, lock] = useState(false)
@@ -199,12 +199,12 @@ function HostSettings({ section, ctx, ...editor }: { section: 'mcps'|'gateway'|'
     {value.proxy.map(profile => <ProxyForm key={profile.id} profile={profile} {...editor}/>)}</>
 }
 
-export function Preferences({ section, title, ...ctx }: { section: Section; title: string } & Context) {
+export function Preferences({ section, ...ctx }: { section: Section } & Context) {
   const { busy, save, notice } = useWrite(ctx)
   const host = ctx.host
   const props = { ctx, busy, save }
-  return <><h1>{title}</h1><p className="caption">当前直连来源 · {host.name}</p>
-    {host.demo || !host.online || host.readOnly ? <p role="status">请连接有管理权限的主机。</p> : <>
+  return <><p className="caption">当前设备 · {host.name}</p>
+    {host.demo || !host.online || host.readOnly ? <p role="status">请连接可操作的主机。</p> : <>
       {notice}
       {section === 'roles' ? <Roles {...props}/> : section === 'memory' ? <Memory {...props}/> :
         <HostSettings section={section} {...props}/>}

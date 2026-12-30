@@ -7,7 +7,7 @@ import { AccountIdentity, AccountPage, CloudDevices } from './Account'
 import { DeviceNotice, deviceDetail, useDevices } from '../console/Devices'
 import { Access, CodexAccounts, LocalHost } from './LocalHost'
 import { EngineDefaults } from './EngineDefaults'
-import { Preferences, useWrite } from './Preferences'
+import { Preferences, useWrite, type Section } from './Preferences'
 import { Panel } from '../management/Panel'
 import { cn, explain, Field, Status, useLoad } from '../../ui/common'
 
@@ -42,7 +42,8 @@ function Pair({ host }: { host: Host }) {
     <p className="caption">配对信息只在本机处理。退出应用后需重新配对。断开配对会关闭会话悬浮窗并清空此主机的草稿，请先保留未发送内容。</p>
   </>
 }
-function EngineDevices({ revision, retry, host, usage, active }: {
+function DeviceSettings({ revision, retry, host, usage, active, section, title }: {
+  section?: Section; title: string
   revision: number; retry: () => void; host: Host; usage: boolean; active: boolean
 }) {
   const { selected, issue } = useDevices()
@@ -54,7 +55,7 @@ function EngineDevices({ revision, retry, host, usage, active }: {
   const target = host.demo ? host : current
   return <>
     <div className="engine-header">
-      <h1>{usage ? '用量统计' : '执行引擎'}</h1>
+      <h1>{title}</h1>
       {!host.demo && <Popover.Root>
         <Popover.Trigger className="device-trigger" aria-label="目标设备" title={target?.name} disabled={locked || !devices.length}>
           <Monitor size={15}/><span className="clip">{target?.name ?? '选择设备'}</span><ChevronDown size={13}/>
@@ -75,7 +76,9 @@ function EngineDevices({ revision, retry, host, usage, active }: {
     </div>
     {locked && <p className="caption">请先保存或放弃修改，再切换设备。</p>}
     {usage && <TokenUsage active={active} device={target} issue={issue}/>}
-    {(!usage || locked) && <div hidden={usage}>
+    {section && (target ? <Preferences key={target.scope + section} host={target} {...{ section, revision, retry }}/> :
+      <p className="caption" role="status">{devices.length ? '请选择目标设备。' : '没有可操作的设备。'}</p>)}
+    {((!section && !usage) || locked) && <div hidden={usage || !!section}>
       {target && (target.online || target.demo) ? <Engines key={target.scope} host={target} {...{ revision, retry, lock }}/> :
         <p className="caption">所选设备未连接或授权已失效。</p>}
     </div>}
@@ -126,7 +129,7 @@ export function Settings({ active, host, theme, change, labels, changeLabels, ac
   const section = pages[page]?.[2]
   const [revision, bump] = useState(0)
   const [q, search] = useState('')
-  const { directory, selected, direct } = useDevices()
+  const { directory, selected } = useDevices()
   const retry = () => bump(n => n + 1)
   useEffect(() => { if (accountRequest) { choose(-1); search('') } }, [accountRequest])
   const categories = (term: string) => <>
@@ -162,16 +165,12 @@ export function Settings({ active, host, theme, change, labels, changeLabels, ac
       </div></section>
       <section><label className="navigation-labels">显示导航文字<input type="checkbox" role="switch" checked={labels}
         onChange={e => changeLabels(e.target.checked)}/></label></section></div></>}
-      {(page === 2 || page === 3) && <EngineDevices key={host.scope} {...{ active, host, revision, retry }} usage={page === 3}/>}
+      {(page === 2 || page === 3 || section) && <DeviceSettings key={host.scope}
+        {...{ active, host, revision, retry, section }} title={pages[page][0]} usage={page === 3}/>}
       {page === 4 && <>
         <DeviceNotice/>
         {selected.filter(d => d.kind !== 'projects' && d.online).map(d =>
           <Diagnostics key={d.scope} host={d} {...{ revision, retry }}/>)}
-      </>}
-      {section && <>
-        {selected.filter(d => d !== direct).map(d => <p role="status" key={d.scope} className="caption">
-          {d.name} · 当前连接未授权此项设置</p>)}
-        {direct && <Preferences key={direct.scope + section} title={pages[page][0]} host={direct} {...{ section, revision, retry }}/>}
       </>}
     </div>
   </Panel>

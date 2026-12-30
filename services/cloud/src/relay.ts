@@ -57,6 +57,22 @@ export class RelayHub {
     this.heartbeat.unref();
   }
 
+  onlineHosts(accountId: string): Set<string> {
+    const ids = new Set<string>();
+    for (const peer of this.peers) {
+      if (peer.role === "host" && peer.accountId === accountId && peer.socket.readyState === WebSocket.OPEN) {
+        ids.add(peer.device.id);
+      }
+    }
+    return ids;
+  }
+
+  withPresence(device: CloudDevice, online?: Set<string>) {
+    if (!device.relay.host) return device;
+    const hostOnline = !device.revokedAt && (online ?? this.onlineHosts(device.accountId)).has(device.id);
+    return { ...device, hostOnline };
+  }
+
   revokeDevice(accountId: string, deviceId: string): void {
     for (const peer of this.peers) {
       if (peer.accountId === accountId && peer.device.id !== deviceId) {

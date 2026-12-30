@@ -29,7 +29,7 @@ export function Manage(props: Props) {
   const tabs = <>
     <DeviceNotice/>
     {selected.filter(d => d.online && !d.readOnly && !supported(d, category)).map(d =>
-      <p className="device-notice" key={d.scope}>{d.name} · 当前连接未授权此功能</p>)}
+      <p className="device-notice" key={d.scope}>{d.name} · 目标主机未提供此功能</p>)}
     {resources && options.length > 1 && <div className="segmented">{options.map(k =>
       <button key={k} aria-pressed={k === category} onClick={() => tab(k)}>{groups[k]}</button>)}</div>}
   </>

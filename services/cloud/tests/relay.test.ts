@@ -166,13 +166,14 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
   }
 });
 
-test("Windows hosts accept same-account Mac and mobile clients without confusing a Mac client with a host", {timeout: 10000}, async () => {
+test("all signed-in desktop pairs and mobile clients can reach online hosts on the same account", {timeout: 10000}, async () => {
   const database = openCloudDatabase(":memory:");
   const devices = new CloudDeviceService(database);
-  grants(database, "a", {1:"corptie-windows", 2:"corptie-macos", 3:"corptie-ios", 5:"corptie-ios"});
+  grants(database, "a", {1:"corptie-windows", 2:"corptie-macos", 3:"corptie-ios", 5:"corptie-ios", 7:"corptie-macos", 8:"corptie-windows"});
   const make = (kind: "mac" | "mobile" | "windows", key: number, account = "a") =>
     devices.register(account, String(key), createTestDeviceInput({kind, publicKey: Buffer.alloc(32, key).toString("base64")}));
   const pc = make("windows", 1), mac = make("mac", 2), phone = make("mobile", 3), other = make("windows", 4, "b");
+  const studio = make("mac", 7), laptop = make("windows", 8);
   assert.equal(pc.deviceIcon, "windows");
   const future = devices.register("a", "5", createTestDeviceInput({
     kind: "future-device", publicKey: Buffer.alloc(32,5).toString("base64")
@@ -223,7 +224,32 @@ test("Windows hosts accept same-account Mac and mobile clients without confusing
     assert.equal((await connect(mobile, mac.id)).reason, "HOST_OFFLINE");
     assert.equal((await connect(desktop, mac.id)).reason, "HOST_UNAVAILABLE");
     assert.equal((await connect(desktop, other.id)).reason, "HOST_UNAVAILABLE");
+    const presence = async () => {
+      const response = await fetch("http://127.0.0.1:" + address.port + "/v1/devices", {headers:{"x-test-session":"2"}});
+      assert.equal(response.status, 200);
+      const {devices} = await response.json() as {devices: {id: string; hostOnline?: boolean}[]};
+      return new Map(devices.map(d => [d.id, d.hostOnline]));
+    };
+    assert.equal((await presence()).get(pc.id), false);
     const host = await join(pc.id, 1, "host");
+    const secondMac = await join(studio.id, 7, "host");
+    const secondPC = await join(laptop.id, 8, "host");
+    const windows = await join(pc.id, 1, "client");
+    const online = await presence();
+    assert.equal(online.get(pc.id), true);
+    assert.equal(online.get(mac.id), false);
+    assert.equal(online.has(other.id), false);
+    assert.equal(online.get(phone.id), undefined);
+    assert.equal((await connect(windows, pc.id)).reason, "HOST_UNAVAILABLE");
+    assert.equal((await connect(windows, other.id)).reason, "HOST_UNAVAILABLE");
+    for (const origin of [desktop, windows, mobile]) {
+      for (const [target, receiver] of [[studio.id, secondMac], [laptop.id, secondPC]] as const) {
+        const incoming = nextJson(receiver);
+        const reply = await connect(origin, target);
+        assert.equal(reply.type, "connected");
+        assert.equal((await incoming).connectionId, reply.connectionId);
+      }
+    }
     const futureClient = await join(future.id, 5, "client");
     for (const [id, session] of [[untrusted.id, "6"], [future.id, "5"], [phone.id, "3"]] as const) {
       const denied = new WebSocket("ws://127.0.0.1:" + address.port + "/v1/relay?role=host&deviceId=" + id,

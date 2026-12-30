@@ -60,8 +60,9 @@ struct ConnectionTests {
         }, bytes: { _ in throw ClientConnectionError.invalidResponse }, sessionSyncSocket: {
             Issue.record("Opened the gateway session socket")
             throw ClientConnectionError.invalidResponse
-        }, hostSyncSocket: { target in
+        }, hostSyncSocket: { target, principal in
             #expect(target == id)
+            #expect(principal == host.principalId)
             throw CancellationError()
         })
         let routed = try base.workspaceTransport(to: host)

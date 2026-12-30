@@ -148,13 +148,19 @@ test('discovery shares in-flight work, isolates same IDs and rotates subscriptio
   const [direct, workspace] = all.devices
   assert.equal(direct.controls, true)
   assert.equal(workspace.search, true)
-  assert.equal(workspace.controls, false)
-  assert.equal(workspace.resources, false)
-  assert.equal(workspace.automationDetails, false)
+  assert.equal(workspace.controls, true)
+  assert.equal(workspace.resources, true)
+  assert.equal(workspace.automationDetails, true)
   const primary = directory.resolve(direct.scope)
   const source = directory.resolve(workspace.scope).source
   assert.ok(source instanceof Remote)
-  assert.throws(() => source.open('unadvertised', () => {}), /CAPABILITY_UNSUPPORTED/)
+  // A notification can open a session before its inventory page arrives.
+  for (const target of [primary.source, source]) {
+    target.open('not-yet-paged', () => {}).close()
+    await target.search('Shared', null)
+    assert.throws(() => target.open('archived', () => {}), /CAPABILITY_UNSUPPORTED/)
+  }
+  assert.throws(() => directory.resolve(all.devices[2].scope).source.open('not-yet-paged', () => {}), /CAPABILITY_UNSUPPORTED/)
   const row = (await source.sessions(null)).items[0]
   assert.equal(row.unreadThrough, 2)
   await assert.rejects(source.acknowledge(row.id, 3), /TARGET_CHANGED/)
@@ -289,7 +295,7 @@ test('filtered project, session, archive and search projections never collide ac
   assert.equal(result.resourceId, 'message:1')
 })
 
-test('management requires both the enrolled desktop route and advertised capabilities', async t => {
+test('management uses the capabilities advertised by the selected live host', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'corptie-management-'))
   t.after(() => rm(folder, { recursive: true, force: true }))
   class OwnerGateway extends Gateway {

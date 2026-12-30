@@ -155,14 +155,13 @@ export async function clientWorkerSessionDeletionPlan(api, identity, workerSessi
 export async function clientProjectManagement(api, identity, projectId) {
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
-  const canManage = !identity.sshWorkspace || identity.workspaceOwner === true;
-  const deleting = canManage && (await api.store.listWorkerSessionsByProject(project.id)).some(task => task.deletion_status === "deleting");
+  const deleting = (await api.store.listWorkerSessionsByProject(project.id)).some(task => task.deletion_status === "deleting");
   return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", tags: project.tags ?? [], status: project.status,
       sessionAutomation: project.sessionAutomation,
       ...(project.maintenanceBranch && { maintenanceBranch: project.maintenanceBranch, maintenanceBranchIsMain: project.maintenanceBranchIsMain }) },
     actions: { edit: action(true), manageAutomation: action(canManageSessionAutomation(identity), "HOST_OPERATION_UNAVAILABLE"),
-      delete: action(canManage && !deleting, canManage ? "PROJECT_TASK_DELETING" : "HOST_OPERATION_UNAVAILABLE"),
-      ...(canManage && typeof commands.repairProjectLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
+      delete: action(!deleting, "PROJECT_TASK_DELETING"),
+      ...(typeof commands.repairProjectLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
 }
 
 export async function clientProjectLocalState(api, identity, projectId) {
@@ -176,7 +175,7 @@ export async function clientProjectLocalState(api, identity, projectId) {
 export async function clientProjectCreationOptions(api, identity) {
   const commands = requireSupport(api);
   if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  return { schemaVersion: 1, directoryBrowsing: true, directoryRoots: await projectDirectoryRoots(api.store, identity) };
+  return { schemaVersion: 1, directoryBrowsing: true, directoryRoots: await projectDirectoryRoots(api.store) };
 }
 
 // Older clients read the bare entity or receipt. Select the representation on

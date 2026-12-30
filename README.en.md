@@ -34,7 +34,7 @@ Corptie lets coding agents build on what your project has learned. Split work in
 - **Super Agent mode.** Split a request into subtasks, develop each in its own Git worktree, and review the changes together.
 - **Direct collaboration.** One session can ask another about an API without you relaying messages.
 - **Long-running tasks.** Resume a session when a build or test process exits.
-- **Device selection.** Choose one, several, or all devices in the window selector. The workspace, archive, resources, automations, and Worktrees show what the selected connections authorize. Each entry stays bound to its source. Pick a project or session to target a new item. Losing a connection or grant never redirects an operation to the local host. Account, appearance, and device setup remain accessible.
+- **Device selection.** Choose one, several, or all devices in the window selector. The workspace, archive, resources, automations, and Worktrees show content from the selected devices. Each entry stays bound to its source. Pick a project or session to target a new item. Losing a connection or grant never redirects an operation to the local host. Account, appearance, and device setup remain accessible.
 - **Token usage.** In Settings → Token usage, select a device and compare providers for today or the last 7 or 30 days. Recording starts when that device upgrades. Totals use its time zone and include only visible, finished turns. Turns without reported usage count toward coverage only.
 
 ## Get started
@@ -89,7 +89,7 @@ Save your work before choosing **Stop processes and delete**. Corptie checks whi
 Choose how to connect:
 
 - **Local network pairing:** Generate a QR code in your Mac's device access settings, scan it on mobile, and approve the request on your Mac.
-- **Cloud remote access:** Sign in to the same Corptie Cloud account on both devices and enable remote access on your Mac to connect over the internet. Communication is end-to-end encrypted.
+- **Cloud remote access** connects online computers automatically when you sign in to the same account. Traffic is encrypted end to end.
 
 Your Mac must stay running and reachable. Some settings and management actions still require the Mac. Instant notifications are not guaranteed while the mobile app is suspended. See release notes for mobile installation availability, or [install from source](#run-from-source).
 
@@ -97,7 +97,9 @@ Your Mac must stay running and reachable. Some settings and management actions s
 
 On Mac, iPhone and iPad, choose Quick Look for an exportable PDF, DOCX, XLSX or PPTX version. Select Load Original to fetch a large remote image. On desktop, Save and Open writes a separate copy to a location you choose. Edits to that copy stay on your device.
 
-Open Workspace Files from the task session menu on Mac, the conversation details on iPhone or iPad, or the inspector on Windows. Paired devices need explicit permission from the Mac host. In device settings, use the device menu to authorize the LAN or Cloud registration separately. This grants read access to files in all task sessions accessible through that registration. Only grant it to trusted devices. Each request is confined to the active Git Worktree, with 128 entries per page and a 4 MiB limit per file. Hidden paths and symbolic links are excluded. File links in messages use the original message authorization independently.
+**Devices signed in to the same account connect automatically.** Macs and Windows PCs can connect to one another. iPhone and iPad connect to all online computers on the account. After updating Cloud, clients and hosts, existing and new connections can manage projects, sessions, resources, workspace files, automations, Worktrees and host settings with the access of the signed-in desktop user. Forwarded SSH workspaces use the same permissions and settings as a direct connection to the target. Existing pairings remain valid. Signing out or removing a device ends the corresponding Cloud connection. You can revoke independent LAN pairings separately.
+
+Open Workspace Files from the task session menu on Mac, the conversation details on iPhone or iPad, or the inspector on Windows. Trusted devices can browse task workspaces directly. Each request is confined to the active Git Worktree, with 128 entries per page and a 4 MiB limit per file. Hidden paths and symbolic links are excluded. File links in messages use the original message authorization independently.
 
 ## Run from source
 
@@ -133,9 +135,9 @@ See [Makefile](Makefile) and [scripts](scripts) for more commands. The mobile pr
 
 Run Corptie-Setup-VERSION-x64.exe and open Corptie from Start as an ordinary desktop user. Corptie starts and stops its local backend. Sign in to Codex from Settings → Execution engines. Finish authorization in your browser. In the conversations sidebar, create a local project, bind a folder, then choose a role when creating a TaskSession.
 
-For Mac access, install and start Windows OpenSSH Server. Open Settings → Device access. Initial subsystem registration may request elevation and restart SSH. First enable on-demand browsing and add the read-only SSH connection on your Mac. Enable workspace sharing and add the execution connection separately. Closing the app stops execution and leaves authorized read-only browsing available. Turning off either option revokes its grants.
+Add each SSH host once on Mac. At launch, the app attempts each saved connection once. If it fails, you can retry manually. A manual disconnect lasts until the next launch. Other connected devices can use live SSH workspaces through the Mac until the workspace disconnects.
 
-Choose folders on fixed NTFS drives. Folder restrictions apply to browsing and project selection. Tasks run with the Windows user's file permissions. Grant execution only to trusted devices. The production and development data directories are backend and backend-dev under %USERPROFILE%\AppData\Local\Corptie\SSHHost. Quit Corptie before upgrading. Uninstalling retains account data and previous program backups.
+Cloud connections to Windows require no SSH setup. To use SSH, install and start Windows OpenSSH Server and choose Configure OpenSSH in device settings once. Windows may request administrator confirmation and restart SSH. Closing the app stops the backend. Optional offline browsing stays read-only and limited to selected folders on fixed NTFS drives. The production and development data directories are backend and backend-dev under %USERPROFILE%\AppData\Local\Corptie\SSHHost. Quit Corptie before upgrading. Uninstalling retains account data and previous program backups.
 
 ### Building the installer
 
@@ -150,7 +152,7 @@ npm.cmd --prefix apps/desktop run package:win
 
 The resulting installer contains the desktop client, shared backend, native modules, Codex and runtime dependencies. Use that executable for delivery and acceptance. The backend-only directory is a build intermediate.
 
-Manage engines, roles, MCP servers, proxies, gateway bots and global memory in Settings. Role assignments and session permissions are independent. Use the session inspector to toggle skills and MCP servers. Remote workspace access does not grant authority over device settings.
+Manage engines, roles, MCP servers, proxies, gateway bots and global memory in Settings. Role assignments and session permissions are independent. Use the session inspector to toggle skills and MCP servers. Choose the target device on multi-device settings pages to edit its settings.
 
 For Computer Use, install the official Codex app from the Microsoft Store under your current desktop account. Open Corptie in that desktop session and approve access when prompted. The status query only reports application name matches. It cannot establish that Fusion 360 modeling works. Restricted POSIX condition scripts are unavailable on Windows.
 
