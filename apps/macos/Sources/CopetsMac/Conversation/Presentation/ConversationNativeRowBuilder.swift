@@ -271,11 +271,11 @@ struct ConversationNativeRowBuilder {
                     } : []
                 return managed + local
             }
-            let hasProcessDetails = !items.isEmpty || !(entry.processFailureDetail ?? "").isEmpty
+            processSteps = NativeExecutionTimelineProjection.steps(for: items, isReplyTail: entry.isReplyTail)
+            let hasProcessDetails = entry.processLayout.hasDetails(steps: processSteps, failureDetail: entry.processFailureDetail)
             let turn = ConversationExecutionTurn.resolve(entry, current: executionTurn)
             let disclosureID = entry.processDisclosureID(resolvedTurn: turn)
             let expanded = hasProcessDetails && expandedTurnIds.contains(disclosureID)
-            processSteps = NativeExecutionTimelineProjection.steps(for: items, isReplyTail: entry.isReplyTail)
             if expanded {
                 let needsNativeText = !images.isEmpty && !processSteps.isEmpty
                 let processStepsText = needsNativeText ? NativeExecutionTimelineProjection.plainText(for: processSteps) : ""
@@ -612,6 +612,7 @@ struct ConversationNativeRowBuilder {
                 hasher.combine(last.title)
                 hasher.combine(last.type)
                 hasher.combine(last.toolExecution?.name)
+                if last.type == "contextCompaction" { hasher.combine(last.durationMs) }
                 // A collapsed plan keeps the same row and title while its
                 // progress changes. Invalidate that one row so the compact
                 // current-step summary does not remain on the old revision.
@@ -685,6 +686,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.executionPlan?.continuation.map { "continuation:\($0.state):\($0.generation):\($0.reason ?? "")" } ?? "")
         signatureParts.append(item.coordinationProgress.map { "coordination:\($0.revision)" } ?? "")
         signatureParts.append(item.toolExecution.map { "tool:\($0.hashValue)" } ?? "")
+        if let duration = item.durationMs { signatureParts.append("duration:\(duration)") }
         signatureParts.append(item.changeSet.map { "changes:\($0.hashValue)" } ?? "")
         if item.type == "choice" { signatureParts.append(String(item.options.hashValue)) }
         signatureParts.append(item.userInput.map { "input:\($0.hashValue)" } ?? "")

@@ -1877,7 +1877,7 @@ private struct PadProcessCard: View {
     }
 
     var body: some View {
-        let hasBody = !steps.isEmpty || !(failureDetail ?? "").isEmpty
+        let hasBody = layout.hasDetails(steps: steps, failureDetail: failureDetail)
         let clockStart = presentation.state == .running && layout != .tools ? startedAt : nil
         let single = layout == .tools && steps.count == 1 && steps[0].isToolCall
         let showBody = expanded && hasBody && !single

@@ -55,6 +55,7 @@ export type Message = {
   steps?: { text: string; status: string; reason?: string; condition?: string }[]
   plan?: { explanation?: string; stopReason?: string; revision?: number }
   turnStatus?: string
+  durationMs?: number
   executionTurn?: { turnId: string; status: string; startedAt?: string; endedAt?: string }
   tool?: { name: string; status: string; input?: string; result?: string; durationMs?: number; exitCode?: number }
   question?: Interaction; attachments?: string[]; audio?: { sampleCount: number }[]
@@ -66,7 +67,7 @@ export function isActivity(row: Message) {
   if (row.withdrawn || row.question || row.options?.length || row.steps || row.attachments?.length || row.audio?.length
       || row.interaction || row.presentationRole === 'final_answer' || row.presentationRole === 'collaboration_confirmation') return false
   if (row.type === 'agentMessage') return row.presentationRole === 'commentary'
-  return toolTypes.has(row.type) || row.type === 'reasoning'
+  return toolTypes.has(row.type) || row.type === 'reasoning' || row.type === 'contextCompaction'
 }
 
 export function isStreamingStatus(status: Message['status']) {

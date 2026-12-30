@@ -170,6 +170,22 @@ struct MessageBubbleWidthPolicyTests {
         try writePreview(host, to: path)
     }
 
+    @Test @MainActor func compactionStatusFitsWithoutMountingEmptyDetails() {
+        _ = NSApplication.shared
+        let step = ConversationExecutionStep(id: "c", kind: .context, state: .completed, title: "Context", detail: nil,
+                                             sourceType: "contextCompaction", durationMs: 32812)
+        #expect(!ExecutionToolFields.supports(step))
+        for width: CGFloat in [240, 700] {
+            let card = ProcessCard(presentation: .init(state: .running, count: 1), phases: ExecutionPhase.project([step]),
+                                   languageCode: "zh", layout: .tools, steps: [step], expanded: true, toggle: nil) {
+                Color.clear.frame(height: 200)
+            }.frame(width: width, alignment: .leading)
+            let size = NSHostingView(rootView: card).fittingSize
+            #expect(size.width == width)
+            #expect(size.height >= 26 && size.height < 40)
+        }
+    }
+
     @Test @MainActor func compactCommandActionsExpandInlineWithoutMountingEveryOutput() throws {
         _ = NSApplication.shared
         let commands = [

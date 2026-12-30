@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mapThreadItem } from "../src/adapters/codexThreadProjection.mjs";
+import { normalizeStoredItem } from "../src/store/storedTimelinePresentation.mjs";
+import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
 import { publicToolExecution } from "../src/utils/toolExecutionProjection.mjs";
 import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
 import { createCodexNotificationReceiver } from "../src/adapters/codexNotificationReceiver.mjs";
@@ -55,6 +57,36 @@ test("Codex skips even the ingress context read and preserves a changed tool sna
   assert.equal(tool.durationMs, 321);
   assert.equal(tool.exitCode, 0);
   assert.deepEqual(service.tools.snapshot("session"), []);
+});
+
+test("only the synthetic ACP compaction placeholder is corrected on replay", () => {
+  const tool = "Compact conversation";
+  const payload = { id: "c", type: "mcpToolCall", status: "completed", tool };
+  const metadata = { provider: "codex-app-server", source: "provider_item", payload, toolExecution: {
+    schemaVersion: 1, toolId: "c", name: tool, status: "completed", input: "{}", result: "{}",
+    startedAt: "2026-12-30T07:31:14.963Z", endedAt: "2026-12-30T07:31:47.775Z"
+  } };
+  const row = { id: "c", type: "mcpToolCall", title: tool, text: "{}", status: "completed" };
+  const read = meta => publicClientMessage(normalizeStoredItem({ ...row, rawMetadataJSON: JSON.stringify(meta) }));
+  const restored = read(metadata);
+  assert.equal(restored.type, "contextCompaction");
+  assert.equal(restored.durationMs, 32812);
+  assert.equal(restored.toolExecution, undefined);
+  assert.equal(restored.text, "");
+  for (const meta of [{ ...metadata, provider: "claude-sdk" },
+    { ...metadata, payload: { ...payload, arguments: {} } }, { ...metadata, payload: { ...payload, result: {} } },
+    { ...metadata, payload: { ...payload, server: "real" } },
+    { ...metadata, toolExecution: { ...metadata.toolExecution, result: "ok" } }]) {
+    const message = read(meta);
+    assert.equal(message.type, "mcpToolCall");
+    assert.equal(message.toolExecution.input, "{}");
+    assert.equal(message.toolExecution.result, meta.toolExecution.result);
+  }
+  const missing = mapThreadItem({ id: "turn" }, payload);
+  assert.equal(missing.text, "");
+  const genuine = mapThreadItem({ id: "turn" }, { ...payload, arguments: {}, result: {} });
+  assert.equal(genuine.text, "{}");
+  assert.equal(publicClientMessage(normalizeStoredItem(genuine)).toolExecution.result, "{}");
 });
 
 test("history and live tools expose only valid timings and exit codes", () => {

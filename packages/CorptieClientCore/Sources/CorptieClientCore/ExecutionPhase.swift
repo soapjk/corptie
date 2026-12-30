@@ -80,6 +80,8 @@ extension ConversationExecutionStep {
 
     public var isCommand: Bool { phaseCategory == .command }
 
+    public var isStatusOnly: Bool { sourceType == "contextCompaction" && detail?.isEmpty != false }
+
     public var isToolCall: Bool {
         !isCommentary && (tool != nil || changeSet != nil || ClientMessage.isToolType(sourceType)
             || sourceType == "imageView" || sourceType == "collabAgentToolCall" || sourceType == "collabToolCall")
@@ -171,8 +173,8 @@ public struct ExecutionPhaseSections: RandomAccessCollection {
         }
         func button(_ range: Range<Int>, nested: Bool, ordinal: Int? = nil) -> Bool {
             let id = (range.count > 1 ? "group/" : "item/") + steps[range.lowerBound].id
-            let open = disclosure.expanded.contains(id)
             let first = steps[range.lowerBound]
+            let open = !first.isStatusOnly && disclosure.expanded.contains(id)
             let label = first.isToolCall && range.count == 1
                 ? ExecutionToolLabel(action: first, live: live, language: language, ordinal: ordinal)
                 : ExecutionToolLabel(steps[range], live: live, language: language)
@@ -194,7 +196,9 @@ public struct ExecutionPhaseSections: RandomAccessCollection {
         }
         if layout == .tools {
             // The enclosing row already displays the summary.
-            if start < steps.count { calls(start..<steps.count, nested: true) }
+            if layout.hasDetails(steps: steps, failureDetail: nil), start < steps.count {
+                calls(start..<steps.count, nested: true)
+            }
         } else {
             var index = start
             while index < steps.count {
@@ -204,7 +208,12 @@ public struct ExecutionPhaseSections: RandomAccessCollection {
                     continue
                 }
                 let first = index
-                repeat { index += 1 } while index < steps.count && !steps[index].isCommentary
+                index += 1
+                if steps[first].sourceType != "contextCompaction" {
+                    while index < steps.count && !steps[index].isCommentary && steps[index].sourceType != "contextCompaction" {
+                        index += 1
+                    }
+                }
                 if button(first..<index, nested: false) { calls(first..<index, nested: true) }
             }
         }

@@ -9,6 +9,7 @@ public struct ExecutionToolLabel: Equatable, Sendable {
     public let running: Bool
     public let failed: Bool
     public private(set) var isAction = false
+    public private(set) var isStatusOnly = false
     public private(set) var duration: String?
     public private(set) var exitStatus: String?
     public private(set) var stateLabel: String?
@@ -22,10 +23,18 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         if failed { stateLabel = zh ? "失败" : "Failed" }
         else if step.state == .cancelled { stateLabel = zh ? "已停止" : "Stopped" }
         else if running { stateLabel = zh ? "执行中" : "Running" }
-        if let milliseconds = step.tool?.durationMs, milliseconds >= 0 {
+        if let milliseconds = step.durationMs, milliseconds >= 0 {
             let value = milliseconds < 1000 ? "\(milliseconds) ms" :
                 (Double(milliseconds) / 1000).formatted(.number.precision(.fractionLength(0...1))) + (zh ? " 秒" : "s")
             duration = value
+        }
+        if step.sourceType == "contextCompaction" {
+            isStatusOnly = step.isStatusOnly
+            symbol = "arrow.down.right.and.arrow.up.left"
+            title = running ? (zh ? "正在压缩上下文" : "Compacting context") : (zh ? "上下文压缩" : "Context compaction")
+            preview = nil
+            if running { stateLabel = nil }
+            return
         }
         if let code = step.tool?.exitCode { exitStatus = zh ? "退出码 \(code)" : "Exit \(code)" }
         var target: String?
@@ -88,6 +97,10 @@ public struct ExecutionToolLabel: Equatable, Sendable {
 
     public init?(_ steps: ArraySlice<ConversationExecutionStep>, live: Bool, language: String) {
         guard let last = steps.last else { return nil }
+        if steps.count == 1 && last.sourceType == "contextCompaction" {
+            self = Self(action: last, live: live, language: language)
+            return
+        }
         let zh = language.hasPrefix("zh")
         let active = live ? steps.last(where: { $0.state == .running }) : nil
         let failure = steps.last(where: { $0.state == .failed })

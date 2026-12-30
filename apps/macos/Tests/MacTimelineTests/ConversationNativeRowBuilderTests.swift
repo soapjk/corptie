@@ -1069,6 +1069,18 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertNotEqual(collapsed.contentRevision, expanded.contentRevision)
     }
 
+    func testCompactionHasNoDisclosureEvenWithRestoredExpansion() throws {
+        let json = #"{"id":"c","turnId":"t","turnStatus":"running","type":"contextCompaction","status":"completed","text":"","durationMs":32812}"#
+        let item = CodexThreadItem(syncMessage: try JSONDecoder().decode(ClientMessage.self, from: Data(json.utf8)))
+        let entry = ChatDisplayEntry(kind: .process(turnId: "t", items: [item]), processReplyState: .running, processLayout: .tools)
+        let row = builder().nativeAppKitRow(entry, expandedTurnIds: [entry.processDisclosureID()])
+        XCTAssertNil(row.expandableTurnId)
+        XCTAssertFalse(row.isExpanded)
+        XCTAssertTrue(MacSharedMessageTextCard.supportsProcess(row))
+        XCTAssertEqual(row.processSteps.first?.durationMs, 32812)
+        XCTAssertEqual(row.processSummaryText(languageCode: "zh"), "上下文压缩")
+    }
+
     func testEmptyProcessHasNoDisclosureEvenWithRestoredExpansion() {
         for state in [ConversationProcessState.running, .failed] {
             let entry = ChatDisplayEntry(kind: .process(turnId: "turn:one", items: []), processReplyState: state)

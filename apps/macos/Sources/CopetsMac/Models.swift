@@ -1572,6 +1572,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var executionPlan: ConversationExecutionPlan? = nil
     var subagentActivity: ConversationSubagentActivity? = nil
     var toolExecution: ConversationToolExecution? = nil
+    var durationMs: Int? = nil
     var changeSet: ConversationChangeSet? = nil
     var interaction: MessageInteraction? = nil
     var userInput: ConversationUserInput? = nil

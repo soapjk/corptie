@@ -241,6 +241,7 @@ export class ProviderEventIngestionService {
 }
 
 const PROJECTED_ITEM_EVENT_TYPES = new Set([
+  "context.compacted",
   "execution.notice",
   "user.message.accepted",
   "assistant.message.started",

@@ -1,7 +1,7 @@
 import { codexPermissionsFromThread } from "../utils/codexPermissions.mjs";
 import { createdAtFrom } from "../utils/timestamps.mjs";
 import { providerRawMetadataJSON, providerSafeToolText } from "../utils/providerRawMetadata.mjs";
-import { toolExecutionForItem, withToolExecutionMetadata } from "../utils/toolExecutionProjection.mjs";
+import { publicToolExecution, toolExecutionForItem, withToolExecutionMetadata } from "../utils/toolExecutionProjection.mjs";
 import { changeSetForCodexItem, withChangeSetMetadata } from "../utils/changeSetProjection.mjs";
 import { timelineItem } from "../domain/timelineItemContract.mjs";
 import { asyncQuestionInput } from "../application/structuredInteraction.mjs";
@@ -117,6 +117,22 @@ function codexAppServerCapabilities() {
   };
 }
 
+// Older ACP clients received a synthetic tool with no arguments or result.
+// Correct only that exact stored projection, preserving the original audit data.
+export function storedCodexCompaction(item, metadata) {
+  const raw = metadata?.payload;
+  if (metadata?.provider !== "codex-app-server" || metadata.source !== "provider_item" || !raw || raw.id !== item.id) return item;
+  if (item.type === "contextCompaction" && raw.type === item.type) {
+    return { ...item, durationMs: raw.durationMs };
+  }
+  if (item.type !== "mcpToolCall" || raw.type !== item.type || raw.tool !== "Compact conversation"
+    || item.title !== raw.tool || item.text !== "{}" || Object.keys(raw).some(key => !["id", "type", "status", "tool"].includes(key))) return item;
+  const tool = publicToolExecution(item.toolExecution);
+  if (!tool || tool.toolId !== item.id || tool.name !== raw.tool || tool.input !== "{}" || tool.result !== "{}") return item;
+  return { ...item, ...timelineItem({ type: "contextCompaction", status: item.status, canonical: { text: "" } }),
+    toolExecution: undefined, durationMs: tool.durationMs };
+}
+
 export function mapThreadItem(turn, item) {
   const canonical = codexCanonicalPayload(item);
   const mapped = {
@@ -131,6 +147,7 @@ export function mapThreadItem(turn, item) {
     }),
     presentationRole: normalizedCodexPresentationRole(item.phase ?? item.presentationRole),
     createdAt: createdAtFrom(item, turn),
+    ...(item.type === "contextCompaction" && { durationMs: item.durationMs }),
     rawMetadataJSON: providerRawMetadataJSON("codex-app-server", item, { source: "provider_item" })
   };
   const userInput = asyncQuestionInput(item);
@@ -192,13 +209,13 @@ export function codexCanonicalPayload(item) {
     case "mcpToolCall":
       return {
         tool: { server: item.server ?? null, name: item.tool ?? null },
-        argumentsText: item.arguments ? providerSafeToolText(item.arguments, { pretty: true }) : "{}",
+        argumentsText: providerSafeToolText(item.arguments, { pretty: true }),
         toolInput: item.arguments ?? null
       };
     case "dynamicToolCall":
       return {
         tool: { name: item.tool ?? null },
-        argumentsText: item.arguments ? providerSafeToolText(item.arguments, { pretty: true }) : "{}",
+        argumentsText: providerSafeToolText(item.arguments, { pretty: true }),
         toolInput: item.arguments ?? null
       };
     case "webSearch":

@@ -108,6 +108,12 @@ for (const kind of ["codex", "claude", "openclacky"]) {
     reject = false;
     await service.sendMessage("s", "retry");
     assert.match(captured.at(-1), /BINDING_RULE/);
+    for (const status of ["running", "failed", "cancelled"]) {
+      service.observeSessionContextEvent({ event: { type: "execution.notice",
+        payload: { item: { type: "contextCompaction", status } } }, binding: active });
+      await service.sendMessage("s", "after " + status);
+      assert.doesNotMatch(captured.at(-1), /BINDING_RULE/);
+    }
     service.observeSessionContextEvent({ event: { type: "execution.notice",
       payload: { item: { type: "contextCompaction" } } }, binding: active });
     await service.sendMessage("s", "after compact");

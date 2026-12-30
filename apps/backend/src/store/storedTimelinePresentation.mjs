@@ -1,4 +1,5 @@
 import { subagentActivityForItem } from "../adapters/subagentActivityProjection.mjs";
+import { storedCodexCompaction } from "../adapters/codexThreadProjection.mjs";
 import { parseJson } from "./storedJson.mjs";
 import { boundedUnicodeText } from "../utils/unicodeText.mjs";
 import { agentWorkExecutionBlock } from "../utils/agentWorkQueue.mjs";
@@ -63,6 +64,9 @@ export function normalizeStoredItem(item, provider, readOperation = null) {
   let restored = metadata && typeof metadata === "object" && !Array.isArray(metadata)
     ? { ...metadata, ...item }
     : item;
+  if (item.type === "contextCompaction" || item.type === "mcpToolCall") {
+    restored = storedCodexCompaction(restored, metadata);
+  }
   const productSummary = restored.type === "agentMessage"
     && (restored.id?.startsWith("shadow-report:") || restored.id?.startsWith("coordination-summary:"));
   const event = productSummary ? coordinationEventForMessage(restored) : null;

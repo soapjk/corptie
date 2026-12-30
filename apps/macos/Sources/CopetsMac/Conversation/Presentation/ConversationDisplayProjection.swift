@@ -701,6 +701,7 @@ func detailItemSignature(_ item: CodexThreadItem) -> String {
     signatureParts.append(item.executionBlock?.message ?? "")
     signatureParts.append(item.turnStatus)
     signatureParts.append(item.processStartedAt ?? "")
+    if let duration = item.durationMs { signatureParts.append("duration:\(duration)") }
     signatureParts.append(item.processEndedAt ?? "")
     signatureParts.append(item.presentationRole ?? "")
     signatureParts.append(imageSignature)

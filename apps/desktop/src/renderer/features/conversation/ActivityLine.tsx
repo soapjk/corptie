@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, ChevronRight, CircleAlert, Ellipsis, FileText, PencilLine, Search, Terminal, Wrench } from 'lucide-react'
+import { CheckCircle2, ChevronRight, CircleAlert, Ellipsis, FileText, Minimize2, PencilLine, Search, Terminal, Wrench } from 'lucide-react'
 import { cn } from '../../ui/common'
 import { CopyText } from './MessageRow'
 import { actionLabel, command, elapsed, seconds, stepState, type ActivityRow } from './activity'
@@ -41,7 +41,16 @@ export const ActivityLine = memo(function ActivityLine({ item, live, focused, to
   const tool = row?.tool
   const input = tool?.input
   const output = tool ? tool.result : row?.text
-  const spent = tool?.durationMs
+  const spent = tool?.durationMs ?? row?.durationMs
+  if (row?.type === 'contextCompaction' && !row.text) {
+    const StatusIcon = failed ? CircleAlert : Minimize2
+    return <div className={cn('message', 'activity-line', focused && 'match')} data-message={row.id}>
+      <span className={cn('activity-context', failed && 'warning')}>
+        <StatusIcon size={14} aria-hidden/>
+        {[label.verb, status, spent != null && seconds(spent)].filter(Boolean).join(' · ')}
+      </span>
+    </div>
+  }
   return <div className={cn('message', 'activity-line', focused && 'match')} data-message={row?.id}
     onKeyDown={e => {
       if (e.key === 'Escape' && item.open) {

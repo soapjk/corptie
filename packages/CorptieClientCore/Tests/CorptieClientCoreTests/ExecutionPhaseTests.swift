@@ -2,6 +2,51 @@ import XCTest
 @testable import CorptieClientCore
 
 final class ExecutionPhaseTests: XCTestCase {
+    func testCompactionIsTimedButNeverCountedOrOpenedAsATool() throws {
+        let source = #"[{"id":"a","turnId":"t","type":"commandExecution","text":"pwd","turnStatus":"running"},{"id":"c","turnId":"t","type":"contextCompaction","text":"","durationMs":32812,"status":"completed","turnStatus":"running"},{"id":"b","turnId":"t","type":"commandExecution","text":"ls","turnStatus":"running"}]"#
+        let items = try JSONDecoder().decode([ClientMessage].self, from: Data(source.utf8))
+        let runs = ConversationReplyProgressProjection.entries(ConversationTimeline.entriesForTurn(items))
+        XCTAssertEqual(runs.map(\.processLayout), [.elapsed, .tools, .tools, .tools])
+        let steps = ConversationExecutionProjection.steps(for: items)
+        let context = steps[1]
+        XCTAssertTrue(context.isStatusOnly)
+        XCTAssertFalse(context.isToolCall)
+        XCTAssertFalse(ConversationProcessLayout.tools.hasDetails(steps: [context], failureDetail: nil))
+        XCTAssertTrue(ConversationProcessLayout.turn.hasDetails(steps: steps, failureDetail: nil))
+        let label = try XCTUnwrap(ExecutionToolLabel.summary(steps[1...1], live: true, language: "zh-Hans"))
+        XCTAssertEqual(label.title, "上下文压缩")
+        XCTAssertEqual(label.duration, "32.8 秒")
+        XCTAssertTrue(label.isStatusOnly)
+        let phases = ExecutionPhase.project(steps)
+        XCTAssertEqual(phases.reduce(0) { $0 + $1.calls }, 2)
+        var disclosure = ExecutionPhaseDisclosure(phases: phases)
+        disclosure.toggle("item/c")
+        for compact in [false, true] {
+            let rows = ExecutionPhaseSections(steps: steps, phases: phases, layout: .turn, disclosure: disclosure,
+                                              live: false, language: "zh", compact: compact)
+            XCTAssertEqual(rows.map(\.id), ["item/a", "item/c", "item/b"])
+            XCTAssertEqual(rows[1].label, label)
+            XCTAssertFalse(rows[1].expanded)
+            XCTAssertNil(rows[1].members)
+            XCTAssertTrue(rows[1].visibleSteps.isEmpty)
+        }
+        let actual = tool("mcp", name: "example", input: "{}", result: "{}")
+        XCTAssertTrue(ConversationProcessLayout.tools.hasDetails(steps: [actual], failureDetail: nil))
+        XCTAssertTrue(actual.isToolCall)
+    }
+
+    func testContextCompactionStateDoesNotImplySuccessfulCompletion() {
+        for state in [ConversationExecutionStep.State.running, .failed, .cancelled] {
+            let step = ConversationExecutionStep(id: "c", kind: .context, state: state, title: "Context",
+                detail: nil, sourceType: "contextCompaction")
+            let label = ExecutionToolLabel(action: step, live: true, language: "zh")
+            XCTAssertEqual(label.title, state == .running ? "正在压缩上下文" : "上下文压缩")
+            XCTAssertEqual(label.stateLabel, state == .failed ? "失败" : state == .cancelled ? "已停止" : nil)
+            XCTAssertEqual(label.failed, state == .failed)
+            XCTAssertNil(label.duration)
+        }
+    }
+
     func testInlineCommandGroupDoesNotExposeCommandLinesOrKeepFinishedActionRunning() throws {
         let command = "export PATH=/private/bin; run-check"
         var steps = (0..<15).map { i in
