@@ -40,6 +40,7 @@ const item = z.object({
   interaction:cardSchema.optional(),
   id, type: z.string(), text: optional, presentationText: optional, turnId: optional,
   status: optional, createdAt: optional, presentationRole: optional, userMessageStatus: optional, turnStatus: optional,
+  durationMs: z.int().nonnegative().optional().catch(undefined),
   executionTurn: z.object({ turnId: id, status: z.string(), startedAt: optional, endedAt: optional })
     .nullish().catch(null).transform(turn => turn ?? undefined),
   options: z.array(z.object({ id, label: z.string(), selected: z.boolean().optional() })).nullish(),

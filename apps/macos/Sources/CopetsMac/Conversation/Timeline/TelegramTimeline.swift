@@ -430,13 +430,13 @@ struct TelegramTimeline: NSViewRepresentable {
                     let id = parentID + "/" + section.id
                     var button = AppKitChatTimelineRow(id: id, contentRevision: row.contentRevision,
                         nativeText: "", copyText: "", nativeStyle: .process, title: "", metadata: "",
-                        expandableTurnId: id, isExpanded: section.expanded,
+                        expandableTurnId: label.isStatusOnly ? nil : id, isExpanded: section.expanded,
                         processState: label.running ? .running : .completed, showsHeader: false)
                     button.processLayout = .tools
                     button.phaseButtonLabel = label
                     button.isNestedCall = section.nested
                     button.sessionID = row.sessionID
-                    button.phaseButtonAction = { [session = $disclosureSession, states = $disclosures, revision = $disclosureRevision] in
+                    button.phaseButtonAction = label.isStatusOnly ? nil : { [session = $disclosureSession, states = $disclosures, revision = $disclosureRevision] in
                         if session.wrappedValue != scope {
                             states.wrappedValue.removeAll()
                             session.wrappedValue = scope

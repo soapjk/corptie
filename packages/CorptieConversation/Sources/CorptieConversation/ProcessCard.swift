@@ -225,7 +225,9 @@ public struct ProcessCard<Details: View>: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let toolLabel, let toggle {
+            if let toolLabel, toolLabel.isStatusOnly {
+                ExecutionPhaseButton(toolLabel, expanded: false, indicatorActive: elapsedOverride?.isActive ?? isActive)
+            } else if let toolLabel, let toggle {
                 ExecutionPhaseButton(toolLabel, expanded: expanded,
                     indicatorActive: elapsedOverride?.isActive ?? isActive, action: toggle)
                     .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
@@ -321,10 +323,10 @@ public struct ExecutionPhaseButton: View {
     let label: ExecutionToolLabel
     let expanded: Bool
     let indicatorActive: Bool?
-    let action: () -> Void
+    let action: (() -> Void)?
 
     // Only headers own an indicator, even while paused. Details keep their action icon and live text.
-    public init(_ label: ExecutionToolLabel, expanded: Bool, indicatorActive: Bool? = nil, action: @escaping () -> Void) {
+    public init(_ label: ExecutionToolLabel, expanded: Bool, indicatorActive: Bool? = nil, action: (() -> Void)? = nil) {
         self.label = label
         self.expanded = expanded
         self.indicatorActive = indicatorActive
@@ -337,7 +339,17 @@ public struct ExecutionPhaseButton: View {
     #endif
 
     public var body: some View {
-        if label.isAction {
+        if label.isStatusOnly {
+            HStack(spacing: 7) {
+                leadingIcon.frame(width: 15)
+                Text(verbatim: [label.title, label.stateLabel, label.duration].compactMap { $0 }.joined(separator: " · "))
+                    .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.system(size: fontSize))
+            .foregroundStyle(label.failed ? Color.red : .secondary)
+            .frame(minHeight: 26, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        } else if let action, label.isAction {
             Button(action: action) {
                 HStack(spacing: 7) {
                     leadingIcon.frame(width: 15)
@@ -383,7 +395,7 @@ public struct ExecutionPhaseButton: View {
             #else
             .accessibilityHint(Text("展开执行详情", bundle: .module))
             #endif
-        } else {
+        } else if let action {
             ConversationDisclosureButton(expanded: expanded, action: action) {
                 HStack(spacing: 6) {
                     leadingIcon

@@ -103,7 +103,9 @@ export class ProviderEventProjector {
     const latePartial = (event.type === "assistant.message.started" || event.type === "assistant.message.delta")
       && existingTurn?.final_item_id && existingTurn.final_item_id === event.payload?.item?.id
       && ["completed", "failed", "cancelled"].includes(existingTurn.execution_status);
-    if (!latePartial && ITEM_EVENT_TYPES.has(event.type) && event.payload?.item) {
+    // A compaction updates a timeline row without starting or reopening a Turn.
+    const compacted = event.type === "context.compacted" && event.payload?.item?.type === "contextCompaction";
+    if (!latePartial && (ITEM_EVENT_TYPES.has(event.type) || compacted) && event.payload?.item) {
       // A settled Turn is the authority for its own lifecycle. Late Provider
       // items must not reopen it as active: the card would start counting up
       // again after the Session already reported completion.

@@ -1046,8 +1046,9 @@ export class SessionApplicationService {
   }
 
   observeSessionContextEvent({ event, binding }) {
+    const item = event.payload?.item;
     if (event.type === "context.compacted"
-      || event.payload?.item?.type === "contextCompaction"
+      || (item?.type === "contextCompaction" && (item.status == null || item.status === "completed"))
       || ["turn.failed", "turn.cancelled"].includes(event.type)) {
       this.invalidateSessionContext(binding.sessionId);
     }

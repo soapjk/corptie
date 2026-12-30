@@ -13,6 +13,21 @@ const commands: Message[] = Array.from({ length:12 }, (_,i) => ({
 const answer: Message = { ...note, id:'done', presentationRole:'final_answer', text:'结果',
   executionTurn:{ turnId:'t', status:'succeeded', startedAt:note.createdAt, endedAt:'2026-01-01T00:01:24Z' } }
 
+test('compaction separates neighboring commands and cannot open as a tool, including a search hit', () => {
+  const compact = { id:'c', type:'contextCompaction', turnId:'t', status:'completed', durationMs:32812, text:'' }
+  const snapshot = project(initial('s'), { type:'snapshot', sessionId:'s', revision:'1',
+    snapshot:{ items:[compact], execution:{ activeTurnId:'t', turns:[{ turnId:'t', status:'running' }] } } })
+  assert.equal(snapshot.rows.get('c')?.durationMs, 32812)
+  const feed = [commands[0], compact, commands[1]]
+  const live = activityRows(feed, 't', new Map([['context/c', true]]), 'c')
+  assert.deepEqual(live.map(row => row.key), ['call/cmd-0', 'context/c', 'call/cmd-1'])
+  assert.ok(live[1].kind === 'action' && !live[1].open)
+  assert.equal(actionLabel(compact).verb, '上下文压缩')
+  const history = activityRows([...feed, answer], null, new Map(), 'c')
+  assert.ok(history[0].kind === 'heading' && history[0].title.endsWith('2 次调用'))
+  assert.ok(history[2].kind === 'action' && !history[2].open)
+})
+
 test('one summary for twelve commands and independent per-call disclosures', () => {
   const feed = [note, ...commands, {...note,id:'second'}, {...commands[0],id:'last'}]
   const rows = activityRows(feed, 't', new Map())

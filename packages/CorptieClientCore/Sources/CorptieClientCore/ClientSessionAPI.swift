@@ -92,6 +92,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let executionPlan: ConversationExecutionPlan?
     public var subagentActivity: ConversationSubagentActivity? = nil
     public let toolExecution: ConversationToolExecution?
+    public private(set) var durationMs: Int?
     public let changeSet: ConversationChangeSet?
     public let interaction: MessageInteraction?
     public let userInput: ConversationUserInput?
@@ -114,7 +115,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case messageOrigin, automationRunId, automationRunStatus, automationRunError
         case automationTriggerType, automationScheduleType, automationIntervalSeconds, automationConditionCheckIntervalSeconds, automationProcessPollIntervalSeconds
         case automationExpiresAt, systemEventKind, systemEventReason, systemEventSource
-        case executionTurn, subagentActivity, rawMetadataJSON, replyAssociation, messageHandlers, coordinationEvent, coordinationProgress, processStartedAt, processEndedAt, images, executionPlan, toolExecution, changeSet, userInput, interaction, options
+        case executionTurn, subagentActivity, rawMetadataJSON, replyAssociation, messageHandlers, coordinationEvent, coordinationProgress, processStartedAt, processEndedAt, images, executionPlan, toolExecution, durationMs, changeSet, userInput, interaction, options
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -214,6 +215,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         executionPlan = try? container.decodeIfPresent(ConversationExecutionPlan.self, forKey: .executionPlan)
         subagentActivity = try? container.decodeIfPresent(ConversationSubagentActivity.self, forKey: .subagentActivity)
         toolExecution = try? container.decodeIfPresent(ConversationToolExecution.self, forKey: .toolExecution)
+        durationMs = try? container.decodeIfPresent(Int.self, forKey: .durationMs)
         changeSet = try? container.decodeIfPresent(ConversationChangeSet.self, forKey: .changeSet)
         interaction = try container.decodeIfPresent(MessageInteraction.self, forKey: .interaction)
         userInput = try? container.decodeIfPresent(ConversationUserInput.self, forKey: .userInput)

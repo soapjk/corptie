@@ -321,6 +321,7 @@ extension CodexThreadItem {
         executionPlan = m.executionPlan
         subagentActivity = m.subagentActivity
         toolExecution = m.toolExecution
+        durationMs = m.durationMs
         changeSet = m.changeSet
         interaction = m.interaction
         userInput = m.userInput

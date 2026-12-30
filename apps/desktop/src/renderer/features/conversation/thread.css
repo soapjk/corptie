@@ -205,6 +205,8 @@ audio {max-width:100%;height:34px}
 
 .message.activity-line {padding-block:0;padding-inline:32px;font-size:13px;line-height:1.5;color:var(--soft);font-variant-numeric:tabular-nums}
 .activity-clock {padding-block:4px;font-size:12px}
+.activity-context {display:flex;align-items:center;gap:7px;min-height:26px;padding:2px 5px}
+.activity-context.warning {color:var(--warn)}
 .activity-content {width:100%}
 .activity-content.nested {border-left:1px solid var(--line);margin-left:7px;padding-left:10px;width:calc(100% - 7px)}
 .activity-toggle {min-height:26px;gap:7px;text-align:left;justify-content:flex-start;width:100%;padding:2px 5px;border-radius:5px;color:inherit}

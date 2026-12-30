@@ -74,7 +74,7 @@ export class CodexProviderRuntime {
     if (separateAccount && !this.options.executionAuthentication) throw new Error("缺少所选 Codex 账号的认证入口。");
     return { onUpdate() {}, executionAuthentication: separateAccount ? this.options.executionAuthentication : undefined, providerId: "codex-app-server", cwd: input.cwd ?? tmpdir(),
       executable: await resolveOption(this.options.command), signal: input.signal,
-      clientCapabilities: { plan: {}, elicitation: { form: {}, url: {} },
+      clientCapabilities: { plan: {}, session: { compaction: {} }, elicitation: { form: {}, url: {} },
         _meta: { jetbrains: { air: { version: 1, capabilities: ["sessionIndex"] } } } },
       env: { ...env, ...(storage?.CODEX_HOME ? { CODEX_HOME: storage.CODEX_HOME, CODEX_SQLITE_HOME: storage.CODEX_SQLITE_HOME ?? storage.CODEX_HOME } : {}),
         ...(input.modelProvider ? { MODEL_PROVIDER: input.modelProvider } : {}), CODEX_CONFIG: JSON.stringify({ ...JSON.parse(env.CODEX_CONFIG || "{}"), ...config }) } };
@@ -448,6 +448,21 @@ export class CodexProviderRuntime {
     if (kind === "tool_call" || kind === "tool_call_update") return this.updateTool(record, update);
     const turn = record.turn;
     if (!turn) return;
+    if (kind === "compaction_update") {
+      const { compactionId: id, status } = update;
+      if (!id || !["in_progress", "completed", "failed", "cancelled"].includes(status)) return;
+      const previous = turn.items.get(id);
+      if (previous && (previous.type !== "contextCompaction" || previous.status !== "running" || status === "in_progress")) return;
+      this.markProgress(record);
+      const running = status === "in_progress";
+      const now = Date.now();
+      const item = { id, type: "contextCompaction", status: running ? "running" : status,
+        createdAt: previous?.createdAt ?? new Date(now).toISOString() };
+      if (previous) item.durationMs = now - Date.parse(previous.createdAt);
+      turn.items.set(id, item);
+      this.emit(record, running ? "item/started" : "item/completed", { item });
+      return;
+    }
     const plan = acpPlanSnapshot(turn, update);
     if (kind === "notice") {
       this.emit(record, "item/completed", { item: { id: randomUUID(), ...acpNoticeItem(update) } });
@@ -688,7 +703,7 @@ export class CodexProviderRuntime {
         if (sessionId !== id) return;
         if (update.sessionUpdate === "user_message_chunk") checkpointPrompt += update.content?.text ?? "";
         else if (update.sessionUpdate === "agent_message_chunk") checkpointText += update.content?.text ?? "";
-        else if (update.sessionUpdate === "tool_call") hasHistory = true;
+        else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "compaction_update") hasHistory = true;
       } });
     try {
       await conn.agent.request("session/load", { sessionId: id, cwd: input.cwd, mcpServers: [] });

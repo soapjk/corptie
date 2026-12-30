@@ -43,6 +43,11 @@ public extension ConversationTimelineItem {
 /// its own disclosure. A finished turn is a single replayable row.
 public enum ConversationProcessLayout: Hashable, Sendable {
     case turn, elapsed, tools
+
+    public func hasDetails(steps: [ConversationExecutionStep], failureDetail: String?) -> Bool {
+        if self == .tools, steps.count == 1, steps[0].isStatusOnly { return false }
+        return !steps.isEmpty || failureDetail?.isEmpty == false
+    }
 }
 
 public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, Sendable {
@@ -481,6 +486,13 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
             && item.id == item.timelineTurnID + ":system" && item.timelineTurnStatus == "running" { continue }
         if item.type == "executionChecklist" { continue }
         if isProcessItem(item) {
+            // A context update stands on its own between runs of tools.
+            if item.type == "contextCompaction" {
+                flushProcessBuffer(isLastInTurn: false)
+                processBuffer.append(item)
+                flushProcessBuffer(isLastInTurn: lastProcessIndex == index)
+                continue
+            }
             processBuffer.append(item)
         } else if item.type == "agentMessage" {
             if item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !item.timelineHasImages,

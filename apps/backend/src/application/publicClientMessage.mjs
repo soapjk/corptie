@@ -109,6 +109,8 @@ export function publicClientMessage(item) {
     id: item.id, turnId: item.turnId ?? null, type: item.type, replyAssociation, coordinationEvent, commandId, clientMessageId,
     text: typeof item.text === "string" && (!audio || item.text !== voiceLabel(audio)) ? item.text : "", status: item.status ?? null,
     createdAt: item.createdAt ?? null,
+    ...(item.type === "contextCompaction" && Number.isSafeInteger(item.durationMs) && item.durationMs >= 0
+      && { durationMs: item.durationMs }),
     executionTurn: item.executionTurn?.turnId === item.turnId && typeof item.executionTurn?.bindingId === "string"
       && typeof item.executionTurn.status === "string" ? {
         turnId: item.turnId, bindingId: item.executionTurn.bindingId, status: item.executionTurn.status,

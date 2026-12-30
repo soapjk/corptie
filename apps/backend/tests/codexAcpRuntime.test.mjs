@@ -571,6 +571,46 @@ test("recovery forks an acknowledged isolated checkpoint and verifies its identi
 });
 
 
+test("native compaction uses one timed context item, never a tool or a model answer", async t => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  await f.runtime.startThread({ cwd: "/work" });
+  const { options } = f.connections[0];
+  assert.deepEqual(options.clientCapabilities.session.compaction, {});
+  const update = (compactionId, status) => options.onUpdate({ sessionId: "session",
+    update: { sessionUpdate: "compaction_update", compactionId, status, error: "private", summary: [{ type: "text", text: "private" }] } });
+  update("replayed", "completed");
+  const pending = f.runtime.startTurn("session", "hello");
+  await new Promise(resolve => setImmediate(resolve));
+  let now = Date.parse("2026-12-30T07:31:14.963Z");
+  t.mock.method(Date, "now", () => now);
+  update("compact", "in_progress");
+  const { turn } = await pending;
+  const done = f.runtime.sessions.get("session").turn.done;
+  now += 32812;
+  update("compact", "in_progress");
+  update("compact", "completed");
+  update("compact", "failed");
+  update("second", "failed");
+  update("third", "cancelled");
+  prompt.resolve({ stopReason: "end_turn" });
+  await done;
+  update("late", "completed");
+  const events = f.events.filter(e => e.params.item);
+  assert.deepEqual(events.map(e => [e.params.item.id, e.params.item.status]), [
+    ["compact", "running"], ["compact", "completed"], ["second", "failed"], ["third", "cancelled"]
+  ]);
+  assert.ok(events.every(e => e.params.turnId === turn.id && e.params.item.type === "contextCompaction"));
+  assert.equal(events[1].params.item.durationMs, 32812);
+  assert.equal(events[0].params.item.createdAt, events[1].params.item.createdAt);
+  assert.equal(events[2].params.item.durationMs, undefined);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+  const binding = { providerId: "codex-app-server", providerSessionId: "session", bindingId: "binding", routingVersion: 1 };
+  assert.deepEqual(events.map(message => mapCodexProviderNotification({ message, binding }).type),
+    ["execution.notice", "context.compacted", "execution.notice", "execution.notice"]);
+  await f.runtime.close();
+});
+
 test("ACP notices stay diagnostics and never become assistant answer chunks", async () => {
   const prompt = Promise.withResolvers();
   const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);

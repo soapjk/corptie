@@ -6,6 +6,8 @@ import test from "node:test";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { withSubmittedUserInputAnswers } from "../src/application/interactionInput.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
+import { mapThreadItem } from "../src/adapters/codexThreadProjection.mjs";
+import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 async function fixture() {
@@ -23,6 +25,33 @@ async function fixture() {
   });
   return { directory, store, projector: new ProviderEventProjector({ store }) };
 }
+
+test("context compaction replaces its running row without reopening a turn or manufacturing tool fields", async () => {
+  const { directory, store, projector } = await fixture();
+  try {
+    const update = (type, status, metrics = {}) => {
+      const item = mapThreadItem({ id: "turn:one", status: "inProgress" }, {
+        id: "compact", type: "contextCompaction", status, ...metrics
+      });
+      projector.project({ binding, event: event(type, { itemId: item.id, payload: { item } }) });
+    };
+    update("execution.notice", "running");
+    assert.equal(store.getSessionItem(binding.sessionId, "compact").status, "running");
+    update("context.compacted", "completed", { durationMs: 32812 });
+    const rows = store.getItems(binding.sessionId).map(publicClientMessage);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].type, "contextCompaction");
+    assert.equal(rows[0].title, "上下文压缩");
+    assert.equal(rows[0].status, "completed");
+    assert.equal(rows[0].durationMs, 32812);
+    assert.equal(rows[0].text, "");
+    assert.equal(rows[0].toolExecution, undefined);
+    assert.equal(store.listUnsettledSessionTurns(binding.sessionId).length, 0);
+  } finally {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("a model change notice cannot create an unsettled Turn before the first message", async () => {
   const { directory, store, projector } = await fixture();

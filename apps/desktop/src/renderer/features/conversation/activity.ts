@@ -37,6 +37,7 @@ export type ActionLabel = { icon: 'terminal' | 'file' | 'search' | 'tool' | 'edi
 
 // Never use an arbitrary command line, result or JSON blob as a row title.
 export function actionLabel(row: Message, ordinal?: number): ActionLabel {
+  if (row.type === 'contextCompaction') return { icon: 'analysis', verb: '上下文压缩' }
   const raw = row.tool?.input ?? (row.type === 'commandExecution' && row.text.startsWith('$ ')
     ? row.text.slice(2, 514).split('\n', 1)[0] : '')
   const input = fields(raw)
@@ -112,7 +113,7 @@ export function activityRows(items: Message[], active: string | null, choices: R
     do {
       const row = items[i++]
       if (row.id === jump) hit = true
-      if (row.type !== 'agentMessage' && row.type !== 'reasoning') calls++
+      if (row.type !== 'agentMessage' && row.type !== 'reasoning' && row.type !== 'contextCompaction') calls++
       if (tid && row.executionTurn?.turnId === tid) execution = row.executionTurn
       terminal = finished.get(row.turnStatus ?? '') ?? terminal
     } while (tid && i<items.length && items[i].turnId === tid && isActivity(items[i]))
@@ -139,6 +140,12 @@ export function activityRows(items: Message[], active: string | null, choices: R
     }
     for (let j=start; j<i;) {
       if (items[j].type === 'agentMessage') { message(items[j++]); continue }
+      if (items[j].type === 'contextCompaction') {
+        const row = items[j++], key = 'context/' + row.id
+        rows.push({ kind:'action', key, source:row.id, row, live, nested:false,
+          open: !!row.text && opened(key, row.id === jump) })
+        continue
+      }
       const from=j
       let count=0, onlyCommands=true, failed=false, stopped=false, show=false, running=0
       do {
@@ -149,7 +156,7 @@ export function activityRows(items: Message[], active: string | null, choices: R
         if (status==='失败') failed=true
         if (status==='已停止') stopped=true
         if (row.id===jump) show=true
-      } while (j<i && items[j].type !== 'agentMessage')
+      } while (j<i && items[j].type !== 'agentMessage' && items[j].type !== 'contextCompaction')
       const nested=j-from>1
       if (nested) {
         const key='group/'+items[from].id, open=opened(key,show)

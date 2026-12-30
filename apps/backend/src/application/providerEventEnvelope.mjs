@@ -252,8 +252,11 @@ export function codexNotificationType(message) {
 }
 
 function codexEventType(method, item, turn) {
-  if (method === "thread/compacted"
-    || (method === "item/completed" && item?.type === "contextCompaction")) return "context.compacted";
+  if (method === "thread/compacted") return "context.compacted";
+  if (item?.type === "contextCompaction" && (method === "item/started" || method === "item/completed")) {
+    return method === "item/completed" && (item.status == null || item.status === "completed")
+      ? "context.compacted" : "execution.notice";
+  }
   if (method === "corptie/acpItemUpdated") return "assistant.message.delta";
   if (method === "turn/plan/updated") return "plan.updated";
   if (method === "turn/started") return "turn.started";

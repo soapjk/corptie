@@ -185,6 +185,7 @@ public protocol ConversationExecutionItem: ConversationTimelineItem {
     var status: String? { get }
     var executionPlan: ConversationExecutionPlan? { get }
     var toolExecution: ConversationToolExecution? { get }
+    var durationMs: Int? { get }
     var changeSet: ConversationChangeSet? { get }
 }
 
@@ -194,6 +195,7 @@ public extension ConversationExecutionItem {
     var subagentActivity: ConversationSubagentActivity? { nil }
     var executionPlan: ConversationExecutionPlan? { nil }
     var toolExecution: ConversationToolExecution? { nil }
+    var durationMs: Int? { nil }
     var changeSet: ConversationChangeSet? { nil }
 }
 
@@ -239,12 +241,15 @@ public struct ConversationExecutionStep: Identifiable, Hashable, Sendable {
     public let detail: String?
     public let plan: ConversationExecutionPlan?
     public let tool: ConversationToolExecution?
+    public let durationMs: Int?
     public var subagent: ConversationSubagentSummary? = nil
     public let changeSet: ConversationChangeSet?
     public init(id: String, kind: Kind, state: State, title: String, detail: String?,
                 plan: ConversationExecutionPlan? = nil, tool: ConversationToolExecution? = nil,
-                changeSet: ConversationChangeSet? = nil, sourceType: String = "", isCommentary: Bool = false) {
+                changeSet: ConversationChangeSet? = nil, sourceType: String = "", isCommentary: Bool = false,
+                durationMs: Int? = nil) {
         self.isCommentary = isCommentary
+        self.durationMs = tool?.durationMs ?? durationMs
         self.sourceType = sourceType
         self.id = id; self.kind = kind; self.state = state; self.title = title
         self.detail = detail; self.plan = plan; self.tool = tool; self.changeSet = changeSet
@@ -304,7 +309,8 @@ public enum ConversationExecutionProjection {
                         ? item.text : detailPreview(item.text, excludingTitle: sourceTitle)),
                 plan: item.executionPlan?.schemaVersion == 1 ? item.executionPlan : nil,
                 tool: item.toolExecution?.schemaVersion == 1 ? item.toolExecution : nil,
-                changeSet: item.changeSet?.schemaVersion == 1 ? item.changeSet : nil, sourceType: item.type, isCommentary: commentary
+                changeSet: item.changeSet?.schemaVersion == 1 ? item.changeSet : nil, sourceType: item.type, isCommentary: commentary,
+                durationMs: item.durationMs
             ))
         }
         return result
