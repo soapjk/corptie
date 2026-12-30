@@ -18,6 +18,7 @@ export class DataRootMigrationCoordinator {
   constructor(options = {}) {
     if (!options.store) throw new TypeError("DataRootMigrationCoordinator requires a Store.");
     this.store = options.store;
+    this.requiresNativeSelection = options.requiresNativeSelection === true;
     this.environment = options.environment ?? "production";
     this.selectionPath = options.selectionPath ?? this.store.rootSelectionPath;
     this.operationPath = options.operationPath ?? `${this.selectionPath}.migration-operation.json`;
@@ -32,6 +33,10 @@ export class DataRootMigrationCoordinator {
 
   async initialize() {
     this.operation = await readJson(this.operationPath);
+    if (this.operation?.phase === "failed" && this.operation.restartRequired && this.operation.bootId !== this.bootId) {
+      // A failed resume blocked writes until this new process reopened the original root.
+      await this.transition("failed", {restartRequired:false, recoveredByBootId:this.bootId});
+    }
     if (!this.operation || terminal(this.operation.phase)) return this.operation;
     const selection = await readJson(this.selectionPath);
     if (selection?.operationId === this.operation.operationId
@@ -57,7 +62,9 @@ export class DataRootMigrationCoordinator {
   status() { return this.operation ? structuredClone(this.operation) : null; }
   isMaintaining() { return Boolean(this.operation && (this.operation.restartRequired || !terminal(this.operation.phase))); }
 
-  async migrate(targetDataRoot) {
+  async migrate(targetDataRoot, { windowsIdentity } = {}) {
+    if (this.requiresNativeSelection && typeof windowsIdentity !== "function")
+      throw operationError("DATA_ROOT_LOCAL_REQUIRED", "Select a destination on the local desktop.");
     if (this.isMaintaining()) throw operationError("DATA_ROOT_MIGRATION_IN_PROGRESS", "A Data Root migration is already in progress.");
     const targetLayout = resolveDataRootLayout(targetDataRoot, this.environment);
     const sourceLayout = this.store.layout;
@@ -78,9 +85,9 @@ export class DataRootMigrationCoordinator {
       updatedAt: this.clock(),
       history: []
     };
-    await this.transition("preflight");
     let quiesced = false;
     try {
+      await this.transition("preflight");
       let blockers = await this.inspectBlockers();
       if (blockers.length > 0) {
         const error = operationError("DATA_ROOT_MIGRATION_BUSY", "Data Root migration is blocked by active persistent work.");
@@ -130,9 +137,16 @@ export class DataRootMigrationCoordinator {
         dataRoot: targetLayout.dataRoot,
         generation,
         operationId,
+        ...(windowsIdentity && { windowsIdentity: await windowsIdentity(targetLayout.dataRoot) }),
         committedAt: this.clock()
       });
-      await this.transition("restartRequired", { restartRequired: true, receipt });
+      // The selector is now committed. A failed journal write must never
+      // reopen the previous root. initialize() reconciles this operation by ID.
+      try {
+        await this.transition("restartRequired", { restartRequired: true, receipt });
+      } catch {
+        this.operation = {...this.operation, phase:"restartRequired", restartRequired:true, receipt};
+      }
       return this.status();
     } catch (cause) {
       console.error(`[data-root-migration] operation=${operationId} phase=${this.operation?.phase ?? "unknown"} code=${cause?.code ?? "unknown"} error=${cause?.message ?? cause}`);

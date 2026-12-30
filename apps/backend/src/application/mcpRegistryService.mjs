@@ -499,9 +499,11 @@ export class McpRegistryService {
     return { ...await this.get(serverId), cleanupPending };
   }
 
-  async checkInstallation(serverId) {
+  async checkInstallation(serverId, expectedConfigRevision) {
     const server = await this.store.readMcpInstallationForUpdate(serverId);
     if (!server) throw registryError("MCP_SERVER_NOT_FOUND", "MCP Server not found.", 404);
+    if (expectedConfigRevision !== undefined && expectedConfigRevision !== server.configRevision)
+      throw registryError("MCP_CONFIG_STALE", "Configuration changed before check.", 409);
     if (server.lastCheckStatus === "authentication_required" && !server.credentialRef) return this.get(serverId);
     let credentials;
     try { credentials = server.credentialRef ? this.secretStore.get(server.credentialRef) : null; }
@@ -517,14 +519,15 @@ export class McpRegistryService {
         throw registryError("MCP_CREDENTIAL_MISSING", "MCP Server credential is unavailable.", 503);
       }
       const verified = await this.verify(config);
-      await this.store.mcpRecordCheckSuccess(serverId, checkedAt, verified);
+      await this.store.mcpRecordCheckSuccess(serverId, checkedAt, verified, server.configRevision);
     } catch (error) {
+      if (error?.code === "MCP_CONFIG_STALE") throw error;
       logError("mcp-registry.check", error, { serverId });
       const safeCode = ["MCP_CONNECTION_FAILED", "MCP_RUNTIME_TIMEOUT", "MCP_TOOLS_EMPTY",
         "MCP_TOOLS_TOO_MANY", "MCP_TOOL_SCHEMA_INVALID", "MCP_TOOL_NAME_CONFLICT",
         "MCP_CREDENTIAL_MISSING"].includes(error?.code)
         ? error.code : "MCP_CONNECTION_FAILED";
-      await this.store.mcpRecordCheckFailure(serverId, checkedAt, safeCode);
+      await this.store.mcpRecordCheckFailure(serverId, checkedAt, safeCode, server.configRevision);
     }
     return this.get(serverId);
   }
@@ -602,8 +605,8 @@ export class McpRegistryService {
 
   latestRuntimeEvent(serverId, stage, logicalSessionId = null) { return this.store.mcpLatestRuntimeEvent(serverId, stage, logicalSessionId); }
 
-  async remove(serverId) {
-    const removed = await this.store.mcpRemove(serverId, this.packageRoot);
+  async remove(serverId, expectedRevision) {
+    const removed = await this.store.mcpRemove(serverId, this.packageRoot, expectedRevision);
     const cleanupPending = (await this.drainCleanup({ serverId })) > 0;
     return { serverId, removed, cleanupPending };
   }

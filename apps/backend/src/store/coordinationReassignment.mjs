@@ -77,6 +77,7 @@ function followAssignment(dispatch,row) {
 export function routeUnavailable(dispatch, scope, row, child, request, reason) {
   const {store, childDelivery} = dispatch;
   if (dispatchPaused(dispatch,row)) return "paused";
+  if (JSON.parse(row.runtime_json ?? "{}").nativeRevision) return "unavailable";
   const latest = store.selectOne(`SELECT operation_id FROM child_session_delivery_operations
     WHERE child_worker_session_id=? AND state<>'superseded' ORDER BY rowid DESC LIMIT 1`,[child.id]);
   const operation = latest && childDelivery.getOperation(latest.operation_id);

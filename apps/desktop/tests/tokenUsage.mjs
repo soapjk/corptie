@@ -32,6 +32,10 @@ try {
   await picker.waitFor()
   const handle = await picker.elementHandle()
   const rect = await picker.boundingBox()
+  // With multiple granted targets no device is selected implicitly.
+  assert.equal(await picker.textContent(), '选择设备')
+  await click('目标设备')
+  await p.locator('.device-picker').getByRole('button',{name:/示例设备/}).click()
   await click('用量统计')
   const report = p.locator('.usage-report')
   await report.waitFor()

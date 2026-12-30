@@ -33,6 +33,28 @@ export class DeviceDirectory {
     }
   }
 
+  // An inbound workspace grant on the local host is independent of a connection
+  // claimed by this desktop. Discovery must never replace one with the other.
+  attach(source: Remote) {
+    const primary = this.primary.source
+    const server = source.serverID?.toLowerCase()
+    if (this.closed || !(primary instanceof Remote) || !primary.host.local || source.host.local || source.grant ||
+        !server || !z.uuid().safeParse(server) || primary.serverID?.toLowerCase() === server ||
+        this.routes.has(source.host.scope) || this.ids().includes('paired:' + server)) throw Error('TARGET_CHANGED')
+    this.routes.set(source.host.scope, { id: 'paired:' + server, kind: 'direct', hub: this.make(source) })
+    this.syncSubscriptions()
+  }
+  detach(scope: string) {
+    const route = this.routes.get(scope)
+    if (!route || route.hub === this.primary || route.kind !== 'direct') throw Error('TARGET_CHANGED')
+    this.drop(scope)
+    if (this.selection?.includes(route.id)) {
+      const remaining = this.selection.filter(id => id !== route.id)
+      this.save(remaining.length ? remaining : ['direct'])
+    }
+    this.syncSubscriptions()
+  }
+
   private save(value: Selection) {
     if (JSON.stringify(this.selection) === JSON.stringify(value)) return
     this.selection = value
@@ -60,8 +82,11 @@ export class DeviceDirectory {
     if (route.hub === this.primary) {
       this.complete = false
       this.error = cause
-      for (const row of this.routes.values()) this.offline(row, cause === 'authorization')
-    } else this.offline(route, cause === 'authorization')
+      for (const row of this.routes.values()) {
+        if (row.hub === this.primary || row.kind !== 'direct') this.offline(row, cause === 'authorization')
+      }
+    } else if (route.kind === 'direct' && cause === 'authorization') this.detach(scope)
+    else this.offline(route, cause === 'authorization')
   }
 
   private drop(scope: string) {
@@ -81,7 +106,7 @@ export class DeviceDirectory {
       if (this.closed) return
       const grants = new Map(found.map(row => [row.hostId, row]))
       for (const [scope, route] of this.routes) {
-        if (route.hub === this.primary) continue
+        if (route.kind === 'direct') continue
         const next = grants.get(route.id)
         const source = route.hub.source
         if (!next || !(source instanceof Remote) || source.grant?.principalId !== next.principalId) {
@@ -110,7 +135,7 @@ export class DeviceDirectory {
       // A failed directory read cannot turn an expired share into a live route,
       // or silently select the gateway in place of an explicit remote filter.
       for (const route of this.routes.values()) {
-        if (route.hub !== this.primary || this.error === 'authorization') this.offline(route, this.error === 'authorization')
+        if (route.kind !== 'direct' || (route.hub === this.primary && this.error === 'authorization')) this.offline(route, this.error === 'authorization')
       }
     }
   }
@@ -118,7 +143,7 @@ export class DeviceDirectory {
   private ids() { return [...this.routes.values()].map(row => row.id) }
   private async probe(refresh: boolean) {
     const routes = [...this.routes.values()].filter(({ id, hub, kind }) =>
-      kind !== 'projects' && kind !== 'demo' && (this.complete || hub === this.primary) &&
+      kind !== 'projects' && kind !== 'demo' && (this.complete || hub === this.primary || kind === 'direct') &&
       includes(this.selection, id) && (refresh || !hub.source.host.online))
     const worker = async () => {
       while (!this.closed && routes.length) {
@@ -127,6 +152,7 @@ export class DeviceDirectory {
         if (!(hub.source instanceof Remote)) continue
         try {
           await hub.source.refreshHealth()
+          if (this.routes.get(hub.source.host.scope) !== route) continue
           route.deferred = false
           if (hub.source.host.readOnly || !hub.source.host.messages) {
             hub.releaseAll()
@@ -134,6 +160,11 @@ export class DeviceDirectory {
           }
         } catch (e) {
           const denied = e instanceof Error && ['AUTH_REQUIRED','DEVICE_REVOKED','HOST_ACCESS_DENIED'].includes(e.message)
+          if (this.routes.get(hub.source.host.scope) !== route) continue
+          if (denied && route.kind === 'direct' && hub !== this.primary) {
+            this.detach(hub.source.host.scope)
+            continue
+          }
           this.offline(route, denied)
           if (hub === this.primary && denied) this.error = 'authorization'
         }

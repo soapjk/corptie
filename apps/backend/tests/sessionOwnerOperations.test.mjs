@@ -82,3 +82,96 @@ test("relay and gateway reject invalid scope, stale devices, browser writes and 
   assert.deepEqual(calls, []);
   assert.deepEqual(phone.calls, []);
 });
+
+test("inline turn review is owner-only and binds undo to a reviewed change", async () => {
+  const path = "/turns/turn:a/changes/";
+  const request = { expectedRoutingVersion:4 };
+  const { dispatch, sessionAPI } = fixture();
+  const version = "a".repeat(64);
+  assert.equal((await fixture({pairedDevice:true}).dispatch(path+"preview",request)).status,403);
+  assert.equal((await dispatch(path+"preview",request)).body.code,"CAPABILITY_UNSUPPORTED");
+  sessionAPI.supportsTurnChanges = () => true;
+  sessionAPI.manageTurnChanges = async (id, turn, action, context) => {
+    assert.equal(id,"session:a");
+    assert.equal(context.inline,true);
+    context.authorize();
+    if (action==="review") return {ok:true,preview:{paths:["a"],changeRevision:version,diff:"changed",
+      truncated:false,historical:false,undoAvailable:true,private:"hidden"}};
+    assert.equal(context.expectedChangeRevision,version);
+    return {ok:true};
+  };
+  const response = await dispatch(path+"preview",request);
+  assert.equal(response.body.changeRevision,version);
+  assert.equal(response.body.undoAvailable,true);
+  assert.ok(!("private" in response.body));
+  assert.equal((await dispatch(path+"undo-reviewed",{...request,expectedChangeRevision:"bad"})).status,400);
+  assert.equal((await dispatch(path+"undo-reviewed",{...request,expectedChangeRevision:version})).body.action,"undo-reviewed");
+});
+
+test("workspace history is paged, owner only, read only and projects no provider bindings or paths",async()=>{
+  const {sessionAPI,dispatch,gateway}=fixture();
+  const route="/workspace-history";
+  const logicalSession={logicalSessionId:"logical:a",legacySessionId:"session:a",activeBinding:{bindingId:"current"}};
+  sessionAPI.store.readClientSessionWorkspaceInventory=async()=>({logicalSession,history:[
+    ...Array.from({length:41},(_,i)=>({bindingId:"old:"+i,providerId:"engine",state:"historical",readOnly:true,
+      providerThreadId:"PRIVATE",boundCwd:"PRIVATE",createdAt:"today"})),
+    {bindingId:"current",state:"active",readOnly:false}
+  ]});
+  sessionAPI.store.readClientBindingSnapshot=async(session,logical,binding,{before})=>{
+    assert.deepEqual([session,logical,binding,before],["session:a","logical:a","old:1","last"]);
+    return {bindingId:binding,items:Array.from({length:41},(_,i)=>({id:"message:"+i,type:"agentMessage",text:"ok",rawMetadataJSON:'{"token":"PRIVATE"}'}))};
+  };
+  const get=path=>dispatch(route+path,{},"GET");
+  const list=await get("");
+  assert.equal(list.status,200);
+  assert.equal(list.body.history.length,40);
+  assert.equal(list.body.nextBefore,"old:1");
+  assert.doesNotMatch(JSON.stringify(list.body),/current|PRIVATE/);
+  assert.equal((await get("?before=old:1")).body.history.length,1);
+  const page=await get("?binding=old:1&before=last");
+  assert.equal(page.body.items.length,40);
+  assert.equal(page.body.nextBefore,"message:1");
+  assert.equal(page.body.readOnly,true);
+  assert.doesNotMatch(JSON.stringify(page.body),/PRIVATE|rawMetadata/);
+  assert.equal((await get("?binding=a&binding=b")).status,400);
+  assert.ok((await dispatch(route)).status>=400);
+  assert.equal(workspacePath("GET",root+route,false),false);
+  assert.equal(workspacePath("GET",root+route,true),true);
+  assert.equal(workspacePath("POST",root+route,true),false);
+  assert.equal(workspacePath("POST","/client/v1/worktrees/jobs/j/actions/decide-collision",true),true);
+  assert.equal(workspacePath("POST","/client/v1/worktrees/jobs/j/actions/decide-collision",false),false);
+  gateway.authenticateRequest=()=>({...desktop,desktopOwner:false,pairedDevice:true});
+  assert.equal((await get("")).status,403);
+  await assert.rejects(sessionAPI.workspaceHistory(desktop,"logical:a",new URLSearchParams(),()=>({...desktop,deviceId:"changed"})),
+    error=>error.code==="DEVICE_AUTH_CHANGED");
+});
+
+test("local external comparison requires the exact reviewed seat, routing version, file index and tool", async()=>{
+  const path="/turns/turn:a/changes/compare-reviewed";
+  const input={tool:"vscode",fileIndex:1,expectedChangeRevision:"a".repeat(64),confirmed:true,expectedRoutingVersion:4};
+  assert.equal(workspacePath("POST",root+path),false);
+  for (const actor of [remote,{...desktop,pairedDevice:true},{...desktop,desktopOwner:false}]) {
+    const {dispatch,calls}=fixture(actor);
+    assert.equal((await dispatch(path,input)).status,403);
+    assert.equal(calls.length,0);
+  }
+  const {dispatch,sessionAPI}=fixture();
+  sessionAPI.supportsTurnChanges=()=>true;
+  let calls=0;
+  sessionAPI.manageTurnChanges=async(id,turn,action,context)=>{
+    calls++;
+    assert.equal(id,"session:a");
+    assert.equal(action,"review");
+    assert.equal(turn,"turn:a");
+    assert.equal(context.inline,true);
+    assert.equal(context.expectedChangeRevision,input.expectedChangeRevision);
+    assert.deepEqual(context.localComparison,{tool:"vscode",fileIndex:1});
+    context.authorize();
+    return {ok:true,tool:"vscode",secret:"not returned"};
+  };
+  for(const update of [{tool:"another.exe"},{fileIndex:200},{fileIndex:-1},{confirmed:false},{expectedChangeRevision:"bad"},
+    {expectedRoutingVersion:3},{path:"private"}])assert.notEqual((await dispatch(path,{...input,...update})).status,200);
+  assert.equal(calls,0);
+  assert.deepEqual((await dispatch(path,input)).body,{schemaVersion:1,turnId:"turn:a",action:"compare-reviewed",tool:"vscode",fileIndex:1});
+  assert.equal(calls,1);
+});

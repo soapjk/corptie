@@ -1,3 +1,4 @@
+import { projectDeletionImpact } from "../domain/projectDeletionImpact.mjs";
 import { creationRoles, requireAvailableRole } from "./creationRoles.mjs";
 import { canManageSessionAutomation, validateSessionAutomation } from "../domain/projectSessionAutomation.mjs";
 import { validDeletionSelection } from "../domain/taskDeletionUser.mjs";
@@ -155,9 +156,12 @@ export async function clientProjectManagement(api, identity, projectId) {
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
   const canManage = !identity.sshWorkspace || identity.workspaceOwner === true;
-  const deleting = canManage && (await api.store.listWorkerSessionsByProject(project.id)).some(task => task.deletion_status === "deleting");
+  const tasks = canManage ? await api.store.listWorkerSessionsByProject(project.id) : [];
+  const deleting = tasks.some(task => task.deletion_status === "deleting");
   return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", tags: project.tags ?? [], status: project.status,
       sessionAutomation: project.sessionAutomation,
+      ...(canManage && identity.resourceWritesAllowed && commands.deleteProject && { deletionImpact: projectDeletionImpact(project, tasks) }),
+      ...(canManage && identity.resourceWritesAllowed && commands.projectGit && { maintenanceEditable: true }),
       ...(project.maintenanceBranch && { maintenanceBranch: project.maintenanceBranch, maintenanceBranchIsMain: project.maintenanceBranchIsMain }) },
     actions: { edit: action(true), manageAutomation: action(canManageSessionAutomation(identity), "HOST_OPERATION_UNAVAILABLE"),
       delete: action(canManage && !deleting, canManage ? "PROJECT_TASK_DELETING" : "HOST_OPERATION_UNAVAILABLE"),
@@ -255,6 +259,8 @@ export async function clientProjectCommand(api, identity, projectId, command, in
   if (!PROJECT_COMMANDS.includes(command)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
+  if (command === "delete" && (identity.resourceWritesAllowed === false || (identity.sshWorkspace && !identity.workspaceOwner)))
+    throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
   const fields = validateProjectCommand(command, input, project);
   if (fields.sessionAutomation && !canManageSessionAutomation(identity)) throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
   return execute(api, identity, revalidateIdentity, { kind: `project_${command}`,
@@ -275,10 +281,13 @@ export async function clientProjectCommand(api, identity, projectId, command, in
         const updated = await commands.updateProject(current.id, patch, sessionAutomation);
         return { projectId: current.id, name: updated?.name ?? fields.name ?? current.name };
       }
-      if ((await api.store.listWorkerSessionsByProject(current.id)).some(task => task.deletion_status === "deleting")) {
+      const tasks = await api.store.listWorkerSessionsByProject(current.id);
+      if (fields.expectedImpact && fields.expectedImpact !== projectDeletionImpact(current, tasks).stamp)
+        throw deviceError("PROJECT_IMPACT_CHANGED", 409);
+      if (tasks.some(task => task.deletion_status === "deleting")) {
         throw Object.assign(new Error("PROJECT_TASK_DELETING"), { code: "PROJECT_TASK_DELETING", status: 409 });
       }
-      await commands.deleteProject(current.id);
+      await commands.deleteProject(current.id, fields.expectedImpact);
       return { projectId: current.id };
     } });
 }
@@ -340,6 +349,11 @@ async function validateWorkerSessionCommand(api, task, command, input) {
 
 function validateProjectCommand(command, input, project) {
   const code = "INVALID_PROJECT_COMMAND";
+  if (command === "delete" && input && Object.hasOwn(input, "expectedImpact")) {
+    knownFields(input, ["requestId", "expectedImpact"], code);
+    if (typeof input.expectedImpact !== "string" || !/^[a-f0-9]{64}$/.test(input.expectedImpact)) throw deviceError(code,400);
+    return { expectedImpact: input.expectedImpact };
+  }
   if (command === "delete" || command === "repair-local-state") {
     knownFields(input, ["requestId"], code);
     return {};

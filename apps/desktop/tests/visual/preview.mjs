@@ -25,7 +25,7 @@ export async function renderer() {
     files.set(file.type === 'chunk' ? '/ui.js' : '/ui.css', contents)
     hash.update(contents)
   }
-  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, twin = false, archive = false, issue, login = false, tokenUsage, conversation } = {}) {
+  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, twin = false, archive = false, issue, login = false, tokenUsage, conversation, windowsHost = false, otherProjectHost = false, timingTest = false } = {}) {
     const p = await browser.newPage({viewport:{width,height}, locale:'zh-CN', timezoneId:'Asia/Shanghai',
       colorScheme:dark ? 'dark' : 'light', reducedMotion:'reduce', serviceWorkers:'block'})
     p.setDefaultTimeout(3500)
@@ -53,8 +53,11 @@ export async function renderer() {
     if (archive) await source.changeSession('corptie-3',{action:'archive',archived:true})
     const hub = new Hub(source, () => {})
     p.on('close', () => hub.close())
-    const host = tokenUsage ? { ...source.host, name:'示例设备', demo:false } : source.host
-    const devices = [{ ...host, id: 'preview', kind: tokenUsage ? 'direct' : 'demo' }]
+    const host = windowsHost ? {...source.host,name:'本机测试设备',demo:false,local:true,controls:true,
+      messages:true,automationOptions:timingTest,localCollaboration:true,inspectorWrite:true,projectManagement:true,sessionCleanup:true} : tokenUsage ? { ...source.host, name:'示例设备', demo:false } : source.host
+    const devices = [{ ...host, id: 'preview', kind: tokenUsage || windowsHost ? 'direct' : 'demo' }]
+    if (otherProjectHost) devices.push({...host,id:'remote',scope:'second',name:'远端测试主机',kind:'direct',
+      local:false,projectCreation:true,localCollaboration:false,sessionCleanup:false})
     if (twin) devices.push({ ...host, id:'second', scope:'second', name:'另一台开发机', kind:'workspace', controls:true })
     if (multi) devices.push(
       { name:'测试共享设备', id:'shared', scope:'shared', kind:'projects', online:true, readOnly:true, search:false },
@@ -80,6 +83,10 @@ export async function renderer() {
       composer: id => hub.channel(1,rawID(id)).composer(rawID(id),null),
       theme: () => {}, acknowledge: () => {}, floatingState: () => false, preferences: () => ({})
     }
+    if (windowsHost) {
+      const {windowsFixture} = await import('./windowsFixture.mjs')
+      Object.assign(view,windowsFixture(host))
+    }
     if (tokenUsage) view.tokenUsage = tokenUsage
     view.control = (scope, ...args) => {
       if (!devices.some(d => d.scope === scope)) throw Error('TARGET_CHANGED')
@@ -95,6 +102,23 @@ export async function renderer() {
         if (scope === 'second' && name === 'resource') return { ...value, resource:{ ...value.resource, title:'第二台 · ' + value.resource.title } }
         return value
       }
+    if (timingTest) {
+      view.schedule = async (scope,input)=>{
+        if (scope !== host.scope || input.timezone !== 'America/New_York' || input.runAt !== '2030-03-10T08:30:00.000Z' ||
+            input.expiresAt !== '2030-03-11T08:30:00.000Z') throw Error('INCORRECT_SCHEDULE')
+        await source.management.schedule(scope,input)
+        const task = await source.management.automation('scheduled:'+input.requestId)
+        Object.assign(task,{timezone:input.timezone,canEdit:true,missedPolicy:'skip'})
+      }
+      view.automationAction = async (scope,input)=>{
+        const task = await source.management.automation(input.id)
+        if (scope !== host.scope || input.action !== 'edit' || task.resourceVersion !== input.expectedResourceVersion ||
+            input.edit?.timezone !== 'Asia/Shanghai' || input.edit.runAt !== '2030-03-09T20:30:00.000Z' ||
+            input.edit.expiresAt !== '2030-03-10T20:30:00.000Z') throw Error('INCORRECT_EDIT')
+        Object.assign(task,{...input.edit,nextRunAt:input.edit.runAt,resourceVersion:task.resourceVersion+1})
+        return 'active'
+      }
+    }
     await p.exposeFunction('previewRead', (name,args) => {
       if (!Object.hasOwn(view,name)) throw Error('NOT_SUPPORTED')
       return view[name](...args)

@@ -1,7 +1,6 @@
 import {isMainThread} from 'node:worker_threads';
 import {createHash} from 'node:crypto';
-import {isAbsolute,resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {messageResourcePath} from '../application/messageResourcePath.mjs';
 import {messageResourceLinks,parseArtifactDestination} from '../application/messageResourceLinks.mjs';
 const fail=code=>{throw Object.assign(new Error('Message resource is unavailable or not permitted.'),{code,statusCode:code==='CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID'?409:404});};
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -22,10 +21,9 @@ function authority(store,reference,itemId,code){
   return {session,item,route:{logicalSessionId:logical.logicalSessionId,bindingId:binding?.bindingId??null,routingVersion:logical.routingVersion}};
 }
 function absolute(value,cwd,code){
-  let path;
-  try{path=value.startsWith('file:')?fileURLToPath(value):/^[a-z][a-z0-9+.-]*:/i.test(value)?null:decodeURIComponent(value);}catch{fail(code);}
-  if(!path||!isAbsolute(path)&&(!cwd||!isAbsolute(cwd)))fail(code);
-  return resolve(...(isAbsolute(path)?[path]:[cwd,path]));
+  const path = messageResourcePath(value, cwd);
+  if (!path) fail(code);
+  return path;
 }
 function checked(result,expected,code){const fingerprint=digest(result);if(expected&&expected!==fingerprint)fail(code);return {...result,fingerprint};}
 export function createMessageResourceDomain(store){

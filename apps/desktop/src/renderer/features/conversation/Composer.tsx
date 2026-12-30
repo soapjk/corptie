@@ -1,7 +1,7 @@
 import { memo, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from 'react'
-import { ArrowUp, AtSign, CalendarClock, Check, CircleStop, ImagePlus, Square, X } from 'lucide-react'
+import { ArrowUp, AtSign, CalendarClock, Check, CircleStop, ImagePlus, Scissors, Square, X } from 'lucide-react'
 import type { Feed, ImageDraft, Mention, Project, Session } from '../../../bridge/api'
-import { cn, explain, IconButton } from '../../ui/common'
+import { cn, explain, IconButton, Modal, useLoad, Status } from '../../ui/common'
 import { ModelPicker } from './ModelPicker'
 import { kindNames, Mentions, UsageButton } from './ComposerOptions'
 import { VoiceRecorder, type Recording } from './VoiceRecorder'
@@ -15,11 +15,17 @@ function subscribe(fn: () => void) {
   listeners.add(fn)
   return () => { listeners.delete(fn) }
 }
-export function clearDrafts() { drafts.clear() }
+export function clearDrafts(scope?: string) {
+  if (!scope) drafts.clear()
+  else for (const key of drafts.keys()) if (key.startsWith(scope + '/')) drafts.delete(key)
+  for (const fn of listeners) fn()
+}
 // Seed only a newly acknowledged, device-scoped session in this renderer.
-// Opening a session never sends its draft or overwrites an existing one.
-export function seedDraft(key: string, text: string) {
-  if (text.trim() && !drafts.has(key)) save(key, { ...empty, text })
+// Only an explicit create-and-send intent can claim this exact, unchanged draft.
+export function seedDraft(key: string, text: string, files:File[]) {
+  if ((!text.trim() && !files.length) || drafts.has(key)) return false
+  save(key, { ...empty, text, files })
+  return true
 }
 function save(key: string, value: Draft) {
   if (value.text || value.files.length || value.request || value.mentions.length || value.voice || value.runAt != null)
@@ -49,13 +55,47 @@ function Thumbnail({ file }: { file: File }) {
   return <img alt={file.name} src={url}/>
 }
 
-export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
+export function imageIssue(existing:File[], incoming:File[], audio = false) {
+  if (existing.length + incoming.length + Number(audio) > 8 ||
+      incoming.some(f => !f.size || f.name.length > 256 || !/^image\/(png|jpeg|webp|gif)$/.test(f.type)) ||
+      [...existing,...incoming].reduce((total,f) => total + f.size,0) > 20 * 1024 * 1024)
+    return '最多 8 个附件。图片支持 PNG、JPEG、GIF 和 WebP，合计不超过 20 MB。'
+  return ''
+}
+export function ImagePicker({disabled,attach,editor,fail}:{
+  disabled:boolean;attach:(files:File[])=>void;editor:{current:HTMLTextAreaElement|null};fail:(message:string)=>void
+}) {
+  const [snipping,setSnipping] = useState(false)
+  async function snip() {
+    if (disabled || snipping || !editor.current) return
+    const target = editor.current
+    target.focus()
+    setSnipping(true)
+    try { await window.desktop.snip() }
+    catch { if (target.isConnected) fail('未能启动截图工具。请按 Win + Shift + S 截图，然后按 Ctrl + V 粘贴。') }
+    finally { setSnipping(false) }
+  }
+  const input = useRef<HTMLInputElement>(null)
+  return <>
+    <input ref={input} hidden type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif"
+      onChange={e => { attach([...(e.target.files ?? [])]); e.currentTarget.value = '' }}/>
+    {document.documentElement.dataset.platform === 'win32' &&
+      <IconButton label="截图，完成后按 Ctrl + V 粘贴" disabled={disabled || snipping} onClick={snip}><Scissors size={16}/></IconButton>}
+    <IconButton label="添加图片" disabled={disabled} onClick={() => input.current?.click()}><ImagePlus size={17}/></IconButton>
+  </>
+}
+export function DraftImages({files,disabled,change}:{files:File[];disabled:boolean;change:(files:File[])=>void}) {
+  return files.map((file,i) => <button type="button" key={i} aria-label={'移除图片 ' + file.name} disabled={disabled}
+    onClick={() => change(files.filter((_, j) => i !== j))}><Thumbnail file={file}/><X size={12}/></button>)
+}
+export function Composer({ floating, claimFirst, ref, feed, quick, demo, sent, projects, sessions }: {
+  floating?:boolean
+  claimFirst?: (key: string, text: string, files:File[]) => boolean
   ref: Ref<Insert>; feed: Feed; quick: string[]; demo: boolean; sent: () => void
   projects: Project[]; sessions: Session[]
 }) {
   const key = feed.sessionId
   const input = useRef<HTMLTextAreaElement>(null)
-  const picker = useRef<HTMLInputElement>(null)
   const draft = useSyncExternalStore(subscribe, () => drafts.get(key) ?? empty)
   const { text, files, mentions, voice, request, runAt } = draft
   const [error, fail] = useState('')
@@ -63,34 +103,38 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
   const [recording, record] = useState(false)
   const [stopping, stop] = useState<string>()
   const [mentionAt, show] = useState<number>()
+  const [slash, confirmSlash] = useState<{ name: string; arguments: string; text: string }>()
   const [sentOnce, setSent] = useState(false)
   const composing = useRef(false)
   const { actions, active, sessionId, live } = feed
   const locked = !live || busy || recording || !!request || !!actions.configuring || !actions.send
   const scheduled = runAt !== undefined
-  const filesSize = files.reduce((n,f) => n + f.size, 0)
-  const canMention = !locked && !scheduled && actions.mentions && mentions.length < 8
+  const canMention = !floating && !locked && !scheduled && actions.mentions && mentions.length < 8
   function edit(patch: Partial<Draft>) {
     const current = drafts.get(key) ?? empty
     if (!current.request && !busy) save(key, { ...current, ...patch })
   }
-  useImperativeHandle(ref, () => (value: string, quote: boolean) => {
-    if (request || busy) { fail('请先确认上一条消息的发送结果。'); return }
-    const next = (text ? text + '\n\n' : '') + (quote ? value.split('\n').map(line => '> ' + line).join('\n') + '\n\n' : value)
+  useImperativeHandle(ref, () => (value: string, quote: boolean, restored?: File[]) => {
+    const current = drafts.get(key) ?? empty
+    if (current.request || busy || recording || composing.current) { fail('请先结束当前输入或确认上一条消息的发送结果。'); return }
+    if (restored?.length) {
+      if (!actions.images || current.runAt != null) { fail('当前发送方式不支持图片，原草稿已保留。'); return }
+      const issue = imageIssue(current.files, restored, !!current.voice)
+      if (issue) { fail(issue); return }
+    }
+    const next = current.text + (current.text && value ? '\n\n' : '') + (quote ? value.split('\n').map(line => '> ' + line).join('\n') + '\n\n' : value)
     if (next.length > 16000) { fail('加入内容后超过 16,000 字，请选取其中一部分复制。'); return }
-    edit({ text: next })
+    fail('')
+    edit({ text: next, files: restored?.length ? current.files.concat(restored) : current.files })
     input.current?.focus()
     requestAnimationFrame(() => input.current?.setSelectionRange(next.length, next.length))
   })
   function attach(incoming: File[]) {
     if (!incoming.length || locked) return
+    if (floating) { fail('请在主窗口添加附件。'); return }
     if (!actions.images || scheduled) { fail('当前发送方式不支持图片。'); return }
-    if (incoming.length + files.length + Number(!!voice) > 8 ||
-        incoming.some(f => !f.size || f.name.length > 256 || !/^image\/(png|jpeg|webp|gif)$/.test(f.type)) ||
-        incoming.reduce((n, f) => n + f.size, filesSize) > 20 * 1024 * 1024) {
-      fail('最多 8 个附件。图片支持 PNG、JPEG、GIF 和 WebP，合计不超过 20 MB。')
-      return
-    }
+    const issue = imageIssue(files,incoming,!!voice)
+    if (issue) {fail(issue); return}
     fail('')
     edit({ files: files.concat(incoming) })
   }
@@ -104,8 +148,18 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
       input.current.focus()
     }
   }
-  async function send(value = text) {
+  async function send(value = text, confirmed = false) {
     if (locked || composing.current || (!value.trim() && !files.length && !voice) || drafts.get(key)?.request) return
+    const command = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(value.trim())
+    if (command && !demo) {
+      if (floating) { fail('请在主窗口确认斜杠命令。'); return }
+      if (voice || files.length || mentions.length || scheduled) { fail('请单独发送斜杠命令。'); return }
+      if (!confirmed) {
+        confirmSlash({ name: command[1].toLowerCase(), arguments: command[2] ?? '', text: value })
+        return
+      }
+    }
+    if (files.length && (!actions.images || scheduled)) { fail('当前发送方式不支持图片。草稿已保留，可移除图片后再发送。'); return }
     if (voice && !actions.audio) { fail('设备未开放语音，请移除录音后重试。'); return }
     if (scheduled && !(Date.parse(runAt) > Date.now())) { fail('请选择未来的发送时间。'); return }
     if (voice && actions.model !== voice.model) { fail('模型已变更，请切回录音时的模型或移除语音。'); return }
@@ -115,7 +169,9 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
     try {
       const images = await Promise.all(files.map(readImage))
       if (drafts.get(key)?.request !== requestId) return
-      await window.desktop.command(sessionId, { op: 'send', requestId, text: value, images,
+      if (command && confirmed && !demo) {
+        await window.desktop.sessionAction(sessionId, { op: 'slash', name: command[1].toLowerCase(), arguments: command[2] ?? '', confirmed: true, requestId })
+      } else await window.desktop.command(sessionId, { op: 'send', requestId, text: value, images,
         ...(mentions.length && { mentions }), ...(voice && { voice }),
         ...(scheduled && { schedule: { runAt: new Date(runAt).toISOString() } }) })
       complete(requestId, true)
@@ -135,6 +191,11 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
     } catch { fail('暂未获取回执，请核对会话后再操作。') }
     finally { setBusy(false) }
   }
+  useEffect(() => {
+    if (!claimFirst || !live) return
+    if (claimFirst(key, text, files) && !locked && !voice && !mentions.length && !scheduled && !active)
+      void send()
+  }, [claimFirst, key, live])
   async function interrupt() {
     if (!active || !actions.stop || !live || stopping === active) return
     stop(active); fail('')
@@ -145,16 +206,17 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
     e.preventDefault()
     attach([...e.dataTransfer.files])
   }}>
+    {slash && <SlashConfirmation id={key} command={slash} close={() => confirmSlash(undefined)}
+      run={() => { confirmSlash(undefined); void send(slash.text, true) }}/>}
     {(error || (request && !busy)) && <div className="warning" role="alert">{error || '发送结果待确认。'}
       {request && <button disabled={busy} onClick={lookup}>查询回执</button>}</div>}
     {!actions.send && !active && live && <div className="muted">此设备当前不允许发送消息</div>}
-    {quick.length > 0 && <div className="quick">{quick.map((s, i) => <button key={i}
+    {!floating && quick.length > 0 && <div className="quick">{quick.map((s, i) => <button key={i}
       disabled={locked || !!text || !!files.length || !!voice || scheduled || !!mentions.length}
       title={s} onClick={() => void send(s)}>{s}</button>)}</div>}
     <div className="composer">
       {(!!files.length || !!mentions.length || !!voice || scheduled) && <div className="draft-files">
-        {files.map((file, i) => <button key={i} aria-label={'移除图片 ' + file.name} disabled={busy || !!request}
-          onClick={() => edit({ files: files.filter((_, j) => i !== j) })}><Thumbnail file={file}/><X size={12}/></button>)}
+        <DraftImages files={files} disabled={busy || !!request} change={next => edit({files:next})}/>
         {mentions.map((m, i) => <button key={i} disabled={busy || !!request}
           onClick={() => edit({ mentions: mentions.filter((_, j) => i !== j) })}>
           <span className="clip">{kindNames[m.targetType]} · @{m.displayName}</span><X size={12}/></button>)}
@@ -164,7 +226,7 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
           onChange={e => edit({ runAt: e.target.value })}/>
           <IconButton label="取消定时" onClick={() => edit({ runAt: undefined })}><X size={13}/></IconButton></>}
       </div>}
-      <textarea ref={input} rows={1} maxLength={16000} placeholder={demo ? '输入消息，体验本地演示…' : '输入消息…'}
+      <MessageInput ref={input} maxLength={16000} placeholder={floating ? '输入消息，按 Enter 发送…' : demo ? '输入消息，体验本地演示…' : '输入消息…'}
         aria-label="消息" value={text} readOnly={busy || !!request} onChange={e => {
           const { value, selectionStart } = e.currentTarget
           edit({ text: value })
@@ -172,16 +234,10 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
             show(selectionStart - 1)
         }}
         onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
-        onKeyDown={e => {
-          if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
-          e.preventDefault()
-          if (!composing.current && !e.repeat) void send()
-        }}
+        submitMessage={()=>{if (!composing.current) void send()}}
         onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); attach([...e.clipboardData.files]) } }}/>
-      <div className={cn('tools', recording && 'recording')}>
-        <input ref={picker} hidden type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif"
-          onChange={e => { attach([...(e.target.files ?? [])]); e.currentTarget.value = '' }}/>
-        <IconButton label="添加图片" disabled={locked || !actions.images || scheduled} onClick={() => picker.current?.click()}><ImagePlus size={17}/></IconButton>
+      {!floating && <div className={cn('tools', recording && 'recording')}>
+        <ImagePicker disabled={locked || !actions.images || scheduled || files.length + Number(!!voice) >= 8} attach={attach} editor={input} fail={fail}/>
         {actions.mentions && <IconButton label="提及" disabled={!canMention} onClick={() => show(-1)}><AtSign size={16}/></IconButton>}
         <ModelPicker id={sessionId} actions={actions} active={active} live={live} disabled={busy || recording || !!request || !!voice}/>
         <UsageButton id={sessionId} actions={actions} live={live}/>
@@ -194,7 +250,7 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
         {active && actions.stop ? <IconButton label="停止当前轮次" className="send" disabled={!live || stopping === active} onClick={interrupt}><Square size={12} fill="currentColor"/></IconButton> :
           <IconButton label={scheduled ? '确认定时发送' : '发送'} className="send" disabled={locked || (!text.trim() && !files.length && !voice)} onClick={() => void send()}>
             {sentOnce ? <Check size={17}/> : scheduled ? <CalendarClock size={17}/> : <ArrowUp size={18}/>}</IconButton>}
-      </div>
+      </div>}
     </div>
     {mentionAt !== undefined && <Mentions id={sessionId} projects={projects} sessions={sessions} selected={mentions}
       close={() => show(undefined)} pick={m => {
@@ -204,4 +260,29 @@ export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
         requestAnimationFrame(() => input.current?.focus())
       }}/>}
   </div>
+}
+
+function SlashConfirmation({ id, command, close, run }: {
+  id: string; command: { name: string; arguments: string; text: string }; close: () => void; run: () => void
+}) {
+  const [attempt, retry] = useState(0)
+  const { value, error } = useLoad(() => window.desktop.sessionAction(id, { op:'catalog' }), id + '/' + attempt)
+  const found = value?.kind === 'catalog' ? value.commands.find(c => c.name === command.name) : undefined
+  return <Modal label="确认会话命令" close={close}><div className="operation-panel">
+    <strong>{command.text}</strong>
+    {!value ? <Status error={error} retry={() => retry(v => v + 1)}/> : found ? <>
+      <span>{found.summary}</span><small>{found.usage}</small>
+      {!found.available && <span className="warning">{found.reason || '当前会话无法使用该命令'}</span>}
+    </> : <p>主机未提供此命令，消息未发送。</p>}
+    <footer><button onClick={close}>取消</button>
+      <button disabled={!found?.available} className="primary" onClick={run}>执行命令</button></footer>
+  </div></Modal>
+}
+
+export function MessageInput({submitMessage,...props}:React.ComponentPropsWithRef<'textarea'> & {submitMessage:()=>void}) {
+  return <textarea {...props} rows={1} onKeyDown={e=>{
+    if(e.key!=='Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode===229)return
+    e.preventDefault()
+    if(!e.repeat)submitMessage()
+  }}/>
 }

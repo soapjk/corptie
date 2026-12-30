@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, realpath, rm, open, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { constants } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -19,7 +19,7 @@ export async function inspectCollision(manager, path, source, head, files) {
   const root=await realpath(path), entries=[];
   for (const name of files) {
     const full=resolve(root,name);
-    if (await realpath(dirname(full)).catch(()=>null)!==dirname(full)) return null;
+    if (!full.startsWith(root+sep) || await realpath(dirname(full)).catch(()=>null)!==dirname(full)) return null;
     const stat=await lstat(full);
     // Special files and directory collisions require a manual merge.
     if(!stat.isFile()) return null;
@@ -37,10 +37,13 @@ export async function inspectCollision(manager, path, source, head, files) {
 
 export async function readMergeText(manager,review,name) {
   const limit=64*1024, root=await realpath(review.targetPath), path=resolve(root,name);
-  if(!path.startsWith(root+"/") || await realpath(dirname(path))!==dirname(path))throw stale();
+  if(!path.startsWith(root+sep) || await realpath(dirname(path))!==dirname(path))throw stale();
+  const original=await lstat(path);
+  if(!original.isFile())throw stale();
   const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try {
     const stat=await file.stat();
+    if(stat.dev!==original.dev || stat.ino!==original.ino)throw stale();
     const spec=review.source+":"+name;
     const size=Number((await manager.gitOutput(root,["cat-file","-s",spec])).trim());
     const unavailable=()=>Object.assign(new Error("此文件无法在文本编辑器中合并，请选择文件版本或在工作区合并。"),{code:"COLLISION_TEXT_UNAVAILABLE",statusCode:409});

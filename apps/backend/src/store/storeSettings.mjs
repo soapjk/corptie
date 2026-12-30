@@ -69,6 +69,20 @@ export class StoreSettings {
     return result;
   }
 
+  // Desktop approval pins directory identities separately from the shared
+  // settings DTO. Neither paired clients nor a path-only edit may grant one.
+  updateGatewayAccess(trustedWorkspaces, decisions, check) {
+    const write = async () => {
+      await check();
+      const gateway = normalizeGatewaySettings({trustedWorkspaces});
+      await this.writeConfig({...this.config, gateway, windowsGatewayAccess:decisions});
+      Object.assign(this.config, {gateway, windowsGatewayAccess:decisions});
+    };
+    const result = (this.pendingWrite ?? Promise.resolve()).then(write);
+    this.pendingWrite = result.catch(() => {});
+    return result;
+  }
+
   async commitSettings(input, check) {
     assertSettingsFields(input);
     // Older clients include this retired preference in every settings patch.

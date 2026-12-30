@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,12 +7,17 @@ import test from "node:test";
 import { ArtifactService } from "../src/application/artifactService.mjs";
 import { DataRootMigrationCoordinator } from "../src/runtime/dataRootMigrationCoordinator.mjs";
 import { defaultCorptieDataRoot, resolveDataRootLayout } from "../src/runtime/dataRootLayout.mjs";
+import { BackendRuntimeMaintenance } from "../src/application/backendRuntimeMaintenance.mjs";
+import { windowsDataRoot } from "../src/runtime/windowsDataRoot.mjs";
+import { selectedWorkspaceLayout } from "../src/runtime/windowsWorkspaceControl.mjs";
+import { checkWindowsDataLinks } from "../src/runtime/dataRootDatabaseOperations.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 async function fixture(options = {}) {
-  const directory = await mkdtemp(join(os.tmpdir(), "corptie-data-root-"));
-  const sourceRoot = join(directory, "source");
-  const selectorPath = join(directory, "bootstrap", "data-root.json");
+  const temp = await mkdtemp(join(os.tmpdir(), "corptie-data-root-"));
+  const directory = options.windows ? await realpath(temp) : temp;
+  const sourceRoot = join(directory, options.windows ? "backend" : "source");
+  const selectorPath = join(options.windows ? sourceRoot : join(directory, "bootstrap"), "data-root.json");
   const store = new CorptieStore({
     dataRoot: sourceRoot,
     rootSelectionPath: selectorPath,
@@ -97,6 +102,9 @@ test("a failed old-root resume keeps admission closed until restart", async () =
     assert.equal(f.store.db.writeBlocked, true);
     assert.equal(JSON.parse(await readFile(f.selectorPath, "utf8")).dataRoot, f.sourceRoot);
     await assert.rejects(f.coordinator.migrate(join(f.directory, "another")), { code: "DATA_ROOT_MIGRATION_IN_PROGRESS" });
+    const nextBoot = new DataRootMigrationCoordinator({store:f.store, selectionPath:f.selectorPath});
+    assert.equal((await nextBoot.initialize()).restartRequired, false);
+    assert.equal(nextBoot.status().phase, "failed");
   } finally {
     f.store.setWritesBlocked(false);
     f.store.migrationInProgress = false;
@@ -332,4 +340,93 @@ test("Store refuses direct hot rebinding and rejects unknown path fields", async
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
   }
+});
+
+test("Windows migration binds one native choice, closes admission and resumes at the committed selector after a journal failure", async t => {
+  const maintenance = new BackendRuntimeMaintenance();
+  let busy = true, sharing = true;
+  let bridge;
+  const f = await fixture({windows:true, quiesce:async()=>{
+    assert.equal(bridge.status().moving, true);
+    assert.equal(bridge.status().phase, "quiescing");
+    assert.throws(()=>maintenance.assertCanExecute(), {code:"BACKEND_MAINTENANCE"});
+    await assert.rejects(bridge.command({action:"preview",path:f.directory}), {code:"DATA_ROOT_MIGRATION_IN_PROGRESS"});
+  }});
+  t.after(async()=>{
+    f.store.setWritesBlocked(false);
+    f.store.migrationInProgress = false;
+    await f.store.close();
+    await rm(f.directory,{recursive:true,force:true});
+  });
+  f.coordinator.requiresNativeSelection = true;
+  await assert.rejects(f.coordinator.migrate(join(f.directory,"forged")),{code:"DATA_ROOT_LOCAL_REQUIRED"});
+  bridge = windowsDataRoot({coordinator:f.coordinator,maintenance,
+    blocked:()=>sharing,inspect:async()=>busy ? [{kind:"running",count:1}] : []});
+  assert.equal((await selectedWorkspaceLayout(f.directory)).dataRoot, f.sourceRoot);
+  assert.equal((await bridge.command({action:"status"})).phase,"idle");
+  await assert.rejects(bridge.command({action:"preview",path:f.sourceRoot}),{code:"DATA_ROOT_NESTED"});
+  const preview = ()=>bridge.command({action:"preview",path:f.directory});
+  const move = token=>bridge.command({action:"move",token,confirmed:true});
+  const first = await preview();
+  await mkdir(first.container,{mode:0o700});
+  const second = await preview();
+  await assert.rejects(move(first.token),{code:"TARGET_CHANGED"});
+  await assert.rejects(bridge.command({action:"move",token:second.token}),{code:"TARGET_CHANGED"});
+  await assert.rejects(move(second.token),{code:"DATA_ROOT_MIGRATION_BUSY"});
+  sharing = false;
+  await assert.rejects(move(second.token),{code:"TARGET_CHANGED"});
+  await assert.rejects(move((await preview()).token),{code:"DATA_ROOT_MIGRATION_BUSY"});
+  assert.equal(maintenance.active,false);
+  busy = false;
+  const transition = f.coordinator.transition.bind(f.coordinator);
+  f.coordinator.transition = async(phase,patch)=>{
+    if(phase==="restartRequired")throw Object.assign(new Error("journal full"),{code:"ENOSPC"});
+    return transition(phase,patch);
+  };
+  const receipt = await move((await preview()).token);
+  assert.equal(receipt.phase,"restartRequired");
+  assert.equal(receipt.restartRequired,true);
+  assert.equal(receipt.target,first.target);
+  assert.equal(f.store.db.writeBlocked,true);
+  assert.equal(maintenance.active,true);
+  assert.equal(bridge.status().moving,false);
+  await assert.rejects(move(first.token),{code:"DATA_ROOT_MIGRATION_IN_PROGRESS"});
+  assert.equal((await selectedWorkspaceLayout(f.directory)).dataRoot, first.target);
+  assert.equal((await readFile(f.store.layout.databasePath)).length > 0,true);
+  const restarted = new DataRootMigrationCoordinator({store:f.store,selectionPath:f.selectorPath});
+  assert.equal((await restarted.initialize()).phase,"completed");
+  assert.equal(restarted.status().operationId, receipt.operationId);
+  await rename(first.target,first.target+"-offline");
+  await assert.rejects(selectedWorkspaceLayout(f.directory), {code:"ENOENT"});
+  await mkdir(first.target);
+  await assert.rejects(selectedWorkspaceLayout(f.directory), {code:"DATA_ROOT_TARGET_CHANGED"});
+  await rename(f.selectorPath,f.selectorPath+".lost");
+  await assert.rejects(selectedWorkspaceLayout(f.directory), {code:"DATA_ROOT_SELECTION_MISSING"});
+});
+
+test("Windows preflight checks registered paths on the current schema and isolates similarly named directories", async t => {
+  const f = await fixture();
+  t.after(async()=>{await f.store.close();await rm(f.directory,{recursive:true,force:true});});
+  const root = "C:/用户/Corptie";
+  const schema = {prepare:sql=>({iterate:()=>f.store.selectAll(sql)})};
+  checkWindowsDataLinks(schema,root);
+  const sample = path=>({prepare:()=>({iterate:()=>[{path}]})});
+  checkWindowsDataLinks(sample(root+"-other/skill"),root);
+  checkWindowsDataLinks(sample("D:/用户/Corptie"),root);
+  assert.throws(()=>checkWindowsDataLinks(sample("c:/用户/CORPTIE/worktrees/one"),root),
+    {code:"DATA_ROOT_ATTACHED_PATHS"});
+});
+
+test("failure writing the initial migration journal keeps the current Windows root writable", async t => {
+  const f=await fixture({windows:true});
+  t.after(async()=>{await f.store.close();await rm(f.directory,{recursive:true,force:true});});
+  const transition=f.coordinator.transition.bind(f.coordinator);
+  f.coordinator.transition=async(phase,patch)=>{
+    if(phase==="preflight")throw Error("disk full");
+    return transition(phase,patch);
+  };
+  await assert.rejects(f.coordinator.migrate(join(f.directory,"other")),{code:"DATA_ROOT_MIGRATION_FAILED"});
+  assert.equal(f.coordinator.isMaintaining(),false);
+  assert.equal(f.store.db.writeBlocked,false);
+  assert.equal((await selectedWorkspaceLayout(f.directory)).dataRoot,f.sourceRoot);
 });

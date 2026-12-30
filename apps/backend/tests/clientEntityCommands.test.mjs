@@ -361,3 +361,24 @@ test("deletion confirmation omits process information from the paired client", a
     assert.equal(JSON.stringify(plan).includes("secret"), false);
   } finally { await f.close(); }
 });
+
+test("project deletion review is scoped, redacted and rejected after membership changes", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const api=f.make(), identity={...projects,resourceWritesAllowed:true};
+  const management=actor=>api.projectManagement(actor,"work:test");
+  assert.equal((await management({...identity,sshWorkspace:true})).project.deletionImpact,undefined);
+  const impact=(await management(identity)).project.deletionImpact;
+  assert.equal(impact.tasks,1);
+  assert.deepEqual(Object.keys(impact).sort(),["archived","stamp","tasks"]);
+  f.store.deleteSession(f.task.id);
+  f.store.deleteWorkerSession(f.task.id);
+  const command = {requestId:"req_project_delete_1",expectedImpact:impact.stamp};
+  const result=await api.projectCommand(identity,"work:test","delete",command);
+  assert.equal(result.errorCode,"PROJECT_IMPACT_CHANGED");
+  assert.equal(f.calls.filter(([name])=>name==="deleteProject").length,0);
+  const latest=(await management(identity)).project.deletionImpact;
+  assert.equal(latest.tasks,0);
+  const receipt=await api.projectCommand(identity,"work:test","delete",{...command,requestId:"req_project_delete_2",expectedImpact:latest.stamp});
+  assert.equal(receipt.status,"completed");
+});

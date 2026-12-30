@@ -180,7 +180,8 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
     }
     await api.update(identity.deviceId, input.requestId, "completed", null,
       { workerSessionId, sessionId: session.id, projectId: taskInput.projectId,
-        ...(direct ? { logicalSessionId: workerSessionId } : {}) });
+        ...(direct ? { logicalSessionId: workerSessionId } : {}),
+        ...(taskInput.parentWorkerSessionId && {parentLogicalSessionId:taskInput.parentWorkerSessionId}) });
   } catch (error) {
     // The Task may already exist even if companion Session startup failed.
     // Never represent a partial write as a pre-dispatch rejection or auto-replay it.

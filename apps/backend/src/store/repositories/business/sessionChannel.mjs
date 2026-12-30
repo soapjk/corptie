@@ -22,6 +22,14 @@ export function createSessionChannelRecords(store) {
     );
     },
 
+    memberPage(id, after, limit) {
+      return store.selectAll(
+        `SELECT * FROM session_collaboration_channels
+         WHERE (session_a_id=? OR session_b_id=?) AND channel_id>?
+         ORDER BY channel_id ASC LIMIT ?`, [id, id, after ?? "", limit]
+      );
+    },
+
     channelsWithStatuses(statuses, limit) {
       const placeholders = statuses.map(() => "?").join(",");
       return store.selectAll(

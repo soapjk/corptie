@@ -82,6 +82,15 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.equal(page.counts.delivered, 0);
       const next = await api.list(new URLSearchParams({ projectId: "work:a", limit: "1", cursor: page.nextCursor }));
       assert.equal(next.items.length, 1); assert.notEqual(page.items[0].id, next.items[0].id);
+      const alphabetical = {projectId:"work:a",limit:"1",sort:"name"};
+      const firstByName = await api.list(new URLSearchParams(alphabetical));
+      const lastByName = await api.list(new URLSearchParams({...alphabetical,cursor:firstByName.nextCursor}));
+      assert.equal(firstByName.items.length,1);
+      assert.equal(lastByName.items.length,1);
+      assert.ok(firstByName.items[0].title.toLowerCase() <= lastByName.items[0].title.toLowerCase());
+      assert.notEqual(firstByName.items[0].id,lastByName.items[0].id);
+      assert.equal(lastByName.nextCursor,null);
+      await assert.rejects(() => api.list(new URLSearchParams({...alphabetical,cursor:page.nextCursor})),{code:"INVALID_CURSOR"});
       assert.equal(next.hasMore, false);
       assert.equal(next.counts, undefined);
       await assert.rejects(() => api.list(new URLSearchParams({ projectId: "work:b", cursor: page.nextCursor })), { code: "INVALID_CURSOR" });
@@ -237,6 +246,27 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.deepEqual(Buffer.from(exported.dataBase64, "base64"), bytes);
       await assert.rejects(api.create(identity, { projectId: "work:a", title: "Bad import", dataBase64: "%%%%", requestId: "bad-import-123" }), { status: 400 });
       await assert.rejects(api.create(identity, { projectId: "work:a", title: "Path is not bytes", importPath: "/private/auth.json", requestId: "path-import-123" }), { status: 400 });
+    });
+    await t.test("Version history is bounded and keyset paging stays stable when a new version is published", async () => {
+      const actor = local("work:b");
+      const {artifactId} = await artifacts.create(actor,{title:"Versioned",content:"v1"});
+      const publish = n => artifacts.publishVersion(actor,artifactId,{content:"v"+n,approvalStatus:"draft",
+        expectedResourceVersion:store.getArtifact(artifactId).resourceVersion});
+      for (let n=2;n<=102;n++) await publish(n);
+      const first = await api.detail(identity,artifactId);
+      assert.equal(first.versions.length,100);
+      assert.equal(first.versionsTruncated,true);
+      assert.equal(first.nextBeforeVersion,3);
+      await publish(103);
+      const older = await api.detail(identity,artifactId,null,new URLSearchParams({beforeVersion:String(first.nextBeforeVersion)}));
+      assert.deepEqual(older.versions.map(row=>row.version),[2,1]);
+      assert.equal(older.resource.currentVersion,103);
+      assert.equal(older.versionsTruncated,false);
+      assert.equal(older.nextBeforeVersion,undefined);
+      const fixed = await api.detail(identity,artifactId,1);
+      assert.equal(fixed.versions.at(-1).contentHash,older.versions[1].contentHash);
+      for(const query of ["beforeVersion=0","beforeVersion=2&beforeVersion=1","beforeVersion=5&referenceId=ref","beforeVersion=3&version=1"])
+        assert.throws(()=>api.detail(identity,artifactId,null,new URLSearchParams(query)),{status:400});
     });
     await t.test("Project auto-reference failure rolls back all metadata and immutable versions", async () => {
       const before = store.countArtifactsByProject("work:a"), original = store.createArtifactReference;

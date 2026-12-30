@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
-import { copyFile, mkdtemp, stat, mkdir, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
+import { copyFile, lstat, realpath, mkdtemp, stat, mkdir, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, normalize, resolve, sep, win32 } from "node:path";
 import os from "node:os";
 import { promisify } from "node:util";
 import { isExecutable, pathExists } from "../utils/localPathAccess.mjs";
@@ -17,7 +17,7 @@ export function safeTurnFileChanges(items, cwd) {
       diff: typeof change.diff === "string" ? change.diff : ""
     }));
   if (changes.length === 0) {
-    throw new Error("This turn has no recorded file changes.");
+    throw Object.assign(new Error("This turn has no recorded file changes."), { code: "NO_TURN_CHANGES", status: 409 });
   }
   return changes;
 }
@@ -36,6 +36,29 @@ function normalizeRelativeDiffPath(value, cwd) {
   return path;
 }
 
+// Inspect the current files without opening user data. Include directory identity
+// for missing files and refuse links or non-regular files for inline undo.
+export async function turnWorkspaceVersion(cwd, paths) {
+  try {
+    const root = await realpath(cwd);
+    const key = s => [s.dev, s.ino, s.mode, s.size, s.ctimeNs, s.mtimeNs].map(String);
+    const result = [];
+    for (const path of paths) {
+      const full = resolve(root, path);
+      if (!full.startsWith(root+sep) || await realpath(dirname(full)) !== dirname(full)) return null;
+      const entry = await lstat(full,{bigint:true}).catch(error=>{
+        if (error.code==="ENOENT") return null;
+        throw error;
+      });
+      if (entry && !entry.isFile()) return null;
+      const parent = await lstat(dirname(full),{bigint:true});
+      if (!parent.isDirectory()) return null;
+      result.push([String(parent.dev),String(parent.ino),entry && key(entry)]);
+    }
+    return result;
+  } catch { return null; }
+}
+
 export function turnDiffFor(items, changes) {
   const persistedDiff = [...(items ?? [])].reverse().find((item) => {
     return typeof item?.turnDiff === "string" && item.turnDiff.trim();
@@ -51,7 +74,7 @@ function unifiedDiffForChange(change) {
   if (diff.startsWith("diff --git ") || diff.startsWith("--- ")) {
     return diff;
   }
-  const quotedPath = change.path;
+  const quotedPath = change.path.split(sep).join('/');
   if (change.kind === "add" && !diff.startsWith("@@")) {
     const lines = diff.endsWith("\n") ? diff.slice(0, -1).split("\n") : diff.split("\n");
     const body = lines.map((line) => `+${line}`).join("\n");
@@ -92,7 +115,8 @@ export async function writeTurnPatch(threadId, turnId, diff) {
     throw new Error("The recorded file changes do not include a usable diff.");
   }
   const root = await mkdtemp(join(os.tmpdir(), "corptie-diff-"));
-  const patchPath = join(root, `${threadId}-${turnId}.diff`.replaceAll("/", "_"));
+  const file = `${threadId}-${turnId}`.replace(/[\\/:*?"<>|\x00-\x1f]/g,"_").slice(0,160);
+  const patchPath = join(root, file+".diff");
   await writeFile(patchPath, diff, "utf8");
   return { root, patchPath };
 }
@@ -138,13 +162,59 @@ export async function prepareExternalDiff(cwd, threadId, turnId, changes, diff) 
   return { root, patchPath, beforeDir, afterDir };
 }
 
+const comparisonError = code=>Object.assign(new Error(code),{code,status:409});
+
+async function launchWindowsComparison(executable,args) {
+  await new Promise((ready,fail)=>{
+    const child=spawn(executable,args,{shell:false,stdio:"ignore",detached:true,windowsHide:false});
+    child.once("error",()=>fail(comparisonError("COMPARISON_START_FAILED")));
+    child.once("spawn",()=>{child.unref();ready();});
+  });
+}
+
+async function compareFile(root,relative) {
+  const path=resolve(root,relative);
+  if (!path.startsWith(resolve(root)+sep) || !await turnWorkspaceVersion(root,[relative]))
+    throw comparisonError("TURN_CHANGES_CHANGED");
+  try { await writeFile(path,"",{flag:"wx"}); }
+  catch (e) { if(e?.code!=="EEXIST")throw comparisonError("COMPARISON_START_FAILED"); }
+  if (!await turnWorkspaceVersion(root,[relative]))throw comparisonError("TURN_CHANGES_CHANGED");
+  return path;
+}
+
+// Only standard installations can be launched, with file paths derived on
+// the host from a fresh reviewed snapshot. Neither PATH nor command strings
+// supplied by a message participate in program selection.
+export function createWindowsComparison({env=process.env,exists=isExecutable,launch=launchWindowsComparison,
+  file=compareFile}={}) {
+  return async (tool,review,changes,validate)=>{
+    if (typeof validate!=="function" || changes.length!==1) throw comparisonError("CAPABILITY_UNSUPPORTED");
+    const path=changes[0].path;
+    if (typeof path!=="string" || win32.isAbsolute(path) || /[:\x00-\x1f]/.test(path) ||
+        path.split(/[\\/]/).some(part=>!part || part==="." || part===".." || /[. ]$/.test(part) ||
+          /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(part))) throw comparisonError("TURN_CHANGES_CHANGED");
+    const options=tool==="vscode" ? [[env.LOCALAPPDATA,"Programs\\Microsoft VS Code\\Code.exe"],
+      [env.ProgramFiles,"Microsoft VS Code\\Code.exe"]] : tool==="beyond-compare" ?
+      [[env.ProgramFiles,"Beyond Compare 5\\BCompare.exe"],[env.ProgramFiles,"Beyond Compare 4\\BCompare.exe"]] : [];
+    const executable=options.filter(([base])=>typeof base==="string" && /^[a-z]:[\\/]/i.test(base))
+      .map(([base,name])=>win32.join(base,name)).find(candidate=>exists(candidate));
+    if (!executable) throw comparisonError("COMPARISON_NOT_INSTALLED");
+    const paths=await Promise.all([file(review.beforeDir,path),file(review.afterDir,path)]);
+    await validate();
+    await launch(executable,tool==="vscode"?["--reuse-window","--diff",...paths]:paths);
+    return tool;
+  };
+}
+
 export function createDiffToolLauncher({
   executableExists = isExecutable,
   applicationExists = pathExists,
   launch = launchDetached,
+  windowsComparison = createWindowsComparison(),
   ensurePlaceholder = ensureDiffPlaceholder
 } = {}) {
-  return async function launchDiffTool(configuredTool, review, changes) {
+  return async function launchDiffTool(configuredTool, review, changes, validate) {
+    if (process.platform==="win32" && validate) return windowsComparison(configuredTool,review,changes,validate);
     let tool = configuredTool || "automatic";
     if (tool === "automatic") {
       tool = executableExists("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code") ? "vscode" : "filemerge";

@@ -256,6 +256,7 @@ test('device child requests omit parent version and replay once',async()=>{
   await assert.rejects(f.make().createWorkerSession(identity,'session:test',{...request,projectId:'work:another'}),{code:'SESSION_PARENT_SCOPE_MISMATCH'});
   f.taskCreation.validate = async (_, { taskInput }) => assert.equal(taskInput.parentWorkerSessionId, parent.id);
   const created=await f.make().createWorkerSession(identity,'session:test',request);assert.equal(created.status,'completed');
+  assert.equal(created.workerSessionResult.parentLogicalSessionId,parent.id);
   assert.equal((await f.make().createWorkerSession(identity,'session:test',request)).status,'completed');assert.equal(f.calls(),1);
  }finally{await f.close();}
 });

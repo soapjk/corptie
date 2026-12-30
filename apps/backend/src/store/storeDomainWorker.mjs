@@ -237,8 +237,10 @@ handlers = {
     store.updateFeishuAssignmentCursor(assignment.botId, sequence);
     return assignment;
   },
-  releaseFeishuAssignment(botId) {
+  releaseFeishuAssignment(botId, expectedAssignmentId) {
     const previous = store.getFeishuAssignmentForBot(botId);
+    if (expectedAssignmentId !== undefined && previous?.id !== expectedAssignmentId)
+      throw Object.assign(new Error("Feishu assignment changed."), {code:"TARGET_CHANGED",statusCode:409});
     store.releaseFeishuSession(botId);
     return previous;
   },

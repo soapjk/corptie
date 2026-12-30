@@ -13,6 +13,8 @@
  * by Provider id, and keeps all orchestration itself.
  */
 
+import { turnWorkspaceVersion } from "./turnDiffReview.mjs";
+import { createHash } from "node:crypto";
 import { workspaceRoutePreparationKey } from "../runtime/workspaceRoutePreparationCache.mjs";
 
 const DEFAULT_RECOVERY_STABILIZE_TIMEOUT_MS = 90_000;
@@ -205,17 +207,17 @@ export class ProviderSessionLifecycle {
    * and the diff tooling. Only the item normalisation knows the Provider id,
    * because stored timeline text is normalised per Provider.
    */
-  async manageTurnChanges(reference, turnId, action) {
+  async manageTurnChanges(reference, turnId, action, context = {}) {
     if (action !== "review" && action !== "undo") {
       throw new Error(`Unsupported turn changes action: ${action}`);
     }
     const readInput = { sessionId: reference.sessionId, providerThreadId: reference.providerSessionId,
-      bindingId: reference.bindingId ?? null, turnId, providerId: reference.providerId };
+      bindingId: reference.bindingId ?? null, turnId, providerId: reference.providerId, ...(context.inline && {inline:true}) };
     const snapshot = await this.store.readSessionTurnChangesContext(readInput);
     if (!snapshot.session) throw new Error("Session not found.");
     const threadId = snapshot.binding?.providerThreadId ?? reference.providerSessionId;
     const logicalRoute = snapshot.logicalSession;
-    if (action === "undo") this.#assertReferenceRoute(reference, logicalRoute);
+    if (action === "undo" || context.localComparison) this.#assertReferenceRoute(reference, logicalRoute);
     const activeRoute = logicalRoute
       ? await this.assertWorkspaceRouteUsable({
           logicalSession: logicalRoute,
@@ -232,9 +234,41 @@ export class ProviderSessionLifecycle {
     const items = snapshot.items;
     const changes = this.safeTurnFileChanges(items, cwd);
     const diff = this.turnDiffFor(items, changes);
+    let revalidateChanges;
+    const comparison=context.inline && action==="review" && context.localComparison;
+    if (context.inline) {
+      const paths = [...new Set(changes.map(change => change.path))];
+      const truncated = paths.length > 200 || diff.length > 256000;
+      const historical = activeRoute?.historical === true;
+      const files = !truncated && !historical && snapshot.undoAvailable && diff.trim()
+        ? await turnWorkspaceVersion(cwd,paths) : null;
+      const revision = version => createHash("sha256").update(JSON.stringify([reference.sessionId, threadId,
+        reference.bindingId, turnId, activeRoute?.worktreeId, activeRoute?.routingVersion, cwd, paths, diff, version])).digest("hex");
+      const changeRevision = revision(files);
+      context.authorize();
+      if (action === "review" && !comparison) return { ok: true, preview: { changeRevision, paths: paths.slice(0, 200),
+        diff: diff.slice(0, 256000), truncated, historical, undoAvailable:files!==null,
+        ...(files && process.platform==="win32" && {comparisonAvailable:true}) } };
+      const changed = () => Object.assign(new Error("TURN_CHANGES_CHANGED"), {code:"TURN_CHANGES_CHANGED",status:409});
+      if (!files || changeRevision !== context.expectedChangeRevision) throw changed();
+      if (comparison && (process.platform!=="win32" || !Number.isSafeInteger(comparison.fileIndex) ||
+          !paths[comparison.fileIndex] || !["vscode","beyond-compare"].includes(comparison.tool))) throw changed();
+      revalidateChanges = async () => {
+        const latest = await this.store.readSessionTurnChangesContext(readInput);
+        this.#assertUnchangedRoute(reference,snapshot,latest);
+        if (!latest.undoAvailable || latest.binding?.bindingId!==snapshot.binding?.bindingId) throw changed();
+        const recorded = this.safeTurnFileChanges(latest.items,cwd);
+        if (this.turnDiffFor(latest.items,recorded)!==diff ||
+            JSON.stringify([...new Set(recorded.map(change=>change.path))])!==JSON.stringify(paths) ||
+            revision(await turnWorkspaceVersion(cwd,paths))!==changeRevision) throw changed();
+        context.authorize();
+      };
+    }
     if (action === "review") {
       const review = await this.prepareExternalDiff(cwd, threadId, turnId, changes, diff);
-      const tool = await this.launchDiffTool(this.settings().codeDiff?.tool, review, changes);
+      const selection = comparison ? [{path:[...new Set(changes.map(change=>change.path))][comparison.fileIndex]}] : changes;
+      const tool = await this.launchDiffTool(comparison ? comparison.tool : this.settings().codeDiff?.tool,
+        review, selection, comparison ? revalidateChanges : undefined);
       await this.emitEvent("SessionTurnChangesReviewOpened", {
         sessionId: reference.sessionId,
         providerSessionId: threadId,
@@ -258,7 +292,7 @@ export class ProviderSessionLifecycle {
     const { patchPath } = await this.writeTurnPatch(threadId, turnId, diff);
     const current = await this.store.readSessionExecutionContext(this.#contextInput(reference));
     this.#assertUnchangedRoute(reference, snapshot, current);
-    await this.#reverseApplyPatch(patchPath, cwd);
+    await this.#reverseApplyPatch(patchPath, cwd, revalidateChanges);
     await this.emitEvent("SessionTurnChangesUndone", {
       sessionId: reference.sessionId,
       providerSessionId: threadId,
@@ -271,11 +305,12 @@ export class ProviderSessionLifecycle {
     return { ok: true, files: changes.map((change) => change.path) };
   }
 
-  async #reverseApplyPatch(patchPath, cwd) {
+  async #reverseApplyPatch(patchPath, cwd, authorize) {
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
     const execFileAsync = promisify(execFile);
     await execFileAsync("git", ["apply", "--reverse", "--check", "--whitespace=nowarn", patchPath], { cwd });
+    await authorize?.();
     await execFileAsync("git", ["apply", "--reverse", "--whitespace=nowarn", patchPath], { cwd });
   }
 

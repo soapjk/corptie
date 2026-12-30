@@ -1,3 +1,4 @@
+import { DesktopSettings } from "../src/application/desktopSettings.mjs";
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { access, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -1348,5 +1349,40 @@ test("legacy registration repair suppresses unchanged deterministic failures and
   } finally {
     await value.store.close();
     await rm(value.directory, { recursive: true, force: true });
+  }
+});
+
+test("desktop preview pins package bytes and the installation revision through local updates", async () => {
+  const value = await fixture();
+  try {
+    const source = join(value.source, "skills", "alpha");
+    const params = { sourceType:"local", source, assist:false };
+    const preview = () => value.service.previewInstall({...params, inspectPackage:true});
+    const before = await preview();
+    assert.match(before.packageHash, /^[a-f0-9]{64}$/);
+    await writeFile(join(source,"additional.txt"),"new content");
+    await assert.rejects(value.service.register({...params,expectedPackageHash:before.packageHash}), {code:"SKILL_PACKAGE_CHANGED"});
+    assert.equal((await value.service.list()).length,0);
+    const current = await preview();
+    const skill = await value.service.register({...params,expectedPackageHash:current.packageHash});
+    assert.deepEqual((await preview()).existingSkillIds,[skill.skillId]);
+    await assert.rejects(value.service.update(skill.skillId,{...params,expectedPackageRevision:"old"}), {code:"SKILL_PACKAGE_CHANGED"});
+    assert.equal((await value.service.get(skill.skillId)).packageRevision,skill.packageRevision);
+    await writeFile(join(source,"additional.txt"),"next version");
+    const updated = await value.service.update(skill.skillId,{...params,
+      expectedPackageHash:(await preview()).packageHash, expectedPackageRevision:skill.packageRevision});
+    assert.equal(updated.skillId,skill.skillId);
+    assert.notEqual(updated.packageRevision,skill.packageRevision);
+    const helper = new DesktopSettings({skills:value.service,emit:()=>{}});
+    const input = {kind:"skill",id:skill.skillId};
+    const detail = await helper.run("inspect",input,"desktop",()=>{});
+    await assert.rejects(value.service.remove(skill.skillId,"stale"),{code:"TARGET_CHANGED"});
+    assert.equal(detail.removable,true);
+    await helper.run("maintain",{...input,operation:"remove",token:detail.token,targetRevision:null,confirmed:true},"desktop",()=>{});
+    assert.equal(await value.service.get(skill.skillId),null);
+    assert.equal(await pathExists(join(source,"SKILL.md")),true);
+  } finally {
+    await value.store.close();
+    await rm(value.directory,{recursive:true,force:true});
   }
 });

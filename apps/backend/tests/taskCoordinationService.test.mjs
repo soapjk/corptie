@@ -6002,3 +6002,35 @@ test("backend process recovers three accepted children and automation before any
     }
     assert.equal(child.exitCode, 0, output);
   });
+
+test("native revision binds the reviewed result to a delegated amendment and cannot redirect or replay it",async t=>{
+  const f=await recoveryFixture(t);
+  const original = await f.finish("revision",{closeoutMode:"user_signoff"});
+  const childId=(await f.coordinator.get(original)).target_worker_session_id;
+  const port=projectWorkspaceTestStore(f.store);
+  const read=()=>port.query("readChildDeliveryWorkerSessionStatus",[childId]);
+  const actor={type:"user",id:"user:paired-device:windows"};
+  const {revisionOffer} = await read();
+  assert.equal(revisionOffer?.dispatchId,original);
+  assert.equal(revisionOffer.finalMessageId,"final:revision");
+  const input={action:"request_revision",parentWorkerSessionId:f.parent.id,reason:"补齐失败分支",
+    dispatchId:original,revision:revisionOffer.revision,confirmed:true,requestId:"f72f90d4-10c9-456d-b1eb-023875790586"};
+  const run=(patch={},principal=actor)=>port.command("requestNativeChildRevision",[childId,{...input,...patch},principal]);
+  await assert.rejects(run({},{type:"session",id:f.parent.id}),{code:"DIRECT_USER_INTENT_REQUIRED"});
+  for(const changed of [{parentWorkerSessionId:"other"},{revision:"stale"},{confirmed:false},{reason:" "}])
+    await assert.rejects(run(changed),{code:"CHILD_REVIEW_CHANGED"});
+  const reply=await run();
+  const row=await f.coordinator.get(reply.dispatchId);
+  assert.equal(row.target_worker_session_id,childId);
+  assert.equal(row.executor_session_id,f.original.shadow_session_id);
+  assert.equal(JSON.parse(row.runtime_json).nativeRevision.actorId,actor.id);
+  assert.equal((await read()).revisionOffer,undefined);
+  await assert.rejects(run(),{code:"CHILD_REVIEW_CHANGED"});
+  assert.equal(row.status,"queued");
+  const work=f.store.getAgentTask(row.operation_id);
+  assert.equal(work.source.mailboxMessageId,row.mailbox_message_id);
+  assert.equal(work.source.coordinationDispatchId,reply.dispatchId);
+  assert.equal(work.source.coordinationPurpose,"child_instruction");
+  assert.ok(work.text.includes(input.reason));
+  assert.equal(work.sessionId,f.store.getLogicalSession(childId).legacySessionId);
+});

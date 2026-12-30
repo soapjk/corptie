@@ -74,3 +74,95 @@ test("the selected official account is enabled once after login, without leaking
   await call({ action: "account" });
   assert.deepEqual(changes, [{ providers: [{ providerId: "codex-app-server", enabled: true, accountId: "a" }] }]);
 });
+
+test("desktop account operations use only confirmed file selections and never change the default implicitly",async()=>{
+  const account={id:"other",accountLabel:"Alice",canSelect:true,canReauthorize:true,canDelete:true,
+    name:"Local",sessionCount:0,credentialPath:"private",runtimeDirectory:"hidden"};
+  const inventory={capabilities:{import:true,rename:true},sourceKinds:["file"],accounts:[account],activeLogin:null};
+  const calls=[];
+  const call=desktopProviderSetup({
+    isEnabled:()=>true,saveSettings:()=>assert.fail("unexpected account selection"),
+    async accountOperation(provider,input) {
+      assert.equal(provider,"codex-app-server");
+      if(!input)return structuredClone(inventory);
+      calls.push(input);
+      if(input.action==="rename")account.name=input.name;
+      if(input.action==="delete")inventory.accounts=[];
+      return {accounts:inventory,accountId:account.id};
+    }
+  });
+  const review=()=>call({action:"accountReview"});
+  const action=async fields=>call({action:"editAccount",id:account.id,revision:(await review()).revision,confirmed:true,...fields});
+  const state=await review();
+  assert.equal(state.canImport,true);
+  assert.doesNotMatch(JSON.stringify(state),/private|hidden|credentialPath/);
+  await action({op:"renameAccount",name:"New name"});
+  await assert.rejects(action({op:"removeAccount",revision:state.revision,listingOnly:false}),/ACCOUNT_CHANGED/);
+  const path="D:/测试 1/auth.json";
+  for(const bad of ["relative.json","//server/login.json","C:/auth.txt","C:/auth.json:secret.json"])
+    await assert.rejects(action({op:"importAccount",path:bad}),/CAPABILITY_UNSUPPORTED/);
+  await action({op:"importAccount",path});
+  await action({op:"importAccount",path,id:null});
+  account.isDefault=true;
+  await assert.rejects(action({op:"removeAccount",listingOnly:false}),/CAPABILITY_UNSUPPORTED/);
+  account.isDefault=false;
+  inventory.activeLogin={id:"pending"};
+  await assert.rejects(action({op:"removeAccount",listingOnly:false}),/CODEX_LOGIN_PENDING/);
+  inventory.activeLogin=null;
+  await assert.rejects(action({op:"removeAccount",listingOnly:true}),/CAPABILITY_UNSUPPORTED/);
+  await action({op:"removeAccount",listingOnly:false});
+  assert.deepEqual(calls,[
+    {action:"rename",accountId:"other",name:"New name"},
+    {action:"import",source:{kind:"file",path},accountId:"other"},
+    {action:"import",source:{kind:"file",path}},
+    {action:"delete",accountId:"other"}
+  ]);
+  assert.equal((await review()).accounts.length,0);
+});
+
+test("desktop engine setup binds the reviewed program and uses only supported official sources",async()=>{
+  const runtimeSettings={adapters:{"claude-sdk":{sourceKinds:["file","settings"],runtimeDirectory:"C:/Claude"},
+    antigravity:{runtimeDirectory:"D:/AG"},openclacky:{runtimeDirectory:"D:/OC"}},sources:{}};
+  const writes=[],checks=[];
+  let program="C:/engine.exe", enabled=true, checking=false;
+  const call=desktopProviderSetup({
+    runtimeSettings,
+    provider:id=>({id,name:id,probe:()=>{},...(id==="codex-app-server" &&
+      {accounts:{},resolveEnvironment:()=>({home:"C:/Codex"})})}),
+    row:async p=>({enabled,checkState:checking?"checking":"unchecked",executable:true,path:program,
+      runtime:{source:runtimeSettings.sources[p.id]}}),
+    saveSettings:async(_,options)=>{
+      const {providers:[choice]}=await options.prepare();
+      writes.push(choice);
+      runtimeSettings.sources[choice.providerId]=choice.source;
+    },
+    check:async input=>{checks.push(input);return {checkState:"available",message:"PRIVATE",runtime:{source:"PRIVATE"}};}
+  });
+  for (const providerId of ["codex-app-server","claude-sdk","antigravity","openclacky"]) {
+    const request=(op,fields={})=>call({action:"engineSetup",op,providerId,...fields});
+    const {directory}=await request("openRuntime");
+    assert.ok(directory.endsWith({"codex-app-server":"Codex","claude-sdk":"Claude",antigravity:"AG",openclacky:"OC"}[providerId]));
+    const {revision}=await request("review");
+    const base={revision,confirmed:true};
+    await assert.rejects(request("checkEngine",{...base,confirmed:false}),/TARGET_CHANGED/);
+    program="C:/different.exe";
+    await assert.rejects(request("checkEngine",base),/TARGET_CHANGED/);
+    program="C:/engine.exe";
+    assert.deepEqual(await request("checkEngine",base),{outcome:"available"});
+    const source={...base,kind:"file",path:"D:/.credentials.json"};
+    if(providerId==="claude-sdk") {
+      await assert.rejects(request("setSource",{...source,kind:"any"}),/CAPABILITY_UNSUPPORTED/);
+      assert.deepEqual(await request("setSource",source),{outcome:"updated"});
+      await assert.rejects(request("setSource",source),/TARGET_CHANGED/);
+      const next=await request("review");
+      await request("setSource",{...source,revision:next.revision,kind:"settings",path:"D:/settings.json"});
+    } else await assert.rejects(request("setSource",source),/CAPABILITY_UNSUPPORTED/);
+  }
+  assert.deepEqual(writes.map(p=>[p.providerId,p.source.kind,p.enabled,p.confirmSource]),
+    [["claude-sdk","file",true,true],["claude-sdk","settings",true,true]]);
+  assert.equal(checks.length,4);
+  assert.ok(checks.every(row=>row.path===program && row.checkId));
+  checking=true;
+  await assert.rejects(call({action:"engineSetup",op:"review",providerId:"claude-sdk"}),/CONFIGURATION_BUSY/);
+  await assert.rejects(call({action:"engineSetup",op:"openRuntime",providerId:"unknown"}),/CAPABILITY_UNSUPPORTED/);
+});

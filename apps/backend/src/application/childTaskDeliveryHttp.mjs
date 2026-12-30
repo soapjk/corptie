@@ -27,6 +27,14 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
     sendJson(response,200,await service.store.query('readChildDeliveryWorkerSessionStatus',[task.id]));
   } else if(request.method==="POST" && status) {
     const input=await readJson(request);
+    if(input?.action==="request_revision"){
+      const fields=["action","parentWorkerSessionId","requestId","dispatchId","revision","reason","confirmed"];
+      if(Object.keys(input).length!==fields.length || fields.some(key=>!Object.hasOwn(input,key)) || input.confirmed!==true)
+        throw error("INVALID_INPUT","需要确认当前子任务的修改意见。",400);
+      await revalidate();
+      sendJson(response,202,await service.store.command("requestNativeChildRevision",[decodeURIComponent(status[1]),input,actor]));
+      return true;
+    }
     if(input?.action==="retry_review" && typeof input.dispatchId==="string" && Object.keys(input).length===2){
       await revalidate();
       sendJson(response,202,await service.store.command("retryChildModelReview",[decodeURIComponent(status[1]),input.dispatchId,actor]));

@@ -1,3 +1,4 @@
+import { assertInstallationRevision } from "../../domain/installationReview.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
@@ -145,11 +146,12 @@ export class SkillRegistryRepository {
     return this.getRegistrySkill(skillId);
   }
 
-  deleteRegistrySkill(skillId) {
+  deleteRegistrySkill(skillId, expectedRevision) {
     const existing = this.getRegistrySkill(skillId);
     if (!existing) return false;
     this.runInTransaction(() => {
       const impact = this.registrySkillDeletionImpact(skillId);
+      assertInstallationRevision(expectedRevision, existing, impact);
       if (impact?.activeSessionCount > 0) {
         const error = new Error(`Skill has active Sessions: ${skillId}`);
         error.code = "SKILL_HAS_ACTIVE_SESSIONS";

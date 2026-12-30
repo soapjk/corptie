@@ -43,6 +43,16 @@ export const providerSessionLifecycleDomainHandlers = Object.freeze({
       ? store.getProviderThreadBinding(providerThreadId) : logicalSession?.activeBinding ?? null);
     if (binding && binding.logicalSessionId !== logicalSession?.logicalSessionId) throw routeError();
     if (binding?.providerId && binding.providerId !== input.providerId) throw routeError();
+    if (input.inline) {
+      if (!binding?.bindingId || session.archived || session.deleting || logicalSession?.deleting) throw routeError();
+      const latest = store.selectOne(`SELECT turn_id, execution_status FROM session_turns
+        WHERE session_id=? AND binding_id=?
+        ORDER BY COALESCE(started_at,ended_at,updated_at) DESC, turn_id DESC LIMIT 1`,[input.sessionId,binding.bindingId]);
+      const undoAvailable = binding.state==="active" && binding.bindingId===logicalSession?.activeBinding?.bindingId &&
+        latest?.turn_id===input.turnId && latest.execution_status==="completed" && !store.listUnsettledSessionTurns(input.sessionId).length;
+      return {session,logicalSession,binding,undoAvailable,
+        items:store.getFileChangeItemsForTurn(input.sessionId,input.turnId,input.providerId,500,binding.bindingId)};
+    }
     return { session, logicalSession, binding,
       items: store.getFileChangeItemsForTurn(input.sessionId, input.turnId, input.providerId) };
   }

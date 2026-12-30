@@ -1,13 +1,17 @@
+import { LocalAssistant } from '../features/conversation/LocalAssistant'
+import { baseline } from './baseline'
 import { useEffect, useState } from 'react'
-import { Lights } from '../ui/common'
-import { SidebarLayout, pages, type Tab } from './Sidebar'
-import { DeviceProvider, DeviceSelector } from '../features/console/Devices'
+import { Notifications } from './Notifications'
+import { Badge, Lights } from '../ui/common'
+import { Page, SidebarLayout, pages, type Tab } from './Sidebar'
+import { DeviceProvider } from '../features/console/Devices'
 import { AccountProvider } from '../features/settings/Account'
 import type { Boot, Theme } from '../../bridge/api'
 import { Workbench, type Navigation } from '../features/console/Workbench'
 import { clearDrafts } from '../features/conversation/Composer'
 import { Conversation } from '../features/conversation/Conversation'
 import { Manage } from '../features/management/Manage'
+import { useReadingAppearance } from '../features/settings/Reading'
 import { Settings } from '../features/settings/Settings'
 
 const api = window.desktop
@@ -16,7 +20,8 @@ function savedTheme(): Theme {
   return t === 'light' || t === 'dark' ? t : 'system'
 }
 export function App({ initial }: { initial: Boot }) {
-  const [accountRequest, request] = useState(0)
+  useReadingAppearance()
+  const [settingsRequest, request] = useState<{ page: 'account' | 'devices' }>()
   const [host, setHost] = useState(initial.host)
   const [current, select] = useState<Tab>('console')
   const [mounted, visit] = useState<Set<Tab>>(new Set(['console']))
@@ -28,22 +33,37 @@ export function App({ initial }: { initial: Boot }) {
     showLabels(on)
   }
   const { floating } = initial
-  const [online, setOnline] = useState(true)
+  const [compact,fold] = useState(initial.compact)
+  const [pinned,rememberPin] = useState(initial.pinned)
+  const [online, setOnline] = useState(initial.host.online)
   const [label, updateLabel] = useState(initial.label)
+  useEffect(() => { baseline?.ready() }, [])
+  useEffect(() => { baseline?.commitPage(current === 'console') }, [current])
   function show(tab: Tab) {
+    baseline?.navigate()
     select(tab)
     visit(prev => prev.has(tab) ? prev : new Set([...prev, tab]))
   }
-  function account() { show('settings'); request(v => v + 1) }
+  function account() { show('settings'); request({ page: 'account' }) }
+  function manageDevices() { show('settings'); request({ page: 'devices' }) }
   function archive() { show('console'); go({ archive: true, token: performance.now() }) }
   function thread(id?: string) {
     show('console')
     go({ id, query: !id, token: performance.now() })
   }
   useEffect(() => api.onEvent(e => {
-    if (e.kind === 'host') {
-      clearDrafts(); setHost(e.host); go(undefined); visit(new Set(['console'])); select('console')
+    if (e.kind === 'navigate' && !floating) {
+      if (e.collaboration && !document.querySelector('[role=dialog]')) {
+        show('console')
+        go({collaboration:true,token:performance.now()})
+      } else if (e.session) thread(e.session)
+      else show(e.tab)
     }
+    if (e.kind === 'host') {
+      clearDrafts(); request(undefined); setHost(e.host); go(undefined); visit(new Set(['console'])); select('console')
+    }
+    if (e.kind === 'authorizationRemoved') clearDrafts(e.scope)
+    if (e.kind === 'compact' && floating) { fold(e.active); rememberPin(e.pinned) }
     if (e.kind === 'availability' && floating) setOnline(e.online)
     if (e.kind === 'renamed' && e.id === floating) updateLabel(old => old && { ...old, title: e.title })
     if (e.kind === 'theme') setTheme(e.theme)
@@ -63,25 +83,32 @@ export function App({ initial }: { initial: Boot }) {
     document.addEventListener('keydown', shortcut)
     return () => document.removeEventListener('keydown', shortcut)
   }, [floating])
-  if (floating && !online) return <div className="floating">
-    <header className="thread-top">{initial.platform !== 'win32' && <Lights/>}</header>
+  if (floating && compact && label) return <div className="session-ball">
+    <button autoFocus aria-label={'展开悬浮窗 · '+label.title} title={label.title}
+      onClick={()=>void api.windowAction('expand')}><Badge project={label.project}/></button>
+  </div>
+  if (floating && !initial.assistant && !online) return <div className="floating">
+    <header className="thread-top"><Lights/></header>
     <div className="empty" role="status"><h2>设备已离线</h2><p>草稿已保留，请在工作台刷新设备。</p></div>
   </div>
+  if (initial.assistant) return <LocalAssistant key={host.scope} scope={host.scope} online={online}/>
   if (floating && label) return <div className="floating">
     <Conversation item={{ id: floating, title: label.title, device: label.project.device }} project={label.project}
-      scope={host.scope} demo={host.demo} floating/>
+      scope={host.scope} demo={host.demo} floating initiallyPinned={pinned}/>
   </div>
-  return <AccountProvider><SidebarLayout {...{ current, show, labels }} platform={initial.platform}>
-    <DeviceProvider key={host.scope} scope={host.scope}>
-    <div className="window-device"><DeviceSelector/></div>
-    <div className="manage-notices"/>
-    <div className="pages" key={host.scope}>
-      {pages.map(([key]) => mounted.has(key) && <div className="page" key={key} hidden={current !== key}>
-        {key === 'console' ? <Workbench host={host} navigation={nav} account={account}/> :
-          key === 'settings' ? <Settings active={current === key} accountRequest={accountRequest} archive={archive} labels={labels} changeLabels={changeLabels} host={host} theme={theme} change={setTheme}/> :
-          <Manage host={host} type={key} active={current === key} open={thread}/>}
-      </div>)}
-    </div>
-    </DeviceProvider>
-  </SidebarLayout></AccountProvider>
+  return <AccountProvider><DeviceProvider key={host.scope} scope={host.scope}>
+    <Notifications>
+      <SidebarLayout {...{ current, show, labels, manageDevices }} platform={initial.platform}>
+        <div className="manage-notices"/>
+        <div className="pages">
+          {pages.map(([key]) => mounted.has(key) && <Page id={key} key={key} active={current === key}>
+            {key === 'console' ? <Workbench host={host} navigation={nav} account={account}/> :
+              key === 'settings' ? <Settings active={current === key} settingsRequest={settingsRequest} archive={archive}
+                labels={labels} changeLabels={changeLabels} host={host} theme={theme} change={setTheme}/> :
+              <Manage type={key} active={current === key} open={thread}/>}
+          </Page>)}
+        </div>
+      </SidebarLayout>
+    </Notifications>
+  </DeviceProvider></AccountProvider>
 }

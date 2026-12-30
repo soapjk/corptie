@@ -6,7 +6,7 @@ export function docked(width: number, previous?: boolean) {
   return width >= dockAt + (previous === false ? 24 : 0)
 }
 export function column(value: number, min: number, max: number) {
-  if (value < min / 2 || max < min) return 0
+  if (max < min) return 0
   return Math.round(Math.min(max, Math.max(min, value)))
 }
 // MainWindowMinimumSizePolicy and ConsoleSplitController on macOS.
@@ -15,5 +15,5 @@ export function sidebarLimit(width: number) {
   return width < sidebar.min + 360 ? 0 : Math.min(sidebar.max, width - 360)
 }
 export function fit(preferred: number, width: number) {
-  return column(preferred, sidebar.min, sidebarLimit(width))
+  return !preferred ? 0 : column(preferred, sidebar.min, sidebarLimit(width))
 }

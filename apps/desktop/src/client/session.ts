@@ -47,8 +47,9 @@ const item = z.object({
     reason: optional, condition: optional })).max(200), explanation: optional, stopReason: optional, revision: z.int().optional() }).nullish(),
   toolExecution: z.object({ schemaVersion: z.literal(1), name: z.string(), status: z.string(), input: optional, result: optional,
     durationMs: z.int().nonnegative().optional().catch(undefined), exitCode: z.int().optional().catch(undefined) }).nullish().catch(null),
+  withdrawalAvailable: z.boolean().optional(), deletionAvailable: z.boolean().optional(),
   userInput: interaction.nullish().catch(null), withdrawn: z.boolean().optional(),
-  collaborationConfirmationStatus: optional, queuedMessageTaskId: optional, queuePosition: z.int().nullish().transform(v => v ?? undefined),
+  collaborationConfirmationStatus: optional, queuedMessageOperationId: optional, queuePosition: z.int().nullish().transform(v => v ?? undefined),
   audio: z.array(z.object({ sampleCount: z.int().min(6000).max(720000) })).max(8).nullish().catch(null),
   images: z.array(image).max(8).nullish().catch(null)
 }).transform(({ text, presentationText, options, executionPlan, images, userInput, toolExecution, audio, ...rest }): Message => {
@@ -74,13 +75,18 @@ export function page(value: unknown): Page {
 }
 const capability = z.object({ available: z.boolean(), reason: optional })
 export function actions(raw: unknown): Actions {
-  const c = z.object({ send: capability, stop: capability, sendImages: z.boolean().optional(),
+  const c = z.object({ permissionControl:z.object({mode:z.enum(['custom','preset'])}).optional().catch(undefined), workspaceHistory:z.boolean().optional(),withdrawUnreceivedMessage:z.boolean().optional(),deleteUnreceivedMessage:z.boolean().optional(),
+    inlineTurnChanges:z.boolean().optional(),routingVersion:z.int().nonnegative().nullish(),send: capability, stop: capability, sendImages: z.boolean().optional(),
     collaborationConfirmation: capability.nullish(), sendMentions: z.boolean().optional(), scheduleMessage: z.boolean().optional(), cancelQueuedMessage: z.boolean().optional(),
     sendAudio: z.boolean().optional(), reliableMessages: z.object({ version: z.number() }).nullish(),
     imageUploads: z.object({ version: z.number(), chunkBytes: z.number() }).nullish(),
     providerId: optional, composer: z.boolean().optional(), currentModel: optional,
     currentReasoningLevel: optional, currentServiceTier: optional }).parse(raw)
-  return { send: c.send.available, stop: c.stop.available, reason: c.send.reason,
+  return { ...(c.withdrawUnreceivedMessage && {withdraw:true}), ...(c.deleteUnreceivedMessage && {deleteUnreceived:true}),
+    ...(c.permissionControl && {permissions:true}),
+    ...(c.workspaceHistory && {workspaceHistory:true}),
+    ...(c.inlineTurnChanges && c.routingVersion != null && {changeRoute:c.routingVersion}),
+    send: c.send.available, stop: c.stop.available, reason: c.send.reason,
     collaboration: c.collaborationConfirmation?.available === true, mentions: !!c.sendMentions, schedule: !!c.scheduleMessage, cancelQueued: !!c.cancelQueuedMessage,
     audio: !!c.composer && !!c.sendAudio && c.reliableMessages?.version === 1 && c.imageUploads?.version === 1 &&
       c.imageUploads.chunkBytes >= 512 * 1024,

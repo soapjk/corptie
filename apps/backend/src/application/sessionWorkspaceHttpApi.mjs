@@ -1,3 +1,4 @@
+import { recoverSessionWorkspace } from "./sessionWorkspaceRecovery.mjs";
 import { storedSessionDetail } from "./storedSessionDetail.mjs";
 
 export function handleSessionWorkspaceHttpRequest({
@@ -59,40 +60,8 @@ export function handleSessionWorkspaceHttpRequest({
     readJson(request)
       .then(async (input) => {
         const status = await sessionWorkspaceRecoveryStatus(sessionId);
-        if (!status.orphaned) throw new Error("The session workspace is available and does not need recovery.");
-        if (input.action === "switch") {
-          if (!status.worktrees.some((item) => item.worktreeId === input.targetWorktreeId)) {
-            throw new Error("Select an available Worktree from this repository.");
-          }
-          return switchSessionWorkspace(sessionId, input.targetWorktreeId);
-        }
-        if (input.action === "rebuild") {
-          const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
-          if (!logical.repositoryId) {
-            if (status.recoveryKind !== "agentWorkspace" || status.canRebuild !== true) {
-              throw new Error("This Session workspace cannot be rebuilt safely.");
-            }
-            const session = await store.getSession(sessionId);
-            const agent = session ? await store.getAgent(session.agentId) : null;
-            const recoveryTarget = recoverableAgentWorkDir(agent, logical.activeBinding?.boundCwd);
-            if (!recoveryTarget) {
-              throw new Error("This Session workspace cannot be rebuilt safely.");
-            }
-            const path = await ensureAgentWorkDir(agent);
-            const rebuilt = { restored: { kind: "agent-workspace", path } };
-            emitEvent("SessionWorkspaceRebuilt", { sessionId, rebuilt }, { sessionId });
-            return rebuilt;
-          }
-          const rebuilt = await gitWorkspaces.restoreMissingWorktree({
-            logicalSessionId: logical.logicalSessionId
-          });
-          if (rebuilt.restored.worktreeId !== logical.activeWorkspaceId) {
-            rebuilt.transition = await switchSessionWorkspace(sessionId, rebuilt.restored.worktreeId);
-          }
-          emitEvent("SessionWorkspaceRebuilt", { sessionId, rebuilt }, { sessionId });
-          return rebuilt;
-        }
-        throw new Error("Unsupported workspace recovery action.");
+        return recoverSessionWorkspace({store, gitWorkspaces, switchSessionWorkspace, recoverableAgentWorkDir,
+          ensureAgentWorkDir, emitEvent}, sessionId, status, input);
       })
       .then((result) => sendJson(response, 200, result))
       .catch((error) => sendJson(response, errorStatus(error, 400), { error: error.message }));

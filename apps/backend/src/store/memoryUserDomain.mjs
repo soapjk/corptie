@@ -33,7 +33,7 @@ export function createMemoryUserDomain(store) {
     validateUserMemoryRecall: scope => { validateMemoryRecallScope(store, scope); return true; }
   };
   const commands = {
-    createUserMemoryRecord(input) { validateMemoryInput(input, store); return createUserMemory(store, input, actorId); },
+    createUserMemoryRecord(input, context) { validateMemoryInput(input, store); return createUserMemory(store, input, context?.actorId ?? actorId); },
     updateUserMemoryRecord(id, input, context) {
       const memory = requireMemory(id, context);
       if (memory.revoked_at) fail("MEMORY_REVOKED", "A revoked Memory is immutable.", 409);
@@ -54,6 +54,8 @@ export function createMemoryUserDomain(store) {
       if (!["revoke", "restore"].includes(action)) fail("INVALID_INPUT");
       fields(input, ["reason"]);
       const memory = requireMemory(id, context), revoke = action === "revoke";
+      if (context?.memoryId && (context.memoryId !== memory.id || memory.promotion_status !== "active" || !memory.revoked_at))
+        fail("MEMORY_VERSION_CONFLICT", "This memory cannot be restored.", 409);
       const already = Boolean(memory.revoked_at) === revoke;
       if (already) return { memory, already };
       const updated = store.updateMemory(id, { revokedAt: revoke ? new Date().toISOString() : null, version: Number(memory.version ?? 1) + 1 });
@@ -61,8 +63,15 @@ export function createMemoryUserDomain(store) {
       return { memory: updated, already: false };
     },
     reviewUserMemoryRecord(id, input, context) { return reviewExtractedMemory(store, id, { ...input, actorId: context?.actorId ?? actorId }); },
-    rollbackUserMemoryAudit(id) {
-      const memory = store.rollbackMemoryAudit(id, actorId);
+    rollbackUserMemoryAudit(id, context) {
+      if (context) {
+        const current = requireMemory(context.memoryId, context);
+        const audit = store.getMemoryAudit(id);
+        if (current.revoked_at || audit?.memoryId !== current.id || audit.before?.id !== current.id ||
+            audit.before.revoked_at || !["update","rollback"].includes(audit.action))
+          fail("MEMORY_AUDIT_NOT_ROLLBACKABLE", "This record cannot be restored.", 409);
+      }
+      const memory = store.rollbackMemoryAudit(id, context?.actorId ?? actorId);
       if (!memory) fail("MEMORY_AUDIT_NOT_ROLLBACKABLE", "Memory audit cannot be rolled back.", 409);
       return memory;
     }

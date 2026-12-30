@@ -46,11 +46,18 @@ export class FeishuRepository {
     return this.getFeishuBot(bot.id);
   }
 
-  updateFeishuBot(id, patch = {}) {
+  updateFeishuBot(id, patch = {}, rotation) {
     const current = this.getFeishuBot(id);
     if (!current) {
       return null;
     }
+    // Compare and replace on the owning Store worker, after CLI validation.
+    // The HTTP patch body cannot opt itself into managed-profile ownership.
+    if (rotation && (current.enabled || current.connectionStatus!=="disabled" ||
+        current.profile!==rotation.profile || current.appId!==rotation.appId ||
+        current.brand!==rotation.brand || current.updatedAt!==rotation.updatedAt ||
+        !/^corptie-[a-f0-9-]{36}$/i.test(patch.profile) || patch.profile===current.profile ||
+        this.selectOne("SELECT id FROM feishu_bots WHERE profile = ?",[patch.profile]))) return null;
     const next = {
       ...current,
       name: typeof patch.name === "string" && patch.name.trim() ? patch.name.trim() : current.name,
@@ -67,12 +74,13 @@ export class FeishuRepository {
     };
     this.db.run(
       `UPDATE feishu_bots SET
-        name = ?, profile = ?, transport_type = ?, enabled = ?, connection_status = ?, last_error = ?,
+        name = ?, profile = ?, managed_profile = ?, transport_type = ?, enabled = ?, connection_status = ?, last_error = ?,
         remote_name = ?, remote_avatar_url = ?, remote_open_id = ?, remote_activate_status = ?, updated_at = ?
        WHERE id = ?`,
       [
         next.name,
         next.profile,
+        rotation || current.managedProfile ? 1 : 0,
         next.transportType,
         next.enabled ? 1 : 0,
         next.connectionStatus,
@@ -183,7 +191,17 @@ export class FeishuRepository {
     return true;
   }
 
-  revokeFeishuBinding(id) {
+  revokeFeishuBinding(id, expected) {
+    if (expected) {
+      const binding = this.selectOne(
+        "SELECT verified_at FROM feishu_bindings WHERE id = ? AND bot_id = ? AND revoked_at IS NULL",
+        [id, expected.botId]
+      );
+      const assignmentId = this.getFeishuAssignmentForBot(expected.botId)?.id ?? null;
+      if (!binding || binding.verified_at !== expected.verifiedAt || assignmentId !== expected.assignmentId) {
+        throw Object.assign(new Error("Feishu binding changed."), { code: "TARGET_CHANGED", statusCode: 409 });
+      }
+    }
     const revokedAt = new Date().toISOString();
     this.db.run("DELETE FROM feishu_session_assignments WHERE binding_id = ?", [id]);
     this.db.run("UPDATE feishu_bindings SET revoked_at = ? WHERE id = ?", [revokedAt, id]);

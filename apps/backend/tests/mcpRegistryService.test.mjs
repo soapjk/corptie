@@ -1,3 +1,4 @@
+import { DesktopSettings } from "../src/application/desktopSettings.mjs";
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -1541,4 +1542,30 @@ test("unknown installation failures do not create authentication placeholders", 
     await assert.rejects(service.register({ name: 'offline', transport: 'http', url: 'https://example.test/mcp' }), { code: 'MCP_CONNECTION_FAILED' });
     assert.equal((await service.list()).length, 0);
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("desktop MCP maintenance binds detection and deletion to the reviewed installation and assignments",async()=>{
+  const {directory,store,service}=await fixture();
+  try {
+    const helper=new DesktopSettings({mcp:service,emit:()=>{}});
+    const run=(op,args)=>helper.run(op,args,"desktop",()=>{});
+    const server=await service.register({name:"Review",url:"https://example.test/mcp",transport:"http"});
+    const input={kind:"mcp",id:server.serverId};
+    const inspect=()=>run("inspect",input);
+    const apply=(token,operation)=>run("maintain",{...input,confirmed:true,token,operation,targetRevision:null});
+    const before=await inspect();
+    await assert.rejects(service.checkInstallation(input.id,server.configRevision+1),{code:"MCP_CONFIG_STALE"});
+    assert.equal((await apply(before.token,"check")).available,true);
+    const reviewed=await inspect();
+    const agent=store.createAgent({name:"Reviewer",provider:"codex-app-server"});
+    await service.setAssignment(agent.agentId,input.id,true);
+    await assert.rejects(apply(reviewed.token,"remove"),{code:"TARGET_CHANGED"});
+    const latest=await inspect();
+    assert.deepEqual(latest.roles,["Reviewer"]);
+    await apply(latest.token,"remove");
+    assert.equal(await service.get(input.id),null);
+  } finally {
+    await store.close();
+    await rm(directory,{recursive:true,force:true});
+  }
 });

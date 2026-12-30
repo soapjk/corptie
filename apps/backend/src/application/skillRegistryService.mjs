@@ -1,3 +1,4 @@
+import { assertInstallationRevision } from "../domain/installationReview.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 // Skill 维护中心（provider-neutral）：全局共享的 Skill 映射表 + 物化安装。
 //
@@ -246,7 +247,9 @@ export class SkillRegistryService {
     if (typeof requestId !== "string" || !requestId.trim() || requestId.length > 200) throw skillError("INVALID_INPUT", "Invalid installation request ID.");
     const request = { action, skillId, name: input.name ?? null, description: input.description ?? null,
       sourceType: input.sourceType ?? null, source: input.source ?? null, sourceSubpath: input.sourceSubpath ?? null,
-      assist: input.assist !== false, refreshSource: input.refreshSource !== false };
+      assist: input.assist !== false, refreshSource: input.refreshSource !== false,
+      ...(input.expectedPackageHash && {expectedPackageHash:input.expectedPackageHash}),
+      ...(input.expectedPackageRevision && {expectedPackageRevision:input.expectedPackageRevision}) };
     return await this.store.createInstallOperation(requestId, request);
   }
 
@@ -302,7 +305,7 @@ export class SkillRegistryService {
       automaticMerge: false };
   }
 
-  async previewInstall({ sourceType, source, sourceSubpath = "" }) {
+  async previewInstall({ sourceType, source, sourceSubpath = "", inspectPackage = false }) {
     const type = normalizeSourceType(sourceType);
     const rawSource = String(source ?? "").trim();
     if (!rawSource) throw skillError("INVALID_INPUT", "source is required.");
@@ -314,6 +317,7 @@ export class SkillRegistryService {
       const matches = await this.#matchingInstallations({ sourceType: type, ...coordinates });
       return { status: matches.length > 1 ? "duplicate_group" : matches.length ? "already_registered" : "new_install",
         sourceType: type, ...coordinates, manifestName: candidate.manifestName,
+        ...(inspectPackage && await this.packageStorage.inspectSourcePackage(candidate[CANDIDATE_INTERNAL])),
         existingSkillIds: matches.map((skill) => skill.skillId),
         versionComparison: "unknown", requiresExplicitUpdate: matches.length > 0 };
     } finally {
@@ -331,7 +335,7 @@ export class SkillRegistryService {
     throw error;
   }
 
-  async #register({ name, description = "", sourceType, source, sourceSubpath = "", assist = true, operationId }) {
+  async #register({ name, description = "", sourceType, source, sourceSubpath = "", assist = true, operationId, expectedPackageHash }) {
     const type = normalizeSourceType(sourceType);
     const rawSource = String(source ?? "").trim();
     if (!rawSource) throw skillError("INVALID_INPUT", "source is required.");
@@ -344,7 +348,7 @@ export class SkillRegistryService {
       const candidate = await this.#selectCandidate(sourceRoot, sourceSubpath, { assist });
       const coordinates = this.#registrationCoordinates(type, rawSource, sourceRoot, candidate);
       await this.#assertNotRegistered({ sourceType: type, ...coordinates });
-      const snapshot = await this.packageStorage.stagePackage(candidate[CANDIDATE_INTERNAL]);
+      const snapshot = await this.packageStorage.stagePackage(candidate[CANDIDATE_INTERNAL],expectedPackageHash);
       await this.store.advanceInstallOperation(operationId, "prepared", { snapshot });
       const resolvedName = String(name ?? "").trim() || candidate.manifestName;
       const resolvedDescription = String(description ?? "").trim() || candidate.manifestDescription;
@@ -418,6 +422,8 @@ export class SkillRegistryService {
   async #update(skillId, input = {}) {
     const existing = await this.store.getRegistrySkill(skillId);
     if (!existing) throw skillError("NOT_FOUND", `Skill not found: ${skillId}`);
+    if (input.expectedPackageRevision && input.expectedPackageRevision !== existing.packageRevision)
+      throw skillError("SKILL_PACKAGE_CHANGED", "Skill installation changed since preview.");
     if ((await this.deletionImpact(skillId)).activeSessionCount > 0) {
       throw skillError("SKILL_HAS_ACTIVE_SESSIONS", "Skill 存在活跃 Session，当前版本不能安全替换；请在会话空闲后更新。");
     }
@@ -437,7 +443,7 @@ export class SkillRegistryService {
       );
       const coordinates = this.#registrationCoordinates(type, source, sourceRoot, candidate);
       await this.#assertNotRegistered({ sourceType: type, ...coordinates }, skillId);
-      const snapshot = await this.packageStorage.stagePackage(candidate[CANDIDATE_INTERNAL]);
+      const snapshot = await this.packageStorage.stagePackage(candidate[CANDIDATE_INTERNAL],input.expectedPackageHash);
       await this.store.advanceInstallOperation(input.operationId, "prepared", { snapshot });
       const next = {
         ...existing,
@@ -848,15 +854,16 @@ export class SkillRegistryService {
   // 删除登记采用可审计的本地 saga：活跃 Session 会阻止删除；先清理所有
   // provider-neutral 物化和 Git 缓存，全部成功后才事务性删除登记与 Agent 关联。
   // 文件部分失败时登记仍存在，并尝试重新物化，operation 可用于审计和重试。
-  async remove(skillId) {
-    return withSkillRegistryMutation(this.store, () => this.#remove(skillId));
+  async remove(skillId, expectedRevision) {
+    return withSkillRegistryMutation(this.store, () => this.#remove(skillId, expectedRevision));
   }
 
-  async #remove(skillId) {
+  async #remove(skillId, expectedRevision) {
     const id = validateSkillId(skillId);
     const skill = await this.store.getRegistrySkill(id);
     if (!skill) throw skillError("NOT_FOUND", `Skill not found: ${id}`);
     const impact = await this.deletionImpact(id);
+    assertInstallationRevision(expectedRevision, skill, impact);
     if (!impact.canDelete) {
       const error = skillError(
         "SKILL_HAS_ACTIVE_SESSIONS",
@@ -913,7 +920,7 @@ export class SkillRegistryService {
     }
 
     try {
-      if (!await this.store.deleteRegistrySkill(id)) {
+      if (!await this.store.deleteRegistrySkill(id, expectedRevision)) {
         throw skillError("NOT_FOUND", `Skill not found: ${id}`);
       }
     } catch (error) {

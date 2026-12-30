@@ -34,6 +34,10 @@ test("real domain Worker returns coherent lifecycle route, checkpoint and turn c
     assert.equal(changes.binding.providerThreadId, "route-thread:one");
     assert.equal(changes.items.length, 1);
     assert.equal(changes.items[0].id, "file-change:one");
+    const historical = await store.readSessionTurnChangesContext({ sessionId:"session:one",providerThreadId:"provider-session:one",
+      bindingId:"binding:one",providerId:"test-provider",turnId:"turn:complete",inline:true });
+    assert.equal(historical.undoAvailable,false,"a newer running turn prevents undo");
+    assert.deepEqual(historical.items.map(item=>item.id),["file-change:one"]);
     await assert.rejects(store.readSessionExecutionContext({ sessionId: "session:one", logicalSessionId: "logical:two" }),
       { code: "STALE_WORKSPACE_ROUTE" });
     await assert.rejects(store.readSessionExecutionContext({ sessionId: "session:one", logicalSessionId: "logical:missing" }),

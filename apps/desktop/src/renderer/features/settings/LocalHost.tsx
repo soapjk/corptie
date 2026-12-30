@@ -1,17 +1,39 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, Laptop, Monitor, UserRound } from 'lucide-react'
 import type { Desktop, LoginState, ShareScope, Sharing } from '../../../bridge/api'
 import { CloudPeerPicker } from './Account'
-import { explain, Status } from '../../ui/common'
+import type {EngineSetup} from '../../../bridge/engineSetup'
+import { explain, Modal, Status } from '../../ui/common'
 
 export function CodexAccounts({ changed }: { changed: () => void }) {
   const [state, set] = useState<LoginState>()
   const [error, report] = useState('')
   const [busy, wait] = useState(false)
+  const [editing,edit]=useState<LoginState['accounts'][number]>()
+  const [note,notify]=useState('')
+  const changing=useRef(false)
+  async function manage(input:EngineSetup) {
+    if(busy || changing.current)return
+    changing.current=true
+    wait(true);report('');notify('')
+    try {
+      const result=await window.desktop.engineSetup(input)
+      if(result==='updated'){
+        edit(undefined)
+        set(await window.desktop.codex('account'))
+        notify(input.op==='removeAccount'?'已移除账号。':input.op==='renameAccount'?'账号名称已保存。':'已核对导入结果，请选择要使用的账号。')
+        changed()
+      }
+    } catch(e) {
+      edit(undefined)
+      report(explain(e)+' 请先刷新账号列表核对状态。')
+    } finally {changing.current=false;wait(false)}
+  }
   async function run(...args: Parameters<Desktop['codex']>) {
-    if (busy) return
+    if (busy || changing.current) return
     wait(true)
     report('')
+    notify('')
     try {
       const next = await window.desktop.codex(...args)
       set(next)
@@ -38,14 +60,41 @@ export function CodexAccounts({ changed }: { changed: () => void }) {
           <button disabled={busy} onClick={() => run('account')}>检查登录结果</button>
         </> : <button className="primary" disabled={busy} onClick={() => run('login')}>登录 Codex</button>}
       </section>
+      {state?.canImport && <section><div><strong>已有官方登录文件</strong>
+        <span>手动选择本机 auth.json 文件，导入后由你决定何时启用。</span></div>
+        <button disabled={busy || state.pending} onClick={()=>void manage({op:'importAccount',revision:state.revision,id:null})}>导入账号</button>
+      </section>}
       {state?.accounts.map(row => <section key={row.id}>
-        <div><strong>{row.name}</strong><span>{!row.ready ? '需要重新授权' :
-          row.current && state.enabled ? '使用中' : '可以启用'}</span></div>
+        <div><strong>{row.alias || row.name}</strong>
+          {row.alias && row.alias!==row.name && <span>{row.name}</span>}
+          <span>{row.listingOnly ? '原生环境' : !row.ready || row.loginRequired ? '需要重新授权' :
+            row.current && state.enabled ? '使用中' : '可以启用'}{row.sessions>0 && ' · 已绑定 '+row.sessions+' 个会话'}</span>
+          <div className="session-tools">
+            {state.canRename && <button disabled={busy || state.pending} onClick={()=>edit(row)}>重命名</button>}
+            {state.canImport && row.canLogin && <button disabled={busy || state.pending}
+              onClick={()=>void manage({op:'importAccount',id:row.id,revision:state.revision})}>更新凭据</button>}
+            {row.canDelete && !row.current && <button disabled={busy || state.pending}
+              onClick={()=>void manage({op:'removeAccount',id:row.id,revision:state.revision,listingOnly:row.listingOnly})}>
+              {row.listingOnly?'从列表移除':'移除账号'}</button>}
+          </div>
+        </div>
         {row.ready && (!row.current || !state.enabled) && <button disabled={busy || state.pending}
           onClick={() => run('select', row.id)}>设为当前账号</button>}
         {row.canLogin && <button disabled={busy || state.pending} onClick={() => run('login', row.id)}>重新授权</button>}
       </section>)}
     </div>
+    {state && editing && <Modal label="重命名 Codex 账号" close={()=>{if(!busy)edit(undefined)}}>
+      <form className="operation-panel" onSubmit={event=>{
+        event.preventDefault()
+        const name=String(new FormData(event.currentTarget).get('name')).trim()
+        if(name)void manage({op:'renameAccount',id:editing.id,revision:state.revision,name})
+      }}>
+        <label>账号名称<input name="name" required maxLength={80} defaultValue={editing.alias || editing.name}/></label>
+        <footer><button type="button" disabled={busy} onClick={()=>edit(undefined)}>取消</button>
+          <button type="submit" className="primary" disabled={busy}>保存名称</button></footer>
+      </form>
+    </Modal>}
+    {note && <p role="status">{note}</p>}
     {error && <Status error={error} retry={() => run('account')}/>}
   </>
 }

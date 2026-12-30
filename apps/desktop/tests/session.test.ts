@@ -8,7 +8,7 @@ import { decodeInvite } from '../src/main/connection'
 import { Parts } from '../src/main/stream'
 import { Hub } from '../src/main/hub'
 import { Preview } from '../src/main/preview'
-import { fit, docked, sidebar, sidebarLimit } from '../src/renderer/features/console/layout'
+import { column, fit, docked, sidebar, sidebarLimit } from '../src/renderer/features/console/layout'
 import { outline } from '../src/renderer/features/console/outline'
 import { around, first, prepend, update } from '../src/renderer/features/conversation/timeline'
 import { MessageRow } from '../src/renderer/features/conversation/MessageRow'
@@ -57,7 +57,7 @@ function delta(base: string, ops: unknown[]) {
 const upsert = { op: 'message.upsert', messageId: 'm', turnId: 'a', role: 'assistant', phase: 'partial', text: '你' }
 test('committed streaming replies keep their live role and accept further live text', () => {
   const render = (state: ReturnType<typeof start>) => renderToStaticMarkup(createElement(MessageRow, {
-    row: state.rows.get('m')!, id: 's', focused: false, live: true, collaboration: false, cancelQueued: false, insert: () => {}
+    row: state.rows.get('m')!, id: 's', focused: false, canManage: true, live: true, collaboration: false, cancelQueued: false, insert: () => {}
   }))
   for (const [presentationRole, status] of [
     ['final_answer', 'inProgress'], ['final_answer', 'streaming'], ['final_answer', 'running'], ['commentary', 'inProgress']
@@ -192,6 +192,9 @@ test('Mac dock hysteresis and compact transcript floor', () => {
   assert.deepEqual(series, [true,true,false,false,true])
   assert.equal(fit(sidebar.initial, 1360), 352)
   assert.equal(fit(0, 1360), 0)
+  assert.equal(column(-200, sidebar.min, sidebar.max), 312)
+  assert.equal(column(0, sidebar.min, sidebar.max), 312)
+  assert.equal(column(999, sidebar.min, sidebar.max), 900)
   assert.equal(fit(160, 820), 312)
   assert.equal(fit(352, 671), 0)
   assert.equal(fit(352, 672), 312)

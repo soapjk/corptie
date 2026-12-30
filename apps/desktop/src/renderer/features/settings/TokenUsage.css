@@ -1,8 +1,8 @@
-.settings-body.engine-settings {max-width:1020px;container-type:inline-size}
+.settings-body.engine-settings {max-width:1000px;container-type:inline-size}
 .engine-header,.usage-toolbar,.usage-heading,.usage-selected,.usage-assist,.usage-breakout,.usage-key,
 .usage-single,.usage-foot,.usage-foot span,.usage-engines strong,.usage-single strong {display:flex;align-items:center;gap:9px}
-.engine-header {justify-content:space-between;margin-bottom:14px;position:sticky;top:0;background:var(--canvas);z-index:1}
-.settings-body .engine-header h1 {margin:0}
+.engine-header {justify-content:flex-end;margin-bottom:14px;position:sticky;top:var(--title);background:var(--canvas);z-index:1}
+.engine-header:empty {display:none}
 .engine-header .device-trigger {padding-inline:10px;max-width:min(60%,240px);height:31px}
 .usage-toolbar,.usage-foot,.usage-key,.usage-assist,.usage-heading>span,.usage-selected {font-size:12px;color:var(--soft)}
 .usage-toolbar {margin-bottom:22px}

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
-import { Check, ChevronDown, Layers, Monitor, RefreshCw, Square, SquareCheck } from 'lucide-react'
+import { Check, CircleAlert, Layers, Monitor, RefreshCw, Settings, Square, SquareCheck } from 'lucide-react'
 import { DeviceBadge } from '../../ui/DeviceBadge'
 import { includes, toggleDevice, type Device, type Directory, type Selection } from '../../../bridge/devices'
 import { cn, Field, IconButton } from '../../ui/common'
@@ -73,6 +73,7 @@ export function deviceDetail(d: Device) {
   if (d.deferred) return '选择后连接'
   if (!d.online) return '设备离线'
   if (d.kind === 'demo') return '示例数据 · 未连接主机'
+  if (d.local) return '本机工作区'
   if (d.kind === 'projects') return '仅读取项目目录'
   if (d.readOnly) return '只读 · 仅提供列表'
   return d.kind === 'direct' ? '局域网直连' : '共享工作区'
@@ -83,25 +84,37 @@ function usePickerState() {
   const [open, show] = useState(false)
   return { query, search, open, show }
 }
-export function DeviceSelector() {
+export function DeviceSelector({ folded, manage }: { folded: boolean; manage: () => void }) {
   const { directory, load, issue, busy, refresh, selected } = useDevices()
   const { query, search, open, show } = usePickerState()
   const devices = directory?.devices ?? []
   const selection = directory?.selection ?? null
   const all = devices.map(row => row.id)
   const count = selection?.length ?? devices.length
-  const value = selection ? '已选择 ' + count + ' 台设备' : '全部设备，共 ' + count + ' 台'
+  // GlobalDeviceSelector.preview reserves the fourth icon for overflow. IDs
+  // from a saved selection can arrive before the corresponding directory rows.
+  const preview = selected.slice(0, count > 4 ? 3 : count)
+  const remaining = count - preview.length
+  const size = preview.length + Number(remaining > 0)
+  const side = (folded ? 28 : 46) * (size === 1 ? 0.68 : size === 2 ? 0.50 : 0.39)
+  const problem = !!issue || selected.some(d => !d.online && !d.deferred)
+  const value = !count ? busy ? '正在加载设备…' : '暂未发现设备' :
+    selection ? (count === 1 && preview[0] ? preview[0].name : '已选择 ' + count + ' 台设备') : '全部设备，共 ' + count + ' 台'
   const term = query.trim().toLocaleLowerCase()
   const matches = devices.filter(d => !term || (d.name + ' ' + deviceDetail(d)).toLocaleLowerCase().includes(term))
   return <Popover.Root open={open} onOpenChange={on => { show(on); if (!on) search('') }}>
-    <Popover.Trigger className="device-trigger" aria-label="筛选设备" aria-description={value} title={value}>
-      <span className="device-stack">{selected.slice(0,3).map(device =>
-        <DeviceBadge key={device.id} id={device.id} icon={device.deviceIcon} side={18}/>)}{!selected.length && <Monitor size={13}/>}</span>
-      {count || (busy ? '…' : 0)}<ChevronDown size={11}/>
+    <Popover.Trigger className="device-trigger" aria-label="筛选设备" aria-description={value + (problem ? '，设备连接异常' : '')} title={value}>
+      <span className="device-stack" data-count={size} aria-hidden="true">
+        {preview.map(device => <DeviceBadge key={device.id} id={device.id} icon={device.deviceIcon} side={side}/>)}
+        {remaining > 0 && preview.length > 0 && <span className="device-more" style={{width:side,height:side}}>+{remaining}</span>}
+        {!preview.length && (remaining ? <CircleAlert size={17}/> : <Monitor size={17}/>)}
+      </span>
+      {problem && <CircleAlert className="device-warning" size={14} aria-hidden="true"/>}
     </Popover.Trigger>
-    <Popover.Portal><Popover.Positioner className="toolbar-layer" sideOffset={6} align="start">
+    <Popover.Portal><Popover.Positioner className="toolbar-layer" side={folded ? 'bottom' : 'top'} sideOffset={8} align={folded ? 'start' : 'end'}>
       <Popover.Popup className="toolbar-popup device-picker" aria-label="筛选设备">
         <div className="picker-title"><strong>筛选设备</strong>
+          <IconButton label="管理设备" onClick={() => { show(false); search(''); manage() }}><Settings size={15}/></IconButton>
           <IconButton label="刷新设备" disabled={busy} onClick={refresh}><RefreshCw size={14}/></IconButton>
           <button onClick={() => { show(false); search('') }}>完成</button>
         </div>

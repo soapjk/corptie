@@ -6,6 +6,7 @@ type Entry = { channel: Channel; readers: Set<number>; ready: Promise<Feed> }
 export class Hub {
   private slots = new Map<string, Entry>()
   constructor(readonly source: Source, private deliver: (to: number, value: Update) => void) {}
+  get subscriptions() { return this.slots.size }
   async watch(reader: number, id: string) {
     this.release(reader, id)
     let entry = this.slots.get(id)

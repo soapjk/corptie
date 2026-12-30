@@ -1,9 +1,10 @@
+import { readMergeText } from "../src/runtime/untrackedMergeDecision.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import os from "node:os";
-import { safeTurnFileChanges, turnDiffFor, writeTurnPatch, prepareExternalDiff, createDiffToolLauncher } from "../src/application/turnDiffReview.mjs";
+import { createWindowsComparison, safeTurnFileChanges, turnDiffFor, writeTurnPatch, prepareExternalDiff, createDiffToolLauncher } from "../src/application/turnDiffReview.mjs";
 
 test("turn changes retain normalized paths and reject directory escape", () => {
   const items = [{ type: "fileChange", fileChanges: [
@@ -71,4 +72,68 @@ test("diff tool selection and launch arguments are preserved without opening app
   await assert.rejects(launch("vscode", review, changes), /not installed/);
   await assert.rejects(launch("kaleidoscope", review, changes), /not installed/);
   await assert.rejects(launch("unknown", review, changes), /Unsupported/);
+});
+
+test("empty turn review is distinguishable and collision previews only read regular local files under their target",async()=>{
+  assert.throws(()=>safeTurnFileChanges([],"/work"),{code:"NO_TURN_CHANGES"});
+  const dir=await mkdtemp(join(os.tmpdir(),"corptie-preview-"));
+  try {
+    const name="当前";
+    await writeFile(join(dir,name),"目标");
+    const manager={gitOutput:async()=>"6",execFile:async()=>({stdout:Buffer.from("来源")})};
+    const review={source:"source",targetPath:dir};
+    assert.deepEqual(await readMergeText(manager,review,name),{parent:"目标",source:"来源"});
+    await assert.rejects(readMergeText(manager,review,"../file"),{code:"COLLISION_DECISION_STALE"});
+    await writeFile(join(dir,name),Buffer.from([0,1,2]));
+    await assert.rejects(readMergeText(manager,review,name),{code:"COLLISION_TEXT_UNAVAILABLE"});
+  } finally { await rm(dir,{recursive:true,force:true}) }
+});
+
+test("Windows patch names keep both identifiers without accepting alternate streams or path segments",async t=>{
+  const patch=await writeTurnPatch("session:abc","turn\\child/one","data");
+  t.after(()=>rm(patch.root,{recursive:true,force:true}));
+  assert.equal(patch.patchPath,join(patch.root,"session_abc-turn_child_one.diff"));
+});
+
+test("Windows comparison launches one selected pair only after a fresh authorization, without opening a real application",async()=>{
+  const dir={beforeDir:"Before",afterDir:"After"};
+  const env={ProgramFiles:"C:\\Program Files",LOCALAPPDATA:"C:\\Users\\demo\\AppData\\Local"};
+  const launches=[];
+  let verified=false;
+  const launch=createWindowsComparison({env,exists:()=>true,file:async(root,path)=>root+"/"+path,
+    launch:(bin,args)=>{assert.ok(verified);launches.push({bin,args});}});
+  const changes=[{path:"src/file name (2).txt"}];
+  const validate=()=>{verified=true;};
+  for(const path of ["../file","D:\\outside","folder\\LPT1.txt","file:other","\\\\cloud\\file"])
+    await assert.rejects(launch("vscode",dir,[{path}],validate),{code:"TURN_CHANGES_CHANGED"});
+  await assert.rejects(launch("bad",dir,changes,validate),{code:"COMPARISON_NOT_INSTALLED"});
+  await assert.rejects(launch("vscode",dir,changes,()=>{throw Error("revoked");}),/revoked/);
+  await assert.rejects(launch("vscode",dir,changes),{code:"CAPABILITY_UNSUPPORTED"});
+  assert.equal(launches.length,0);
+  await launch("vscode",dir,changes,validate);
+  assert.deepEqual(launches[0],{bin:env.LOCALAPPDATA+"\\Programs\\Microsoft VS Code\\Code.exe",
+    args:["--reuse-window","--diff","Before/src/file name (2).txt","After/src/file name (2).txt"]});
+  verified=false;
+  await launch("beyond-compare",dir,changes,validate);
+  assert.equal(launches[1].bin,env.ProgramFiles+"\\Beyond Compare 5\\BCompare.exe");
+  assert.equal(launches[1].args.length,2);
+  await assert.rejects(createWindowsComparison({env,exists:()=>false})("vscode",dir,changes,validate),
+    {code:"COMPARISON_NOT_INSTALLED"});
+});
+
+test("comparison placeholders preserve existing files and cannot follow a changed link",async t=>{
+  const {mkdir,symlink}=await import("node:fs/promises");
+  const root=await mkdtemp(join(os.tmpdir(),"comparison-pair-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const beforeDir=join(root,"old"),afterDir=join(root,"new");
+  await Promise.all([mkdir(beforeDir),mkdir(afterDir)]);
+  await writeFile(join(beforeDir,"original"),"kept");
+  let calls=0;
+  const run=createWindowsComparison({env:{ProgramFiles:"C:/Apps"},exists:()=>true,launch:()=>{calls++;}});
+  await run("beyond-compare",{beforeDir,afterDir},[{path:"original"}],()=>{});
+  assert.equal(await readFile(join(beforeDir,"original"),"utf8"),"kept");
+  assert.equal(await readFile(join(afterDir,"original"),"utf8"),"");
+  await symlink(join(beforeDir,"original"),join(afterDir,"linked"));
+  await assert.rejects(run("vscode",{beforeDir,afterDir},[{path:"linked"}],()=>{}),{code:"TURN_CHANGES_CHANGED"});
+  assert.equal(calls,1);
 });

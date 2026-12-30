@@ -1,3 +1,4 @@
+import { win32 } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { stat } from "node:fs/promises";
@@ -31,7 +32,10 @@ export async function executeDataRootDatabaseOperation(method, input, onBackupPr
       if (Number(result.busy) !== 0) throw migrationError("DATA_ROOT_DATABASE_BUSY", "Checkpoint could not drain outstanding readers.");
       return { checkpointed: true };
     }
-    if (method === "preflight") return await verifySourceArtifacts(source, input.artifactsDirectory);
+    if (method === "preflight") {
+      if (input.windowsRoot) checkWindowsDataLinks(source,input.windowsRoot);
+      return await verifySourceArtifacts(source, input.artifactsDirectory);
+    }
     if (method !== "verify") throw migrationError("DATA_ROOT_OPERATION_UNSUPPORTED", "Unsupported data-root database operation.");
     target = new DatabaseSync(input.targetPath, { readOnly: true });
     assertDatabaseIntegrity(source, "source");
@@ -103,3 +107,27 @@ function artifactFailureDetails(version) {
   };
 }
 
+
+// A copied Git worktree would still point at the original checkout. Managed
+// installations likewise retain absolute command and cleanup paths. Never
+// activate a root whose runtime would keep modifying the retained copy.
+export function checkWindowsDataLinks(db,root) {
+  const references = [
+    "SELECT path,canonical_path,git_dir FROM git_worktrees WHERE availability <> 'missing'",
+    "SELECT canonical_root_path FROM workspaces",
+    "SELECT source,cache_path,managed_package_path FROM skill_registry",
+    "SELECT package_root,cwd,command FROM mcp_server_registry",
+    "SELECT package_root FROM mcp_server_package_versions"
+  ];
+  for (const query of references) {
+    for (const row of db.prepare(query).iterate()) {
+      for (const path of Object.values(row)) {
+        if (typeof path!=="string" || !win32.isAbsolute(path)) continue;
+        const relative=win32.relative(root,path);
+        if (!win32.isAbsolute(relative) && relative!==".." && !relative.startsWith("..\\")) {
+          throw migrationError("DATA_ROOT_ATTACHED_PATHS","A registered workspace or package is still bound to this root.");
+        }
+      }
+    }
+  }
+}

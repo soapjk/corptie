@@ -154,7 +154,7 @@ export function createClientProjectionDomain(store) {
   },
   readClientResourceProjects(params) { return new ClientResourceDatabase(store, false).projects(new URLSearchParams(params)); },
   readClientResourceList(params, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).list(new URLSearchParams(params)); },
-  readClientResourceDetail(id, version, writesAllowed, referenceId) { return new ClientResourceDatabase(store, writesAllowed).detail(id, version, referenceId); },
+  readClientResourceDetail(id, version, writesAllowed, referenceId, beforeVersion) { return new ClientResourceDatabase(store, writesAllowed).detail(id, version, referenceId, beforeVersion); },
   readClientInventoryPage(kind,parameters){const budget=new VerificationBudgetDatabaseService({store});return new ClientInventoryDatabase(store,{readVerificationPause:id=>budget.pausedForSession(id)}).list(kind,new URLSearchParams(parameters));},
   readClientMemorySourceSession(id) { return resolveMemorySourceSession(store, id); },
   prepareStartupSessionInventory() {
@@ -231,10 +231,18 @@ export function createClientProjectionDomain(store) {
     if (!logical || logical.deleting) return null;
     return { logicalSession: logical, bindings: store.listProviderThreadBindings(logicalId) };
   },
-  readClientBindingSnapshot(sessionId,logicalId,bindingId){
+  readClientBindingSnapshot(sessionId,logicalId,bindingId,history=null){
     const binding=store.getAgentSessionBinding(bindingId), summary=store.getSession(sessionId);
     if(!binding || binding.logicalSessionId!==logicalId || !summary || summary.deleting)
       throw Object.assign(new Error('Session Binding not found.'),{code:'SESSION_BINDING_NOT_FOUND',statusCode:404});
+    if (history) {
+      const logical=store.getLogicalSession(logicalId);
+      if (!logical || logical.deleting || logical.legacySessionId!==sessionId || summary.archived ||
+          binding.state==="active" || logical.activeBinding?.bindingId===bindingId)
+        throw Object.assign(new Error("SESSION_BINDING_NOT_FOUND"),{code:"SESSION_BINDING_NOT_FOUND",statusCode:404});
+      const items=store.getItemsForBinding(sessionId,bindingId,41,{before:history.before,providerId:binding.providerId});
+      return {bindingId,items};
+    }
     return {summary,storedDetail:{items:store.getItemsForBinding(sessionId,bindingId)}};
   },
   readClientArtifactRevision:()=>store.selectOne("SELECT revision FROM state_change_log WHERE entity_type='artifact' ORDER BY revision DESC LIMIT 1")?.revision??null,

@@ -1,4 +1,4 @@
-import { WorkspaceFiles } from './SessionFiles'
+import { ArtifactButton, WorkspaceFiles } from './SessionFiles'
 import { memo, useState } from 'react'
 import { ChevronDown, Copy, FileText, GitBranch, RefreshCw } from 'lucide-react'
 import type { Ability, Files } from '../../../bridge/api'
@@ -19,7 +19,7 @@ function FileList({ id, first }: { id: string; first: Files }) {
   }
   return <section><h3>交付物</h3>
     {!files.items.length && <span>暂无交付物</span>}
-    {files.items.map((f, i) => <span className="detail-file" key={i}><FileText size={13}/>{f.title}
+    {files.items.map((f, i) => <span className="detail-file" key={i}><FileText size={13}/>{f.pin ? <ArtifactButton id={id} pin={f.pin}>{f.title}</ArtifactButton> : f.title}
       {f.version && <small>v{f.version}</small>}</span>)}
     {files.next && <button disabled={loading} onClick={more}><ChevronDown size={14}/>{error ? '加载失败，重试' : '加载更多'}</button>}
   </section>

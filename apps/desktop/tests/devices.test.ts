@@ -310,3 +310,24 @@ test('management requires both the enrolled desktop route and advertised capabil
     assert.throws(() => directory.resolve(direct.scope), /TARGET_CHANGED/)
   } finally { directory.close() }
 })
+
+test('local owner keeps a paired host isolated from discovery, detach and revocation',async t => {
+  const folder = await mkdtemp(join(tmpdir(),'corptie-attachment-'))
+  t.after(() => rm(folder,{recursive:true,force:true}))
+  class Owner extends Gateway { override get local() { return true } }
+  const primary = await Remote.create(new Owner(randomUUID()))
+  const second = await Remote.create(new Gateway(randomUUID()))
+  const removed:string[] = []
+  const directory = new DeviceDirectory(primary,folder,s => new Hub(s,()=>{}),s => removed.push(s))
+  try {
+    directory.attach(second)
+    assert.equal((await directory.list(true)).devices.length,2)
+    assert.throws(() => directory.attach(second),/TARGET_CHANGED/)
+    assert.throws(() => directory.detach(primary.host.scope),/TARGET_CHANGED/)
+    directory.unavailable(second.host.scope,'authorization')
+    assert.deepEqual(removed,[second.host.scope])
+    assert.equal((await directory.list(true)).devices.length,1)
+    assert.equal(directory.resolve(primary.host.scope).source,primary)
+    assert.throws(() => directory.resolve(second.host.scope))
+  } finally { directory.close() }
+})

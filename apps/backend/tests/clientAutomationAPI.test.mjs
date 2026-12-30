@@ -104,3 +104,55 @@ test("device revocation during preflight and out-of-scope Automation never dispa
   assert.equal((await f.call(f.command)).code, 401);
   assert.deepEqual(f.calls, []);
 });
+
+test("automation history follows a stable run cursor and never leaks private payloads",async () => {
+  const f = fixture();
+  const first = await f.call();
+  assert.equal(first.body.nextRunCursor,"run:5");
+  const route = "/client/v1/control/automations/scheduled_task%3A1?beforeRun=";
+  const next = await f.call(null,route + encodeURIComponent(first.body.nextRunCursor));
+  assert.equal(next.code,200);
+  assert.deepEqual(next.body.runs.map(r => r.runId),["run:4","run:3","run:2","run:1","run:0"]);
+  assert.equal(next.body.nextRunCursor,undefined);
+  assert.ok(!JSON.stringify(next.body).includes("private"));
+  assert.equal((await f.call(null,route+"missing")).code,409);
+  const duplicate = await f.call(null,route+"run%3A5&beforeRun=run%3A4");
+  assert.equal(duplicate.code,403);
+  assert.equal(duplicate.body.code,"REQUEST_NOT_ALLOWED");
+});
+
+test("automation edit preserves private instructions, checks versions and only permits timing fields",async () => {
+  const f = fixture();
+  Object.assign(f.row,{scheduleType:"interval",sourceType:"user",intervalSeconds:1800,timezone:"Asia/Shanghai"});
+  f.api.inspector.schedules.update = async (id,patch,actor) => {
+    f.calls.push({id,patch,actor});
+    return {status:"active",message:"private"};
+  };
+  const edit = {name:"Later",timezone:"Asia/Shanghai",runAt:new Date(Date.now()+3600000).toISOString(),
+    expiresAt:null,intervalSeconds:3600,misfirePolicy:"skip"};
+  const command = {...f.command,action:"edit",edit};
+  assert.equal((await f.call()).body.canEdit,true);
+  assert.equal((await f.call({...command,edit:{...edit,message:"override"}})).code,400);
+  assert.equal((await f.call({...command,edit:{...edit,intervalSeconds:1}})).code,400);
+  assert.equal((await f.call({...command,requestId:"stale-command",expectedResourceVersion:3})).body.errorCode,"AUTOMATION_CHANGED");
+  assert.equal(f.calls.length,0);
+  const result = await f.call(command);
+  assert.equal(result.code,202);
+  assert.deepEqual(result.body.commandResult,{id:f.row.automationId,status:"active"});
+  await f.call(command);
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.calls[0].patch,{...edit,resourceVersion:9});
+  assert.equal(f.row.message.text,"private");
+});
+
+test("only an unclaimed failed automation offers explicit takeover",async () => {
+  const f = fixture();
+  f.row.status = "error";
+  assert.equal((await f.call()).body.canTakeover,true);
+  assert.equal((await f.call({...f.command,action:"takeover"})).body.commandResult.status,"active");
+  assert.equal(f.calls[0].options.takeover,true);
+  f.row.sourceType = "user";
+  assert.equal((await f.call()).body.canTakeover,false);
+  assert.equal((await f.call({...f.command,action:"takeover",requestId:"another-takeover"})).body.status,"rejected");
+  assert.equal(f.calls.length,1);
+});

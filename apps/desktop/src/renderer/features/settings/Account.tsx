@@ -71,7 +71,7 @@ export function AccountIdentity({ detail = false, verification = false }: { deta
     <span className="account-avatar" aria-hidden="true">
       {profile ? <Avatar seed={profile.email} name={name} url={avatar}/> : <CircleUserRound/>}
     </span>
-    <span className="clip account-name">{name}
+    <span className="clip account-name">{detail && !verification && profile && name === profile.email ? '我的账号' : name}
       {detail && profile && <small className={verification ? undefined : 'clip'}>{profile.email}
         {verification && profile.verified !== undefined && <span className={profile.verified ? 'account-verified' : ''}>
           {profile.verified ? '✓ 已验证' : '尚未验证'}</span>}</small>}
@@ -199,7 +199,6 @@ export function AccountPage({ manage, children }: { manage: () => void; children
   const close = () => select(undefined)
   const canLogout = profile || state?.issue === 'clear' || state?.issue === 'offline' || state?.issue === 'restricted'
   return <>
-    <h1>我的账号</h1>
     <div className="group account-summary">
       <section><AccountIdentity detail verification/>
         {profile && <button className="primary" disabled={busy || state?.issue === 'unconfirmed' || state?.issue === 'offline'} onClick={() => select({ revision: state!.revision, op: 'edit' })}>编辑资料</button>}

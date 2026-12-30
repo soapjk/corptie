@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Control, Project } from '../bridge/api'
 import { syncRestriction, type Automation, type AutomationRequest, type Management, type Pin, type Version,
-  type ResourceDetail, type ResourceDraft, type ResourceEdit, type ResourceFilter, type SyncRequest, type Schedule, type Inventory } from '../bridge/management'
+  type ResourceQuery, type ResourceDetail, type ResourceDraft, type ResourceEdit, type ResourceFilter, type SyncRequest, type Schedule, type Inventory } from '../bridge/management'
 
 const stamp = (delta = 0) => new Date(Date.now() + delta * 60000).toISOString()
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -57,6 +57,7 @@ export class PreviewManagement implements Management {
   }
   async automationAction(_scope: string, input: AutomationRequest) {
     const item = await this.automation(input.id)
+    if (input.action === 'edit' || input.action === 'takeover') throw Error('CAPABILITY_UNAVAILABLE')
     if (!item.actions.includes(input.action) || item.logicalSessionId !== input.logicalSessionId ||
         item.resourceVersion !== input.expectedResourceVersion) throw new Error('AUTOMATION_CHANGED')
     item.resourceVersion++
@@ -95,16 +96,22 @@ export class PreviewManagement implements Management {
     this.texts.set(contentHash, text)
     return { version: n, contentHash, mimeType: 'text/plain', byteLength: Buffer.byteLength(text), createdAt: stamp(), isKept: false, approvalStatus: 'draft' }
   }
-  async resources(query: string, filter: ResourceFilter) {
+  async resources(query: string, filter: ResourceFilter, _cursor?: string | null, filters?: ResourceQuery) {
     const items = [...this.library.values()].filter(({ resource: r, versions }) =>
-      (filter === 'all' || r.status === filter || (filter === 'kept' && versions.some(v => v.isKept))) &&
+      (!filters?.projectId || r.projectId === filters.projectId) && (filter === 'all' || r.status === filter || (filter === 'kept' && versions.some(v => v.isKept))) &&
       [r.title, r.summary, r.projectName, r.sourceTitle].join(' ').toLowerCase().includes(query.toLowerCase()))
       .map(item => item.resource).sort((a, b) => b.updatedAt!.localeCompare(a.updatedAt!))
     return { items, canCreate: true, nextCursor: null }
   }
-  async resource(key: string) {
+  async resource(key: string, pin?: Pin) {
     const data = this.library.get(key)
     if (!data) throw new Error('RESOURCE_NOT_FOUND')
+    if (pin) {
+      const selected = data.versions.find(v => v.version === pin.version)
+      if (pin.id !== key || !selected || pin.referenceId || (pin.hash && selected.contentHash !== pin.hash))
+        throw Error('REFERENCE_NOT_FOUND')
+      return { ...data, versions: [selected] }
+    }
     return data
   }
   async readVersion(pin: Pin, offset: number) {

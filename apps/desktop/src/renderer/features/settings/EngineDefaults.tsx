@@ -1,3 +1,4 @@
+import { permission } from '../../ui/SessionPermissions'
 import { useEffect, useState } from 'react'
 import type { Host } from '../../../bridge/api'
 import type { CreationDefaults, BudgetDefaults, FoundationDefaults, PreferenceAction, PreferenceReply } from '../../../main/preferences'
@@ -10,10 +11,6 @@ const names = { chat: '聊天会话', task: '普通任务会话', childTask: '�
   projectChat: '项目讨论会话', temporaryProcessing: '临时处理会话' }
 type Scene = keyof typeof names
 const scenes = Object.keys(names) as Scene[]
-function permission(sandbox: string): Choice {
-  if (sandbox === 'danger-full-access') return { sandbox, approvalPolicy: 'never' }
-  return { sandbox: sandbox === 'read-only' ? sandbox : 'workspace-write', approvalPolicy: 'on-request' }
-}
 function Permissions({ value, scene, change }: { value?: Choice; scene?: string; change: (value: string) => void }) {
   return <select aria-label={(scene ?? '设备默认') + '权限'} value={value?.sandbox ?? ''} onChange={e => change(e.target.value)}>
     {scene && <option value="">设备默认权限</option>}
@@ -72,7 +69,7 @@ function Creation({ host, data, change }: { host: Host; data: CreationDefaults; 
     change({ ...data, value: { ...next, scenes: { chat: task, childTask: task, projectChat: task, temporaryProcessing: task, ...saved } } })
   }
   return <>
-    <section>设备默认权限<Permissions value={data.permissions} change={v => change({ ...data, permissions: permission(v) })}/></section>
+    <section>设备默认权限<Permissions value={data.permissions} change={v => change({ ...data, permissions: permission(v as Choice['sandbox']) })}/></section>
     {scenes.map(scene => {
       const selection: Model = scene === 'task' ? task : saved[scene] ?? (scene === 'shadow' ? {} : task)
       const provider = data.providers.find(p => p.id === (selection.providerId || data.defaultProviderId))
@@ -83,7 +80,7 @@ function Creation({ host, data, change }: { host: Host; data: CreationDefaults; 
           provider?.supportsPermissions || data.permissionOverrides[scene] ?
             <Permissions scene={names[scene]} value={data.permissionOverrides[scene]} change={v => {
               const overrides = { ...data.permissionOverrides }
-              if (v) overrides[scene] = permission(v)
+              if (v) overrides[scene] = permission(v as Choice['sandbox'])
               else delete overrides[scene]
               change({ ...data, permissionOverrides: overrides })
             }}/> : <span>引擎不支持权限设置</span>}

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { z } from 'zod'
 import { actions, imageQuery, initial, overlay, page, project } from '../client/session'
-import { checkChange, settingsFor } from './composer'
+import { composerRoute, modelRequest, settingsFor } from './composer'
 import type { Actions, Command, Feed, MediaKind, ModelChange, Update } from '../bridge/api'
 import { recordState, type RecordReply, type RecordRequest } from '../bridge/interaction'
 import { validAnswers } from '../bridge/answers'
@@ -121,6 +121,7 @@ export class Stream implements Channel {
   private readers = 0
   private configuring = false
   private settingsVersion = 0
+  private modelRoute?: ReturnType<typeof composerRoute>
   constructor(private connection: Pick<Connection, 'call' | 'socket'> & Partial<Pick<Connection, 'media' | 'uploadChunk'>>, private id: string, private emit: (value: Update) => void) {
     this.state = initial(id)
     this.visible = this.state
@@ -133,6 +134,7 @@ export class Stream implements Channel {
     const window = page(latest)
     this.state.before = window.before
     for (const row of window.items) this.state.rows.set(row.id, row)
+    this.modelRoute = composerRoute(this.id, caps)
     this.actions = actions(caps)
     void this.open()
     return this.snapshot()
@@ -150,8 +152,10 @@ export class Stream implements Channel {
   private async capabilities() {
     const n = ++this.readers
     try {
-      const available = actions(await this.connection.call(this.base + 'capabilities'))
+      const caps = await this.connection.call(this.base + 'capabilities')
+      const available = actions(caps)
       if (this.stopped || n !== this.readers) return
+      this.modelRoute = composerRoute(this.id, caps)
       this.actions = available
       this.notify()
     } catch (error) {
@@ -295,7 +299,7 @@ export class Stream implements Channel {
         this.visible = next
         for (const key of this.decisions) {
           const current = next.rows.get(key)
-          if (reset || !current || (!current.queuedMessageTaskId && (current.collaborationConfirmationStatus ?? current.status) !== 'pending'))
+          if (reset || !current || (!current.queuedMessageOperationId && (current.collaborationConfirmationStatus ?? current.status) !== 'pending'))
             this.decisions.delete(key)
         }
         const items = [...next.rows.values()].filter(m => reset || old.rows.get(m.id) !== m)
@@ -320,19 +324,21 @@ export class Stream implements Channel {
       this.notify()
     }
     const version = this.settingsVersion
-    const request = async (body?: Record<string, string>) => {
-      const raw = await this.connection.call(this.base + 'composer', body)
+    const route = this.modelRoute!
+    const request = async (body?: Record<string, string | number>) => {
+      const raw = await this.connection.call(sessionPath(route.owner) + 'composer', body)
       if (this.stopped || !this.live || this.socket !== socket || !this.actions.composer ||
-          version !== this.settingsVersion) throw new Error('TARGET_CHANGED')
-      return settingsFor(id, raw)
+          version !== this.settingsVersion || this.modelRoute?.runtime !== route.runtime ||
+          this.modelRoute.owner !== route.owner || this.modelRoute.version !== route.version ||
+          this.modelRoute.provider !== route.provider) throw new Error('TARGET_CHANGED')
+      return raw
     }
     try {
       // Re-read the active model, allowed choices and capabilities before a
       // write. Never retry a write whose reply was lost.
-      let settings = await request()
+      const initial = await request()
+      const settings = settingsFor(route.runtime, change ? await request(modelRequest(route, initial, change)) : initial)
       if (change) {
-        checkChange(settings, change)
-        settings = await request({ [change.field]: change.value })
         // Do not let an earlier capabilities read put the old selection
         // back. Refresh the remaining permissions if a turn just changed.
         ++this.readers
@@ -377,10 +383,10 @@ export class Stream implements Channel {
     let endpoint: string
     let body: object
     if (command.op === 'cancelQueued') {
-      if (!this.actions.cancelQueued || !row.queuedMessageTaskId ||
+      if (!this.actions.cancelQueued || !row.queuedMessageOperationId ||
         !['queued', 'paused'].includes(row.userMessageStatus ?? '')) throw new Error('TARGET_CHANGED')
       endpoint = 'cancel-queued-message'
-      body = { taskId: row.queuedMessageTaskId }
+      body = { operationId: row.queuedMessageOperationId }
     } else if (command.op === 'collaboration') {
       if (!this.actions.collaboration || !(row.type === 'collaborationConfirmation' || row.presentationRole === 'collaboration_confirmation') ||
         (row.collaborationConfirmationStatus ?? row.status) !== 'pending') throw new Error('TARGET_CHANGED')

@@ -1,3 +1,5 @@
+import { EditUndelivered, ReviewTurn } from './MessageOperations'
+import { ForkButton } from './SessionActions'
 import { isValidElement, lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
@@ -5,7 +7,8 @@ import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, Copy,
 import { isStreamingStatus, type Message } from '../../../bridge/api'
 import { cn, IconButton } from '../../ui/common'
 import { CancelQueued, Decision } from './Decision'
-import { FileButton, messagePath } from './SessionFiles'
+import { artifactPin } from '../../../bridge/management'
+import { ArtifactButton, FileButton, messagePath } from './SessionFiles'
 import { Attachment } from './Attachment'
 
 const plugins = [gfm]
@@ -70,9 +73,10 @@ function Execution({ row }: { row: Message }) {
 
 const InteractionCard = lazy(() => import('./InteractionCard'))
 
-export type Insert = (value: string, quoted: boolean) => void
-export const MessageRow = memo(function MessageRow({ row, id, focused, live, collaboration, cancelQueued, insert }: {
-  row: Message; id: string; focused: boolean; live: boolean; collaboration: boolean; cancelQueued: boolean; insert: Insert
+export type Insert = (value: string, quoted: boolean, files?: File[]) => void
+export const MessageRow = memo(function MessageRow({ withdraw, deleteUnreceived, changeRoute, canManage, row, id, focused, live, collaboration, cancelQueued, insert }: {
+  withdraw?:boolean; deleteUnreceived?:boolean; changeRoute?:number
+  canManage:boolean; row: Message; id: string; focused: boolean; live: boolean; collaboration: boolean; cancelQueued: boolean; insert: Insert
 }) {
   const user = row.type === 'userMessage'
   const execution = row.steps || row.tool || ['toolCall','toolExecution','toolResult','commandExecution','coordinationProgress'].includes(row.type)
@@ -80,30 +84,51 @@ export const MessageRow = memo(function MessageRow({ row, id, focused, live, col
   const running = progress || (row.type === 'agentMessage' && isStreamingStatus(row.status))
   const decision = row.options?.length || row.question || row.type === 'collaborationConfirmation' || row.presentationRole === 'collaboration_confirmation'
   return <div className={cn('message', user && 'mine', focused && 'match')} data-message={row.id}>
-    {row.withdrawn ? <small className="muted">消息已撤回</small> : decision ?
+    {row.withdrawn ? <><small className="muted">消息已撤回</small>
+      {live && user && canManage && withdraw && <EditUndelivered id={id} row={row} insert={insert} withdraw/>}</> : decision ?
       <Decision row={row} id={id} live={live} collaboration={collaboration}/> : execution ? <Execution row={row}/> :
     <article className={cn(user ? 'bubble' : 'reply', progress && 'progress-text', row.presentationRole === 'commentary' && 'commentary')}>
       {!!row.attachments?.length && <div className="media-grid">{row.attachments.map((file, index) =>
         <Attachment id={id} item={row.id} key={index + file} index={index} label={file}/>)}</div>}
       {row.audio?.map((clip, index) => <Attachment id={id} item={row.id} key={index} index={index}
         label="语音消息" seconds={Math.ceil(clip.sampleCount / 24000)}/>)}
-      {user || running || row.text.length > 16000 ? <div className="plain">{row.text}</div> :
-        <Markdown skipHtml remarkPlugins={plugins} disallowedElements={['img','input']} unwrapDisallowed
-          urlTransform={url => messagePath(url)} components={{ ...markdown,
-            a: ({ href, children }) => href && !row.withdrawn
-              ? <FileButton id={id} file={{ source: 'message', itemId: row.id, path: href }}>{children}</FileButton>
-              : <>{children}</> }}>{row.text}</Markdown>}
+      {user || running || row.text.length > 16000 ? <PlainMessage text={row.text}/> :
+        <Markdown skipHtml remarkPlugins={plugins} disallowedElements={['input']} unwrapDisallowed
+          urlTransform={url => artifactPin(url) ? url : messagePath(url)} components={{ ...markdown,
+            img: ({ src, alt }) => {
+              const pin = typeof src === 'string' && artifactPin(src)
+              return pin && canManage ? <ArtifactButton id={id} pin={pin}>{alt || '查看图片'} · v{pin.version}</ArtifactButton> : <>{alt}</>
+            },
+            a: ({ href, children }) => {
+              if (!href || row.withdrawn) return <>{children}</>
+              const pin = artifactPin(href)
+              if (pin && !canManage) return <>{children}</>
+              return pin ? <ArtifactButton id={id} pin={pin}>{children}</ArtifactButton> :
+                <FileButton id={id} file={{ source: 'message', itemId: row.id, path: href }}>{children}</FileButton>
+            } }}>{row.text}</Markdown>}
       {row.type === 'agentMessage' && !running && row.interaction &&
         <Suspense fallback={<small className="muted">正在加载记录…</small>}>
           <InteractionCard id={id} messageId={row.id} card={row.interaction} live={live}/>
         </Suspense>}
       {row.status === 'stopped' && <small>已停止</small>}
       {['queued','paused'].includes(row.userMessageStatus ?? '') && <CancelQueued row={row} id={id} enabled={live && cancelQueued}/>}
+      {live && user && canManage && ((withdraw && row.withdrawalAvailable) || (deleteUnreceived && row.deletionAvailable)) &&
+        <EditUndelivered id={id} row={row} insert={insert} withdraw={withdraw} deleteUnreceived={deleteUnreceived}/>}
       {row.text && !running && <div className="message-actions">
+        {live && canManage && changeRoute != null && row.turnId && row.type === 'agentMessage' && row.presentationRole === 'final_answer' &&
+          ['complete','completed','succeeded','interrupted','cancelled','failed','stopped'].includes(row.turnStatus ?? '') &&
+          <ReviewTurn id={id} itemId={row.id} route={changeRoute} turnId={row.turnId}/>}
         <CopyText text={row.text}/>
+        {live && canManage && row.type === 'agentMessage' && row.presentationRole === 'final_answer' &&
+          ['complete','completed','succeeded','interrupted','cancelled','failed'].includes(row.turnStatus ?? '') &&
+          <ForkButton id={id} itemId={row.id}/>}
         <IconButton label="引用消息" onClick={() => insert(row.text, true)}><Quote size={13}/></IconButton>
         {user && <IconButton label="再次编辑" onClick={() => insert(row.text, false)}><PencilLine size={13}/></IconButton>}
       </div>}
     </article>}
   </div>
 })
+
+export function PlainMessage({text}:{text:string}) {
+  return <div className="plain">{text}</div>
+}

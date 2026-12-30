@@ -1,3 +1,9 @@
+import { soundKey } from './completionSounds'
+import { roleAvatar } from '../bridge/roleAvatar'
+import { messageAction, type MessageOperation } from './messageActions'
+import {contextAction,type ContextOperation} from './contextActions'
+import {projectAction,projectDirectory,type DirectoryOperation,type ProjectOperation} from './projectActions'
+import { sessionAction, type SessionOperation, type PendingApproval, type PendingDelivery } from './sessionOperations'
 import { RemoteManagement, readHealth } from './management'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -12,21 +18,22 @@ import { Stream } from './stream'
 const field = z.string().nullish().transform(s => s ?? undefined)
 const name = z.string().nullish().transform(s => s || '未命名')
 const project = z.object({ id, name, maintenanceBranch: field, maintenanceBranchIsMain: z.boolean().optional(), hasAvatar: z.boolean().optional(), updatedAt: field })
-const session = z.object({ id, title: name, projectId: field, workerSessionId: field, sessionKind: field, logicalSessionId: field,
+const session = z.object({ id, pinned: z.boolean().optional(), title: name, projectId: field, workerSessionId: field, sessionKind: field, logicalSessionId: field,
   parentLogicalSessionId: field, parentWorkerSessionId: field, roleId: field,
   lastAgentMessageSequence: z.int().nullish(), lastReadMessageSequence: z.int().nullish(),
   activeScheduledTaskCount: z.int().nullish(), verificationPause: z.object({}).nullish(),
   executionStatus: field, updatedAt: field, lastMessageAt: field, sortAt: field, sessionPurpose: field, shadowOwnerSessionId: field, summary: field, branch: field })
 const hit = z.object({ id: z.string(), title: name, resourceId: id, kind: z.string(), snippet: field,
   sessionId: id.nullish(), projectId: id.nullish(), archived: z.boolean().optional() }).transform(row => ({ ...row, snippet: row.snippet ?? '' }))
-const control = z.object({ id, name, description: field, status: field, sessionId: field, nextRunAt: field,
+const avatarReference = z.string().refine(value=>!!roleAvatar(value)).optional().catch(undefined)
+const control = z.object({ id, name, avatarReference, description: field, status: field, sessionId: field, nextRunAt: field,
   availability: field, logicalSessionId: field, scheduleType: field, expiresAt: field, lastRunStatus: field,
   updatedAt: field, sourceType: field, installationMode: field, worktreeCount: z.number().nullish().transform(n => n ?? undefined) })
-const choice = z.object({ id: z.string(), name, available: z.boolean().optional(), supportsPermissions: z.boolean().optional() })
-const catalog = z.object({ agents: z.array(choice), providers: z.array(choice), models: z.array(choice).default([]),
+const choice = z.object({ id: z.string(), name, avatarReference, available: z.boolean().optional(), supportsPermissions: z.boolean().optional() })
+const catalog = z.object({ taskHierarchyCapabilities:z.object({version:z.literal(1),maxDepth:z.int().positive(),createChild:z.boolean()}).optional().catch(undefined),agents: z.array(choice), providers: z.array(choice), models: z.array(choice).default([]),
   defaultProviderId: field, defaultRoleId: id.nullable() })
   .refine(c => c.defaultRoleId === null || c.agents.some(role => role.id === c.defaultRoleId))
-const created = z.object({ sessionId: id, logicalSessionId: id.nullish(), workerSessionId: id.nullish(), projectId: id.nullish() })
+const created = z.object({ parentLogicalSessionId:id.nullish(),sessionId: id, logicalSessionId: id.nullish(), workerSessionId: id.nullish(), projectId: id.nullish() })
 const receipt = z.object({ status: z.string(), requestId: field, sessionId: field, workerSessionResult: created.nullish(), entityResult: created.nullish() })
 const number = z.number().nonnegative().nullish().transform(n => n ?? undefined)
 const windowLimit = z.object({ usedPercent: number, windowDurationMins: number }).nullish()
@@ -35,9 +42,13 @@ const usage = z.object({ schemaVersion: z.literal(1), sessionId: z.string(),
   account: z.object({ available: z.boolean(), rateLimits: z.object({ primary: windowLimit, secondary: windowLimit }).nullish() }).nullish()
 })
 const filePage = z.object({
-  items: z.array(z.object({ title: name, version: z.int().positive().nullish(), currentVersion: z.int().positive().nullish() })).max(20),
+  items: z.array(z.object({ title: name, artifactId: id.nullish(), id: id.nullish(), referenceId: id.nullish(), contentHash: field, hash: field, version: z.int().positive().nullish(), currentVersion: z.int().positive().nullish() })).max(20),
   hasMore: z.boolean(), nextOffset: z.int().positive().nullish()
-}).transform((p): Files => ({ items: p.items.map(f => ({ title: f.title, version: f.version ?? f.currentVersion ?? undefined })),
+}).transform((p): Files => ({ items: p.items.map(f => {
+    const id = f.artifactId ?? f.id
+    const version = f.version ?? f.currentVersion ?? undefined
+    return { title: f.title, version, ...(id && version && { pin: { id, version, hash: f.contentHash ?? f.hash, referenceId: f.referenceId ?? undefined } }) }
+  }),
   next: p.hasMore ? p.nextOffset ?? undefined : undefined }))
 const schedule = z.object({ name: field, title: field, runAt: field, nextRunAt: field })
 const schedules = z.union([z.array(schedule), z.object({ items: z.array(schedule) }).transform(v => v.items)])
@@ -71,14 +82,27 @@ export class Remote implements Source {
       ...(connection.local && { local: true }),
       online: true, ...caps })
   }
-  preferences(scope: string, action: PreferenceAction) {
-    return preferences(this.connection, this.host, scope, !!this.grant, action, this.grant?.principalId ? this.grant.hostId : undefined)
+  projectDirectory(input:DirectoryOperation,current:()=>boolean) {
+    if (this.grant) throw Error('CAPABILITY_UNSUPPORTED')
+    return projectDirectory(this.connection,this.host,input,current)
+  }
+  projectAction(projectId:string,input:ProjectOperation,current:()=>boolean) {
+    if (this.grant || !this.host.projectManagement) throw Error('CAPABILITY_UNSUPPORTED')
+    return projectAction(this.connection,this.host,projectId,input,current)
+  }
+  preferences(scope: string, action: PreferenceAction, pick?:()=>Promise<string|undefined>) {
+    return preferences(this.connection, this.host, scope, !!this.grant, action, this.grant?.principalId ? this.grant.hostId : undefined, pick)
   }
   changeAbility(key: string, input: AbilityChange) {
     if (this.host.readOnly || !this.host.online) throw Error('CAPABILITY_UNSUPPORTED')
     return changeAbility(this.connection, key, input)
   }
   get serverID() { return this.connection.serverID }
+  completionKey(key:string) {
+    const row=this.advertised.get(key)
+    if(!this.serverID || !row || row.archived || row.sessionPurpose==='coordinationShadow')return
+    return soundKey(this.serverID,this.grant?.hostId,row.logicalSessionId ?? key)
+  }
   discover() { return this.connection.discover() }
   shared(grant: Grant) {
     return new Remote(this.connection.workspace(grant), { scope: randomUUID(), name: grant.name, demo: false,
@@ -91,7 +115,8 @@ export class Remote implements Source {
     // Only a desktop authenticated to its own gateway may use the enrolled
     // owner routes. A forwarded grant never inherits the gateway's rights.
     if (this.grant && !this.connection.local) Object.assign(health, { controls: false, automationDetails: false,
-      automationCreation: false, worktrees: false, resources: false })
+      automationOptions: false, automationCreation: false, worktrees: false, resources: false, controlWrite: false, projectDeletion: false,
+      sessionCleanup: false, operationNotifications: false })
     Object.assign(this.host, health, { online: true })
   }
   private async list<T>(schema: z.ZodType<T>, path: string, cursor: string | null, q?: string, archived = false) {
@@ -102,6 +127,8 @@ export class Remote implements Source {
     const result = z.object({ items: z.array(schema), nextCursor: z.string().nullish() }).parse(data)
     return { items: result.items, nextCursor: result.nextCursor ?? null }
   }
+  private deliveries = new Map<string,PendingDelivery>()
+  private approvals = new Map<string,PendingApproval>()
   private advertised = new Map<string, Session & { archived: boolean }>()
   private changes = new Set<string>()
   private icons = new Set<string>()
@@ -168,25 +195,82 @@ export class Remote implements Source {
     const url = projectId ? workerSessionURL(projectId) + (provider ? '?providerId=' + encodeURIComponent(provider) : '') : 'chats/create'
     return catalog.parse(await this.connection.call(url))
   }
+  async discussionCatalog(projectId: string) {
+    if (!this.host.projectDiscussion || this.host.readOnly) throw Error('CAPABILITY_UNSUPPORTED')
+    const raw = await this.connection.call('projects/' + encodeURIComponent(projectId) + '/discussion')
+    z.object({ project: z.object({ id: z.literal(projectId) }) }).parse(raw)
+    return catalog.parse(raw)
+  }
+  private async createWithReceipt(path: string, input: { requestId: string } & Record<string, unknown>) {
+    try { return await this.connection.call(path, input) }
+    catch (error) {
+      if (!/CONNECTION_FAILED|TIMEOUT|INVALID_RESPONSE|ECONNRESET|OUTCOME_UNCERTAIN/.test(String(error))) throw error
+      try { return await this.connection.call('commands/' + encodeURIComponent(input.requestId)) }
+      catch { throw Error('CREATION_UNCERTAIN') }
+    }
+  }
   async create(draft: Draft) {
     const { projectId, agentId, title, providerId, model, requestId, sandbox } = draft
+    const {parentLogicalSessionId:parent} = draft
+    if (parent) {
+      if (draft.discussion || !projectId || !this.host.online || this.host.readOnly) throw Error('TARGET_CHANGED')
+      const source = [...this.advertised.values()].find(row=>row.logicalSessionId===parent && row.workerSessionId===parent &&
+        row.projectId===projectId && !row.archived && !row.parentLogicalSessionId && !row.shadowOwnerSessionId)
+      if (!source) throw Error('TARGET_CHANGED')
+      const options = await this.catalog(projectId,providerId)
+      if (!options.taskHierarchyCapabilities?.createChild || !options.agents.some(a=>a.id===agentId) ||
+        !options.providers.some(p=>p.id===providerId && p.available!==false)) throw Error('CAPABILITY_UNSUPPORTED')
+      const live = this.advertised.get(source.id)
+      if (!live || live.archived || !this.host.online || live.logicalSessionId!==parent || live.projectId!==projectId ||
+          live.parentLogicalSessionId || live.workerSessionId!==parent) throw Error('TARGET_CHANGED')
+    }
+    if (draft.discussion) {
+      if (!projectId || model || sandbox || !this.host.projectDiscussion || this.host.readOnly) throw Error('CAPABILITY_UNSUPPORTED')
+      const reply = await this.createWithReceipt('projects/' + encodeURIComponent(projectId) + '/discussion', { requestId, agentId, providerId })
+      const result = z.object({ requestId: z.literal(requestId), kind: z.literal('open_project_discussion'),
+        status: z.literal('completed'), discussionResult: z.object({ projectId: z.literal(projectId), sessionId: id }) }).safeParse(reply)
+      if (!result.success) throw Error('CREATION_UNCERTAIN')
+      const key = result.data.discussionResult.sessionId
+      this.advertised.set(key, { id: key, title, projectId, sessionKind: 'projectChat', archived: false })
+      return key
+    }
     if (!(projectId ? this.host.tasks : this.host.chat)) throw new Error('CAPABILITY_UNSUPPORTED')
     const input = { title, providerId, model, requestId,
       ...(sandbox && { permissions: { sandbox, approvalPolicy: sandbox === 'danger-full-access' ? 'never' : 'on-request' } }) }
     const value = projectId
-      ? await this.connection.call(workerSessionURL(projectId), { ...input, projectId, mainAgentId: agentId })
-      : await this.connection.call('chats/create', { ...input, agentId })
+      ? await this.createWithReceipt(workerSessionURL(projectId), { ...input, projectId, mainAgentId: agentId, ...(parent && {parentLogicalSessionId:parent}) })
+      : await this.createWithReceipt('chats/create', { ...input, agentId })
     const result = receipt.parse(value)
     const entity = projectId ? result.workerSessionResult : result.entityResult
     if (result.status !== 'completed' || result.requestId !== requestId || !entity?.sessionId) throw new Error('CREATION_UNCERTAIN')
     const key = entity.sessionId
     const workerSessionId = entity.workerSessionId ?? undefined
-    if (projectId && (entity.projectId !== projectId ||
+    if (projectId && (entity.projectId !== projectId || (entity.parentLogicalSessionId ?? undefined) !== parent ||
       !workerSessionId || !/^(logical|session):.+/.test(workerSessionId) ||
       (entity.logicalSessionId && entity.logicalSessionId !== workerSessionId))) throw new Error('CREATION_UNCERTAIN')
-    this.advertised.set(key, { id: key, title, projectId, workerSessionId, roleId: agentId,
+    this.advertised.set(key, { id: key, title, projectId, workerSessionId, roleId: agentId, parentLogicalSessionId:parent,
       logicalSessionId: entity.logicalSessionId ?? workerSessionId, sessionKind: projectId ? 'worker' : 'assistantChat', archived: false })
     return key
+  }
+  messageAction(key:string,input:MessageOperation,current:()=>boolean) {
+    const row = this.advertised.get(key)
+    return messageAction(this.connection,key,input,()=>{
+      const fresh = this.advertised.get(key)
+      return !!row && !!fresh && !fresh.archived && fresh.logicalSessionId === row.logicalSessionId &&
+        fresh.workerSessionId === row.workerSessionId && fresh.projectId === row.projectId &&
+        !fresh.shadowOwnerSessionId && fresh.sessionPurpose !== 'coordinationShadow' &&
+        !!this.host.messages && !this.host.readOnly && this.host.online && current()
+    })
+  }
+  contextAction(key:string,input:ContextOperation,current:()=>boolean,pick:()=>Promise<string|undefined>) {
+    if (this.grant || !this.host.messages || !this.host.inspectorWrite) throw Error('CAPABILITY_UNSUPPORTED')
+    return contextAction(this.connection,this.host,key,input,()=>current() ? this.advertised.get(key) : undefined,pick)
+  }
+  sessionAction(key: string, input: SessionOperation, current: () => boolean = () => true) {
+    if (!this.host.messages || this.host.readOnly || !this.host.online) throw Error('CAPABILITY_UNSUPPORTED')
+    return sessionAction(this.connection, key, input, () => current() && this.host.online && this.host.messages && !this.host.readOnly ? this.advertised.get(key) : undefined, this.approvals,
+      !!this.host.local && !this.grant && !!this.host.localCollaboration, this.deliveries,
+      !!this.host.local && !this.grant && !!this.host.localWorkspaceRecovery)
   }
   async changeSession(key: string, change: SessionChange) {
     if (this.host.readOnly || (this.grant && !this.grant.principalId)) throw new Error('CAPABILITY_UNSUPPORTED')
@@ -305,7 +389,7 @@ export class Remote implements Source {
   }
   async receipt(key: string, requestId: string) {
     const r = receipt.parse(await this.connection.call('commands/' + encodeURIComponent(requestId)))
-    if (r.sessionId !== key) throw new Error('TARGET_CHANGED')
+    if (r.sessionId !== key || r.requestId !== requestId) throw new Error('TARGET_CHANGED')
     return r.status
   }
   async quick(key: string) {

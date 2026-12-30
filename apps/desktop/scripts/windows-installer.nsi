@@ -30,7 +30,7 @@ Section
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\host"
   File /r "${HOST}\*.*"
-  SetOutPath "$INSTDIR"
+  SetOutPath "$PLUGINSDIR\app"
   File /r "${APP}\*.*"
   ${DisableX64FSRedirection}
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\host\scripts\windows-host.ps1" -Action Install -Desktop'

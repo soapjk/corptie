@@ -116,3 +116,57 @@ test('scene writes reject arbitrary fields and cannot override shadow permission
     assert.equal(preferenceAction.safeParse({ ...body, ...extra }).success, false)
   }
 })
+
+test('memory history and exact version rollback are local, checked and redacted',async () => {
+  const id = 'memory:1'
+  const {api,visits,run} = fixture(gateway({id,version:4,history:[{id:'a:1',action:'update',createdAt:'now',previousContent:'prior',actorId:'private'}]}))
+  const input = {op:'memoryHistory' as const,id,expectedVersion:4}
+  const local = {...host,local:true}
+  await assert.rejects(run(input),/CAPABILITY_UNSUPPORTED/)
+  await assert.rejects(preferences(api,local,local.scope,true,input),/CAPABILITY_UNSUPPORTED/)
+  assert.equal(visits.length,0)
+  const response = await preferences(api,local,local.scope,false,input)
+  assert.equal(response.audit?.history[0].previousContent,'prior')
+  assert.ok(!JSON.stringify(response).includes('private'))
+  await assert.rejects(preferences(api,local,local.scope,false,{...input,expectedVersion:3}),/TARGET_CHANGED/)
+  const action = {...input,op:'rollbackMemory' as const,confirmed:true as const,auditId:'a:1'}
+  assert.equal(preferenceAction.safeParse({...action,confirmed:false}).success,false)
+  await preferences(api,local,local.scope,false,action)
+  assert.deepEqual(visits.at(-1),{path:'settings/memory/memory%3A1/rollback',body:{expectedVersion:4,auditId:'a:1',confirmed:true}})
+})
+
+test('memory filters cannot return another owner, and task writes require the selected source',async () => {
+  const {api,visits} = fixture(gateway({items:[{id:'m',ownerType:'agent',ownerId:'agent:1',content:'ok',kind:'fact',version:1,reviewable:false}],nextCursor:null}))
+  const local = {...host,local:true}
+  const owner = {ownerType:'workerSession' as const,ownerId:'session:1'}
+  await assert.rejects(preferences(api,local,local.scope,false,{op:'memory',status:'active',query:'',owner}),/TARGET_CHANGED/)
+  await assert.rejects(preferences(api,local,local.scope,false,{op:'newMemory',...owner,kind:'fact',content:'hello',requestId:'request'}),/TARGET_CHANGED/)
+  assert.equal(visits.length,1)
+})
+
+test('merging and restoring memory require a local owner, confirmation and matching identities',async () => {
+  const local = {...host,local:true}
+  const {api,visits} = fixture(gateway({id:'result'}))
+  const body = {confirmed:true as const,content:'merged',requestId:'b7c93770-4fbf-4ac1-9fe4-9d4058216434',
+    sources:[{id:'m:1',expectedVersion:2},{id:'m:2',expectedVersion:3}]}
+  const merge = {op:'mergeMemory' as const,...body}
+  assert.equal(preferenceAction.safeParse({...merge,confirmed:false}).success,false)
+  assert.equal(preferenceAction.safeParse({...merge,sources:[body.sources[0]]}).success,false)
+  const restore = {op:'restoreMemory' as const,id:'result',expectedVersion:1,confirmed:true as const}
+  const undo = {...restore,op:'undoMerge' as const,auditId:'audit:1'}
+  for (const action of [merge,restore,undo]) {
+    await assert.rejects(preferences(api,host,host.scope,false,action),/CAPABILITY_UNSUPPORTED/)
+    await assert.rejects(preferences(api,local,local.scope,true,action),/CAPABILITY_UNSUPPORTED/)
+  }
+  await assert.rejects(preferences(api,local,local.scope,false,{...merge,sources:body.sources.map(() => body.sources[0])}),/INVALID_INPUT/)
+  assert.equal(visits.length,0)
+  for (const action of [merge,restore,undo]) await preferences(api,local,local.scope,false,action)
+  assert.deepEqual(visits,[{path:'settings/memory/m%3A1/merge',body},
+    {path:'settings/memory/result/restore',body:{expectedVersion:1,confirmed:true}},
+    {path:'settings/memory/result/undo-merge',body:{expectedVersion:1,confirmed:true,auditId:'audit:1'}}])
+  const revoked = {op:'memory' as const,status:'revoked' as const,query:''}
+  const stale = fixture(gateway({items:[{id:'m',ownerType:'global',content:'old',kind:'fact',version:2,reviewable:false}],nextCursor:null}))
+  await assert.rejects(stale.run(revoked),/CAPABILITY_UNSUPPORTED/)
+  await assert.rejects(preferences(stale.api,local,local.scope,false,revoked),/TARGET_CHANGED/)
+  await assert.rejects(preferences(api,local,local.scope,false,{...undo,id:'stale'}),/TARGET_CHANGED/)
+})

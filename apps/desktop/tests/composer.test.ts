@@ -1,3 +1,4 @@
+import { composerRoute, modelRequest } from '../src/main/composer'
 import { reasoningWheel } from '../src/renderer/features/conversation/reasoningWheel'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -171,4 +172,17 @@ test('wheel never submits blocked changes or replays input after changing sessio
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(control.busy, false)
   }
+})
+
+test('desktop model writes bind the logical owner, provider and exact session route', () => {
+  const raw = {...catalog,providerId:'engine',routingVersion:7}
+  const route = composerRoute('s',{...raw,logicalSessionId:'owner'})
+  assert.deepEqual(route, {runtime:'s',owner:'owner',version:7,provider:'engine'})
+  const change = {field:'model',value:'beta',revision:settingsFor('s',raw).revision} as const
+  assert.deepEqual(modelRequest(route,raw,change),{model:'beta',expectedRoutingVersion:7})
+  assert.throws(()=>modelRequest({...route,version:6},raw,change),/STALE_SESSION_ROUTE/)
+  assert.throws(()=>modelRequest({...route,provider:'new'},raw,change),/STALE_SESSION_ROUTE/)
+  assert.throws(()=>modelRequest(route,{...raw,routingVersion:8},change),/CONFIGURATION_CHANGED/)
+  assert.throws(()=>composerRoute('different',{...raw,logicalSessionId:'owner'}),/TARGET_CHANGED/)
+  assert.throws(()=>modelRequest(route,{...raw,sessionId:'moved'},change),/TARGET_CHANGED/)
 })

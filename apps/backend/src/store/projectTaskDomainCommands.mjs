@@ -1,3 +1,4 @@
+import { projectDeletionImpact } from "../domain/projectDeletionImpact.mjs";
 import { sessionCreationOrigin } from "../application/directUserTaskCreationAuthorization.mjs";
 import { validateSessionAutomation } from "../domain/projectSessionAutomation.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
@@ -87,8 +88,12 @@ class ProjectTaskDatabaseService {
     return this.emit("ProjectChanged", updated, "updated");
   }
 
-  deleteProject(id) {
-    this.getProject(id);
+  deleteProject(id, expectedImpact) {
+    const project = this.getProject(id);
+    // This command runs synchronously on the database worker. No write may interleave
+    // between checking membership and the repository's deletion transaction.
+    if (expectedImpact != null && projectDeletionImpact(project, this.store.listWorkerSessionsByProject(id)).stamp !== expectedImpact)
+      throw Object.assign(new Error("PROJECT_IMPACT_CHANGED"), { code: "PROJECT_IMPACT_CHANGED", statusCode: 409 });
     const deleted = this.store.deleteProject(id);
     this.emit("ProjectChanged", { id }, "deleted");
     return deleted;

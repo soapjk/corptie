@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ProviderSessionLifecycle } from "../src/application/providerSessionLifecycle.mjs";
@@ -190,4 +193,70 @@ test("undo never accepts a historical binding", async () => {
   f.reference.providerSessionId = "thread:historical";
   f.lifecycle.writeTurnPatch = async () => assert.fail("must reject before creating a patch");
   await assert.rejects(f.lifecycle.manageTurnChanges(f.reference, "turn:test", "undo"), { code: "STALE_WORKSPACE_ROUTE" });
+});
+
+test("inline review does not launch a tool and stale, incomplete or deauthorized reviews cannot apply patches", async () => {
+  const f = attachRoute(fixture());
+  const options = { inline:true, authorize(){} };
+  f.lifecycle.launchDiffTool = () => assert.fail("unexpected launch");
+  f.lifecycle.writeTurnPatch = () => assert.fail("unexpected write");
+  f.lifecycle.safeTurnFileChanges = () => [{path:"a"},{path:"a"},{path:"b"}];
+  f.lifecycle.turnDiffFor = () => "preview";
+  const run = (op, context) => f.lifecycle.manageTurnChanges(f.reference,"turn:test",op,context);
+  const { preview } = await run("review",options);
+  assert.deepEqual(preview.paths,["a","b"]);
+  assert.match(preview.changeRevision,/^[a-f0-9]{64}$/);
+  const undo = { ...options, expectedChangeRevision:preview.changeRevision };
+  await assert.rejects(run("undo",{...undo,authorize(){ throw Error("revoked"); }}), /revoked/);
+  f.lifecycle.turnDiffFor = () => "changed";
+  await assert.rejects(run("undo",undo),{code:"TURN_CHANGES_CHANGED"});
+  f.lifecycle.turnDiffFor = () => "x".repeat(256001);
+  const large = await run("review",options);
+  assert.equal(large.preview.truncated,true);
+  await assert.rejects(run("undo",{...options,expectedChangeRevision:large.preview.changeRevision}),{code:"TURN_CHANGES_CHANGED"});
+});
+
+test("inline undo refuses edits after review, deleted or replaced files and a superseded turn before making a patch",async t=>{
+  const f=attachRoute(fixture());
+  const dir=await mkdtemp(join(tmpdir(),"corptie-file-review-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  f.state.logicalSession.activeBinding.boundCwd=dir;
+  f.state.undoAvailable=true;
+  f.lifecycle.safeTurnFileChanges=()=>[{path:"file a"}];
+  f.lifecycle.turnDiffFor=()=>"unchanged patch";
+  f.lifecycle.writeTurnPatch=()=>assert.fail("never write or apply a stale patch");
+  const run=(action,revision)=>f.lifecycle.manageTurnChanges(f.reference,"turn:test",action,
+    {inline:true,authorize(){},expectedChangeRevision:revision});
+  await writeFile(join(dir,"file a"),"reviewed");
+  const {preview}=await run("review");
+  assert.equal(preview.undoAvailable,true);
+  await writeFile(join(dir,"file a"),"later edit");
+  await assert.rejects(run("undo",preview.changeRevision),{code:"TURN_CHANGES_CHANGED"});
+  const updated=await run("review");
+  assert.notEqual(updated.preview.changeRevision,preview.changeRevision);
+  await rm(join(dir,"file a"));
+  await assert.rejects(run("undo",updated.preview.changeRevision),{code:"TURN_CHANGES_CHANGED"});
+  const gone=await run("review");
+  f.state.undoAvailable=false;
+  await assert.rejects(run("undo",gone.preview.changeRevision),{code:"TURN_CHANGES_CHANGED"});
+  assert.equal((await run("review")).preview.undoAvailable,false);
+});
+
+test("stale desktop comparison previews cannot prepare a copy or invoke an external program",async t=>{
+  const f=attachRoute(fixture());
+  const dir=await mkdtemp(join(tmpdir(),"desktop-comparison-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  f.state.logicalSession.activeBinding.boundCwd=dir;
+  f.state.undoAvailable=true;
+  f.lifecycle.safeTurnFileChanges=()=>[{path:"review.txt"}];
+  f.lifecycle.turnDiffFor=()=>"recorded";
+  f.lifecycle.prepareExternalDiff=()=>assert.fail("stale diff prepared");
+  f.lifecycle.launchDiffTool=()=>assert.fail("stale diff launched");
+  const run=options=>f.lifecycle.manageTurnChanges(f.reference,"turn:test","review",{inline:true,authorize(){},...options});
+  await writeFile(join(dir,"review.txt"),"review");
+  const {preview}=await run({});
+  const comparison={localComparison:{tool:"vscode",fileIndex:0},expectedChangeRevision:preview.changeRevision};
+  await assert.rejects(run({...comparison,authorize(){throw Error("revoked");}}),/revoked/);
+  await writeFile(join(dir,"review.txt"),"a later unrelated edit");
+  await assert.rejects(run(comparison),{code:"TURN_CHANGES_CHANGED"});
 });
