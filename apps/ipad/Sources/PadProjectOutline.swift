@@ -2193,7 +2193,7 @@ private struct PadOutlineRow: View {
             }
             .modifier(layout)
             .modifier(sessionSwipe(session, task: task))
-            .taskSessionCleanupRow(workspace.cleanup, workerSessionID: task.id, sessionID: session.id, title: session.title) { undo in
+            .taskSessionCleanupRow(workspace.cleanup, workerSessionID: task.id, sessionID: session.id, title: session.title) { status in
                 VStack(alignment: .leading, spacing: layout.tablet ? 2 : 0) {
                     layout.heading(session.title, dynamicTypeSize: dynamicTypeSize) {
                         if isPhone {
@@ -2202,7 +2202,7 @@ private struct PadOutlineRow: View {
                     }
                     .foregroundStyle(.primary.opacity(0.64))
                     .fixedSize(horizontal: false, vertical: true)
-                    undo
+                    status
                 }
                 .padding(.leading, layout.titleLeadingInset(card: usesCards && session.projectId != nil))
                 .padding(.trailing, layout.phoneGroup ? PadSessionListRow.phoneGroupInset : ProjectOutlineMetrics.rowSpacing)
