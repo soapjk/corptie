@@ -1,9 +1,10 @@
+import { uiText } from '../../../bridge/locale'
 import { useEffect, useState } from 'react'
 
 const options = {
-  size: { title:'会话字号', choices:{small:'小号', normal:'标准', large:'大号'} },
-  width: { title:'会话宽度', choices:{normal:'标准', wide:'加宽'} },
-  background: { title:'管理页背景', choices:{normal:'默认', muted:'柔灰'} }
+  size: { title:uiText('会话字号', "Chat text size"), choices:{small:uiText('小号', "Small"), normal:uiText('标准', "Standard"), large:uiText('大号', "Large")} },
+  width: { title:uiText('会话宽度', "Conversation width"), choices:{normal:uiText('标准', "Standard"), wide:uiText('加宽', "Wide")} },
+  background: { title:uiText('管理页背景', "Management background"), choices:{normal:uiText('默认', "Default"), muted:uiText('柔灰', "Soft gray")} }
 }
 type Field = keyof typeof options
 type Reading = Record<Field,string>
@@ -59,9 +60,9 @@ export function ComparisonSettings() {
     try {localStorage.setItem(comparisonKey,value);choose(value);fail(false)}
     catch {fail(true)}
   }
-  return <section><div><strong>代码比较工具</strong><span>用于审阅本机会话中已核对的文件副本。</span>
-    {failed && <span role="alert">无法保存工具选择。</span>}</div>
-    <div className="segmented" role="group" aria-label="代码比较工具">
+  return <section><div><strong>{uiText("代码比较工具", "Comparison tool")}</strong><span>{uiText("用于审阅本机会话中已核对的文件副本。", "For reviewing verified local file copies.")}</span>
+    {failed && <span role="alert">{uiText("无法保存工具选择。", "Cannot save tool selection.")}</span>}</div>
+    <div className="segmented" role="group" aria-label={uiText("代码比较工具", "Comparison tool")}>
       {(Object.keys(comparisonNames) as Comparison[]).map(key=>
         <button type="button" key={key} aria-pressed={key===tool} onClick={()=>select(key)}>{comparisonNames[key]}</button>)}
     </div></section>
@@ -86,6 +87,6 @@ export function ReadingSettings() {
             onClick={()=>choose(key,value)}>{label}</button>)}
       </div>
     </section>)}
-    {failed && <p role="alert">未能保存外观设置，请重试。</p>}
+    {failed && <p role="alert">{uiText("未能保存外观设置，请重试。", "Could not save appearance. Try again.")}</p>}
   </>
 }

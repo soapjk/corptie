@@ -4,7 +4,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, lstat, rm } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import { homedir } from "node:os";
-import { RemoteWorkspaceError, sshClientEnvironment, sshConnectionArguments, windowsHostArguments } from "../runtime/sshWorkspaceTransport.mjs";
+import { protectDirectory, readPrivateFile } from "../runtime/system/files.mjs";
+import { openSshTool, emptySshConfig, RemoteWorkspaceError, sshClientEnvironment, sshConnectionArguments, windowsHostArguments } from "../runtime/sshWorkspaceTransport.mjs";
 import { parseWindowsHealth } from "../runtime/windowsHostProtocol.mjs";
 
 import { parseConnectionCommand } from "./sshConnectionCommand.mjs";
@@ -54,7 +55,7 @@ export class SshConnectionService {
 
   async inspectCommand(command) {
     const { hostAlias, options } = parseConnectionCommand(command);
-    return this.#inspectAlias(hostAlias, "/dev/null", this.knownHostsPath, options, true);
+    return this.#inspectAlias(hostAlias, emptySshConfig, this.knownHostsPath, options, true);
   }
 
   async #inspectAlias(hostAlias, configPath, knownHostsPath, options = [], allowScan = false) {
@@ -63,12 +64,13 @@ export class SshConnectionService {
     let scanned = false;
     let output;
     try {
-      output = (await this.run("/usr/bin/ssh-keygen", ["-F", target.port === "22" ? target.hostname : `[${target.hostname}]:${target.port}`, "-f", knownHostsPath], commandOptions())).stdout;
+      output = (await this.run(openSshTool("ssh-keygen"), ["-F", target.port === "22" ? target.hostname : `[${target.hostname}]:${target.port}`, "-f", knownHostsPath], commandOptions())).stdout;
     } catch (error) {
+      if (error.code === "ENOENT") throw failure("SSH_CLIENT_MISSING","OpenSSH Client is unavailable.");
       if (allowScan && error.code === 1) {
         try {
           scanned = true;
-          output = (await this.run("/usr/bin/ssh-keyscan", ["-T", "5", "-p", target.port, target.hostname], commandOptions())).stdout;
+          output = (await this.run(openSshTool("ssh-keyscan"), ["-T", "5", "-p", target.port, target.hostname], commandOptions())).stdout;
         } catch {
           throw failure("SSH_HOST_UNREACHABLE", "Could not read the SSH host key. Check the address and port.");
         }
@@ -101,7 +103,7 @@ export class SshConnectionService {
     // Only an explicit "no such subsystem" permits the legacy Unix probe.
     let result;
     try {
-      result = await this.run("/usr/bin/ssh", windowsHostArguments(connection, true), commandOptions());
+      result = await this.run(openSshTool("ssh"), windowsHostArguments(connection, true), commandOptions());
     } catch (error) {
       if (error.code !== 255 || !/subsystem request failed on channel \d+/i.test(error.stderr ?? "")) {
         throw failure("SSH_LOGIN_FAILED", "SSH 连接失败，请检查用户、密钥、主机指纹和远端服务。");
@@ -109,7 +111,7 @@ export class SshConnectionService {
       const command = testOnly ? "curl -q -s --noproxy '*' --max-time 2 --max-filesize 65536 http://127.0.0.1:47321/health 2>/dev/null || true" : "true";
       let stdout;
       try {
-        ({ stdout } = await this.run("/usr/bin/ssh", sshConnectionArguments(connection, command), commandOptions()));
+        ({ stdout } = await this.run(openSshTool("ssh"), sshConnectionArguments(connection, command), commandOptions()));
       } catch (reason) {
         if (Number.isInteger(reason.code) && reason.code > 0 && reason.code < 255) {
           throw failure("SSH_HOST_SETUP_REQUIRED", "远端未识别主机协议。Windows 请先安装并启用 Corptie SSH 主机。");
@@ -128,22 +130,27 @@ export class SshConnectionService {
     }
   }
 
-  async #connect({ hostAlias, command, label, fingerprint, verifyConnection }, testOnly) {
+  async #connect({ hostAlias, command, label, fingerprint, verifyConnection, reviewedTarget }, testOnly) {
     if (!testOnly && (typeof label !== "string" || !label.trim() || label.length > 200)) throw failure("SSH_LABEL_INVALID", "An SSH connection label is required.");
     const inspected = command !== undefined ? await this.inspectCommand(command) : await this.inspectAlias(hostAlias);
+    if (reviewedTarget && ["user","hostname","port"].some(field=>reviewedTarget[field]!==inspected.target[field]))
+      throw failure("SSH_HOST_IDENTITY_CHANGED","OpenSSH resolved a different host.");
     hostAlias = inspected.hostAlias;
     const key = inspected.keys.find((candidate) => candidate.fingerprint === fingerprint);
     if (!key) throw failure("SSH_HOST_KEY_CHANGED", "The reviewed host key is no longer present in known_hosts.");
     const host = [inspected.target.hostname, inspected.target.port, inspected.target.user, key.fingerprint];
     const reviewKey = JSON.stringify(host);
+    if (!testOnly && reviewedTarget && !(this.reviewedHosts.get(reviewKey)?.expires > Date.now()))
+      throw failure("SSH_TEST_REQUIRED","Test the connection again.");
     const id = randomUUID();
     const credentialRef = `ssh-credential:${id}`;
     const hostKeyAlias = `corptie-${id}`;
     await mkdir(this.referenceDirectory, { recursive: true, mode: 0o700 });
     const info = await lstat(this.referenceDirectory);
-    if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+    if (!info.isDirectory() || (process.platform!=="win32" && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))) {
       throw failure("SSH_REFERENCE_PERMISSIONS", "SSH reference directory must be privately owned (0700).");
     }
+    const guard = protectDirectory(this.referenceDirectory);
     const pinnedPath = join(this.referenceDirectory, `${id}.known_hosts`);
     const referencePath = join(this.referenceDirectory, `${id}.json`);
     const pinned = `${hostKeyAlias} ${key.algorithm} ${key.publicKey}\n`;
@@ -151,7 +158,7 @@ export class SshConnectionService {
       await writeFile(pinnedPath, pinned, { flag: "wx", mode: 0o600 });
       let windowsServerId, execution = false;
       if (testOnly || command || verifyConnection === "yes") {
-        const result = await this.#probe({ configPath: command ? "/dev/null" : this.configPath,
+        const result = await this.#probe({ configPath: command ? emptySshConfig : this.configPath,
           knownHostsPath: pinnedPath, hostKeyAlias, hostAlias,
           options: command ? parseConnectionCommand(command).options : [] }, testOnly);
         windowsServerId = result.windowsServerId;
@@ -172,7 +179,7 @@ export class SshConnectionService {
       const identity = execution ? JSON.stringify([...host, "workspace"]) : reviewKey;
       const hostIdentity = "ssh-host:" + hash(identity);
       await writeFile(referencePath, JSON.stringify({ version: 1, hostAlias, hostKeyAlias, hostIdentity,
-        command, windowsServerId, scanned: inspected.scanned, target: inspected.target, configPath: command ? "/dev/null" : this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
+        command, windowsServerId, scanned: inspected.scanned, target: inspected.target, configPath: command ? emptySshConfig : this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
       const connection = await this.repository.registerConnection({ connectionId: `ssh-connection:${id}`, label: label.trim(),
         hostIdentity, credentialRef, hostAlias, hostKeyAlias });
       if (connection.connectionId !== `ssh-connection:${id}`) {
@@ -190,7 +197,8 @@ export class SshConnectionService {
       await Promise.all([rm(pinnedPath, { force: true }), rm(referencePath, { force: true })]);
       throw error;
     } finally {
-      if (testOnly) await rm(pinnedPath, { force: true });
+      try { if (testOnly) await rm(pinnedPath, { force: true }); }
+      finally { guard?.close(); }
     }
   }
 
@@ -202,15 +210,17 @@ export class SshConnectionService {
     const referencePath = join(this.referenceDirectory, `${match[1]}.json`);
     const knownHostsPath = join(this.referenceDirectory, `${match[1]}.known_hosts`);
     try {
-      for (const path of [referencePath, knownHostsPath]) {
+      const readReference = async path=>{
+        if (process.platform==="win32") return (await readPrivateFile(path,64*1024)).toString("utf8");
         const info = await lstat(path);
         if (!info.isFile() || info.uid !== process.getuid() || info.mode & 0o077 || info.size > 64 * 1024) throw new Error("unsafe reference");
-      }
-      const reference = JSON.parse(await readFile(referencePath, "utf8"));
+        return readFile(path,"utf8");
+      };
+      const reference = JSON.parse(await readReference(referencePath));
       if (reference.version !== 1 || reference.hostIdentity !== connection.hostIdentity
         || reference.hostAlias !== connection.hostAlias || reference.hostKeyAlias !== connection.hostKeyAlias
-        || !isAbsolute(reference.configPath ?? "")) throw new Error("reference changed");
-      const pinned = await readFile(knownHostsPath, "utf8");
+        || (reference.command ? reference.configPath!==emptySshConfig : !isAbsolute(reference.configPath ?? ""))) throw new Error("reference changed");
+      const pinned = await readReference(knownHostsPath);
       if (hash(pinned) !== reference.pinnedHash) throw new Error("pin changed");
       // A saved pin cannot override a later revocation or removal of trust.
       // Resolve locally on every launch; never fetch a replacement host key.
@@ -234,8 +244,9 @@ export class SshConnectionService {
   async #target(alias, configPath, options) {
     let output;
     try {
-      output = (await this.run("/usr/bin/ssh", ["-G", "-F", configPath, "-o", "PermitLocalCommand=no", "-o", "BatchMode=yes", ...options, "--", alias], commandOptions())).stdout;
-    } catch {
+      output = (await this.run(openSshTool("ssh"), ["-G", "-F", configPath, "-o", "PermitLocalCommand=no", "-o", "BatchMode=yes", ...options, "--", alias], commandOptions())).stdout;
+    } catch (error) {
+      if (error.code === "ENOENT") throw failure("SSH_CLIENT_MISSING","OpenSSH Client is unavailable.");
       throw failure("SSH_CONFIG_INVALID", "OpenSSH could not resolve the selected alias.");
     }
     const fields = new Map(output.split(/\r?\n/u).map((line) => {

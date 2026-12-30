@@ -1,3 +1,4 @@
+import { readPrivateFile, protectDirectory } from "../runtime/system/files.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, readFile, readdir } from "node:fs/promises";
@@ -172,10 +173,13 @@ export class BackendUpgradeService {
     const file = join(this.directory, host.expectedHostIdentity.slice(9) + ".json");
     const temporary = file + "." + randomUUID();
     mkdirSync(this.directory, { mode: 0o700, recursive: true });
-    writeFileSync(temporary, JSON.stringify({ host, inspectionId, operationId, expectedServerId,
-      requestedPolicy, workloadPolicy, phase, result, ...(result ? {} : { info, envelope }) }),
-      { mode: 0o600, flag: "wx", flush: true });
-    renameSync(temporary, file);
+    const guard = protectDirectory(this.directory);
+    try {
+      writeFileSync(temporary, JSON.stringify({ host, inspectionId, operationId, expectedServerId,
+        requestedPolicy, workloadPolicy, phase, result, ...(result ? {} : { info, envelope }) }),
+        { mode: 0o600, flag: "wx", flush: true });
+      renameSync(temporary, file);
+    } finally { guard?.close(); }
   }
 
   async #restore() {
@@ -188,8 +192,10 @@ export class BackendUpgradeService {
       try {
         const path = join(this.directory, name);
         const stat = await lstat(path);
-        if (!stat.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077 || stat.size > 65536) continue;
-        const data = JSON.parse(await readFile(path, "utf8"));
+        if (!stat.isFile() || stat.size > 65536 ||
+          (process.platform!=="win32" && (stat.uid !== process.getuid() || stat.mode & 0o077))) continue;
+        const data = JSON.parse(process.platform==="win32" ? (await readPrivateFile(path,65536)).toString("utf8") :
+          await readFile(path, "utf8"));
         const key = data.host.expectedHostIdentity;
         if (key !== "ssh-host:" + name.slice(0, -5) || !id.test(data.operationId) || !id.test(data.inspectionId) ||
             !validWorkloadPolicy(data.requestedPolicy) || !validWorkloadPolicy(data.workloadPolicy) ||
@@ -375,6 +381,13 @@ export class BackendUpgradeService {
     job.workloadPolicy = "interruptAll";
     job.wake.abort();
     return { state: "force_accepted" };
+  }
+
+  async currentOperation(host, expectedServerId) {
+    await this.ready;
+    const job = this.#jobs.get(host.expectedHostIdentity);
+    if (!job || !match(job.host,host) || job.expectedServerId !== expectedServerId) return null;
+    return {operationId:job.operationId,finished:job.finished===true};
   }
 
   async watch(host, expectedServerId, operationId, report, signal) {

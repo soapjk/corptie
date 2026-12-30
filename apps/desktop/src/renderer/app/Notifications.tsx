@@ -1,3 +1,4 @@
+import { uiText } from '../../bridge/locale'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Bell, CircleAlert, CircleCheck, X } from 'lucide-react'
@@ -41,16 +42,16 @@ export function NotificationButton() {
   return <Popover.Root onOpenChange={open => {
     if (open) update(prev => prev.unread ? { ...prev, unread: false } : prev)
   }}>
-    <Popover.Trigger className="icon notification-button" aria-label="通知" aria-description={history.unread ? '有未读通知' : undefined}>
+    <Popover.Trigger className="icon notification-button" aria-label={uiText("通知", "Notifications")} aria-description={history.unread ? uiText('有未读通知', "Unread notifications") : undefined}>
       <Bell size={18}/>{history.unread && <span className="unread"/>}
     </Popover.Trigger>
     <Popover.Portal><Popover.Positioner className="toolbar-layer" sideOffset={6} align="end">
-      <Popover.Popup className="toolbar-popup notice-history" aria-label="通知">
-        <div className="picker-title"><strong>通知</strong>
-          {!!history.rows.length && <button onClick={() => update({ ...history, rows: [], unread: false })}>全部清除</button>}
-          <Popover.Close className="icon" aria-label="关闭面板"><X size={14}/></Popover.Close>
+      <Popover.Popup className="toolbar-popup notice-history" aria-label={uiText("通知", "Notifications")}>
+        <div className="picker-title"><strong>{uiText("通知", "Notifications")}</strong>
+          {!!history.rows.length && <button onClick={() => update({ ...history, rows: [], unread: false })}>{uiText("全部清除", "Clear All")}</button>}
+          <Popover.Close className="icon" aria-label={uiText("关闭面板", "Close panel")}><X size={14}/></Popover.Close>
         </div>
-        {!history.rows.length && <p className="muted">暂无操作通知</p>}
+        {!history.rows.length && <p className="muted">{uiText("暂无操作通知", "No operation notifications")}</p>}
         {history.rows.map(({ text, failed }, i) => <p key={i}>
           {failed ? <CircleAlert size={15} className="warning"/> : <CircleCheck size={15}/>}{text}
         </p>)}

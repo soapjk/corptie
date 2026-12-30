@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { memo, useState, type ReactNode } from 'react'
 import { CalendarClock, ChevronDown, CirclePlay, History, Play, Plus, RotateCcw, TriangleAlert, X, Zap } from 'lucide-react'
 import type { Control, Host, Session } from '../../../bridge/api'
@@ -7,33 +8,34 @@ import { rawID, scoped, scopeOf, type Device } from '../../../bridge/devices'
 import { cn, IconButton, Modal, Status, useLoad } from '../../ui/common'
 import { Confirm, date, label, PageHeading, Panel, useDevicePages, type Operation } from './Panel'
 
-const actions = { run: ['立即运行', Play], resume: ['恢复自动化', RotateCcw], cancel: ['取消自动化', X] } as const
-const info = { run: '将向关联会话提交一次运行请求，保留原有计划。', resume: '恢复后将按计划继续运行，已到期的任务可能立即触发。',
-  cancel: '停止后续触发，已发出的消息会保留。取消后无法恢复这项自动化。' }
-const filters = ['当前任务','运行中','失败','历史'] as const
-const symbols = { 当前任务: Zap, 运行中: CirclePlay, 失败: TriangleAlert, 历史: History }
+const actions = { run: [uiText('立即运行', "Run now"), Play], resume: [uiText('恢复自动化', "Resume automation"), RotateCcw], cancel: [uiText('取消自动化', "Cancel automation"), X] } as const
+const info = { run: uiText('将向关联会话提交一次运行请求，保留原有计划。', "Submit a single run to the linked session. Keep the existing schedule."), resume: uiText('恢复后将按计划继续运行，已到期的任务可能立即触发。', "Resume the schedule. Overdue tasks may trigger immediately."),
+  cancel: uiText('停止后续触发，已发出的消息会保留。取消后无法恢复这项自动化。', "Stop future runs and keep sent messages. Cancellation is permanent.") }
+const filters = ['current','running','failed','history'] as const
+const symbols = { current: Zap, running: CirclePlay, failed: TriangleAlert, history: History }
+const filterNames = { current:uiText('当前任务', "Current tasks"),running:uiText('运行中', "Running"),failed:uiText('失败', "Failed"),history:uiText('历史', "History") }
 function matches(item: Control, filter: typeof filters[number]) {
   const running = ['claimed','queued','running'].includes(item.lastRunStatus || '')
   const active = item.status === 'active' || item.status === 'error' || running
-  if (filter === '运行中') return running
-  if (filter === '失败') return item.status === 'error' || item.lastRunStatus === 'failed'
-  if (filter === '历史') return !active || !!item.lastRunStatus
+  if (filter === 'running') return running
+  if (filter === 'failed') return item.status === 'error' || item.lastRunStatus === 'failed'
+  if (filter === 'history') return !active || !!item.lastRunStatus
   return active
 }
 function timing(data: Control, detail?: Detail) {
   const interval = detail?.intervalSeconds
   if (interval) {
-    const unit = [[86400,'天'], [3600,'小时'], [60,'分钟'], [1,'秒']] as const
+    const unit = [[86400,uiText('天', "d")], [3600,uiText('小时', "h")], [60,uiText('分钟', "min")], [1,uiText('秒', "s")]] as const
     const [n, name] = unit.find(([n]) => interval % n === 0)!
-    return '每 ' + interval / n + ' ' + name
+    return uiText('每 ', "Every ") + interval / n + ' ' + name
   }
-  return ({ interval: '定期执行', at: '仅一次', after: '延迟执行', once: '仅一次', event: '事件触发', condition: '条件触发', processExit: '进程退出' } as Record<string,string>)[data.scheduleType || ''] || data.scheduleType || '自动化'
+  return ({ interval: uiText('定期执行', "Recurring"), at: uiText('仅一次', "Once"), after: uiText('延迟执行', "Delayed"), once: uiText('仅一次', "Once"), event: uiText('事件触发', "On event"), condition: uiText('条件触发', "On condition"), processExit: uiText('进程退出', "Process exit") } as Record<string,string>)[data.scheduleType || ''] || data.scheduleType || uiText('自动化', "Automation")
 }
 export function Automations({ hosts, tabs, open, operation }: {
   hosts: Device[]; tabs: ReactNode; open: (id: string) => void; operation: Operation
 }) {
   const [q, search] = useState('')
-  const [filter, setFilter] = useState<typeof filters[number]>('当前任务')
+  const [filter, setFilter] = useState<typeof filters[number]>('current')
   const [selected, select] = useState('')
   const [owner, restrict] = useState<{key:string; device:string}>()
   const [version, bump] = useState(0)
@@ -46,14 +48,14 @@ export function Automations({ hosts, tabs, open, operation }: {
     const owner = creators.find(d => d.scope === scopeOf(input.sessionId))
     if (!owner) return
     create(false)
-    void operation.run('正在创建自动化', async () => {
+    void operation.run(uiText('正在创建自动化', "Creating automation"), async () => {
       try { await window.desktop.schedule(owner.scope, { ...input, sessionId: rawID(input.sessionId) }) }
       catch (error) { save(input); throw error }
       save(undefined)
-      setFilter('当前任务')
+      setFilter('current')
       search('')
       select('')
-      return '已创建自动化'
+      return uiText('已创建自动化', "Automation created")
     }, refresh)
   }
   const page = useDevicePages<Control>(hosts, String(version),
@@ -66,29 +68,29 @@ export function Automations({ hosts, tabs, open, operation }: {
   const items = visible.filter(({ row, host }) => matches(row, filter) &&
     [row.name, row.description, row.logicalSessionId, row.sessionId, host.name].join(' ').toLocaleLowerCase().includes(query))
     .sort(({ row: a }, { row: b }) => rank(a) - rank(b) ||
-      (filter === '历史' ? 0 : (a.nextRunAt || '9999').localeCompare(b.nextRunAt || '9999')) ||
+      (filter === 'history' ? 0 : (a.nextRunAt || '9999').localeCompare(b.nextRunAt || '9999')) ||
       (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
   return <Panel tab="automations" view={view} refresh={refresh}
-    search={{ label:'搜索自动化名称、消息或会话', value:q, onChange:search }}
-    tools={creators.length > 0 && <IconButton label="创建自动化" disabled={operation.busy} onClick={() => create(true)}><Plus size={16}/></IconButton>}
+    search={{ label:uiText('搜索自动化名称、消息或会话', "Search automations, messages or sessions"), value:q, onChange:search }}
+    tools={creators.length > 0 && <IconButton label={uiText("创建自动化", "Create Automation")} disabled={operation.busy} onClick={() => create(true)}><Plus size={16}/></IconButton>}
     navigation={<>
       {tabs}
-      {draft && <button disabled={operation.busy} onClick={() => create(true)}>继续编辑未提交的自动化</button>}
+      {draft && <button disabled={operation.busy} onClick={() => create(true)}>{uiText("继续编辑未提交的自动化", "Continue editing unsaved automation")}</button>}
       <div className="scroller categories">
         {filters.map(name => {
           const Icon = symbols[name]
           const count = visible.filter(({ row }) => matches(row, name)).length
-          return <button key={name} className="nav-row" aria-label={name} aria-description={'已加载 ' + count + ' 项'}
+          return <button key={name} className="nav-row" aria-label={filterNames[name]} aria-description={uiText('已加载 ', "Loaded ") + count + uiText(' 项', " items")}
             aria-pressed={filter === name} onClick={() => { setFilter(name); select('') }}>
-            <Icon size={16}/>{name} · {count}
+            <Icon size={16}/>{filterNames[name]} · {count}
           </button>
         })}
       </div>
     </>}>
-    <PageHeading title={filter} icon={<Zap size={16}/>}/>
+    <PageHeading title={filterNames[filter]} icon={<Zap size={16}/>}/>
     {owner && <div className="reading-tools">
-      <span className="clip">{owner.device} · {rawID(owner.key)} · 当前已加载 {visible.length} 项</span>
-      <button onClick={() => {restrict(undefined);select('')}}>清除会话筛选</button>
+      <span className="clip">{owner.device} · {rawID(owner.key)} {uiText("· 当前已加载", "· Loaded ")} {visible.length} {uiText("项", " items")}</span>
+      <button onClick={() => {restrict(undefined);select('')}}>{uiText("清除会话筛选", "Clear session filter")}</button>
     </div>}
     {creating && <CreateAutomation hosts={creators} draft={draft} close={() => { create(false); save(undefined) }} submit={schedule}/>}
     <div className={cn('automations', view.cards && 'cards')}>
@@ -99,11 +101,11 @@ export function Automations({ hosts, tabs, open, operation }: {
             <div className="automation-name"><h2 title={row.name}>{row.name}</h2>
               <span className="clip">{hosts.length > 1 && host.name + ' · '}{row.description}</span></div>
             <div className="automation-time"><span><CalendarClock size={14}/>{timing(row)}</span>
-              {row.nextRunAt && <time>下次执行 {date(row.nextRunAt)}</time>}</div>
+              {row.nextRunAt && <time>{uiText("下次执行", "Next run")} {date(row.nextRunAt)}</time>}</div>
             <div className="automation-tools">
               <span className="status-tag" data-state={row.status}>{label(row.status)}</span>
-              <button aria-label={'详情 · ' + row.name} aria-expanded={expanded} onClick={() => select(expanded ? '' : key)}>
-                详情<ChevronDown size={12}/></button>
+              <button aria-label={uiText('详情 · ', "Details · ") + row.name} aria-expanded={expanded} onClick={() => select(expanded ? '' : key)}>
+                {uiText("详情", "Details")}<ChevronDown size={12}/></button>
             </div>
           </div>
           {/* Only the expanded plan requests run history and authorized actions. */}
@@ -118,8 +120,8 @@ export function Automations({ hosts, tabs, open, operation }: {
     </div>
     {page.footer}
     {page.value && !items.length && <div className="empty"><CalendarClock size={26}/>
-      <p>{query || page.items.length ? '没有符合条件的结果' : '设备目前没有相关内容'}</p>
-      <button onClick={() => query ? search('') : refresh()}>{query ? '清空搜索' : '刷新'}</button></div>}
+      <p>{query || page.items.length ? uiText('没有符合条件的结果', "No matching results") : uiText('设备目前没有相关内容', "No content available on this device")}</p>
+      <button onClick={() => query ? search('') : refresh()}>{query ? uiText('清空搜索', "Clear search") : uiText('刷新', "Refresh")}</button></div>}
   </Panel>
 }
 
@@ -132,10 +134,10 @@ function AutomationDetail({ item, host, open, operation, refresh, narrow }: {
   const [cursor, seek] = useState<string>()
   function changeTiming(detail: Detail, changes: TimingChange) {
     edit(false)
-    void operation.run('正在更新计划', async () => {
+    void operation.run(uiText('正在更新计划', "Updating schedule"), async () => {
       await window.desktop.automationAction(host.scope, { id:detail.id, action:'edit', logicalSessionId:detail.logicalSessionId,
         expectedResourceVersion:detail.resourceVersion, edit:changes, confirmed:true })
-      return '已更新计划'
+      return uiText('已更新计划', "Schedule updated")
     }, refresh)
   }
   const { value: detail, error } = useLoad(() => host.automationDetails ? window.desktop.automation(host.scope, item.id, cursor) : Promise.resolve(null), JSON.stringify([host.scope, item.id, cursor]))
@@ -143,52 +145,52 @@ function AutomationDetail({ item, host, open, operation, refresh, narrow }: {
   const displayTime = (iso?:string) => {
     if (!iso || !detail?.timezone) return date(iso)
     const wall = wallTime(detail.timezone,iso)
-    return wall ? wall.replace('T',' ')+' · '+detail.timezone : '无法识别计划时区'
+    return wall ? wall.replace('T',' ')+' · '+detail.timezone : uiText('无法识别计划时区', "Unknown schedule time zone")
   }
   const session = data.sessionId ?? data.logicalSessionId
   function submit(detail: Detail, action: AutomationAction | 'takeover') {
-    void operation.run('正在提交「' + data.name + '」', async () => {
+    void operation.run(uiText('正在提交「', "Submitting 「") + data.name + '」', async () => {
       const result = await window.desktop.automationAction(host.scope, { id: detail.id, action, logicalSessionId: detail.logicalSessionId,
         expectedResourceVersion: detail.resourceVersion, confirmed: true })
-      return action === 'run' ? '「' + data.name + '」' + (label(result) || '已提交') : action === 'cancel' ? '已取消自动化' : '已恢复自动化'
+      return action === 'run' ? '「' + data.name + '」' + (label(result) || uiText('已提交', "Submitted")) : action === 'cancel' ? uiText('已取消自动化', "Automation cancelled") : uiText('已恢复自动化', "Automation resumed")
     }, refresh)
   }
   return <div className="automation-detail">
     <div className="group">
       <section><CalendarClock size={19}/><div><strong>{timing(data, detail ?? undefined)}</strong>
         {item.description && <span>{item.description}</span>}</div><span>{label(data.status)}</span></section>
-      {(data.nextRunAt || (detail?.runAt && data.status === 'active')) && <section>下次运行<time>{displayTime(data.nextRunAt || detail?.runAt)}</time></section>}
-      {data.expiresAt && <section>到期时间<time>{displayTime(data.expiresAt)}</time></section>}
-      {narrow && <button type="button" className="action-row" onClick={narrow}>仅看此会话的自动化</button>}
-      {session && <button type="button" className="action-row" aria-label="打开会话" aria-description="关联会话"
-        onClick={() => open(session)}>关联会话<span>打开会话</span></button>}
+      {(data.nextRunAt || (detail?.runAt && data.status === 'active')) && <section>{uiText("下次运行", "Next run")}<time>{displayTime(data.nextRunAt || detail?.runAt)}</time></section>}
+      {data.expiresAt && <section>{uiText("到期时间", "Expires")}<time>{displayTime(data.expiresAt)}</time></section>}
+      {narrow && <button type="button" className="action-row" onClick={narrow}>{uiText("仅看此会话的自动化", "Only automations for this session")}</button>}
+      {session && <button type="button" className="action-row" aria-label={uiText("打开会话", "Open session")} aria-description={uiText("关联会话", "Linked sessions")}
+        onClick={() => open(session)}>{uiText("关联会话", "Linked sessions")}<span>{uiText("打开会话", "Open session")}</span></button>}
     </div>
-    {!host.automationDetails ? <p className="caption">此主机只提供自动化概览。</p> :
+    {!host.automationDetails ? <p className="caption">{uiText("此主机只提供自动化概览。", "This host only provides a summary.")}</p> :
       !detail ? <Status error={error} retry={refresh}/> : <>
         <div className="manage-actions operations">{detail.actions.map(key => {
           const [title, Icon] = actions[key]
           return <button key={key} disabled={operation.busy} onClick={() => select(key)} className={key === 'cancel' ? 'warning' : 'primary'}>
             <Icon size={14}/>{title}</button>
         })}
-          {detail.canEdit && <button disabled={operation.busy} onClick={() => edit(true)}>编辑计划</button>}
-          {detail.canTakeover && <button disabled={operation.busy} onClick={() => select('takeover')}>接管并恢复</button>}
+          {detail.canEdit && <button disabled={operation.busy} onClick={() => edit(true)}>{uiText("编辑计划", "Edit schedule")}</button>}
+          {detail.canTakeover && <button disabled={operation.busy} onClick={() => select('takeover')}>{uiText("接管并恢复", "Take over and resume")}</button>}
         </div>
-        {detail.timezone && <p className="caption">{detail.timezone} · {detail.missedPolicy === 'skip' ? '错过后跳过' :
-          detail.missedPolicy === 'catchUp' ? '错过后补齐' : '错过后补执行一次'}</p>}
+        {detail.timezone && <p className="caption">{detail.timezone} · {detail.missedPolicy === 'skip' ? uiText('错过后跳过', "Skip missed runs") :
+          detail.missedPolicy === 'catchUp' ? uiText('错过后补齐', "Catch up missed runs") : uiText('错过后补执行一次', "Run once if missed")}</p>}
         {editing && <EditTiming detail={detail} close={() => edit(false)} save={changes => changeTiming(detail, changes)}/>}
-        {!detail.actions.length && !detail.canEdit && !detail.canTakeover && <p className="caption">当前状态或设备权限仅支持查看。</p>}
-        <h3 className="subheading"><History size={15}/>运行记录 <span className="caption">{detail.runCount > detail.runs.length ? '本页 ' + detail.runs.length + ' 条，共 ' : ''}{detail.runCount} 条</span></h3>
-        <div className="group">{!detail.runs.length && <section>暂无运行记录</section>}
-          {detail.runs.map(r => <section key={r.runId}><div><strong>{r.triggerKind === 'manual' ? '手动运行' : '计划运行'}</strong>
+        {!detail.actions.length && !detail.canEdit && !detail.canTakeover && <p className="caption">{uiText("当前状态或设备权限仅支持查看。", "Read only due to status or device permissions.")}</p>}
+        <h3 className="subheading"><History size={15}/>{uiText("运行记录", "Run history")} <span className="caption">{detail.runCount > detail.runs.length ? uiText('本页 ', "This page ") + detail.runs.length + uiText(' 条，共 ', " of ") : ''}{detail.runCount} {uiText("条", " messages")}</span></h3>
+        <div className="group">{!detail.runs.length && <section>{uiText("暂无运行记录", "No run history")}</section>}
+          {detail.runs.map(r => <section key={r.runId}><div><strong>{r.triggerKind === 'manual' ? uiText('手动运行', "Manual run") : uiText('计划运行', "Scheduled run")}</strong>
             <span>{date(r.startedAt || r.scheduledFor)}{r.completedAt && ' → ' + date(r.completedAt)}</span></div>
             <span className={r.status === 'failed' ? 'warning' : ''}>{label(r.status)}</span></section>)}
         </div>
         <div className="manage-actions operations">
-          {cursor && <button onClick={() => seek(undefined)}>最新记录</button>}
-          {detail.nextRunCursor && <button onClick={() => seek(detail.nextRunCursor)}>更早的运行</button>}
+          {cursor && <button onClick={() => seek(undefined)}>{uiText("最新记录", "Latest records")}</button>}
+          {detail.nextRunCursor && <button onClick={() => seek(detail.nextRunCursor)}>{uiText("更早的运行", "Earlier runs")}</button>}
         </div>
-        {action && <Confirm title={action === 'takeover' ? '接管并恢复' : actions[action][0]} close={() => select(undefined)} confirm={() => submit(detail, action)}>
-          「{data.name}」{action === 'takeover' ? '将由当前用户接管，恢复后可能立即运行。' : info[action]}</Confirm>}
+        {action && <Confirm title={action === 'takeover' ? uiText('接管并恢复', "Take over and resume") : actions[action][0]} close={() => select(undefined)} confirm={() => submit(detail, action)}>
+          「{data.name}」{action === 'takeover' ? uiText('将由当前用户接管，恢复后可能立即运行。', "The current user will take over. It may run immediately on resume.") : info[action]}</Confirm>}
       </>}
   </div>
 }
@@ -218,14 +220,14 @@ function scheduleTime(start:string,end:string,zone:string,original?:{timezone?:s
     const source = (original?.timezone ?? localZone()) === zone ? original : undefined
     const runAt = utcTime(start,zone,source?.runAt)
     const expiresAt = end ? utcTime(end,zone,source?.expiresAt) : undefined
-    if (Date.parse(runAt) <= Date.now()) return {error:'首次运行时间需晚于当前时间。'} as const
-    if (expiresAt && Date.parse(expiresAt) <= Date.parse(runAt)) return {error:'到期时间需晚于首次运行。'} as const
+    if (Date.parse(runAt) <= Date.now()) return {error:uiText('首次运行时间需晚于当前时间。', "First run must be in the future.")} as const
+    if (expiresAt && Date.parse(expiresAt) <= Date.parse(runAt)) return {error:uiText('到期时间需晚于首次运行。', "Expiration must follow the first run.")} as const
     return {runAt,expiresAt} as const
-  } catch { return {error:'所选时区内该时间不存在或重复，请另选时间，或改用 UTC 指定准确时刻。'} as const }
+  } catch { return {error:uiText('所选时区内该时间不存在或重复，请另选时间，或改用 UTC 指定准确时刻。', "This time is missing or ambiguous in the selected zone. Choose another time or use UTC.")} as const }
 }
 const ZoneField = memo(function ZoneField({zone,choose}:{zone:string;choose:(value:string)=>void}) {
   const choices = new Set([localZone(),'UTC',zone,...Intl.supportedValuesOf('timeZone')])
-  return <label>计划时区<select value={zone} onChange={e=>choose(e.target.value)}>
+  return <label>{uiText("计划时区", "Time zone")}<select value={zone} onChange={e=>choose(e.target.value)}>
     {Array.from(choices,z=><option key={z} value={z}>{z}</option>)}
   </select></label>
 })
@@ -257,30 +259,30 @@ export function CreateAutomation({ hosts, draft, close, submit }: {
       draft.intervalSeconds === intervalSeconds && draft.expiresAt === expiresAt
     submit({ ...options, sessionId: target, text, runAt, expiresAt, intervalSeconds, requestId: retry ? draft.requestId : crypto.randomUUID() })
   }
-  return <Modal label="创建自动化" close={close}>
+  return <Modal label={uiText("创建自动化", "Create Automation")} close={close}>
     <form onChange={()=>warn('')} onSubmit={e => { e.preventDefault(); save() }}><fieldset>
-      <label>目标会话<select required value={target} onChange={e => choose(e.target.value)}>
-        <option value="">选择会话</option>
+      <label>{uiText("目标会话", "Target session")}<select required value={target} onChange={e => choose(e.target.value)}>
+        <option value="">{uiText("选择会话", "Select session")}</option>
         {page.items.map(s => <option key={s.key} value={s.key}>{s.host.name} · {s.row.title}</option>)}
       </select></label>{page.footer}
-      {advanced && <label>计划名称<input maxLength={80} value={name} placeholder="默认使用消息开头" onChange={e => rename(e.target.value)}/></label>}
+      {advanced && <label>{uiText("计划名称", "Schedule name")}<input maxLength={80} value={name} placeholder={uiText("默认使用消息开头", "Defaults to the start of the message")} onChange={e => rename(e.target.value)}/></label>}
       {advanced && <ZoneField zone={timezone} choose={chooseZone}/>}
-      <label>首次运行<input required type="datetime-local" value={start} onChange={e => first(e.target.value)}/></label>
-      <div className="segmented">{[[0,'仅一次'],[60,'每小时'],[1440,'每天'],[10080,'每周']].map(([n,title]) =>
+      <label>{uiText("首次运行", "First run")}<input required type="datetime-local" value={start} onChange={e => first(e.target.value)}/></label>
+      <div className="segmented">{[[0,uiText('仅一次', "Once")],[60,uiText('每小时', "Hourly")],[1440,uiText('每天', "Daily")],[10080,uiText('每周', "Weekly")]].map(([n,title]) =>
         <button key={n} type="button" aria-pressed={n === interval} onClick={() => every(Number(n))}>{title}</button>)}</div>
-      {interval > 0 && <label>间隔分钟<input type="number" min={1} max={525600} required value={interval}
+      {interval > 0 && <label>{uiText("间隔分钟", "Interval in minutes")}<input type="number" min={1} max={525600} required value={interval}
         onChange={e => every(Number(e.target.value))}/></label>}
-      {advanced && <div className="segmented" role="group" aria-label="错过时间策略">
-        <button type="button" aria-pressed={policy === 'coalesce_once'} onClick={() => choosePolicy('coalesce_once')}>补执行一次</button>
-        <button type="button" aria-pressed={policy === 'skip'} onClick={() => choosePolicy('skip')}>跳过</button>
+      {advanced && <div className="segmented" role="group" aria-label={uiText("错过时间策略", "Missed run policy")}>
+        <button type="button" aria-pressed={policy === 'coalesce_once'} onClick={() => choosePolicy('coalesce_once')}>{uiText("补执行一次", "Run once")}</button>
+        <button type="button" aria-pressed={policy === 'skip'} onClick={() => choosePolicy('skip')}>{uiText("跳过", "Skip")}</button>
       </div>}
-      {interval > 0 && <label>到期时间<input type="datetime-local" value={end} onChange={e => until(e.target.value)}/></label>}
-      <textarea className="version-editor" required maxLength={16000} rows={5} aria-label="自动化消息"
-        placeholder="发送到目标会话的消息" value={text} onChange={e => change(e.target.value)}/>
-      <p className="caption">时间按 {timezone} 解释。{advanced && '切换时区时保留填写的钟点，执行时刻随之改变。'}执行主机需在线。{interval > 0 && '按固定间隔重复，到期时间留空表示长期运行。'}</p>
+      {interval > 0 && <label>{uiText("到期时间", "Expires")}<input type="datetime-local" value={end} onChange={e => until(e.target.value)}/></label>}
+      <textarea className="version-editor" required maxLength={16000} rows={5} aria-label={uiText("自动化消息", "Automation message")}
+        placeholder={uiText("发送到目标会话的消息", "Message sent to the target session")} value={text} onChange={e => change(e.target.value)}/>
+      <p className="caption">{uiText("时间按", "Times are in ")} {timezone} {uiText("解释。", ".")}{advanced && uiText('切换时区时保留填写的钟点，执行时刻随之改变。', "Changing zones keeps the clock time and changes the actual run time.")}{uiText("执行主机需在线。", "The execution host must be online.")}{interval > 0 && uiText('按固定间隔重复，到期时间留空表示长期运行。', "Repeats at a fixed interval. Leave expiration blank to run indefinitely.")}</p>
       {error && <p role="alert" className="warning">{error}</p>}
-      <footer><button type="button" onClick={close}>取消</button><button className="primary" type="submit"
-        disabled={!page.items.some(s => s.key === target) || !text.trim()}>创建</button></footer>
+      <footer><button type="button" onClick={close}>{uiText("取消", "Cancel")}</button><button className="primary" type="submit"
+        disabled={!page.items.some(s => s.key === target) || !text.trim()}>{uiText("创建", "Create")}</button></footer>
     </fieldset></form>
   </Modal>
 }
@@ -295,7 +297,7 @@ function EditTiming({ detail, close, save }: { detail:Detail; close:()=>void; sa
   const [policy, set] = useState<TimingChange['misfirePolicy']>(detail.missedPolicy === 'skip' ? 'skip' :
     detail.missedPolicy === 'catchUp' ? 'catchUp' : 'fireOnce')
   const valid = name.trim() && start && (!detail.intervalSeconds || !!interval)
-  return <Modal label="编辑计划" close={close}>
+  return <Modal label={uiText("编辑计划", "Edit schedule")} close={close}>
     <form onChange={()=>warn('')} onSubmit={e => {
       e.preventDefault()
       const timing = scheduleTime(start,end,timezone,{timezone:detail.timezone,
@@ -304,20 +306,20 @@ function EditTiming({ detail, close, save }: { detail:Detail; close:()=>void; sa
       if (valid) save({ name:name.trim(), runAt:timing.runAt, intervalSeconds:interval,
         expiresAt:timing.expiresAt ?? null, timezone, misfirePolicy:policy })
     }}><fieldset>
-      <label>名称<input required value={name} maxLength={80} onChange={e => rename(e.target.value)}/></label>
+      <label>{uiText("名称", "Name")}<input required value={name} maxLength={80} onChange={e => rename(e.target.value)}/></label>
       <ZoneField zone={timezone} choose={chooseZone}/>
-      <label>下次运行<input type="datetime-local" value={start} required onChange={e => first(e.target.value)}/></label>
-      {detail.intervalSeconds && <label>固定间隔秒数<input type="number" min={60} max={31536000} required value={interval}
+      <label>{uiText("下次运行", "Next run")}<input type="datetime-local" value={start} required onChange={e => first(e.target.value)}/></label>
+      {detail.intervalSeconds && <label>{uiText("固定间隔秒数", "Interval in seconds")}<input type="number" min={60} max={31536000} required value={interval}
         onChange={e => every(Number(e.target.value))}/></label>}
-      <label>到期时间<input type="datetime-local" value={end} onChange={e => until(e.target.value)}/></label>
-      <div className="segmented" role="group" aria-label="错过时间策略">
-        <button type="button" aria-pressed={policy==='fireOnce'} onClick={() => set('fireOnce')}>补执行一次</button>
-        <button type="button" aria-pressed={policy==='skip'} onClick={() => set('skip')}>跳过</button>
-        {detail.missedPolicy === 'catchUp' && <button type="button" aria-pressed={policy==='catchUp'} onClick={() => set('catchUp')}>补齐</button>}
+      <label>{uiText("到期时间", "Expires")}<input type="datetime-local" value={end} onChange={e => until(e.target.value)}/></label>
+      <div className="segmented" role="group" aria-label={uiText("错过时间策略", "Missed run policy")}>
+        <button type="button" aria-pressed={policy==='fireOnce'} onClick={() => set('fireOnce')}>{uiText("补执行一次", "Run once")}</button>
+        <button type="button" aria-pressed={policy==='skip'} onClick={() => set('skip')}>{uiText("跳过", "Skip")}</button>
+        {detail.missedPolicy === 'catchUp' && <button type="button" aria-pressed={policy==='catchUp'} onClick={() => set('catchUp')}>{uiText("补齐", "Catch up")}</button>}
       </div>
-      <p className="caption">保留原消息和执行主机。切换时区时保留填写的钟点，执行时刻随之改变。</p>
+      <p className="caption">{uiText("保留原消息和执行主机。切换时区时保留填写的钟点，执行时刻随之改变。", "Keep the message and execution host. Changing zones preserves clock time and changes the actual run time.")}</p>
       {error && <p className="warning" role="alert">{error}</p>}
-      <footer><button type="button" onClick={close}>取消</button><button className="primary" disabled={!valid}>保存计划</button></footer>
+      <footer><button type="button" onClick={close}>{uiText("取消", "Cancel")}</button><button className="primary" disabled={!valid}>{uiText("保存计划", "Save schedule")}</button></footer>
     </fieldset></form>
   </Modal>
 }

@@ -1,3 +1,4 @@
+import { uiText, uiLanguage } from '../../../bridge/locale'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CircleCheck, CircleAlert, X } from 'lucide-react'
@@ -9,7 +10,7 @@ import { scoped, type Device } from '../../../bridge/devices'
 
 export { label } from '../../ui/status'
 export function date(value?: string) {
-  return value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
+  return value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(uiLanguage, { hour12: false }) : '—'
 }
 export function Panel({ tab, refresh, tools, search, view, navigation, children }: {
   tab: Exclude<Tab, 'console'>; view?: ViewMode; refresh?: () => void; tools?: ReactNode; search?: Search; navigation: ReactNode; children: ReactNode
@@ -29,7 +30,7 @@ export function PageHeading({ title, icon, children }: { title: string; icon?: R
 export function Confirm({ title, confirm, close, children }: { title: string; confirm: () => void; close: () => void; children: ReactNode }) {
   return <Modal label={title} close={close}>
     <p className="confirm-summary">{children}</p>
-    <footer><button onClick={close}>返回</button><button className="primary" onClick={() => { close(); confirm() }}>确认{title}</button></footer>
+    <footer><button onClick={close}>{uiText("返回", "Back")}</button><button className="primary" onClick={() => { close(); confirm() }}>{uiText("确认", "Confirm")}{title}</button></footer>
   </Modal>
 }
 export function useOperation() {
@@ -51,7 +52,7 @@ export function useOperation() {
   }
   const notification = notice && createPortal(<div className={cn('notification', notice.status)} role={notice.status === 'error' ? 'alert' : 'status'}>
     {notice.status === 'success' ? <CircleCheck size={16}/> : notice.status === 'error' && <CircleAlert size={16}/>}
-    <span>{notice.text}</span>{notice.status === 'error' && <IconButton label="关闭通知" onClick={() => set(undefined)}><X/></IconButton>}
+    <span>{notice.text}</span>{notice.status === 'error' && <IconButton label={uiText("关闭通知", "Dismiss notification")} onClick={() => set(undefined)}><X/></IconButton>}
   </div>, document.querySelector('.manage-notices') ?? document.body)
   return { busy: notice?.status === 'busy', run, notification }
 }
@@ -68,7 +69,7 @@ export function usePages<T extends { id: string }, P extends Listing<T> = Listin
   value?.items.forEach(item => rows.set(item.id, item as T))
   const items = Array.from(rows.values())
   const footer = !value ? <Status error={error} retry={() => retry(n => n + 1)}/> :
-    value.nextCursor && value.nextCursor !== cursor ? <button type="button" className="more" onClick={() => change({ key, cursor: value.nextCursor!, rows: items })}>加载更多</button> : null
+    value.nextCursor && value.nextCursor !== cursor ? <button type="button" className="more" onClick={() => change({ key, cursor: value.nextCursor!, rows: items })}>{uiText("加载更多", "Load more")}</button> : null
   return { items, footer, value }
 }
 
@@ -114,7 +115,7 @@ export function useDevicePages<T extends { id: string }>(hosts: Device[], query:
   const footer = entries.map(({ host, page }) => <div key={host.scope}>
     {page?.error ? <Status error={host.name + ' · ' + page.error} retry={() => fetchPage(host.scope)}/> :
       !page || page.pending ? <Status/> :
-      page.cursor && <button type="button" className="more" onClick={() => fetchPage(host.scope, page)}>加载更多 · {host.name}</button>}
+      page.cursor && <button type="button" className="more" onClick={() => fetchPage(host.scope, page)}>{uiText("加载更多 ·", "Load more ·")} {host.name}</button>}
   </div>)
   return { items, footer, value: entries.every(e => e.page && !e.page.pending) && entries.some(e => !e.page?.error),
     creators: entries.filter(e => e.page?.canCreate && !e.host.readOnly).map(e => e.host) }

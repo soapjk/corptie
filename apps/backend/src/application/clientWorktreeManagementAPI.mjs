@@ -1,3 +1,4 @@
+import { DesktopRepositoryDelivery } from "./desktopRepositoryDelivery.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { integrationCandidate, startIntegrationJob } from "./repositoryWorkspaceHttpApi.mjs";
 
@@ -20,6 +21,7 @@ export class ClientWorktreeManagementAPI {
     this.worktrees = worktrees;
     this.repositoryApplicationService = repositoryApplicationService;
     this.emit = emit;
+    this.desktop = new DesktopRepositoryDelivery({ worktrees, repositoryApplicationService, emit });
   }
 
   async repositories() {

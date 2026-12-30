@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { z } from 'zod'
 import { isActivity, isStreamingStatus, type Actions, type Message, type Page, type Interaction } from '../bridge/api'
 
@@ -56,7 +57,7 @@ const item = z.object({
 }).transform(({ text, presentationText, options, executionPlan, images, userInput, toolExecution, audio, ...rest }): Message => {
   if (rest.withdrawn) return { id: rest.id, type: rest.type, text: '', withdrawn: true }
   const row: Message = { ...rest, text: presentationText || text || '', options: options ?? undefined,
-    attachments: images?.map(i => i.fileName || '图片'), audio: audio ?? undefined }
+    attachments: images?.map(i => i.fileName || uiText('图片', "Images")), audio: audio ?? undefined }
   if (executionPlan) {
     const { steps, ...plan } = executionPlan
     row.steps = steps

@@ -22,6 +22,14 @@ export async function buildInstaller(app, stage, arch) {
   await cp(tools, join(backend, 'tools'), { recursive: true, errorOnExist: true, force: false })
   run(join(backend, 'tools/git/cmd/git.exe'), ['--version'])
   run(join(backend, 'tools/python/python.exe'), ['-I', '-c', 'import psutil; print(psutil.__version__)'])
+  const config = process.env.CORPTIE_WINDOWS_UPDATE_CONFIG
+  if (config) {
+    if (!isAbsolute(config)) throw Error('Specify an absolute CORPTIE_WINDOWS_UPDATE_CONFIG path.')
+    const { tsImport } = await import('tsx/esm/api')
+    const { trustedRelease } = await tsImport('../src/main/windowsUpdate.ts', import.meta.url)
+    const policy = trustedRelease(JSON.parse(await readFile(config, 'utf8')))
+    await writeFile(join(app, 'resources', 'windows-update.json'), JSON.stringify(policy), { flag: 'wx' })
+  }
   const build = randomUUID()
   await writeFile(join(backend, 'desktop-build'), build)
   await writeFile(join(app, 'resources', 'desktop-build'), build)

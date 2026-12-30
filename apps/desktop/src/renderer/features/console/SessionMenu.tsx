@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { GitFork, Archive, ArchiveRestore, Copy, Pencil, Pin, PinOff, RefreshCw, SquareArrowOutUpRight } from 'lucide-react'
@@ -52,7 +53,7 @@ export function SessionMenu({ point, pinned, archived, busy, manage, close, run,
       window.removeEventListener('blur', close)
     }
   }, [x, y, close])
-  return createPortal(<div className="session-menu" ref={ref} role="menu" aria-label="会话操作"
+  return createPortal(<div className="session-menu" ref={ref} role="menu" aria-label={uiText("会话操作", "Session Actions")}
     onContextMenu={e => e.preventDefault()} onKeyDown={e => {
       const keys = ['ArrowUp','ArrowDown','Home','End','Escape','Tab']
       if (!keys.includes(e.key)) return
@@ -66,20 +67,20 @@ export function SessionMenu({ point, pinned, archived, busy, manage, close, run,
     }}>
     {!archived && manage && owned && session.workerSessionId && session.workerSessionId===session.logicalSessionId &&
       !session.parentLogicalSessionId && !session.shadowOwnerSessionId && <button role="menuitem" disabled={busy}
-        onClick={()=>run('child')}><GitFork size={14}/>创建子任务…</button>}
+        onClick={()=>run('child')}><GitFork size={14}/>{uiText("创建子任务…", "Create subtask…")}</button>}
     {!archived && (owned || standalone) && <button role="menuitem" disabled={busy}
-      onClick={() => run('rename')}><Pencil size={14}/>重命名</button>}
+      onClick={() => run('rename')}><Pencil size={14}/>{uiText("重命名", "Rename")}</button>}
     {!archived && <>
       <button role="menuitem" disabled={floating == null} onClick={() => run(floating ? 'closeFloat' : 'float')}>
-        <SquareArrowOutUpRight size={14}/>{floating ? '关闭悬浮窗' : '开启悬浮窗'}</button>
-      <button role="menuitem" onClick={() => run('refresh')}><RefreshCw size={14}/>刷新会话</button>
+        <SquareArrowOutUpRight size={14}/>{floating ? uiText('关闭悬浮窗', "Close floating window") : uiText('开启悬浮窗', "Open floating window")}</button>
+      <button role="menuitem" onClick={() => run('refresh')}><RefreshCw size={14}/>{uiText("刷新会话", "Refresh Sessions")}</button>
       <button role="menuitem" disabled={busy} onClick={() => run('pin')}>{pinned ? <PinOff size={14}/> : <Pin size={14}/>}
-        {pinned ? '取消置顶' : sharedPin ? '置顶会话' : '在本窗口置顶'}</button>
+        {pinned ? uiText('取消置顶', "Unpin") : sharedPin ? uiText('置顶会话', "Pin session") : uiText('在本窗口置顶', "Pin in this window")}</button>
     </>}
-    <button role="menuitem" onClick={() => run('copy')}><Copy size={14}/>复制名称</button>
+    <button role="menuitem" onClick={() => run('copy')}><Copy size={14}/>{uiText("复制名称", "Copy name")}</button>
     {owned && <button role="menuitem" disabled={busy || session.executionStatus === 'running'}
       onClick={() => run('archive')}>{archived ? <ArchiveRestore size={14}/> : <Archive size={14}/>}
-      {archived ? '恢复会话' : '归档会话'}</button>}
+      {archived ? uiText('恢复会话', "Restore Session") : uiText('归档会话', "Archive Session")}</button>}
   </div>, document.body)
 }
 
@@ -90,17 +91,17 @@ export function ChangeDialog({ session, action, close, submit }: {
   const rename = action === 'rename'
   const archive = action === 'archive'
   const valid = !rename || (!!title.trim() && title.trim() !== session.title)
-  return <Modal label={rename ? '重命名会话' : archive ? '归档会话' : '恢复会话'} close={close}>
+  return <Modal label={rename ? uiText('重命名会话', "Rename Session") : archive ? uiText('归档会话', "Archive Session") : uiText('恢复会话', "Restore Session")} close={close}>
     <form onSubmit={e => {
       e.preventDefault()
       if (valid) submit(rename ? { action, title: title.trim() } : { action: 'archive', archived: archive })
     }}>
       <fieldset>
-        {rename ? <label>名称<input autoFocus value={title} onFocus={e => e.target.select()} required maxLength={512}
+        {rename ? <label>{uiText("名称", "Name")}<input autoFocus value={title} onFocus={e => e.target.select()} required maxLength={512}
           onChange={e => edit(e.target.value)}/></label> :
-          <p>「{session.title}」{archive ? '将移至归档列表，当前悬浮窗会关闭。' : '将回到活动会话列表。'}</p>}
-        <footer><button type="button" onClick={close}>取消</button><button className="primary" disabled={!valid}>
-          {rename ? '保存' : archive ? '归档' : '恢复'}</button></footer>
+          <p>「{session.title}」{archive ? uiText('将移至归档列表，当前悬浮窗会关闭。', "The session will be archived and its floating window closed.") : uiText('将回到活动会话列表。', "The session will return to the active list.")}</p>}
+        <footer><button type="button" onClick={close}>{uiText("取消", "Cancel")}</button><button className="primary" disabled={!valid}>
+          {rename ? uiText('保存', "Save") : archive ? uiText('归档', "Archive") : uiText('恢复', "Restore")}</button></footer>
       </fieldset>
     </form>
   </Modal>

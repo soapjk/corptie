@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { ProjectSettings } from './ProjectSettings'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -23,7 +24,7 @@ import type { ChatBot, Mode, Order } from './outline'
 
 const CollaborationCenter = lazy(()=>import('./CollaborationCenter'))
 const api = window.desktop
-const chat: Project = { id: '', name: '聊天' }
+const chat: Project = { id: '', name: uiText('聊天', "Chat") }
 export type Navigation = { collaboration?:boolean; id?: string; query?: boolean; archive?: boolean; token: number }
 export function Workbench({ host, navigation, account }: { host: Host; navigation?: Navigation; account: () => void }) {
   const { active, revision, directory, busy: discovering } = useDevices()
@@ -82,7 +83,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     sessions.items.find(row => !row.summaryOnly)
   const device = current && owner(current.id)
   const project = current?.projectId ? projects.items.find(p => p.id === current.projectId) : undefined
-  const currentProject = project ?? (current?.projectId ? { id: current.projectId, name: '项目' } : chat)
+  const currentProject = project ?? (current?.projectId ? { id: current.projectId, name: uiText('项目', "Project") } : chat)
   const onDevice = useMemo(() => ({
     projects: projects.items.filter(p => scopeOf(p.id) === device?.scope),
     sessions: sessions.items.filter(s => scopeOf(s.id) === device?.scope)
@@ -148,7 +149,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     previous.current = navigation.token
     if (navigation.collaboration) {
       if (localCollaboration) showCenter(true)
-      else notify({phase:'error',text:'请先选中允许协作的本机设备。'})
+      else notify({phase:'error',text:uiText('请先选中允许协作的本机设备。', "Select a local device with collaboration enabled.")})
       return
     }
     setArchive(!!navigation.archive)
@@ -228,7 +229,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     const pending = { body, scope, draft, message, files }
     attempt.current = pending
     setCreation(undefined)
-    notify({ phase: 'busy', text: '正在创建「' + input.title + '」' })
+    notify({ phase: 'busy', text: uiText('正在创建「', "Creating 「") + input.title + '」' })
     try {
       const raw = await api.create(draft, scope)
       if (attempt.current !== pending) return
@@ -245,7 +246,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
         choose(item)
         if (seeded && sendFirst) firstMessage.current = { id, text: message, files:new WeakRef(files), navigation: navVersion.current, expires: Date.now() + 30000 }
       }
-      notify({ phase: 'success', text: '已创建「' + input.title + '」' })
+      notify({ phase: 'success', text: uiText('已创建「', "Created 「") + input.title + '」' })
     } catch (e) {
       notify({ phase: 'error', text: '「' + input.title + '」' + explain(e) })
     }
@@ -258,17 +259,17 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     if (action === 'child') {
       const project = projects.items.find(p=>p.id===session.projectId && p.canCreate)
       if (!project || !session.logicalSessionId || session.parentLogicalSessionId || scopeOf(project.id)!==scopeOf(id))
-        return notify({phase:'error',text:'项目或父任务不可用，请刷新列表。'})
+        return notify({phase:'error',text:uiText('项目或父任务不可用，请刷新列表。', "Project or parent task unavailable. Refresh the list.")})
       setCreation({scope:scopeOf(id),project,parent:{id:session.logicalSessionId,title:session.title}})
     } else if (action === 'rename' || action === 'archive') {
       prompt({ session, action: archive ? 'restore' : action })
     } else if (action === 'pin') {
       if (menuDevice && !menuDevice.demo && session.logicalSessionId && session.sessionPurpose !== 'coordinationShadow') {
         const pinned = !session.pinned
-        notify({ phase: 'busy', text: '正在更新置顶状态' })
+        notify({ phase: 'busy', text: uiText('正在更新置顶状态', "Updating pin") })
         void api.sessionAction(id, { op: 'pin', pinned, requestId: crypto.randomUUID() }).then(() => {
           sessions.patch(id, row => ({ ...row, pinned }))
-          notify({ phase: 'success', text: pinned ? '已置顶' : '已取消置顶' })
+          notify({ phase: 'success', text: pinned ? uiText('已置顶', "Pinned") : uiText('已取消置顶', "Unpinned") })
         }, e => { refresh(); notify({ phase: 'error', text: explain(e) }) })
         return
       }
@@ -281,8 +282,8 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     } else if (action === 'closeFloat') {
       void api.floatingState(id, 'close').catch(e => notify({ phase: 'error', text: explain(e) }))
     } else if (action === 'copy') {
-      void api.copy(session.title).then(() => notify({ phase: 'success', text: '名称已复制' }),
-        () => notify({ phase: 'error', text: '复制失败' }))
+      void api.copy(session.title).then(() => notify({ phase: 'success', text: uiText('名称已复制', "Name copied") }),
+        () => notify({ phase: 'error', text: uiText('复制失败', "Copy failed") }))
     } else {
       choose(session)
       if (action === 'float') detach(id)
@@ -297,7 +298,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     const { session } = change
     const { id } = session
     prompt(undefined)
-    notify({ phase: 'busy', text: '正在更新「' + session.title + '」' })
+    notify({ phase: 'busy', text: uiText('正在更新「', "Updating 「") + session.title + '」' })
     try {
       await api.changeSession(id, input)
       if (input.action === 'rename') {
@@ -311,23 +312,23 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
         if (input.archived) select(old => old?.id === id ? undefined : old)
         else inspect(undefined)
       }
-      notify({ phase: 'success', text: input.action === 'rename' ? '已重命名为「' + input.title + '」' :
-        (input.archived ? '已归档' : '已恢复') + '「' + session.title + '」' })
+      notify({ phase: 'success', text: input.action === 'rename' ? uiText('已重命名为「', "Renamed to 「") + input.title + '」' :
+        (input.archived ? uiText('已归档', "Archived") : uiText('已恢复', "Restored")) + '「' + session.title + '」' })
     } catch (e) {
       refresh()
       notify({ phase: 'error', text: /CONNECTION_FAILED|UNCERTAIN|INVALID_RESPONSE/.test(String(e)) ?
-        '未收到确认，正在刷新列表，请先核对会话状态。' : explain(e) })
+        uiText('未收到确认，正在刷新列表，请先核对会话状态。', "No confirmation received. Refreshing the list. Check the session status.") : explain(e) })
     }
   }
   const results = search && !!query.trim()
   const menuDevice = point && owner(point.session.id)
   return <section className="workbench">
     <SidebarSource
-      search={search ? { label: '搜索项目和会话记录', value: query, onChange: setQuery } : undefined}
+      search={search ? { label: uiText('搜索项目和会话记录', "Search projects and session history"), value: query, onChange: setQuery } : undefined}
       openSearch={() => { restore(); searching(true) }}
       focusRequest={navigation?.token} cancel={search ? () => searching(false) : undefined}
       tools={<>
-        <IconButton label={search ? '关闭搜索' : '搜索项目和会话记录'} aria-pressed={search} onClick={() => searching(!search)}>
+        <IconButton label={search ? uiText('关闭搜索', "Close search") : uiText('搜索项目和会话记录', "Search projects and session history")} aria-pressed={search} onClick={() => searching(!search)}>
           <Search size={15}/>
         </IconButton>
         <OutlineOptions mode={mode} order={order} archive={archive} view={setMode} sort={sort} refresh={refresh}
@@ -335,17 +336,17 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           manage={!archive && manageable.length ? ()=>manage({initial:manageable.find(p=>p.id===current?.projectId)?.id}) : undefined}
           toggleArchive={() => { searching(false); inspect(undefined); setArchive(!archive) }}/>
       </>}
-      account={<button className="account-link" aria-label="我的账号" onClick={account}>
+      account={<button className="account-link" aria-label={uiText("我的账号", "My account")} onClick={account}>
         <AccountIdentity detail/><ChevronRight size={12} aria-hidden="true"/>
       </button>}
       primary={<>
         <NotificationButton/>
-        <IconButton className="create-session" label="新建会话" disabled={!start} onClick={start}><Plus size={19}/></IconButton>
+        <IconButton className="create-session" label={uiText("新建会话", "New Session")} disabled={!start} onClick={start}><Plus size={19}/></IconButton>
       </>}/>
-    <aside className="session-sidebar" id="sidebar-console" aria-label="会话导航" hidden={folded}
+    <aside className="session-sidebar" id="sidebar-console" aria-label={uiText("会话导航", "Session navigation")} hidden={folded}
       onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) searching(false) }}>
       <DeviceNotice/>
-      {archive && <button className="archive-return" onClick={() => setArchive(false)}>返回活动会话</button>}
+      {archive && <button className="archive-return" onClick={() => setArchive(false)}>{uiText("返回活动会话", "Back to Active Sessions")}</button>}
       {results && <Find key={query.trim()} query={query.trim()} pick={pick}/>}
       <div className="scroller outline-scroll" hidden={results}>
         {(projects.error || (projects.busy && !projects.items.length)) &&
@@ -358,41 +359,41 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           archived={archive} pins={pins} menu={menu} choose={archive ? inspect : choose} reveal={archive ? undefined : reveal}
           createProject={projectHosts.length && !archive ? openProject : undefined}
           createChat={canCreateChat ? beginChat : undefined} createTask={canCreateTask ? beginTask : undefined}/>}
-        {target && !sessions.busy && !sessions.error && <p role="status">找不到对应会话
-          <IconButton label="关闭提示" onClick={() => setTarget(undefined)}><X size={13}/></IconButton></p>}
+        {target && !sessions.busy && !sessions.error && <p role="status">{uiText("找不到对应会话", "Session not found")}
+          <IconButton label={uiText("关闭提示", "Dismiss")} onClick={() => setTarget(undefined)}><X size={13}/></IconButton></p>}
       </div>
     </aside>
     <main className="thread-area">
       {archive ? <div className="empty archive-preview">
-        <h2>{summary?.title || '归档会话'}</h2><p>{summary?.device?.name}</p>
+        <h2>{summary?.title || uiText('归档会话', "Archive Session")}</h2><p>{summary?.device?.name}</p>
         <p>{summary?.summary || summary?.updatedAt}</p>
-        {summary ? summary.summaryOnly ? <p>归档 · 只读，请在对应设备恢复或删除。</p> :
+        {summary ? summary.summaryOnly ? <p>{uiText("归档 · 只读，请在对应设备恢复或删除。", "Archived · Read only. Restore or delete on the corresponding device.")}</p> :
           summary.projectId && summary.sessionKind !== 'projectChat' && summary.sessionPurpose !== 'coordinationShadow' &&
-          <button disabled={creating} onClick={() => prompt({ session: summary, action: 'restore' })}>恢复会话</button>
-          : <p>选择归档会话查看摘要</p>}
+          <button disabled={creating} onClick={() => prompt({ session: summary, action: 'restore' })}>{uiText("恢复会话", "Restore Session")}</button>
+          : <p>{uiText("选择归档会话查看摘要", "Choose an archived session to view its summary")}</p>}
         {summary && !summary.summaryOnly && summary.logicalSessionId && summary.logicalSessionId===summary.workerSessionId &&
           summary.sessionPurpose!=='coordinationShadow' && !summary.shadowOwnerSessionId && owner(summary.id)?.sessionCleanup &&
           manageable.some(p=>p.id===summary.projectId) &&
-          <button disabled={creating} onClick={()=>manage({initial:summary.projectId!,archive:summary})}>删除预检</button>}
+          <button disabled={creating} onClick={()=>manage({initial:summary.projectId!,archive:summary})}>{uiText("删除预检", "Review deletion")}</button>}
       </div> : current?.summaryOnly ? <div className="empty archive-preview">
-        <h2>{current.title}</h2><span>{current.device?.name} · 只读</span><p>{current.deletionStatus === 'delete_failed' ? '上次删除未完成，请在主机的会话列表中重新检查。' : current.summary || current.updatedAt}</p>
+        <h2>{current.title}</h2><span>{current.device?.name} {uiText("· 只读", "· Read only")}</span><p>{current.deletionStatus === 'delete_failed' ? uiText('上次删除未完成，请在主机的会话列表中重新检查。', 'Deletion did not finish. Check the session list on the host.') : current.summary || current.updatedAt}</p>
       </div> : current && device && device.messages !== false && !device.readOnly ? <Conversation key={current.id + '/' + reload}
           chooseContext={device.kind === 'direct' && device.inspectorWrite ? choose : undefined}
           item={current} menu={menu} claimFirst={claimFirst} updateRow={sessions.patch} openFloating={openFloating === current.id} floatingDone={floatingDone}
           project={currentProject} {...onDevice} anchor={anchor?.session === current.id ? anchor : undefined}
           demo={device.demo} nativeNotifications={!!host.local} localWorkspaceRecovery={!!device.local && !!device.localWorkspaceRecovery}
           localCollaboration={!!device.local && !!device.localCollaboration} scope={device.scope}/> :
-        <div className="empty"><h2>会话</h2>
+        <div className="empty"><h2>{uiText("会话", "Session")}</h2>
           {host.local && routes.has(host.scope) && !projects.busy && !projects.items.length && <>
-            <div className="settings-body first-use"><h3>准备本机工作区</h3>
-              <p className="caption">本机后端已连接。可在这里配置 Codex，或在设置中选择其他可用引擎。</p>
+            <div className="settings-body first-use"><h3>{uiText("准备本机工作区", "Prepare local workspace")}</h3>
+              <p className="caption">{uiText("本机后端已连接。可在这里配置 Codex，或在设置中选择其他可用引擎。", "Local backend connected. Set up Codex here or choose a different engine in Settings.")}</p>
               <CodexAccounts changed={refresh}/>
             </div>
           </>}
-          {!!projectHosts.length && !projects.busy && !projects.items.length && <button onClick={openProject}><FolderPlus size={15}/>新建项目</button>}
+          {!!projectHosts.length && !projects.busy && !projects.items.length && <button onClick={openProject}><FolderPlus size={15}/>{uiText("新建项目", "New Project")}</button>}
           {sessions.busy || (!directory && discovering) ? <Status/> :
-          start ? <button className="primary" onClick={start}><Plus size={16}/>新建会话</button> :
-          <span>{!active.length ? '未连接所选设备' : '设备没有开放创建权限'}</span>}</div>}
+          start ? <button className="primary" onClick={start}><Plus size={16}/>{uiText("新建会话", "New Session")}</button> :
+          <span>{!active.length ? uiText('未连接所选设备', "Selected device disconnected") : uiText('设备没有开放创建权限', "Creation is disabled on this device")}</span>}</div>}
     </main>
     {point && menuDevice && !menuDevice.readOnly && <SessionMenu point={point} close={hideMenu} busy={creating} archived={archive}
       pinned={pins.has(point.session.id)} manage={menuDevice.tasks} sharedPin={!menuDevice.demo && !!point.session.logicalSessionId && point.session.sessionPurpose !== 'coordinationShadow'} run={menuAction}/>}
@@ -409,7 +410,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       setArchive(false)
       searching(false)
     }}/>}
-    {chatPicker && <Modal label="选择聊天设备" close={() => pickDevice(false)}>
+    {chatPicker && <Modal label={uiText("选择聊天设备", "Choose chat device")} close={() => pickDevice(false)}>
       {chatDevices.map(d => <button key={d.scope} onClick={() => { pickDevice(false); setCreation({ scope: d.scope }) }}>{d.name}</button>)}
     </Modal>}
     {creation && <Create target={creation} changeTarget={setCreation} devices={active} projects={projects.items}
@@ -419,7 +420,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
         (creation.project ? rawID(creation.project.id) : null) ? attempt.current : undefined}/>}
     {notice && createPortal(<div className={cn('notification', notice.phase)} role={notice.phase === 'error' ? 'alert' : 'status'}>
       <span>{notice.text}</span>
-      {!creating && <IconButton label="关闭通知" onClick={() => notify(undefined)}><X size={14}/></IconButton>}
+      {!creating && <IconButton label={uiText("关闭通知", "Dismiss notification")} onClick={() => notify(undefined)}><X size={14}/></IconButton>}
     </div>, document.body)}
   </section>
 }

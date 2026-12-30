@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import type { LoginAction, LoginResult } from '../bridge/account'
@@ -22,7 +23,7 @@ function login(parent: BrowserWindow, isolated: NativeSession, ui: LoginUI, reco
       resizable: false, maximizable: false, autoHideMenuBar: true,
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
       ...(process.platform === 'win32' && { titleBarStyle: 'hidden' as const, titleBarOverlay: ui.overlay() }),
-      title: recoveryOnly ? '找回密码' : '登录 Corptie', icon: join(__dirname, 'ui', 'icon.png'),
+      title: recoveryOnly ? uiText('找回密码', "Reset password") : uiText('登录 Corptie', "Sign in to Corptie"), icon: join(__dirname, 'ui', 'icon.png'),
       webPreferences: {
         partition: ui.partition, preload: join(__dirname, 'preload.cjs'), sandbox: true,
         contextIsolation: true, nodeIntegration: false, webviewTag: false,

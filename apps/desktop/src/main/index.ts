@@ -1,3 +1,6 @@
+import { uiText } from '../bridge/locale'
+import {testing,userData,preferences,startupLanguage,languagePreference} from './profile'
+import { sshRequest } from './desktopSsh'
 import { engineSetup } from '../bridge/engineSetup'
 import { rootAction } from '../bridge/dataRoot'
 import { sound } from './completionSounds'
@@ -16,7 +19,7 @@ import { app, dialog, shell, BrowserWindow, clipboard, ipcMain, nativeTheme, pro
 import { readFile } from 'node:fs/promises'
 import { saveResource, canOpenDocument, saveAtomically } from './saveResource'
 import { documentSuffixes } from '../bridge/management'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { WindowsUpdate, updateRequest } from './windowsUpdate'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { id } from '../client/session'
@@ -40,9 +43,7 @@ import { profileImage } from './profileImage'
 import type { Source } from './host'
 
 const home = 'corptie-ui://desktop/'
-const testing = !app.isPackaged && process.env.CORPTIE_DESKTOP_TEST === '1'
 const uiPartition = process.platform === 'win32' && !testing ? 'persist:corptie-ui' : 'corptie-preview'
-app.setName('Corptie Desktop')
 const local: WindowsHost | undefined = process.platform === 'win32' && app.isPackaged ? new WindowsHost(() => {
   broadcast({kind:'cloudSharingChanged'})
   if (directory && local?.cloud) {
@@ -51,17 +52,9 @@ const local: WindowsHost | undefined = process.platform === 'win32' && app.isPac
   }
 }) : undefined
 const baseline = app.commandLine.hasSwitch('corptie-baseline')
-const dataName = local ? 'Corptie Desktop' : 'Corptie Desktop Preview'
-const userData = testing ? mkdtempSync(join(app.getPath('temp'), 'corptie-ui-test-'))
-  : join(app.getPath('appData'), dataName)
-mkdirSync(userData, { recursive: true, mode: 0o700 })
-app.setPath('userData', userData)
-const preferences = !testing && process.platform === 'win32' && process.env.LOCALAPPDATA
-  ? join(process.env.LOCALAPPDATA, dataName) : userData
-if (preferences !== userData) mkdirSync(preferences, { recursive: true, mode: 0o700 })
 const placement = new WindowBounds(join(userData, 'window-positions.json'))
 protocol.registerSchemesAsPrivileged([{ scheme: 'corptie-ui', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
-const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Corptie</title><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>'
+const html = '<!doctype html><html lang="'+startupLanguage+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Corptie</title><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>'
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; frame-src corptie-ui://preview; form-action 'none'"
 // Only the opaque sandbox may run inline scripts. A srcdoc directly on the
 // desktop would inherit the desktop's script policy.
@@ -251,7 +244,7 @@ type Operation = Exclude<keyof Desktop, 'onEvent'>
 const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command','recordInteraction',
   'messageAction','contextAction','sessionAction','changeSession','changeAbility','inspect','folder','sessionFile','files','usage','abilities','prepareVoice','media','receipt','float','floatingState','mute','completionSound'])
 const targeted = new Set<Operation>(['collaboration','localProject','projectDirectory','projectAction','projects','sessions','search','catalog','discussionCatalog','create','engines','tokenUsage'])
-const management = new Set<Operation>(['preferences','health','control','schedule','automation','automationAction','inventory','syncTree','repository',
+const management = new Set<Operation>(['ssh','preferences','health','control','schedule','automation','automationAction','inventory','syncTree','repository',
   'resources','resource','readVersion','resourceImage','exportVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
   run: (ctx: Context, ...args: Parameters<Desktop[K]>) => ReturnType<Desktop[K]> | Awaited<ReturnType<Desktop[K]>>) {
@@ -355,14 +348,36 @@ register('projectDirectory',z.tuple([directoryOperation,z.uuid()]),async ({win,h
   if (result.kind === 'created') broadcast({kind:'inventoryChanged',scope})
   return result
 })
-register('dataRoot',z.tuple([rootAction]),async ({hub,win},input)=>{
+let updater:WindowsUpdate|undefined
+let installing=false
+register('windowsUpdate',z.tuple([updateRequest]),async ({hub,win},input)=>{
   const owner=desktop()
-  const current=()=>!win.isDestroyed() && directory.primary===hub && !!hub.source.host.local
+  const current=()=>!win.isDestroyed() && directory.primary===hub && !!hub.source.host.local && !owner.migrationActive
+  if (installing || !current() || (input.op!=='status' && !win.isFocused())) throw Error('UPDATE_BUSY')
+  updater ??= new WindowsUpdate(process.resourcesPath,app.getPath('temp'),app.getVersion())
+  installing=input.op==='install'
+  try {
+    const result=await updater.run(input,current,async(version,bytes)=>{
+      if (!current() || !win.isFocused()) throw Error('UPDATE_BUSY')
+      const answer=await dialog.showMessageBox(win,{type:'question',title:'Corptie',
+        message:uiText('下载并安装 Corptie ', 'Download and install Corptie ')+version+' ('+Math.ceil(bytes/1048576)+' MiB)',
+        detail:uiText('安装程序启动后将退出应用。请先保存草稿并完成正在运行的任务。','The app will quit when setup starts. Save drafts and finish running tasks first.'),
+        buttons:[uiText('取消','Cancel'),uiText('下载并安装','Download and install')],defaultId:0,cancelId:0})
+      return answer.response===1
+    })
+    if (result.state==='started') setImmediate(()=>app.quit())
+    return result
+  } finally {installing=false}
+})
+register('dataRoot',z.tuple([rootAction]),async ({hub,win},input)=>{
+  if(installing && input.op!=='status') throw Error('UPDATE_BUSY')
+  const owner=desktop()
+  const current=()=>!installing && !win.isDestroyed() && directory.primary===hub && !!hub.source.host.local
   if (!current() || input.op!=='status' && !win.isFocused())throw Error('TARGET_CHANGED')
   const state=await owner.dataRoot(win,input,current,()=>{app.relaunch();app.quit()})
   if (input.op==='choose' && state.restartRequired && current()) {
-    await dialog.showMessageBox(win,{type:'info',title:'Corptie',message:'数据复制与校验完成',
-      detail:'原目录已保留。请保存草稿，然后在“设置 → 设备接入”中重新启动。',buttons:['知道了']})
+    await dialog.showMessageBox(win,{type:'info',title:'Corptie',message:uiText('数据复制与校验完成', "Data copied and verified"),
+      detail:uiText('原目录已保留。请保存草稿，然后在“设置 → 设备接入”中重新启动。', "Original folder retained. Save drafts, then restart under Settings → Devices."),buttons:[uiText('知道了', "Got it")]})
   }
   return state
 })
@@ -488,13 +503,30 @@ register('automationAction', z.tuple([z.uuid(), z.strictObject({ id, logicalSess
   edit:z.strictObject({ name:title.max(80), timezone:key.max(128), misfirePolicy:z.enum(['skip','fireOnce','catchUp']),
     intervalSeconds:z.int().min(60).max(31536000).optional(), runAt:z.iso.datetime(), expiresAt:z.iso.datetime().nullable() }).optional()
   }).refine(d => (d.action === 'edit') === !!d.edit)]), (_, scope, input) => manager(scope).automationAction(scope, input))
-register('repository', z.tuple([z.uuid(), id, repositoryOperation]), async ({ hub }, scope, repository, action) => {
+register('repository', z.tuple([z.uuid(), id, repositoryOperation]), async ({ hub, win }, scope, repository, action) => {
   if (!(hub.source instanceof Remote) || hub.source.grant) throw Error('CAPABILITY_UNAVAILABLE')
   const current = hub.source.management
-  const result = await current.repository(repository, action)
+  const operation = action.op==='applyDelivery' ?
+    action.choice.kind==='push' ? 'push' : action.choice.kind==='commit' ? 'commit' : 'integration' :
+    action.op==='serviceAction' ? 'service' : action.op==='commit' ? 'commit' : undefined
+  let submitted=action.op!=='applyDelivery'
+  const result = await current.repository(repository, action, async (message,detail,accept)=>{
+    if(win.isDestroyed() || !win.isFocused() || manager(scope)!==current) throw Error('TARGET_CHANGED')
+    const reply=await dialog.showMessageBox(win,{type:'warning',title:uiText('代码与交付', "Code and delivery"),message,detail,
+      buttons:[uiText('取消', "Cancel"),accept],defaultId:0,cancelId:0})
+    if (reply.response!==1) return false
+    if(win.isDestroyed() || manager(scope)!==current) throw Error('TARGET_CHANGED')
+    submitted=true
+    return true
+  }).catch(error=>{
+    if (operation && submitted && manager(scope)===current) windowsShell?.worktree(scope,operation,'failed',repository)
+    throw error
+  })
+  if (operation && submitted && result.kind!=='job' && manager(scope)===current)
+    windowsShell?.worktree(scope,operation,'completed',repository)
   if (result.kind==='job' && windowsShell && manager(scope)===current) {
     const jobId = result.job.id
-    const started = action.op==='resolveDocuments' || action.op==='keepIgnored' || action.op==='integrate' || action.op==='collisionApply' || action.op==='rollback' ||
+    const started = action.op==='applyDelivery' || action.op==='resolveDocuments' || action.op==='keepIgnored' || action.op==='integrate' || action.op==='collisionApply' || action.op==='rollback' ||
       (action.op==='jobAction' && action.action!=='cancel')
     windowsShell.job(scope,jobId,result.job.status,started,async()=>{
       if (manager(scope)!==current) throw Error('TARGET_CHANGED')
@@ -511,10 +543,10 @@ register('syncTree', z.tuple([z.uuid(), z.strictObject({ repository: id, tree: i
     const current = manager(scope)
     try {
       const result=await current.syncTree(scope,input)
-      if (manager(scope)===current) windowsShell?.worktree(scope,'同步','completed',input.tree)
+      if (manager(scope)===current) windowsShell?.worktree(scope,'sync','completed',input.tree)
       return result
     } catch(error) {
-      windowsShell?.worktree(scope,'同步','failed',input.tree)
+      windowsShell?.worktree(scope,'sync','failed',input.tree)
       throw error
     }
   })
@@ -540,7 +572,7 @@ register('exportVersion', z.tuple([z.uuid(), id, version, revision, z.enum(['sav
   if (opening && !suffixes) throw new Error('CAPABILITY_UNSUPPORTED')
   const title = resource.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[ .]+$/, '') || 'Artifact'
   const defaultPath = suffixes && !canOpenDocument(title, selected.mimeType) ? title + '.' + suffixes[0] : title
-  const choice = await dialog.showSaveDialog(win, { title: opening ? '保存并打开' : '导出此版本', defaultPath })
+  const choice = await dialog.showSaveDialog(win, { title: opening ? uiText('保存并打开', "Save and open") : uiText('导出此版本', "Export this version"), defaultPath })
   if (choice.canceled || !choice.filePath) return 'canceled' as const
   assertCurrent()
   await saveResource(choice.filePath, selected, (offset, hash) => current.exportChunk(key, expected, number, offset, hash, target?.referenceId), assertCurrent)
@@ -560,6 +592,19 @@ register('readVersion', z.tuple([z.uuid(), focus, revision, request]), ({ hub },
 register('editResource', z.tuple([z.uuid(), change]), (_, scope, input) => manager(scope).editResource(scope, input))
 register('addResource', z.tuple([z.uuid(), z.strictObject({ projectId: id, title, summary, content, requestId: request })]),
   (_, scope, draft) => manager(scope).addResource(scope, draft))
+register('ssh', z.tuple([z.uuid(),sshRequest]), async ({hub,win},scope,input)=>{
+  if (!(hub.source instanceof Remote) || hub!==directory.primary || win.isDestroyed()) throw Error('CAPABILITY_UNAVAILABLE')
+  const value=await hub.source.ssh(input,async (message,detail,accept)=>{
+    if (win.isDestroyed() || !win.isFocused() || directory.primary!==hub) throw Error('TARGET_CHANGED')
+    const reply=await dialog.showMessageBox(win,{type:'warning',title:uiText('SSH 远程工作区', "SSH workspaces"),message,detail,
+      buttons:[uiText('取消', "Cancel"),accept],defaultId:0,cancelId:0})
+    if(win.isDestroyed() || directory.primary!==hub) throw Error('TARGET_CHANGED')
+    return reply.response===1
+  })
+  if (value.kind==='backend' && value.operationId && !value.active && (input.op==='upgrade' || input.op==='watch'))
+    windowsShell?.sshCompletion(scope,value.operationId,value.state==='completed')
+  return value
+})
 register('preferences', z.tuple([z.uuid(), preferenceAction]), ({ hub,win }, scope, action) => {
   if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
   if (['mcpRegister','botCredentials','mcpCredentials','packageInstall'].includes(action.op) &&
@@ -567,24 +612,24 @@ register('preferences', z.tuple([z.uuid(), preferenceAction]), ({ hub,win }, sco
   return hub.source.preferences(scope, action, async ()=>{
     if (win.isDestroyed() || !win.isFocused()) throw Error('TARGET_CHANGED')
     const result = await dialog.showOpenDialog(win,action.op==='addGatewayFolder' ?
-      {title:'选择飞书网关的受信工作区',properties:['openDirectory']} : action.op==='packageScan' ?
-      {title:action.kind==='skill' ? '选择本机技能目录' : '选择本机 MCP 包目录',properties:['openDirectory']} :
-      action.op==='mcpRegister' ? {title:'选择本机 MCP 程序',properties:['openFile'],filters:[{name:'应用程序',extensions:['exe']}]} :
-      {title:'添加本机执行程序',properties:['openFile']})
+      {title:uiText('选择飞书网关的受信工作区', "Choose trusted Feishu gateway workspace"),properties:['openDirectory']} : action.op==='packageScan' ?
+      {title:action.kind==='skill' ? uiText('选择本机技能目录', "Choose local Skill folder") : uiText('选择本机 MCP 包目录', "Choose local MCP package folder"),properties:['openDirectory']} :
+      action.op==='mcpRegister' ? {title:uiText('选择本机 MCP 程序', "Choose local MCP executable"),properties:['openFile'],filters:[{name:uiText('应用程序', "Application"),extensions:['exe']}]} :
+      {title:uiText('添加本机执行程序', "Add local executable"),properties:['openFile']})
     if (result.canceled) return
     if (win.isDestroyed() || directory.resolve(scope)!==hub || result.filePaths.length!==1) throw Error('TARGET_CHANGED')
     if (action.op==='mcpRegister') {
       if (action.source.transport!=='stdio') throw Error('TARGET_CHANGED')
-      const reply=await dialog.showMessageBox(win,{type:'warning',title:'添加 MCP 服务',
-        message:'启动并检测「'+action.name+'」？',
-        detail:result.filePaths[0]+'\n程序将在所在目录启动。请核对程序和参数，仅运行你信任的来源。\n'+
-          action.source.args.join('\n'),buttons:['取消','启动并登记'],defaultId:0,cancelId:0})
+      const reply=await dialog.showMessageBox(win,{type:'warning',title:uiText('添加 MCP 服务', "Add MCP service"),
+        message:uiText('启动并检测「', "Start and test 「")+action.name+'」？',
+        detail:result.filePaths[0]+uiText('\n程序将在所在目录启动。请核对程序和参数，仅运行你信任的来源。\n', "\nRuns in the program folder. Verify the executable and arguments. Use only trusted sources.\n")+
+          action.source.args.join('\n'),buttons:[uiText('取消', "Cancel"),uiText('启动并登记', "Start and register")],defaultId:0,cancelId:0})
       if(reply.response!==1)return
       if(win.isDestroyed() || directory.resolve(scope)!==hub)throw Error('TARGET_CHANGED')
     }
     if (action.op==='addGatewayFolder') {
-      const confirm=await dialog.showMessageBox(win,{type:'question',title:'飞书网关',message:'将此目录设为受信工作区？',
-        detail:result.filePaths[0]+'\n\n已配对的机器人可以在这个目录中创建会话。',buttons:['取消','信任此目录'],defaultId:0,cancelId:0})
+      const confirm=await dialog.showMessageBox(win,{type:'question',title:uiText('飞书网关', "Feishu gateway"),message:uiText('将此目录设为受信工作区？', "Trust this workspace?"),
+        detail:result.filePaths[0]+uiText('\n\n已配对的机器人可以在这个目录中创建会话。', "\n\nPaired bots can create sessions in this folder."),buttons:[uiText('取消', "Cancel"),uiText('信任此目录', "Trust folder")],defaultId:0,cancelId:0})
       if (confirm.response!==1) return
       if (win.isDestroyed() || directory.resolve(scope)!==hub) throw Error('TARGET_CHANGED')
     }
@@ -665,7 +710,7 @@ register('contextAction',z.tuple([id,contextOperation]),async({win,hub,reader},k
   const channel = hub.channel(reader,key)
   const result = await hub.source.contextAction(key,input,()=>!win.isDestroyed() &&
     directory.resolve(hub.source.host.scope) === hub && hub.channel(reader,key) === channel,async()=>{
-    const chosen = await dialog.showOpenDialog(win,{title:'选择要在当前会话中引用的本机文件',properties:['openFile']})
+    const chosen = await dialog.showOpenDialog(win,{title:uiText('选择要在当前会话中引用的本机文件', "Choose a local file to reference in this session"),properties:['openFile']})
     return chosen.canceled ? undefined : chosen.filePaths[0]
   })
   if (result.kind === 'switched' || result.kind === 'waiting') broadcast({kind:'inventoryChanged',scope:hub.source.host.scope})
@@ -722,7 +767,7 @@ register('sessionFile', z.tuple([id, z.discriminatedUnion('source', [
   const opening = canOpenDocument(name, mime)
   if (!opening && mime === 'text/plain' && bytes.length <= 512 * 1024)
     return { status: 'text' as const, content: bytes.toString('utf8') }
-  const choice = await dialog.showSaveDialog(win, { title: opening ? '保存并打开' : '保存副本', defaultPath: name })
+  const choice = await dialog.showSaveDialog(win, { title: opening ? uiText('保存并打开', "Save and open") : uiText('保存副本', "Save copy"), defaultPath: name })
   if (choice.canceled || !choice.filePath) return { status: 'canceled' as const }
   assertCurrent()
   await saveAtomically(choice.filePath, assertCurrent, file => file.writeFile(bytes))
@@ -800,6 +845,7 @@ register('windowAction', z.tuple([z.enum(['close','minimize','maximize','pin','d
   if (which === 'pin' && key) win.setAlwaysOnTop(!win.isAlwaysOnTop())
   return !win.isDestroyed() && win.isAlwaysOnTop()
 })
+register('language',z.tuple([z.enum(['zh-CN','en']).optional()]),(_,next)=>languagePreference(next))
 register('theme', z.tuple([z.enum(['system','dark','light'])]), (_, theme) => {
   nativeTheme.themeSource = theme
   broadcast({ kind: 'theme', theme })
@@ -852,19 +898,19 @@ function hostFailure(reason:string) {
   if (failureShown) return
   failureShown = true
   const reasons = new Map([
-    ['INSTALLED_X64_REQUIRED','性能采样只支持 Windows x64 正式安装目录中的桌面程序。'],
-    ['DESKTOP_PERMISSION','请使用普通桌面账号启动，并检查本机数据目录权限。'],
-    ['INSTALL_INCOMPLETE','缺少安装文件，请重新安装完整的 Windows 桌面包。'],
-    ['BUILD_MISMATCH','桌面和本机后端版本不一致，请重新安装完整安装包。'],
-    ['START_TIMEOUT','本机后端在 90 秒内未能就绪，请检查正在使用的数据目录。'],
-    ['HOST_UNAVAILABLE','本机后端不可用，请检查端口和数据目录是否正被占用。'],
-    ['HOST_EXITED','本机后端已退出。重启前请保存可见的未发送内容。']
+    ['INSTALLED_X64_REQUIRED',uiText('性能采样只支持 Windows x64 正式安装目录中的桌面程序。', "Performance sampling requires a Windows x64 desktop in its standard installation folder.")],
+    ['DESKTOP_PERMISSION',uiText('请使用普通桌面账号启动，并检查本机数据目录权限。', "Launch as a regular desktop user and check local data permissions.")],
+    ['INSTALL_INCOMPLETE',uiText('缺少安装文件，请重新安装完整的 Windows 桌面包。', "Installation files missing. Reinstall the full Windows package.")],
+    ['BUILD_MISMATCH',uiText('桌面和本机后端版本不一致，请重新安装完整安装包。', "Desktop and backend versions differ. Reinstall the full package.")],
+    ['START_TIMEOUT',uiText('本机后端在 90 秒内未能就绪，请检查正在使用的数据目录。', "Backend not ready after 90 seconds. Check the active data folder.")],
+    ['HOST_UNAVAILABLE',uiText('本机后端不可用，请检查端口和数据目录是否正被占用。', "Backend unavailable. Check for a busy port or data folder.")],
+    ['HOST_EXITED',uiText('本机后端已退出。重启前请保存可见的未发送内容。', "Local backend exited. Save visible drafts before restarting.")]
   ])
   const code = reasons.has(reason) ? reason : 'START_FAILED'
-  const detail = (reasons.get(reason) ?? '本机服务启动失败，请检查安装和数据目录。') +
-    '\n错误代码 ' + code + ' · 桌面版 ' + app.getVersion() + '\n不会自动重发未确认的消息。'
-  const choice = dialog.showMessageBoxSync({type:'error',title:'Corptie',message:'无法连接本机后端',detail,
-    buttons:['退出','重新启动'],defaultId:0,cancelId:0})
+  const detail = (reasons.get(reason) ?? uiText('本机服务启动失败，请检查安装和数据目录。', "Service startup failed. Check installation and data folders.")) +
+    uiText('\n错误代码 ', "\nError code ") + code + uiText(' · 桌面版 ', " · Desktop ") + app.getVersion() + uiText('\n不会自动重发未确认的消息。', "\nUnconfirmed messages will not be resent automatically.")
+  const choice = dialog.showMessageBoxSync({type:'error',title:'Corptie',message:uiText('无法连接本机后端', "Cannot connect to local backend"),detail,
+    buttons:[uiText('退出', "Quit"),uiText('重新启动', "Restart")],defaultId:0,cancelId:0})
   if (choice === 1) app.relaunch()
   app.quit()
 }

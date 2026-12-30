@@ -1,3 +1,4 @@
+import { uiText, uiLanguage } from '../../../bridge/locale'
 import { useMemo, useState } from 'react'
 import { ArrowDownLeft, ArrowUpRight, ChartColumn, ChevronDown, Cpu, Info, Layers, List, RefreshCw, X } from 'lucide-react'
 import type { Host } from '../../../bridge/api'
@@ -10,21 +11,22 @@ import './TokenUsage.css'
 
 const providers = new Map<string, [string, string?]>([['codex-app-server', ['Codex', codex]],
   ['claude-sdk', ['Claude Code', claude]], ['antigravity', ['Antigravity']], ['openclacky', ['OpenClacky', clacky]]])
-const metrics = [['total', '已记录总量', Layers], ['input', '输入', ArrowDownLeft], ['output', '输出', ArrowUpRight]] as const
+const metrics = [['total', uiText('已记录总量', "Recorded total"), Layers], ['input', uiText('输入', "Input"), ArrowDownLeft], ['output', uiText('输出', "Output"), ArrowUpRight]] as const
 type Metric = typeof metrics[number][0]
-const numbers = new Intl.NumberFormat('zh-CN')
+const numbers = new Intl.NumberFormat(uiLanguage)
 const format = (n: number | null) => n === null ? '—' : numbers.format(n)
 const share = (part: number, total: number, digits = 1) => Number((100 * part / total).toFixed(digits)) + '%'
 function axis(value: number) {
+  if (uiLanguage==='en') return value>=1e6 ? format(value/1e6)+'M' : value>=1e3 ? format(value/1e3)+'K' : format(value)
   return value >= 1e8 ? format(value / 1e8) + ' 亿' : value >= 1e4 ? format(value / 1e4) + ' 万' : format(value)
 }
 
 export function TokenUsage({ active, device, issue }: { active: boolean; device?: Host; issue: string }) {
   const [days, change] = useState<UsagePeriod>(1)
   if (!active) return null
-  if (device?.demo) return <p className="caption">本地演示不产生用量，请连接执行设备。</p>
+  if (device?.demo) return <p className="caption">{uiText("本地演示不产生用量，请连接执行设备。", "Local demo has no usage. Connect an execution device.")}</p>
   if (!device || device.readOnly || !device.online) return <p role="status" className="caption">{issue ||
-    (device && !device.online ? '设备未连接，连接恢复后将自动更新' : '请选择有工作区权限的执行设备')}</p>
+    (device && !device.online ? uiText('设备未连接，连接恢复后将自动更新', "Device offline. Usage will update when it reconnects.") : uiText('请选择有工作区权限的执行设备', "Select a device with workspace access"))}</p>
   return <UsageRequest key={device.scope} days={days} change={change} scope={device.scope}/>
 }
 
@@ -32,21 +34,21 @@ function UsageRequest({ days, change, scope }: { days: UsagePeriod; change: (n: 
   const [revision, refresh] = useState(0)
   const key = days + '/' + revision
   const { value, error } = useLoad(() => window.desktop.tokenUsage(days, scope), key)
-  const date = useMemo(() => value && new Intl.DateTimeFormat('zh-CN',
+  const date = useMemo(() => value && new Intl.DateTimeFormat(uiLanguage,
     { dateStyle: 'short', timeStyle: 'short', timeZone: value.timeZone }), [value])
   return <>
     <div className="usage-toolbar">
-      <div className="segmented" role="group" aria-label="统计范围">{([1, 7, 30] as const).map(n =>
-        <button key={n} aria-pressed={days === n} onClick={() => change(n)}>{n === 1 ? '今天' : '近 ' + n + ' 天'}</button>)}</div>
-      {value && <span>更新于 {date?.format(value.asOfMs)}</span>}
-      <IconButton label="刷新用量" disabled={!value && !error} onClick={() => refresh(r => r + 1)}><RefreshCw size={15}/></IconButton>
+      <div className="segmented" role="group" aria-label={uiText("统计范围", "Time range")}>{([1, 7, 30] as const).map(n =>
+        <button key={n} aria-pressed={days === n} onClick={() => change(n)}>{n === 1 ? uiText('今天', "Today") : uiText('近 ', "Last ") + n + uiText(' 天', " d")}</button>)}</div>
+      {value && <span>{uiText("更新于", "Updated")} {date?.format(value.asOfMs)}</span>}
+      <IconButton label={uiText("刷新用量", "Refresh usage")} disabled={!value && !error} onClick={() => refresh(r => r + 1)}><RefreshCw size={15}/></IconButton>
     </div>
     {!value ? <Status error={error}/> : <>
-      {value.status === 'rangeTooLarge' ? <p role="status">{days === 1 ? '今天的轮次过多，无法完整统计' : '轮次过多，请缩短统计范围'}</p>
-        : !value.buckets.some(b => b.engines.length) ? <p className="caption">此时段没有记录到已结束的轮次</p>
+      {value.status === 'rangeTooLarge' ? <p role="status">{days === 1 ? uiText('今天的轮次过多，无法完整统计', "Too many turns to report today’s full usage.") : uiText('轮次过多，请缩短统计范围', "Too many turns. Choose a shorter period.")}</p>
+        : !value.buckets.some(b => b.engines.length) ? <p className="caption">{uiText("此时段没有记录到已结束的轮次", "No completed turns recorded in this period.")}</p>
         : <Breakdown key={key} report={value}/>}
-      <div className="usage-foot"><span><Info size={13}/>仅统计可见的已结束轮次，未回报的轮次不计入用量和均值。</span>
-        <span>开始记录 {date?.format(value.sinceMs)}</span></div>
+      <div className="usage-foot"><span><Info size={13}/>{uiText("仅统计可见的已结束轮次，未回报的轮次不计入用量和均值。", "Only visible completed turns are shown. Totals and averages exclude unreported turns.")}</span>
+        <span>{uiText("开始记录", "Recording since")} {date?.format(value.sinceMs)}</span></div>
     </>}
   </>
 }
@@ -65,8 +67,9 @@ function slice(rows: UsageReading[]) {
   const input = sum('input'), output = sum('output'), read = sum('cacheRead'), write = sum('cacheWrite'), thought = sum('thought')
   const restIn = input !== null && read !== null && write !== null && input >= read + write ? input - read - write : null
   const restOut = output !== null && thought !== null && output >= thought ? output - thought : null
-  return { ...summary, engines, input, output, missing: !summary.turns ? '无记录' : !summary.measured ? '未回报' : '分项不全',
-    cache: { 缓存读取: read, 缓存写入: write, 其余输入: restIn }, reasoning: { 推理: thought, 其余输出: restOut } }
+  return { ...summary, engines, input, output, missing: !summary.turns ? uiText('无记录', "No records") : !summary.measured ? uiText('未回报', "Not reported") : uiText('分项不全', "Incomplete breakdown"),
+    cache: { [uiText('缓存读取','Cache reads')]: read, [uiText('缓存写入','Cache writes')]: write, [uiText('其余输入','Other input')]: restIn },
+    reasoning: { [uiText('推理','Reasoning')]: thought, [uiText('其余输出','Other output')]: restOut } }
 }
 type Slice = ReturnType<typeof slice>
 type Point = Slice & { label: string; startMs: number }
@@ -79,7 +82,7 @@ function Breakdown({ report }: { report: UsageReport }) {
   const { points, range, time } = useMemo(() => ({
     points: report.buckets.map(b => ({ label: b.label, startMs: b.startMs, ...slice(b.engines) })),
     range: slice(report.buckets.flatMap(b => b.engines)),
-    time: new Intl.DateTimeFormat('zh-CN', { timeStyle: 'short', timeZone: report.timeZone }).format(report.asOfMs)
+    time: new Intl.DateTimeFormat(uiLanguage, { timeStyle: 'short', timeZone: report.timeZone }).format(report.asOfMs)
   }), [report])
   const current = index === undefined ? range : points[index]
   const selectPoint = (n: number) => { choose(n === index ? undefined : n); expand(undefined) }
@@ -88,18 +91,18 @@ function Breakdown({ report }: { report: UsageReport }) {
     <div className="usage-overview">{metrics.map(([key, title, Icon]) => {
       const count = current[key]
       const sub = key === 'input' ? current.cache : current.reasoning
-      const action = key === 'input' ? '缓存明细' : '推理明细'
+      const action = key === 'input' ? uiText('缓存明细', "Cache details") : uiText('推理明细', "Reasoning details")
       return <div key={key} className={cn('usage-tile', metric === key && 'active')}>
         <button className="usage-metric" aria-pressed={metric === key} onClick={() => { select(key); expand(undefined) }}>
-          <span><Icon size={15}/>{title}{key !== 'total' && <small>{key === 'input' ? '含缓存' : '含推理'}</small>}</span>
+          <span><Icon size={15}/>{title}{key !== 'total' && <small>{key === 'input' ? uiText('含缓存', "incl. cache") : uiText('含推理', "incl. reasoning")}</small>}</span>
           <strong>{format(count)}{key === 'total' && count !== null && <small>Token</small>}</strong>
         </button>
         <div className="usage-assist">
           {key === 'total' ? <>
-            <span>{turns ? '已统计 ' + measured + ' / ' + turns + ' 轮' : '无记录'}</span>
-            {turns > measured && <span className="usage-gap">{turns - measured} 轮未回报</span>}
+            <span>{turns ? uiText('已统计 ', "Recorded ") + measured + ' / ' + turns + uiText(' 轮', " turns") : uiText('无记录', "No records")}</span>
+            {turns > measured && <span className="usage-gap">{turns - measured} {uiText("轮未回报", " unreported turns")}</span>}
           </> : <>
-            <span>{count === null ? current.missing : total ? '占总量 ' + share(count, total, 2) : ''}</span>
+            <span>{count === null ? current.missing : total ? uiText('占总量 ', "Share of total ") + share(count, total, 2) : ''}</span>
             {Object.values(sub).some(n => n !== null) && <button aria-expanded={expanded === key}
               onClick={() => { select(key); expand(expanded === key ? undefined : key); show(false) }}>
               {action}<ChevronDown size={13}/></button>}
@@ -111,23 +114,23 @@ function Breakdown({ report }: { report: UsageReport }) {
       .map(([label, count]) => count !== null && <span key={label}>{label}<b>{format(count)}</b></span>)}</div>}
     <div className="usage-content">
       <div className="usage-heading">
-        <h2>{report.days === 1 ? '每小时' : '每日'}{metric === 'total' ? '用量' : metric === 'input' ? '输入' : '输出'}</h2>
+        <h2>{report.days === 1 ? uiText('每小时', "Hourly") : uiText('每日', "Daily")}{metric === 'total' ? uiText('用量', "Usage") : metric === 'input' ? uiText('输入', "Input") : uiText('输出', "Output")}</h2>
         {index === undefined ? <span>{report.timeZone}</span> : <button className="usage-selected"
-          aria-label="全部时段" title="全部时段" onClick={() => selectPoint(index)}>{points[index].label}<X size={13}/></button>}
-        <div className="segmented" role="group" aria-label="展示方式">
-          <IconButton label="趋势" aria-pressed={!table} onClick={() => show(false)}><ChartColumn size={15}/></IconButton>
-          <IconButton label="明细" aria-pressed={table} onClick={() => show(true)}><List size={15}/></IconButton>
+          aria-label={uiText("全部时段", "Entire period")} title={uiText("全部时段", "Entire period")} onClick={() => selectPoint(index)}>{points[index].label}<X size={13}/></button>}
+        <div className="segmented" role="group" aria-label={uiText("展示方式", "View")}>
+          <IconButton label={uiText("趋势", "Chart")} aria-pressed={!table} onClick={() => show(false)}><ChartColumn size={15}/></IconButton>
+          <IconButton label={uiText("明细", "Table")} aria-pressed={table} onClick={() => show(true)}><List size={15}/></IconButton>
         </div>
       </div>
       {table ? <div className="usage-details">
-        <div><span>时段</span><span>已统计轮次</span><span>总量</span><span>输入</span><span>输出</span></div>
+        <div><span>{uiText("时段", "Period")}</span><span>{uiText("已统计轮次", "Turns reported")}</span><span>{uiText("总量", "Total")}</span><span>{uiText("输入", "Input")}</span><span>{uiText("输出", "Output")}</span></div>
         {points.map((p, i) => <button key={p.startMs} aria-pressed={index === i} onClick={() => selectPoint(i)}>
           <span>{p.label}</span><span>{p.coverage}</span>{metrics.map(([key]) =>
             <span key={key} className={metric === key ? 'emphasis' : ''}>{format(p[key])}</span>)}
         </button>)}
       </div> : <>
         <Trend {...{ points, metric, index, selectPoint }} hourly={report.days === 1}/>
-        <div className="usage-key"><i/>{report.days === 1 ? '本小时' : '今天'}截至 {time}<span>点选时段查看详情</span></div>
+        <div className="usage-key"><i/>{report.days === 1 ? uiText('本小时', "This hour") : uiText('今天', "Today")}{uiText("截至", "As of")} {time}<span>{uiText("点选时段查看详情", "Select a period for details")}</span></div>
       </>}
     </div>
     <Engines current={current}/>
@@ -161,7 +164,7 @@ function Trend({ points, metric, index, selectPoint, hourly }: {
       </button>
     })}
     {!!amount && <b className="usage-marker" style={{ left: 'clamp(79px,' + 100 * (focus + .5) / points.length + '%,100% - 79px)', bottom: 25 * amount / step + '%' }}>
-      {index === undefined ? '峰值  ' + points[focus].label + end : points[focus].label + ' · ' + format(amount)}
+      {index === undefined ? uiText('峰值  ', "Peak ") + points[focus].label + end : points[focus].label + ' · ' + format(amount)}
     </b>}
   </div>
 }
@@ -175,17 +178,17 @@ function Engines({ current }: { current: Slice }) {
   const { engines, total, measured } = current
   if (!engines.length) return null
   if (engines.length === 1) return <div className="usage-single">
-    <span>执行引擎</span><EngineName id={engines[0].id}/>
-    <span>{total !== null && measured ? '每轮平均 ≈ ' + format(Math.round(total / measured)) + ' Token' : '未回报'}</span>
+    <span>{uiText("执行引擎", "Provider")}</span><EngineName id={engines[0].id}/>
+    <span>{total !== null && measured ? uiText('每轮平均 ≈ ', "Per turn ≈ ") + format(Math.round(total / measured)) + ' Token' : uiText('未回报', "Not reported")}</span>
   </div>
   return <div className="usage-engines">
-    <h2>执行引擎</h2>
-    <div><span>名称</span><span>已统计轮次</span><span>总量</span><span>占比</span></div>
+    <h2>{uiText("执行引擎", "Provider")}</h2>
+    <div><span>{uiText("名称", "Name")}</span><span>{uiText("已统计轮次", "Turns reported")}</span><span>{uiText("总量", "Total")}</span><span>{uiText("占比", "Share")}</span></div>
     {engines.map(engine => {
       const n = engine.total
       return <div key={engine.id}>
         <EngineName id={engine.id}/><span>{engine.measured} / {engine.turns}</span><b>{format(n)}</b>
-        <span>{n === null ? '未回报' : total ?
+        <span>{n === null ? uiText('未回报', "Not reported") : total ?
           <><meter min={0} max={total} value={n} aria-hidden="true"/>{share(n, total)}</> : '—'}</span>
       </div>
     })}

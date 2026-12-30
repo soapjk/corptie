@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { roleAvatar } from '../../../bridge/roleAvatar'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Clock, FolderPlus, MessageCircle, Plus, Pin } from 'lucide-react'
@@ -18,8 +19,8 @@ function toggle<T>(items: Set<T>, key: T) {
   return next
 }
 const activity: Record<string, string> = {
-  working: '执行中', processing: '执行中', cancelled: '已中断', canceled: '已中断', running: '执行中', active: '执行中', waiting: '等待处理', waiting_for_user: '待回复', failed: '失败',
-  idle: '空闲', completed: '已完成', paused: '暂停', blocked: '受阻', queued: '排队中', starting: '启动中', interrupted: '已中断'
+  working: uiText('执行中', "Running"), processing: uiText('执行中', "Running"), cancelled: uiText('已中断', "Interrupted"), canceled: uiText('已中断', "Interrupted"), running: uiText('执行中', "Running"), active: uiText('执行中', "Running"), waiting: uiText('等待处理', "Awaiting Processing"), waiting_for_user: uiText('待回复', "Awaiting reply"), failed: uiText('失败', "Failed"),
+  idle: uiText('空闲', "Idle"), completed: uiText('已完成', "Completed"), paused: uiText('暂停', "Pause"), blocked: uiText('受阻', "Blocked"), queued: uiText('排队中', "Queued"), starting: uiText('启动中', "Starting"), interrupted: uiText('已中断', "Interrupted")
 }
 const Row = memo(function Row({ row, selected, project, card, role, choose, depth, expanded, disclose, pinned, menu }: {
   menu: (point: MenuPoint) => void; pinned: boolean
@@ -29,23 +30,23 @@ const Row = memo(function Row({ row, selected, project, card, role, choose, dept
   const discussion = row.sessionKind === 'projectChat'
   const compact = !row.projectId || (discussion && !project)
   const status = row.executionStatus
-  const state = row.paused ? '验证暂停' : status && Object.hasOwn(activity, status) ? activity[status] : ''
+  const state = row.paused ? uiText('验证暂停', "Verification paused") : status && Object.hasOwn(activity, status) ? activity[status] : ''
   const description = [row.device?.name, project?.name, project && projectTarget(project), row.title, row.branch, relative(row.updatedAt)].filter(Boolean).join(' · ')
   return <div className={cn('session-row', compact ? 'compact' : project || card ? 'listed' : 'grouped')}
     data-child={depth > 0 || undefined} style={depth ? { paddingLeft: Math.min(4,depth) * 12 } : undefined}>
     <button className="session-item" aria-pressed={selected} title={description} {...menuTrigger(row,menu)} onClick={() => choose(row)}>
       <span className="session-line">
-        {pinned && <Pin size={12} aria-label="已置顶"/>}
+        {pinned && <Pin size={12} aria-label={uiText("已置顶", "Pinned")}/>}
         {discussion && <MessageCircle size={13}/>}
         <span className="session-title clip">{row.title}</span>
         {row.updatedAt && <time dateTime={row.updatedAt}>{relative(row.updatedAt)}</time>}
       </span>
       <span className="session-line session-meta">
-        {row.unread && !selected && <span className="unread" aria-label="未读"/>}
-        {row.summaryOnly ? <span className="session-status">{row.deletionStatus === 'delete_failed' ? '删除失败' : '只读'}</span> :
+        {row.unread && !selected && <span className="unread" aria-label={uiText("未读", "Unread")}/>}
+        {row.summaryOnly ? <span className="session-status">{row.deletionStatus === 'delete_failed' ? uiText("删除失败", "Deletion failed") : uiText("只读" , "Read Only")}</span> :
           state && <span className={cn('session-status', status)}>{state}</span>}
-        {row.sessionPurpose === 'coordinationShadow' && <span className="session-status">影子会话</span>}
-        {!!row.scheduled && <Clock size={12} aria-label={'自动化 ' + row.scheduled + ' 项'}/>}
+        {row.sessionPurpose === 'coordinationShadow' && <span className="session-status">{uiText("影子会话", "Shadow session")}</span>}
+        {!!row.scheduled && <Clock size={12} aria-label={uiText('自动化 ', "Automation ") + row.scheduled + uiText(' 项', " items")}/>}
         {project && <><Badge project={project} small/><span className="session-context clip">{project.name}</span>
           <ProjectMarkers project={project} device={row.device}/></>}
         {!project && !row.projectId && row.device && <ProjectMarkers device={row.device}/>}
@@ -53,7 +54,7 @@ const Row = memo(function Row({ row, selected, project, card, role, choose, dept
         {role && <span className="badge small" title={role.name}><Avatar seed={role.id} name={role.name} url={roleAvatar(role.avatarReference)}/></span>}
       </span>
     </button>
-    {expanded !== undefined && <IconButton className="children-toggle" label={'子会话 · ' + row.title}
+    {expanded !== undefined && <IconButton className="children-toggle" label={uiText('子会话 · ', "Child session · ") + row.title}
       aria-expanded={expanded} onClick={() => disclose(row.id)}><ChevronRight size={13}/></IconButton>}
   </div>
 })
@@ -125,14 +126,14 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
   }
   const { listed } = model
   const groups = archived ? model.groups.filter(group => group.tasks.length || group.discussions.length) : model.groups
-  if (archived && !rows.length) return <p className="no-rows">暂无归档会话</p>
+  if (archived && !rows.length) return <p className="no-rows">{uiText("暂无归档会话", "No archived sessions")}</p>
   return <div ref={root} className={cn('session-outline', mode === 'cards' && 'cards')}>
     <div className="section-label">
       <h3><button className="bots-toggle" aria-expanded={showBots} onClick={() => toggleBots(!showBots)}>
-        {archived ? '已归档的聊天' : 'BOT'}<ChevronRight className="chevron" size={12}/>
+        {archived ? uiText('已归档的聊天', "Archived chats") : 'BOT'}<ChevronRight className="chevron" size={12}/>
       </button></h3>
-      {createChat && <IconButton label="新建聊天" onClick={() => createChat()}><Plus size={14}/></IconButton>}</div>
-    {showBots && !chats.length && <p className="no-rows">暂无聊天</p>}
+      {createChat && <IconButton label={uiText("新建聊天", "New chat")} onClick={() => createChat()}><Plus size={14}/></IconButton>}</div>
+    {showBots && !chats.length && <p className="no-rows">{uiText("暂无聊天", "No chats")}</p>}
     {showBots && chats.map(({ id, name, deviceName, rows, bot }) => {
       const open = !collapsedBots.has(id)
       return <section key={id}>
@@ -144,29 +145,29 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
             {deviceName && bot?.deviceId && <DeviceBadge id={bot.deviceId} icon={bot.deviceIcon} side={16}/>}
             {deviceName && <span className="device-name clip">{deviceName}</span>}
           </button>
-          {bot && createChat && <IconButton label={'与「' + name + '」新建聊天'} onClick={() => createChat(bot)}>
+          {bot && createChat && <IconButton label={uiText('与「', "New chat with 「") + name + uiText('」新建聊天', "」")} onClick={() => createChat(bot)}>
             <Plus size={14}/>
           </IconButton>}
         </div>
         {open && renderRows(rows)}
       </section>
     })}
-    <div className="section-label projects-label"><h3>{archived ? '已归档的项目会话' : '项目'}</h3>
-      {createProject && <IconButton label="新建项目" onClick={createProject}><FolderPlus size={16}/></IconButton>}
+    <div className="section-label projects-label"><h3>{archived ? uiText('已归档的项目会话', "Archived project sessions") : uiText('项目', "Project")}</h3>
+      {createProject && <IconButton label={uiText("新建项目", "New Project")} onClick={createProject}><FolderPlus size={16}/></IconButton>}
     </div>
     {mode === 'cards' ? <ProjectCanvas key={String(archived)} archived={archived} current={current?.projectId} reveal={reveal}
       groups={groups} known={known} create={createTask} render={({discussions,tasks}) => <>
         {renderRows(discussions)}
         <div className="task-grid">{tasks.map(task =>
           <div key={task.id}>{renderRows([task])}</div>)}</div>
-        {!tasks.length && !discussions.length && <p className="no-rows">暂无会话</p>}
-      </>}/> : mode === 'list' ? (listed.length ? renderRows(listed) : <p className="no-rows">暂无项目会话</p>) :
+        {!tasks.length && !discussions.length && <p className="no-rows">{uiText("暂无会话", "No Sessions")}</p>}
+      </>}/> : mode === 'list' ? (listed.length ? renderRows(listed) : <p className="no-rows">{uiText("暂无项目会话", "No project sessions")}</p>) :
       <ProjectGroups items={groups} expanded={expanded} toggle={key => expand(prev => toggle(prev,key))}
         known={known} reorder={order === 'standard' && !archived ? reorder : undefined} create={createTask}
         render={({ tasks, discussions }) => <>
           {renderRows(discussions)}
           {renderRows(tasks)}
-          {!tasks.length && !discussions.length && <p className="no-rows">暂无会话</p>}
+          {!tasks.length && !discussions.length && <p className="no-rows">{uiText("暂无会话", "No Sessions")}</p>}
         </>}/>}
   </div>
 })

@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { X509Certificate } from 'node:crypto'
 import { request, type RequestOptions } from 'node:https'
 import { request as loopbackRequest, type IncomingMessage } from 'node:http'
@@ -52,7 +53,7 @@ export function grants(input: unknown, gatewayId: string): Grant[] {
     const hostId = row.hostId.toLowerCase()
     if (hostId === gatewayId || hosts.has(hostId)) throw new Error('IDENTITY_MISMATCH')
     if (row.scope === 'workspace' ? !row.principalId : row.scope != null || row.principalId != null) continue
-    hosts.set(hostId, { hostId, name: row.name.trim() || '共享设备', principalId: row.principalId?.toLowerCase(),
+    hosts.set(hostId, { hostId, name: row.name.trim() || uiText('共享设备', "Shared device"), principalId: row.principalId?.toLowerCase(),
       ...(row.deviceIcon && { deviceIcon: row.deviceIcon }) })
   }
   return [...hosts.values()].sort((a,b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
@@ -138,7 +139,7 @@ export class Connection {
       throw new Error('CAPABILITY_UNSUPPORTED')
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
     return new Promise((resolve, reject) => {
-      const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(/^settings\/local\/(form|scan|preview|install|maintain|bot-options|bot-create)$/.test(path) ? 140000 : 20000)])
+      const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(path === 'worktrees/local' || path === 'desktop-ssh' || /^settings\/local\/(form|scan|preview|install|maintain|bot-options|bot-create)$/.test(path) ? 140000 : 20000)])
       const verb = method ?? (payload ? 'POST' : 'GET')
       const headers: Record<string,string> = { ...this.principalHeader, Accept: format === 'document' ? '*/*' : format === 'audio' ? 'audio/wav' : format ? 'image/png,image/jpeg,image/webp,image/gif' : 'application/json',
         ...(payload && { 'Content-Type': 'application/json' }),

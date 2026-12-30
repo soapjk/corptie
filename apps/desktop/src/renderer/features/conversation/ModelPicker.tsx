@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { reasoningWheel } from './reasoningWheel'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
@@ -6,7 +7,7 @@ import type { Actions, ModelField, ModelSettings, Selection } from '../../../bri
 import { explain, Field, Status } from '../../ui/common'
 
 const names = new Map(Object.entries({
-  none: '关闭', minimal: '最少', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大', auto: '自动'
+  none: uiText('关闭', "Close"), minimal: uiText('最少', "Minimal"), low: uiText('低', "Low"), medium: uiText('中', "Medium"), high: uiText('高', "High"), xhigh: uiText('极高', "Extra high"), max: uiText('最大', "Maximum"), auto: uiText('自动', "Auto")
 }))
 const levelName = (id: string) => names.get(id) ?? id
 const fast = (id?: string) => id === 'fast' || id === 'priority'
@@ -51,7 +52,7 @@ function Options({ id, actions, active, disabled }: Props) {
       if (field === 'model') search('')
     } catch (e) {
       fail(/CONFIGURATION_CHANGED|SESSION_BUSY|ACCESS_DENIED|CAPABILITY_UNSUPPORTED/.test(String(e)) ? explain(e) :
-        '未能确认更改结果。重试只会读取当前设置。')
+        uiText('未能确认更改结果。重试只会读取当前设置。', "Could not confirm changes. Retry only reads current settings."))
       set(undefined)
     } finally { submitting.current = false; save(false) }
   }
@@ -62,36 +63,36 @@ function Options({ id, actions, active, disabled }: Props) {
   const reason = [blocked.model, levels.length ? blocked.reasoningLevel : undefined, tiers.length ? blocked.serviceTier : undefined]
     .find(r => r && r !== 'CAPABILITY_UNSUPPORTED')
   return <>
-    {models.length > 6 && <Field value={filter} onChange={search} label="搜索模型"/>}
-    <div className="model-options scroller" role="group" aria-label="模型">
+    {models.length > 6 && <Field value={filter} onChange={search} label={uiText("搜索模型", "Search models")}/>}
+    <div className="model-options scroller" role="group" aria-label={uiText("模型", "Model")}>
       {matching.map(m => <button key={m.id} disabled={busy || !!blocked.model} aria-pressed={m.id === current.model}
         onClick={() => void apply('model',m.id)} title={m.id}>
         <span className="clip">{m.name}</span>{m.id === current.model && <Check size={14}/>}
       </button>)}
-      {!matching.length && <p className="muted">{filter ? '没有匹配的模型' : '当前设备未提供模型列表'}</p>}
+      {!matching.length && <p className="muted">{filter ? uiText('没有匹配的模型', "No matching models") : uiText('当前设备未提供模型列表', "No model list available from this device")}</p>}
     </div>
     {levels.length > 0 && <div className="model-setting">
-      <span>推理强度</span>
-      <div className="segmented" role="group" aria-label="推理强度">
+      <span>{uiText("推理强度", "Reasoning")}</span>
+      <div className="segmented" role="group" aria-label={uiText("推理强度", "Reasoning")}>
         {levels.map(value => <button key={value} disabled={busy || !!blocked.reasoningLevel}
           aria-pressed={current.reasoningLevel === value} onClick={() => void apply('reasoningLevel',value)}
           title={value}>{levelName(value)}</button>)}
       </div>
     </div>}
     {tiers.length > 0 && <div className="model-setting">
-      <span>服务档位</span>
-      <div className="segmented" role="group" aria-label="服务档位">
+      <span>{uiText("服务档位", "Service tier")}</span>
+      <div className="segmented" role="group" aria-label={uiText("服务档位", "Service tier")}>
         {tiers.map(t => <button key={t.id} disabled={busy || !!blocked.serviceTier}
           aria-pressed={current.serviceTier === t.id} onClick={() => void apply('serviceTier',t.id)}>
-          {fast(t.id) && <Zap size={12}/>}{fast(t.id) ? '快速' : t.id === 'default' ? '标准' : t.name}
+          {fast(t.id) && <Zap size={12}/>}{fast(t.id) ? uiText('快速', "Fast") : t.id === 'default' ? uiText('标准', "Standard") : t.name}
         </button>)}
       </div>
     </div>}
     <footer role="status">
-      {syncing ? '正在应用设置…' : reason ? explain(reason) :
+      {syncing ? uiText('正在应用设置…', "Applying settings…") : reason ? explain(reason) :
         blocked.model && (!levels.length || blocked.reasoningLevel) && (!tiers.length || blocked.serviceTier) ?
-          '当前会话仅支持查看配置。' : '更改从下一轮生效。'}
-      {tiers.some(t => fast(t.id)) && !blocked.serviceTier && ' 快速模式可能消耗更多额度。'}
+          uiText('当前会话仅支持查看配置。', "Settings are read only for this session.") : uiText('更改从下一轮生效。', "Changes take effect next turn.")}
+      {tiers.some(t => fast(t.id)) && !blocked.serviceTier && uiText(' 快速模式可能消耗更多额度。', " Fast mode may use more quota.")}
     </footer>
   </>
 }
@@ -128,7 +129,7 @@ export function ModelPicker(props: Props) {
   }, [actions.reasoningLevel])
   const level = badgeState.value ?? actions.reasoningLevel
   const index = badgeState.levels.indexOf(level ?? '')
-  const model = actions.model ?? actions.provider ?? (live ? '设备默认' : '连接中')
+  const model = actions.model ?? actions.provider ?? (live ? uiText('设备默认', "Device default") : uiText('连接中', "Connecting"))
   const badge = <><Cpu size={14}/><span className="clip">{model}</span>
     {level && <span className="reasoning" data-short={levelName(level).length <= 2} aria-label={levelName(level)}>
       {index < 0 || badgeState.levels.length > 16 ? levelName(level) :
@@ -136,21 +137,21 @@ export function ModelPicker(props: Props) {
           {badgeState.levels.map(value => <span key={value}>{levelName(value)}</span>)}
         </span>}
     </span>}
-    {fast(actions.serviceTier) && <Zap size={12} aria-label="快速"/>}</>
-  if (!actions.composer) return <span className="model" title="此设备未开放会话模型设置">{badge}</span>
+    {fast(actions.serviceTier) && <Zap size={12} aria-label={uiText("快速", "Fast")}/>}</>
+  if (!actions.composer) return <span className="model" title={uiText("此设备未开放会话模型设置", "Model settings unavailable on this device")}>{badge}</span>
   return <Popover.Root>
-    <Popover.Trigger ref={trigger} className="model" aria-label="模型与推理" title={badgeState.error ?? model} disabled={!live}>
+    <Popover.Trigger ref={trigger} className="model" aria-label={uiText("模型与推理", "Model and reasoning")} title={badgeState.error ?? model} disabled={!live}>
       {badge}<ChevronDown size={12}/>
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner className="model-position" side="top" align="start" sideOffset={8}>
         <Popover.Popup className="model-popup">
           <div className="model-heading">
-            <Popover.Title>模型与推理</Popover.Title>
+            <Popover.Title>{uiText("模型与推理", "Model and reasoning")}</Popover.Title>
             <span className="clip">{actions.provider}</span>
-            <Popover.Close className="icon" aria-label="关闭模型选择"><X size={14}/></Popover.Close>
+            <Popover.Close className="icon" aria-label={uiText("关闭模型选择", "Close model picker")}><X size={14}/></Popover.Close>
           </div>
-          {live ? <Options {...props}/> : <p role="status">连接恢复后可更改模型。</p>}
+          {live ? <Options {...props}/> : <p role="status">{uiText("连接恢复后可更改模型。", "Reconnect to change the model.")}</p>}
         </Popover.Popup>
       </Popover.Positioner>
     </Popover.Portal>

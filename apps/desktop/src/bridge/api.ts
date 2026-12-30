@@ -6,7 +6,7 @@ import type { AbilityChange, PreferenceAction, PreferenceReply } from '../main/p
 import type { Management } from './management'
 export type Theme = 'system' | 'light' | 'dark'
 export type Host = {
-  resourceNameSort?: boolean; localCollaboration?: boolean; localWorkspaceRecovery?: boolean; automationOptions?: boolean; projectDiscussion?: boolean; projectManagement?: boolean; projectCreation?: boolean
+  desktopSsh?: boolean; localDelivery?: boolean; resourceNameSort?: boolean; localCollaboration?: boolean; localWorkspaceRecovery?: boolean; automationOptions?: boolean; projectDiscussion?: boolean; projectManagement?: boolean; projectCreation?: boolean
   projectDeletion?: boolean; sessionCleanup?: boolean; inspectorWrite?: boolean; controlWrite?: boolean; operationNotifications?: boolean
   local?: boolean; demo: boolean; name: string; scope: string; deviceIcon?: string; online: boolean; chat: boolean; tasks: boolean; search?: boolean; readOnly?: boolean; controls?: boolean; messages?: boolean; automationDetails?: boolean; automationCreation?: boolean; resources?: boolean; worktrees?: boolean }
 export type Boot = { assistant?:boolean; compact?:boolean; pinned?:boolean; runtime?: { baseline?: boolean; buildId?:string; version: string; mode: 'windows-host' | 'preview' | 'paired' }; host: Host; floating: string | null; platform: string; label?: { title: string; project: Project } }
@@ -142,6 +142,9 @@ export interface Desktop extends ScopedManagement {
   codex(action: 'account' | 'login' | 'select' | 'cancelLogin', accountId?: string): Promise<LoginState>
   sharing(scope: ShareScope | 'cloud', action: 'status' | 'enable' | 'disable'): Promise<Sharing | null>
   invitation(scope: 'directory'): Promise<{ code: string; expires: number }>
+  windowsUpdate(input:import('../main/windowsUpdate').UpdateInput):Promise<import('../main/windowsUpdate').UpdateState>
+  language(value?:import('./locale').UiLanguage):Promise<import('./locale').UiLanguage>
+  ssh(scope:string,input:import('../main/desktopSsh').SshRequest):Promise<import('../main/desktopSsh').SshReply>
   preferences(scope: string, input: PreferenceAction): Promise<PreferenceReply>
   changeAbility(key: string, input: AbilityChange): Promise<{ resourceVersion: number; abilities: Ability[] }>
   localProject(name: string,requestId:string,scope:string): Promise<import('../main/projectActions').DirectoryResult | null>

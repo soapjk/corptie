@@ -1,3 +1,4 @@
+import { desktopSsh } from "./desktopSsh.mjs";
 import { desktopCollaboration, localCollaboration } from "./clientCollaborationAPI.mjs";
 import { workspaceFiles } from "./clientWorkspaceFiles.mjs";
 import { sessionOwnerRoute, workspacePath } from "./hostWorkspaceRelay.mjs";
@@ -928,6 +929,22 @@ export class ClientDeviceGateway {
         this.authenticateRequest(request);
         return reply(response, 200, result);
       }
+      if (request.method === "POST" && ((path === "/client/v1/worktrees/local" && this.worktreeAPI) ||
+          (path === "/client/v1/desktop-ssh" && this.hostRelay?.ssh))) {
+        const revalidate = () => {
+          const fresh = this.authenticateRequest(request);
+          if (!this.resourceWritesAllowed || !identity.desktopOwner || fresh.desktopOwner !== true || fresh.pairedDevice ||
+              fresh.cloudWorkspace || fresh.sshWorkspace || request.headers["x-corptie-host-key"] !== undefined ||
+              fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId) throw deviceError("LOCAL_USER_REQUIRED",403);
+        };
+        revalidate();
+        const input = await body(request, 256 * 1024);
+        revalidate();
+        const result = path === "/client/v1/desktop-ssh" ?
+          await desktopSsh(this.hostRelay,input,revalidate) : await this.worktreeAPI.desktop.perform(input, identity, revalidate);
+        revalidate();
+        return reply(response, 200, result);
+      }
       if (this.worktreeAPI && (worktreeRepositories || worktreeDiff || worktreeLocalState || worktreeRepository || worktreePushStatus || worktreeDelete
           || worktreeWorkspaceAction || worktreeService || worktreeServiceAction || worktreePlan
           || worktreeBranches || worktreeCandidate || worktreeRepositoryJobs || worktreeJob || worktreeJobAction)) {
@@ -1251,6 +1268,8 @@ export class ClientDeviceGateway {
           deviceIcon: await localDeviceIcon,
           businessAPI: Boolean(this.readAPI), readOnly: !this.sessionAPI && !this.worktreeAPI,
           inspectorWrite: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.inspector),
+          desktopSsh: Boolean(identity.desktopOwner && this.hostRelay?.ssh && this.resourceWritesAllowed),
+          localDelivery: Boolean(identity.desktopOwner && this.worktreeAPI?.desktop && this.resourceWritesAllowed),
           localCollaboration: Boolean(identity.desktopOwner && this.sessionAPI?.inspector),
           localWorkspaceRecovery: Boolean(identity.desktopOwner && this.sessionAPI?.inspector &&
             this.resourceWritesAllowed && this.desktopWorkspaceRecovery),

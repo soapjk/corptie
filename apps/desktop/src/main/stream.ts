@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { z } from 'zod'
@@ -162,7 +163,7 @@ export class Stream implements Channel {
       if (this.stopped || n !== this.readers) return
       this.actions = denied
       if (error instanceof Error && error.message === 'AUTH_REQUIRED') this.revoke()
-      else this.notify('暂时无法确认操作权限')
+      else this.notify(uiText('暂时无法确认操作权限', "Unable to confirm permissions"))
     }
   }
   private revoke() {
@@ -171,13 +172,13 @@ export class Stream implements Channel {
     this.visible = this.state
     this.live = false
     this.actions = denied
-    this.emit({ ...this.meta(), reset: true, items: [], removed: [], before: null, error: '连接授权失效或会话不可用' })
+    this.emit({ ...this.meta(), reset: true, items: [], removed: [], before: null, error: uiText('连接授权失效或会话不可用', "Access expired or session unavailable") })
   }
   private unsupported() {
     if (this.stopped) return
     this.live = false
     this.actions = denied
-    this.notify('消息同步版本不一致，请检查本机和目标主机的更新。')
+    this.notify(uiText('消息同步版本不一致，请检查本机和目标主机的更新。', "Message sync protocol mismatch. Check both devices for updates."))
     this.close()
   }
   private retry() {
@@ -185,7 +186,7 @@ export class Stream implements Channel {
     if (this.stopped) return
     this.live = false
     this.pending?.done('COMMAND_OUTCOME_UNCERTAIN')
-    this.notify('连接中断，正在重新连接…')
+    this.notify(uiText('连接中断，正在重新连接…', "Disconnected. Reconnecting…"))
     this.timer = setTimeout(() => void this.open(), this.delay)
     this.delay = Math.min(20000, this.delay * 2)
   }

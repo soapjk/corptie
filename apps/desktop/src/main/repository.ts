@@ -1,3 +1,4 @@
+import { deliveryOperations, localDelivery, type DeliveryConfirmation } from './localDelivery'
 import { z } from 'zod'
 import { id } from '../client/session'
 import type { Host } from '../bridge/api'
@@ -35,9 +36,12 @@ const choice = z.union([
 ])
 const tip = z.strictObject({ name: text, headOid: id })
 const target = { tree: id, head: id, branch: text }
+const serviceStatus = z.object({ state:z.string(), freshness:z.string(),
+  running:z.boolean().nullish(), runningBranch:z.string().nullish(), healthy:z.boolean().nullish() })
 const integration = { sourceWorktreeIds: z.array(id).min(1).max(64), targetWorktreeId: id,
   operationType: z.enum(['integrate','one_way_sync','converge']) }
 export const repositoryOperation = z.discriminatedUnion('op', [
+  ...deliveryOperations,
   z.strictObject({ op:z.literal('files'), tree:id }),
   z.strictObject({ op:z.literal('diff'), tree:id, path: z.string().min(1).max(4096)
     .refine(path => !/[\\\x00-\x1f]/.test(path) && !path.split('/').some(part => !part || part === '.' || part === '..')) }),
@@ -63,7 +67,7 @@ export const repositoryOperation = z.discriminatedUnion('op', [
   z.strictObject({ op:z.literal('state'), tree:id }),
   z.strictObject({ op:z.literal('repair'), tree:id, confirmed }),
   z.strictObject({ op:z.literal('service') }),
-  z.strictObject({ op:z.literal('serviceAction'), action:z.enum(['start','stop','restart']), confirmed }),
+  z.strictObject({ op:z.literal('serviceAction'), action:z.enum(['start','stop','restart']), expected:serviceStatus.strict(), confirmed }),
   z.strictObject({ op:z.literal('pushStatus'), tree:id })
 ])
 export type RepositoryOperation = z.infer<typeof repositoryOperation>
@@ -73,8 +77,7 @@ const branch = z.object({ name:text, headOid:id, worktreeId:id.nullish(), worktr
   pendingIntegration:z.boolean(), canDeleteMerged:z.boolean().optional(),
   mainComparison:z.object({ target:text, targetHeadOid:id, ahead:z.int(), behind:z.int() }).nullish() })
 const compare = z.object({ name:text, ahead:z.int(), behind:z.int(), isProjectMaintenance:z.boolean().optional() })
-const service = z.object({ repositoryId:id, service:z.object({ state:z.string(), freshness:z.string(),
-  running:z.boolean().nullish(), runningBranch:z.string().nullish(), healthy:z.boolean().nullish() }),
+const service = z.object({ repositoryId:id, service:serviceStatus,
   toolset:z.object({ installed:z.boolean(), configured:z.boolean(), compatible:z.boolean() }) })
 const review = z.object({ reviewId:id, protectedPaths:z.array(z.string()), requiresDecision:z.boolean(), localSymlinkPaths:z.array(z.string()).default([]),
   commitPolicyBlocker:z.object({id,files:documents}).nullish() })
@@ -92,7 +95,7 @@ const key = encodeURIComponent
 function check(ok: unknown): asserts ok { if (!ok) throw Error('WORKTREE_HEAD_CHANGED') }
 
 export async function repositoryAction(transport: Pick<Connection,'call'>, host: Host, repository:string,
-  input:RepositoryOperation, inventory:()=>Promise<Inventory>) {
+  input:RepositoryOperation, inventory:()=>Promise<Inventory>, confirm?:DeliveryConfirmation) {
   if (!host.online || host.readOnly || !host.controls || !host.controlWrite || !host.worktrees) throw Error('CAPABILITY_UNAVAILABLE')
   const call = transport.call.bind(transport)
   const root = 'worktrees/repositories/' + key(id.parse(repository))
@@ -104,6 +107,14 @@ export async function repositoryAction(transport: Pick<Connection,'call'>, host:
     return { kind:'job', job:data } as const
   }
   switch (input.op) {
+    case 'reviewCommit':
+    case 'reviewPush':
+    case 'reviewJobFiles':
+    case 'applyDelivery': {
+      if (!host.local || !host.localDelivery || host.demo) throw Error('CAPABILITY_UNAVAILABLE')
+      const value=await localDelivery(transport,host.scope,repository,input,confirm)
+      return value.kind==='jobResponse' ? readJob(value.raw,value.jobId) : value
+    }
     case 'files': return { kind:'files', ...z.object({ files:z.array(file) }).parse(await call(path + '/diff')) } as const
     case 'diff': return { kind:'diff', diff:z.object({ staged:patch, working:patch, kind:z.string().optional() })
       .parse(await call(path + '/diff?' + new URLSearchParams({ path:input.path }))) } as const
@@ -138,9 +149,22 @@ export async function repositoryAction(transport: Pick<Connection,'call'>, host:
       .parse(await call(path + '/github-push-status')).gitHubPush } as const
     case 'serviceAction':
     case 'service': {
-      if (input.op === 'serviceAction') await call(root + '/development-service/actions/' + input.action, {})
-      const info = service.parse(await call(root + '/development-service'))
-      check(info.repositoryId === repository)
+      const readService=async()=>{
+        const info=service.parse(await call(root + '/development-service'))
+        check(info.repositoryId===repository)
+        return info
+      }
+      const before=await readService()
+      if (input.op==='service') return {kind:'service',info:before} as const
+      if (!before.toolset.configured || !before.toolset.compatible ||
+          JSON.stringify(before.service)!==JSON.stringify(input.expected) ||
+          before.service.running!==(input.action!=='start')) throw Error('DEV_SERVICE_CHANGED')
+      await call(root + '/development-service/actions/' + input.action, {}).catch(()=>{
+        throw Error('DEV_SERVICE_UNCONFIRMED')
+      })
+      const info=await readService()
+      if (input.action==='stop' ? info.service.running!==false :
+        info.service.running!==true || info.service.healthy===false) throw Error('DEV_SERVICE_UNCONFIRMED')
       return { kind:'service', info } as const
     }
     case 'review':

@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { dialog, nativeImage, type BrowserWindow } from 'electron'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -27,8 +28,8 @@ async function scan(file: string) {
 }
 export async function chooseInvitation(win: BrowserWindow) {
   const result = await dialog.showOpenDialog(win, {
-    title: '导入配对二维码', properties: ['openFile', 'dontAddToRecent'],
-    filters: [{ name: '二维码截图', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+    title: uiText('导入配对二维码', "Import pairing QR code"), properties: ['openFile', 'dontAddToRecent'],
+    filters: [{ name: uiText('二维码截图', "QR screenshot"), extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
   })
   if (result.canceled || !result.filePaths.length) return null
   try { return await scan(result.filePaths[0]) }

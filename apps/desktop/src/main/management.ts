@@ -1,3 +1,4 @@
+import { uiText, uiLanguage } from '../bridge/locale'
 import { repositoryAction, type RepositoryOperation } from './repository'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -18,7 +19,7 @@ const report = z.object({ schemaVersion: z.literal(1), serverId: id, days: z.lit
 const field = z.string().nullish().transform(v => v ?? undefined)
 const count = z.int().nonnegative().nullish().transform(v => v ?? undefined)
 const flag = z.boolean().nullish().transform(v => v ?? undefined)
-const name = z.string().nullish().transform(v => v || '未命名')
+const name = z.string().nullish().transform(v => v || uiText('未命名', "Untitled"))
 const segment = encodeURIComponent
 const resourcePath = (key: string) => 'resources/' + segment(key)
 const automationPath = (key: string) => 'control/automations/' + segment(key)
@@ -31,8 +32,8 @@ export async function readHealth(connection: Transport) {
     localCollaboration: flag, localWorkspaceRecovery: flag, automationOptions: flag, automationDetails: flag, controlRead: flag, automationCreation: flag, controlWrite: flag,
     projectDiscussion: flag, projectManagement: flag, projectCreation: flag, projectDeletion: flag, sessionCleanup: flag, inspectorWrite:flag,
     realtime: z.object({ operationNotifications: z.object({ schemaVersion: z.literal(1) }).optional() }).optional().catch(undefined),
-    worktreeSync: flag, resourceNameSort:flag, resourceLibrary: flag }).parse(await connection.call('capabilities'))
-  return { localWorkspaceRecovery: !!caps.localWorkspaceRecovery && !!caps.messages && !caps.readOnly,
+    desktopSsh: flag, localDelivery: flag, worktreeSync: flag, resourceNameSort:flag, resourceLibrary: flag }).parse(await connection.call('capabilities'))
+  return { desktopSsh: !!caps.desktopSsh && !caps.readOnly, localDelivery: !!caps.localDelivery && !!caps.worktreeSync && !caps.readOnly, localWorkspaceRecovery: !!caps.localWorkspaceRecovery && !!caps.messages && !caps.readOnly,
     localCollaboration: !!caps.localCollaboration && !caps.readOnly, projectDiscussion: !!caps.projectDiscussion && !caps.readOnly, projectManagement: !!caps.projectManagement,
     projectCreation: !!caps.projectCreation && !caps.readOnly, projectDeletion: !!caps.projectDeletion && !caps.readOnly,
     inspectorWrite: !!caps.inspectorWrite && !caps.readOnly && !!caps.messages,
@@ -84,7 +85,7 @@ export class RemoteManagement implements Management {
     same(result.serverId.toLowerCase(), target.toLowerCase())
     if (result.days !== days || target !== this.connection.targetServerID) throw new Error('TARGET_CHANGED')
     // Check the time zone before handing it to the renderer.
-    new Intl.DateTimeFormat('zh-CN', { timeZone: result.timeZone })
+    new Intl.DateTimeFormat(uiLanguage, { timeZone: result.timeZone })
     return result
   }
   async engines() {
@@ -141,8 +142,8 @@ export class RemoteManagement implements Management {
     if (r.commandResult.status === 'failed') throw new Error('RUN_FAILED')
     return r.commandResult.status
   }
-  repository(key: string, operation: RepositoryOperation) {
-    return repositoryAction(this.connection, this.host, key, operation, () => this.inventory(key))
+  repository(key: string, operation: RepositoryOperation, confirm?:Parameters<typeof repositoryAction>[5]) {
+    return repositoryAction(this.connection, this.host, key, operation, () => this.inventory(key), confirm)
   }
   async inventory(key: string): Promise<Inventory> {
     if (!this.host.worktrees) {

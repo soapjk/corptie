@@ -30,7 +30,7 @@ export function createMarkdownArtifactDecision({store,gitWorkspaces,artifactServ
       throw fail("SESSION_BINDING_CHANGED", "The document owner no longer has a bound Session.");
     const file=await gitWorkspaces.readIntegrationMarkdownFile({path:input.item.path,relativePath:input.relativePath,expectedContentHash:input.expectedContentHash});
     const identity=createHash("sha256").update([input.jobId,input.blockerId,input.relativePath,input.expectedContentHash,allowTracking?"track":"artifact"].join("\0")).digest("hex");
-    const context={kind:"local_user",actorId:"user:local-macos",projectId:binding.projectId};
+    const context={kind:"local_user",actorId:input.actorId ?? "user:local-macos",projectId:binding.projectId};
     const artifact=await artifactService.create(context,{
       artifactId:`artifact:worktree-markdown:${identity}`,title:basename(input.relativePath),
       summary:`Captured from Worktree Markdown decision for ${input.relativePath}.`,content:file.content,mimeType:"text/markdown",
@@ -80,7 +80,7 @@ export class MarkdownCommitPolicyService {
     const review={id:`commit_review:${randomUUID()}`,version:1,repositoryId:context.repository.id,worktreeId:context.workspace.worktreeId,
       projectGitBinding:context.workspace.projectGitBinding,
       branchName:context.workspace.branchName??null,path:inspection.repositoryRoot,inspection,
-      authority:context.authority?.kind??"local_user",owners,files:inspection.files.map(file=>({...file,
+      authority:context.authority?.kind??"local_user",actorId:context.authority?.actorId,owners,files:inspection.files.map(file=>({...file,
         supportedActions:owners.length && (context.authority?.kind??"local_user")==="local_user" ? file.supportedActions : ["ignore","delete"]})),
       checkedAt:new Date(this.now()).toISOString(),expiresAt:this.now()+10*60_000};
     this.reviews.set(review.id,review);
@@ -115,7 +115,8 @@ export class MarkdownCommitPolicyService {
     const owners=await this.owners(review.repositoryId,review.worktreeId);
     const ownerId=input.artifactProjectId ?? (owners.length===1?owners[0].projectId:null);
     if(!owners.some(owner=>owner.projectId===ownerId)) throw fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS","Choose an available Project to own the Artifact.");
-    return this.artifactDecision({...common,owner:{projectId:ownerId,workerSessionId:null}},{removeSource:action==="artifact",allowTracking:action==="track"});
+    context.authority?.revalidate?.();
+    return this.artifactDecision({...common,actorId:review.actorId,owner:{projectId:ownerId,workerSessionId:null}},{removeSource:action==="artifact",allowTracking:action==="track"});
   }
   async commit(context,input,prepareProtection) {
     if(typeof input.commitMessage!=="string" || !input.commitMessage.trim()) throw fail("COMMIT_MESSAGE_REQUIRED","Enter a commit message.");
@@ -123,7 +124,7 @@ export class MarkdownCommitPolicyService {
     if(input.reviewId && (!review || review.invalid || review.expiresAt<this.now())) throw fail("COMMIT_REVIEW_EXPIRED","This commit review expired. Review again; no action will be replayed automatically.");
     if(!review) {const prepared=await this.inspectCommitPolicy(context);review=this.reviews.get(prepared.reviewId);}
     if(review.repositoryId!==context.repository.id || review.worktreeId!==context.workspace.worktreeId
-      || review.authority!==(context.authority?.kind??"local_user")) throw fail("COMMIT_REVIEW_SCOPE_MISMATCH","The commit review belongs to a different workspace or authority.");
+      || review.actorId!==context.authority?.actorId || review.authority!==(context.authority?.kind??"local_user")) throw fail("COMMIT_REVIEW_SCOPE_MISMATCH","The commit review belongs to a different workspace or authority.");
     const requestKey=JSON.stringify([input.commitMessage,input.decisions??[],input.artifactProjectId??null,input.privateFilesDecision??null,input.neverRemindPrivateFiles===true]);
     if((review.requestKey && review.requestKey!==requestKey) || (review.inFlightKey && review.inFlightKey!==requestKey)) throw fail("COMMIT_REQUEST_CHANGED","A commit attempt already used this review. Review again to change its decisions.");
     if(review.result) return review.result;
@@ -156,6 +157,7 @@ export class MarkdownCommitPolicyService {
         review.requestKey=review.inFlightKey;
         for(const file of review.files.filter(file=>!file.appliedAction)) {
           await this.assertWritable(context);await this.assertReviewFresh(review,context);
+          context.authority?.revalidate?.();
           const action=decisions.get(file.path),before=review.inspection,result=await this.applyDecision(context,review,file,action,input);
           file.appliedAction=action;if(result?.artifactId)file.artifactId=result.artifactId;
           const after=await this.inspect(context);
@@ -164,6 +166,7 @@ export class MarkdownCommitPolicyService {
         }
       }
       await this.assertWritable(context);await this.assertReviewFresh(review,context);
+      context.authority?.revalidate?.();
       const beforeProtection=review.inspection,protection=await prepareProtection();
       const afterProtection=await this.inspect(context);
       this.assertExpectedChange(beforeProtection,afterProtection,protection?.gitignoreUpdated || protection?.decision==="ignore" ?[".gitignore",...(protection.protectedPaths??[])]:[]);
@@ -177,6 +180,7 @@ export class MarkdownCommitPolicyService {
           ...(review.projectGitBinding ? {projectGitBinding:review.projectGitBinding} : {}),
           workingDirectory:context.repository.mainPath,sourceWorktreeId:review.worktreeId,commitMessage:input.commitMessage,
           beforeStage:()=>this.assertReviewFresh(review,context),beforeCommit:async()=>{
+            context.authority?.revalidate?.();
             const current=await this.inspect(context);
             if(current.contentState!==review.inspection.contentState) throw fail("COMMIT_REVIEW_CHANGED","Files changed during staging. Review again.");
             if(!await this.gitWorkspaces.gitSucceeds(review.path,["diff","--quiet","--ignore-submodules=dirty","--"]))

@@ -1732,7 +1732,7 @@ export class WorktreeIntegrationJobService {
     }));
   }
 
-  async resolveCommitPolicy(jobId, input = {}) {
+  async resolveCommitPolicy(jobId, input = {}, authorization = null) {
     let job = (await this.#requireJob(jobId));
     await this.#assertPlanBinding(job.details.plan, { sourceId: job.details.commitPolicyBlocker?.worktreeId });
     if (job.details.plan.orchestration) await this.integrationGraph.assertFresh(job.details.plan.orchestration);
@@ -1799,6 +1799,8 @@ export class WorktreeIntegrationJobService {
       };
       let result;
       await this.#assertPlanBinding(job.details.plan, { sourceId: item.worktreeId });
+      authorization?.check(job, blocker, owner, file.path, file.contentHash);
+      if (authorization) common.actorId = authorization.actorId;
       if (action === "ignore") result = await this.ignoreCommitPolicyFile(common);
       else if (action === "delete") result = await this.deleteCommitPolicyFile(common);
       else if (action === "artifact") result = await this.convertCommitPolicyFileToArtifact({ ...common, owner });
@@ -1863,7 +1865,7 @@ export class WorktreeIntegrationJobService {
     return presentJob(job);
   }
 
-  async resolveCommitPolicyResidue(jobId, input = {}) {
+  async resolveCommitPolicyResidue(jobId, input = {}, authorization = null) {
     let job = (await this.#requireJob(jobId));
     await this.#assertPlanBinding(job.details.plan);
     const residue = legacyCommitPolicyResidue(job);
@@ -1923,8 +1925,9 @@ export class WorktreeIntegrationJobService {
         }
         contentHash = file.contentHash;
         await this.#assertPlanBinding(job.details.plan, { sourceId: sourceItem.worktreeId });
+        authorization?.check(job, residue, owner, path, contentHash);
         const promoted = await this.allowCommitPolicyFileTracking({
-          owner,
+          actorId: authorization?.actorId, owner,
           repositoryId: job.repositoryId,
           jobId: job.id,
           blockerId: `commit_policy_residue:${job.id}`,
@@ -1939,6 +1942,7 @@ export class WorktreeIntegrationJobService {
       auditDecisions.push({ path, action, contentHash, artifactId });
     }
     await this.#assertPlanBinding(job.details.plan);
+    authorization?.check(job, residue, owner);
     const prepared = await this.resolveCommitPolicyResidueFile({
       repositoryId: job.repositoryId,
       path: mainPath,

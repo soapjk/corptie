@@ -1,10 +1,11 @@
+import { uiText } from '../../bridge/locale'
 import { useEffect, useRef, useState } from 'react'
 import type { PreferenceAction, PreferenceReply } from '../../main/preferences'
 import { explain, Modal } from './common'
 
 type Draft = Extract<PreferenceAction,{op:'formDraft'}>
 type Result = NonNullable<PreferenceReply['draft']>['fields']
-const labels: Record<string,string>={title:'任务标题',name:'名称',description:'简介',systemPrompt:'系统提示词'}
+const labels: Record<string,string>={title:uiText('任务标题', "Task title"),name:uiText('名称', "Name"),description:uiText('简介', "Description"),systemPrompt:uiText('系统提示词', "System prompt")}
 
 export function FormAssist({scope,formType,values,apply}:{
   scope:string;formType:Draft['formType'];values:Draft['currentValues'];apply:(fields:Result)=>void
@@ -39,20 +40,20 @@ export function FormAssist({scope,formType,values,apply}:{
   }
   const stale=review && review.before!==JSON.stringify(values)
   return <>
-    <button type="button" onClick={()=>open(true)}>助手填写</button>
-    {editing && <Modal label="助手填写" close={close}><div className="operation-panel">
-      <p>使用本机配置的后台模型处理下方要求和当前{Object.keys(values).map(k=>labels[k]).join('、')}。请勿包含凭据。</p>
-      <label>填写要求<textarea value={prompt} maxLength={4000} rows={3} disabled={busy}
+    <button type="button" onClick={()=>open(true)}>{uiText("助手填写", "Assistant fill")}</button>
+    {editing && <Modal label={uiText("助手填写", "Assistant fill")} close={close}><div className="operation-panel">
+      <p>{uiText("使用本机配置的后台模型处理下方要求和当前", "Use the local background model for the request below and the current ")}{Object.keys(values).map(k=>labels[k]).join('、')}{uiText("。请勿包含凭据。", ". Do not include credentials.")}</p>
+      <label>{uiText("填写要求", "Instructions")}<textarea value={prompt} maxLength={4000} rows={3} disabled={busy}
         onChange={e=>{edit(e.target.value);show(undefined)}}/></label>
-      {busy && <span role="status">正在生成草稿…</span>}
+      {busy && <span role="status">{uiText("正在生成草稿…", "Generating draft…")}</span>}
       {error && <span className="warning" role="alert">{error}</span>}
       {review && <section>{Object.entries(review.fields).map(([field,value])=>
-        <div key={field}><strong>{labels[field]}</strong><p className="plain">{value || '留空'}</p></div>)}</section>}
-      {stale && <span role="alert">表单内容已变化，请重新生成。</span>}
+        <div key={field}><strong>{labels[field]}</strong><p className="plain">{value || uiText('留空', "Leave blank")}</p></div>)}</section>}
+      {stale && <span role="alert">{uiText("表单内容已变化，请重新生成。", "Form changed. Generate a new draft.")}</span>}
       <footer>
-        <button type="button" onClick={close}>取消</button>
-        <button type="button" disabled={busy || !prompt.trim()} onClick={()=>void run()}>{review?'重新生成':'生成草稿'}</button>
-        {review && !stale && <button type="button" className="primary" onClick={()=>{apply(review.fields);close()}}>确认回填</button>}
+        <button type="button" onClick={close}>{uiText("取消", "Cancel")}</button>
+        <button type="button" disabled={busy || !prompt.trim()} onClick={()=>void run()}>{review?uiText('重新生成', "Regenerate"):uiText('生成草稿', "Generate draft")}</button>
+        {review && !stale && <button type="button" className="primary" onClick={()=>{apply(review.fields);close()}}>{uiText("确认回填", "Confirm fill")}</button>}
       </footer>
     </div></Modal>}
   </>

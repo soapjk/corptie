@@ -3327,7 +3327,9 @@ function startBackendRuntime() {
           maintenance: Boolean(domainStore.migrationInProgress || maintenance.active || dataRootMigrationCoordinator.isMaintaining())
         }) });
       }
-      if (gateway?.resourceWritesAllowed && process.platform === "darwin") getSshWorkspaceServices();
+      // Restore the locally authorized SSH jobs even if Settings stays closed.
+      if (gateway?.resourceWritesAllowed && (process.platform === "darwin" ||
+          (process.platform === "win32" && workspaceHost))) getSshWorkspaceServices();
     }
   });
   scheduleBackendStartupMaintenance({

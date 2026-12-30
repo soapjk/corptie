@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { useState } from 'react'
 import { AudioLines, ImageOff, Paperclip } from 'lucide-react'
 import type { MediaKind } from '../../../bridge/api'
@@ -28,9 +29,9 @@ export function Attachment(props: Props & { seconds?: number }) {
     return 'data:' + mime + ';base64,' + dataBase64
   }, JSON.stringify([id, item, index, seconds]))
   if (seconds) return show ? <LoadMedia {...props} kind="audio"/> :
-    <button className="attachment" onClick={() => open(true)}><AudioLines size={16}/>播放语音 · {seconds} 秒</button>
+    <button className="attachment" onClick={() => open(true)}><AudioLines size={16}/>{uiText("播放语音 ·", "Play voice ·")} {seconds} {uiText("秒", "s")}</button>
   return <>
-    <button className="attachment" aria-label={'查看图片 ' + label} onClick={() => open(true)}>
+    <button className="attachment" aria-label={uiText('查看图片 ', "View image ") + label} onClick={() => open(true)}>
       {failed || error ? <><ImageOff size={14}/>{label}</> : value ?
         <img src={value} alt={label} onError={() => fail(true)}/> : <><Paperclip size={14}/>{label}</>}
     </button>

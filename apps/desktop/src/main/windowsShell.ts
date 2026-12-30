@@ -1,3 +1,4 @@
+import { uiText } from '../bridge/locale'
 import { CompletionSounds,notificationOptions } from './completionSounds'
 import { sounds,type CompletionSound } from '../bridge/sounds'
 import { app, BrowserWindow, dialog, globalShortcut, Menu, Notification, Tray } from 'electron'
@@ -41,15 +42,15 @@ export class WindowsShell {
       this.tray = new Tray(icon)
       this.tray.setToolTip('Corptie')
       this.tray.setContextMenu(Menu.buildFromTemplate([
-        { label:'显示 Corptie', click:() => this.go({ tab:'console' }) },
-        { label:'协作中心', click:() => this.go({tab:'console',collaboration:true}) },
-        { label:'本机助手', click:this.assistant },
-        { label:'设置', click:() => this.go({ tab:'settings' }) },
+        { label:uiText('显示 Corptie', "Show Corptie"), click:() => this.go({ tab:'console' }) },
+        { label:uiText('协作中心', "Collaboration"), click:() => this.go({tab:'console',collaboration:true}) },
+        { label:uiText('本机助手', "Local assistant"), click:this.assistant },
+        { label:uiText('设置', "Settings"), click:() => this.go({ tab:'settings' }) },
         { type:'separator' },
-        { label:'完全退出', click:() => {
-          if (dialog.showMessageBoxSync({ type:'question', title:'退出 Corptie', message:'退出应用并停止本机后端？',
-            detail:'本机正在执行的工作将被中断，离线期间的计划按错过时间策略处理。远端主机不受影响。',
-            buttons:['取消','完全退出'], defaultId:0, cancelId:0 }) === 1) app.quit()
+        { label:uiText('完全退出', "Quit completely"), click:() => {
+          if (dialog.showMessageBoxSync({ type:'question', title:uiText('退出 Corptie', "Quit Corptie"), message:uiText('退出应用并停止本机后端？', "Quit and stop the local backend?"),
+            detail:uiText('本机正在执行的工作将被中断，离线期间的计划按错过时间策略处理。远端主机不受影响。', "Running local work will be interrupted. Missed schedules follow their policies. Remote hosts are unaffected."),
+            buttons:[uiText('取消', "Cancel"),uiText('完全退出', "Quit completely")], defaultId:0, cancelId:0 }) === 1) app.quit()
         } }
       ]))
       this.tray.on('click', () => this.go({ tab:'console' }))
@@ -87,12 +88,19 @@ export class WindowsShell {
   }
   job(scope:string,id:string,status:string,started:boolean,read:()=>Promise<string>) {
     if (this.exiting || !this.policy.notifications || !Notification.isSupported() || !this.authorized(scope,true)) return
-    this.jobs.observe(scope,id,status,started,read,outcome=>this.worktree(scope,'集成',outcome,id))
+    this.jobs.observe(scope,id,status,started,read,outcome=>this.worktree(scope,'integration',outcome,id))
   }
-  worktree(scope:string,action:'同步'|'集成',outcome:OperationOutcome,id:string) {
+  sshCompletion(scope:string,operationId:string,success:boolean) {
+    if (this.exiting || !this.policy.notifications || !this.policy[success?'completed':'failed'] ||
+        !Notification.isSupported() || !this.authorized(scope,true)) return
+    this.present(scoped(scope,'ssh/'+operationId),success?uiText('远端后端升级完成', "Remote backend upgrade complete"):uiText('远端升级未确认完成，请查看设备接入', "Remote upgrade unconfirmed. Check Devices"),
+      ()=>this.go({tab:'settings'}),true)
+  }
+  worktree(scope:string,action:'sync'|'integration'|'push'|'commit'|'service',outcome:OperationOutcome,id:string) {
     if (this.exiting || !this.policy.notifications || !this.policy[outcome] ||
         !Notification.isSupported() || !this.authorized(scope,true)) return
-    const body = '工作树'+action+({completed:'已完成',failed:'未确认完成，请检查主机记录',waiting:'需要处理'})[outcome]
+    const actionName={sync:uiText('同步', "Sync"),integration:uiText('集成', "Integration"),push:uiText('推送', "Push"),commit:uiText('提交', "Commit"),service:uiText('开发服务', "Development service")}[action]
+    const body = uiText('工作树', "Worktree")+' · '+actionName+' · '+({completed:uiText('已完成', "Completed"),failed:uiText('未确认完成，请检查主机记录', " unconfirmed. Check host records"),waiting:uiText('需要处理', "Needs attention")})[outcome]
     const key = scoped(scope,'worktree/'+action+'/'+id)
     this.present(key,body,()=>this.go({tab:'worktrees'}),true)
   }
@@ -101,7 +109,7 @@ export class WindowsShell {
       !this.events.mute(key) && Notification.isSupported() && !this.exiting
     if(change?.preview) {
       if(!enabled || change.sound==='off')throw Error('CAPABILITY_UNSUPPORTED')
-      this.present(key+'#preview','试听完成提示音 · '+sounds[change.sound],()=>{},false,change.sound)
+      this.present(key+'#preview',uiText('试听完成提示音 · ', "Preview sound · ")+sounds[change.sound],()=>{},false,change.sound)
     } else if(change) {
       await this.sounds.set(sessionKey,change.sound)
       const queued=this.pending.get(key)
@@ -126,7 +134,7 @@ export class WindowsShell {
       const tone=entries.find(([,row])=>row.sound!=='off')?.[1].sound
       const silent=entries.every(([,row])=>row.sound==='off')
       const single = entries.length === 1
-      this.present(key,single ? body : entries.length + ' 个会话有新状态',
+      this.present(key,single ? body : entries.length + uiText(' 个会话有新状态', " sessions updated"),
         ()=>this.go({tab:'console', session:single ? key : undefined}),false,silent?'off':tone)
     },600)
   }

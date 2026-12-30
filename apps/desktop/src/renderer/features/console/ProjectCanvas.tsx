@@ -1,3 +1,4 @@
+import { uiText } from '../../../bridge/locale'
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { ChevronRight, Plus, RotateCcw } from 'lucide-react'
 import type { Project } from '../../../bridge/api'
@@ -103,10 +104,10 @@ export function ProjectCanvas({groups,render,archived,current,reveal,create,know
   }
   return <>
     <div className="canvas-options">
-      <button aria-pressed={onlyUnread} onClick={() => {filter(!onlyUnread); view.current?.scrollTo(0,0)}}>仅未读</button>
-      <IconButton label="重置项目位置" onClick={() => { save({}); view.current?.scrollTo(0,0) }}><RotateCcw size={14}/></IconButton>
+      <button aria-pressed={onlyUnread} onClick={() => {filter(!onlyUnread); view.current?.scrollTo(0,0)}}>{uiText("仅未读", "Unread only")}</button>
+      <IconButton label={uiText("重置项目位置", "Reset project positions")} onClick={() => { save({}); view.current?.scrollTo(0,0) }}><RotateCcw size={14}/></IconButton>
     </div>
-    <div ref={view} className="work-canvas" aria-label="项目画布" role="region" tabIndex={0}
+    <div ref={view} className="work-canvas" aria-label={uiText("项目画布", "Project canvas")} role="region" tabIndex={0}
       onPointerDown={e => begin(e)} onPointerMove={move} onPointerUp={e => finish(e)}
       onLostPointerCapture={e => finish(e,true)} onPointerCancel={e => finish(e,true)}>
       {visible.map(group => {
@@ -117,7 +118,7 @@ export function ProjectCanvas({groups,render,archived,current,reveal,create,know
         return <section key={key} className="project-card" data-project={project.id}
           style={{left:cell.x * step,top:cell.y * stride,width:step-8,maxHeight:stride-8}}>
           <div className="project-heading">
-            <button className="project-name" aria-expanded={open} title="拖动或按 Alt + 方向键移动，点击展开或折叠"
+            <button className="project-name" aria-expanded={open} title={uiText("拖动或按 Alt + 方向键移动，点击展开或折叠", "Drag or use Alt + arrow keys to move. Click to expand or collapse.")}
               onPointerDown={e => begin(e,key)} onKeyDown={e => {
                 if (!e.altKey || !e.key.startsWith('Arrow')) return
                 e.preventDefault()
@@ -134,13 +135,13 @@ export function ProjectCanvas({groups,render,archived,current,reveal,create,know
               <Badge project={project}/><strong className="clip">{project.name}</strong>
               <ProjectMarkers project={project}/><ChevronRight className="chevron" size={12}/>
             </button>
-            {create && known.has(project.id) && <IconButton label={'在「' + project.name + '」中新建会话'} onClick={() => create(project)}>
+            {create && known.has(project.id) && <IconButton label={uiText('在「', "New session in 「") + project.name + uiText('」中新建会话', "」")} onClick={() => create(project)}>
               <Plus size={14}/></IconButton>}
           </div>
           {open && <div className="canvas-sessions">{render(group)}</div>}
         </section>
       })}
-      {!visible.length && <p className="no-rows">没有匹配的项目</p>}
+      {!visible.length && <p className="no-rows">{uiText("没有匹配的项目", "No matching projects")}</p>}
     </div>
   </>
 }

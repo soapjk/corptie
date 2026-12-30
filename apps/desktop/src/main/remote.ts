@@ -1,3 +1,5 @@
+import { uiText } from '../bridge/locale'
+import {runSsh, type SshRequest} from './desktopSsh'
 import { soundKey } from './completionSounds'
 import { roleAvatar } from '../bridge/roleAvatar'
 import { messageAction, type MessageOperation } from './messageActions'
@@ -16,7 +18,7 @@ import { abilityList, changeAbility, preferences, type PreferenceAction, type Ab
 import { Stream } from './stream'
 
 const field = z.string().nullish().transform(s => s ?? undefined)
-const name = z.string().nullish().transform(s => s || '未命名')
+const name = z.string().nullish().transform(s => s || uiText('未命名', "Untitled"))
 const project = z.object({ id, name, maintenanceBranch: field, maintenanceBranchIsMain: z.boolean().optional(), hasAvatar: z.boolean().optional(), updatedAt: field })
 const session = z.object({ id, pinned: z.boolean().optional(), title: name, projectId: field, workerSessionId: field, sessionKind: field, logicalSessionId: field,
   parentLogicalSessionId: field, parentWorkerSessionId: field, roleId: field,
@@ -78,7 +80,7 @@ export class Remote implements Source {
   }
   static async create(connection: Connection) {
     const caps = await readHealth(connection)
-    return new Remote(connection, { scope: randomUUID(), name: connection.local ? '本机' : new URL(connection.origin).host, demo: false,
+    return new Remote(connection, { scope: randomUUID(), name: connection.local ? uiText('本机', "This PC") : new URL(connection.origin).host, demo: false,
       ...(connection.local && { local: true }),
       online: true, ...caps })
   }
@@ -104,6 +106,10 @@ export class Remote implements Source {
     return soundKey(this.serverID,this.grant?.hostId,row.logicalSessionId ?? key)
   }
   discover() { return this.connection.discover() }
+  ssh(input:SshRequest,confirm:Parameters<typeof runSsh>[3]) {
+    if(this.grant || !this.connection.local) throw Error('CAPABILITY_UNAVAILABLE')
+    return runSsh(this.connection,this.host,input,confirm)
+  }
   shared(grant: Grant) {
     return new Remote(this.connection.workspace(grant), { scope: randomUUID(), name: grant.name, demo: false,
       deviceIcon: grant.deviceIcon,
@@ -314,10 +320,10 @@ export class Remote implements Source {
     if (data.sessionId !== key) throw new Error('TARGET_CHANGED')
     const { sections, environment, taskDefinition: task } = data
     const missing: string[] = []
-    if (!sections.artifacts) missing.push('交付物')
-    if (!sections.abilities) missing.push('会话能力')
-    if (!sections.schedules) missing.push('计划')
-    if (!header) missing.push('分支')
+    if (!sections.artifacts) missing.push(uiText('交付物', "Deliverables"))
+    if (!sections.abilities) missing.push(uiText('会话能力', "Session capabilities"))
+    if (!sections.schedules) missing.push(uiText('计划', "Schedules"))
+    if (!header) missing.push(uiText('分支', "Branch"))
     const roleId = environment?.agentId ?? task?.mainAgentId
     return { summary: data.summary, projectDescription: data.projectDescription, directory: header?.cwd ?? environment?.cwd,
       role: task?.agents?.find(a => a.id === roleId)?.name, branch: header?.branchName,
@@ -325,7 +331,7 @@ export class Remote implements Source {
       abilityVersion: sections.abilities?.resourceVersion,
       task: task ? { title: task.title, revision: task.revision,
         lifecycleState: task.lifecycleState, coordinationEnabled: task.coordinationEnabled } : undefined,
-      schedules: sections.schedules?.map(s => ({ name: s.name || s.title || '定时任务', next: s.nextRunAt ?? s.runAt })),
+      schedules: sections.schedules?.map(s => ({ name: s.name || s.title || uiText('定时任务', "Scheduled task"), next: s.nextRunAt ?? s.runAt })),
       missing }
   }
   async folder(key: string, input: FolderRequest) {
