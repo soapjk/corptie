@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { activeWorkerSessionSQL } from "../workerSessionScope.mjs";
 import { historyVisibility /*, migrationComplete */ } from "../historyReadSources.mjs";
 import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
@@ -262,17 +263,19 @@ export class TimelineReadRepository {
       nextCursor: rows.length > pageLimit && tail ? { createdAt: tail.createdAt, id: tail.id } : null };
   }
 
-  readContextMessageChunk(sessionId, itemId, offset = 0, length = 2000) {
+  readContextMessageChunk(sessionId, itemId, offset = 0, length = 2000, withContentTag = false) {
     const row = this.selectOne(
       `SELECT id, turn_id, type, created_at, length(text) AS text_length,
               substr(text, ?, ?) AS text
+              ${withContentTag ? ", CASE WHEN length(text)>? THEN text END AS chunk_source" : ""}
        FROM session_items WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND id = ?
          AND type IN ('userMessage', 'agentMessage')
          AND COALESCE(presentation_role, '') NOT IN ('commentary', 'reasoning')`,
-      [offset + 1, length, sessionId, itemId]
+      [offset + 1, length, ...(withContentTag ? [length] : []), sessionId, itemId]
     );
     return row ? { id: row.id, turnId: row.turn_id, type: row.type,
-      createdAt: row.created_at, text: row.text ?? "", totalCharacters: Number(row.text_length ?? 0) } : null;
+      createdAt: row.created_at, text: row.text ?? "", totalCharacters: Number(row.text_length ?? 0),
+      ...(row.chunk_source != null && { contentTag: createHash("sha256").update(row.chunk_source).digest("base64url") }) } : null;
   }
 
   // `rawTurnStatus` is for the settlement path only: it must observe what is

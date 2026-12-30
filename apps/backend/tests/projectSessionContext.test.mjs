@@ -372,7 +372,8 @@ test("essential checklist instructions remain in the leading context when a Prov
   assert.ok(head.includes(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS));
   assert.match(head, /action=get/);
   assert.match(head, /Reuse the relevant plan across answers, follow-ups and wake-ups/);
-  assert.match(head, /planId and latest expectedRevision/);
+  assert.match(head, /known planId and itemId, update directly/);
+  assert.doesNotMatch(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS, /expectedRevision|operationId/);
   assert.doesNotMatch(context.corePrompt, /phase=verification|pass its planId on run/);
   assert.match(head, /load the exact execution-checklist domain/);
   assert.ok(context.corePrompt.indexOf(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS)

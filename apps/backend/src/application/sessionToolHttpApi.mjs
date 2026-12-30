@@ -32,7 +32,8 @@ export function handleSessionToolHttpRequest({
       const authentication = credentials();
       if (projectChat) Object.assign(authentication.evidence, { sessionKind: "projectChat", projectId: input.projectId });
       const result = await toolHostService.execute({
-        ...authentication, tool: input.tool, arguments: input.arguments ?? {}
+        ...authentication, tool: input.tool, arguments: input.arguments ?? {},
+        ...(typeof input.invocationId === "string" && input.invocationId && { invocationId: input.invocationId })
       });
       sendJson(response, 200, result);
     }).catch(error => failure(projectChat ? "project-chat-tool-http.execute" : "session-tool-http.execute",

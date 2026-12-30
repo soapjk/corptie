@@ -1,3 +1,5 @@
+import { toolExecutionForItem, withToolExecutionMetadata } from "../utils/toolExecutionProjection.mjs";
+
 // Preserve textual resource contents and identify binary blocks without
 // copying base64 payloads into timeline text.
 export function acpContentText(block) {
@@ -99,10 +101,20 @@ export function projectAcpUpdate(manager, session, update) {
     previous.title = update.title ?? previous.title;
     previous.text = content || previous.text;
     previous.status = status;
+    if (previous.rawMetadataJSON?.includes('"gateway":true')) {
+      const prior = JSON.parse(previous.rawMetadataJSON).toolExecution;
+      if (prior?.gateway) {
+        const execution = toolExecutionForItem(previous, {
+          prior, input: prior.input, result: update.rawOutput ?? content ?? prior.result
+        });
+        previous.rawMetadataJSON = withToolExecutionMetadata(previous.rawMetadataJSON, execution);
+      }
+    }
     manager.emitProviderEvent(session, { type: status === "completed" ? "tool.completed"
       : status === "failed" ? "tool.failed" : "tool.progress", turnId: previous.turnId, item: { ...previous } });
   } else {
     manager.appendItem(session, { id, title: update.title ?? "Tool", type: update.kind === "execute"
-      ? "commandExecution" : "mcpToolCall", toolUseId: update.toolCallId, text: content ?? "", status });
+      ? "commandExecution" : "mcpToolCall", toolUseId: update.toolCallId, text: content ?? "", status,
+      canonical: { toolInput: update.rawInput }, toolResult: update.rawOutput });
   }
 }

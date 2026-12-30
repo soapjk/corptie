@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import { validateScheduledSessionTaskInput, validateScheduledSessionTaskPatch } from "../src/domain/scheduledSessionTask.mjs";
 import test from "node:test";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import { handleScheduledSessionTaskHttpRequest } from "../src/application/scheduledSessionTaskHttpApi.mjs";
@@ -299,4 +300,18 @@ test("HTTP contract exposes create, list, detail, update, lifecycle actions, and
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("editing an Automation message rebuilds only its derived action, preserving explicit conflicts and observer restrictions",()=>{
+  const options={now:new Date("2026-12-01T00:00:00Z")};
+  const input={logicalSessionId:"session:worker",name:"Watch",scheduleType:"interval",intervalSeconds:60,
+    message:"Before",actions:[{type:"localNotification",body:"Keep"}]};
+  const task=validateScheduledSessionTaskInput(input,options);
+  const changed=validateScheduledSessionTaskPatch({message:"After"},task,options);
+  assert.deepEqual(changed.actions.map(action=>action.type),["queueSessionMessage","localNotification"]);
+  assert.equal(changed.actions[0].message.text,"After");
+  assert.equal(changed.actions[1].body,"Keep");
+  assert.throws(()=>validateScheduledSessionTaskPatch({message:"After",actions:task.actions},task,options),/conflicts/);
+  assert.throws(()=>validateScheduledSessionTaskInput({...input,scheduleType:"condition",
+    condition:{script:"touch /tmp/forbidden"}},options),/read-only/);
 });

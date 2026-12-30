@@ -127,16 +127,30 @@ test("Session scope and model tool schema cannot target another worker Session o
   assert.equal(validate({ action: "get" }), true);
   assert.equal(validate({ action: "status", itemId: "item" }), false);
   assert.equal(validate({ action: "get", workerSessionId: "other" }), false);
-  const assign = { action: "assign", operationId: "link", expectedRevision: 1, itemId: "item", planId: "plan" };
-  assert.equal(validate({ ...assign, workerSessionId: "session:child" }), true);
-  assert.equal(validate({ ...assign, taskId: "task:legacy" }), false);
-  for (const action of ["status", "add", "remove", "edit", "move", "assign", "unassign", "close"]) {
-    const edit = { action, operationId: "edit", expectedRevision: 1, itemId: "item",
-      ...(action === "assign" && {workerSessionId: "session:child"}) };
-    assert.equal(validate(edit), false, action);
-    assert.equal(validate({ ...edit, planId: "plan" }), true, action);
+  const steps = [{text:"Inspect"}], itemId = "item", itemIds = [itemId];
+  const valid = [
+    {action:"status",itemId,status:"completed",requiresUser:false}, {action:"add",steps},
+    {action:"remove",itemId}, {action:"edit",itemId,text:"New"}, {action:"move",itemId,position:0},
+    {action:"assign",itemIds,workerSessionId:"session:child"}, {action:"assign",itemIds,dispatchId:"dispatch:one"},
+    {action:"unassign",itemIds}, {action:"close"}, {action:"replace",steps}
+  ];
+  for (const change of valid) {
+    assert.equal(validate(change), false, change.action);
+    assert.equal(validate({ ...change, planId:"plan", limit:1 }), true, change.action);
   }
-  assert.equal(executeChecklistTool(f.service, { context: metadata, arguments: { action: "get" } }).checklist.revision, 0);
+  for (const args of [
+    {action:"get",operationId:"read"}, {action:"create",steps,expectedRevision:0},
+    {action:"create",steps,planId:"plan"}, {action:"add",planId:"plan",text:"wrong"},
+    {action:"edit",planId:"plan",itemId}, {action:"assign",itemIds,planId:"plan"},
+    {action:"status",planId:"plan",itemId,status:"completed",requiresUser:true},
+    {action:"status",planId:"plan",itemId,status:"blocked"},
+    {action:"status",planId:"plan",itemId,status:"blocked",reason:""},
+    {action:"status",planId:"plan",itemId,status:"completed",offset:1},
+    {action:"create",steps,limit:100}, {action:"get",limit:0}, {action:"create",steps,executionEnabled:false}
+  ]) assert.equal(validate(args), false, JSON.stringify(args));
+  assert.deepEqual(executeChecklistTool(f.service, { context: metadata, arguments: { action: "get" } }).checklist,
+    {lifecycle:"not_created",steps:[]});
+  assert.equal(f.changes.length, 0);
 });
 
 test("the current Session selects a plan across instructions and isolates other Sessions", async t => {
@@ -148,8 +162,7 @@ test("the current Session selects a plan across instructions and isolates other 
   f.store.enqueueAgentTask({operationId:"original", sessionId:legacySessionId, agentId:f.task.role_id,
     kind:"user",priority:10,text:"First",source:{type:"desktop"}});
   f.store.claimAgentTask("original");
-  const first = executeChecklistTool(f.service, { context, arguments: {action:"create", operationId:"first-plan",
-    expectedRevision:0, steps:[{text:"First"}]} }).checklist;
+  const first = executeChecklistTool(f.service, { context, invocationId:"first-plan", arguments: {action:"create", steps:[{text:"First"}]} }).checklist;
   const second = f.update({action:"create", steps:[{text:"Second"}]},
     {...f.context, instructionId:"independent", sourceOperationId:null, turnId:"other"}).checklist;
   assert.equal(f.service.read(logicalSessionId).planId, second.planId);
@@ -158,17 +171,16 @@ test("the current Session selects a plan across instructions and isolates other 
   assert.equal(selected.planId, second.planId);
   assert.equal(f.service.read(logicalSessionId, {instructionId:"original"}).planId, first.planId);
   assert.equal(f.service.read(logicalSessionId, {instructionId:"independent",planId:first.planId}).planId, first.planId);
-  const change = {action:"status",itemId:first.steps[0].stepId, status:"inProgress",
-    expectedRevision:first.revision,operationId:"advance-first"};
+  const change = {action:"status",itemId:first.steps[0].itemId, status:"inProgress"};
   assert.throws(() => executeChecklistTool(f.service,{context,arguments:change}), {code:"CHECKLIST_PLAN_ID_REQUIRED"});
   f.store.updateAgentTask("original", {status:"completed"});
   f.store.enqueueAgentTask({operationId:"answer",sessionId:legacySessionId,agentId:f.task.role_id,kind:"user",
     priority:10,text:"Answer",source:{type:"remote-client",userInputTurnId:"initial",userInputItemId:"question"}});
   f.store.claimAgentTask("answer");
   f.service.instructionRoot = () => assert.fail("ordinary checklist reads and edits must not walk the instruction chain");
-  const call = args => executeChecklistTool(f.service, {context,arguments:args}).checklist;
-  assert.equal(call({action:"get",planId:first.planId}).revision,first.revision);
-  const changed = call({...change,planId:first.planId});
+  const call = (args, invocationId) => executeChecklistTool(f.service, {context,arguments:args,invocationId}).checklist;
+  assert.equal(call({action:"get",planId:first.planId}).steps[0].status,"pending");
+  const changed = call({...change,planId:first.planId},"advance-first");
   assert.equal(changed.planId,first.planId);
   f.store.updateAgentTask("answer", {status:"completed"});
   f.store.enqueueAgentTask({operationId:"continue",sessionId:legacySessionId,agentId:f.task.role_id,kind:"user",
@@ -176,18 +188,17 @@ test("the current Session selects a plan across instructions and isolates other 
   f.store.claimAgentTask("continue");
   assert.equal(call({action:"get"}).planId,first.planId);
   assert.equal(call({action:"get",planId:second.planId}).planId,second.planId);
-  assert.equal(call({...change,planId:first.planId}).revision,changed.revision);
-  assert.throws(() => call({...change,planId:second.planId}),{code:"CHECKLIST_OPERATION_CONFLICT"});
-  assert.throws(() => call({...change,planId:second.planId,expectedRevision:second.revision,
-    operationId:"wrong-item"}),{code:"CHECKLIST_ITEM_NOT_FOUND"});
-  assert.throws(() => call({...change,planId:first.planId,operationId:"outdated"}),{code:"CHECKLIST_STALE_REVISION"});
+  assert.equal(call({...change,planId:first.planId},"advance-first").steps[0].status,"inProgress");
+  assert.throws(() => call({...change,planId:second.planId},"advance-first"),{code:"CHECKLIST_OPERATION_CONFLICT"});
+  assert.throws(() => call({...change,planId:second.planId}),{code:"CHECKLIST_ITEM_NOT_FOUND"});
+  assert.throws(() => call({...change,planId:first.planId,expectedRevision:1}),{code:"TOOL_ARGUMENT_SCHEMA_INVALID"});
   assert.equal(f.service.read(logicalSessionId).planId,second.planId);
   assert.equal(f.service.read(logicalSessionId).closed,false);
   assert.equal(f.service.read(legacySessionId, {planId:first.planId}), null);
   const child = f.store.createWorkerSession({projectId:f.task.project_id,parentWorkerSessionId:logicalSessionId,
     mainAgentId:f.task.role_id,title:"Child"});
   assert.equal(f.service.read(child.id, {planId:first.planId}), null);
-  assert.throws(() => f.service.mutate(child.id, {...change,planId:first.planId}),{code:"CHECKLIST_NOT_FOUND"});
+  assert.throws(() => f.service.mutate(child.id, {...change,planId:first.planId,operationId:"cross",expectedRevision:0}),{code:"CHECKLIST_NOT_FOUND"});
   assert.equal(f.service.repository.runtime(first.planId).budgetSessionId,logicalSessionId);
   assert.equal(f.service.repository.runtime(first.planId).sourceOperationId,"original");
 });
@@ -237,6 +248,9 @@ test("SQLite reopen retains progress and dedup receipts without any continuation
   const value = f.service.read(f.task.id), command = { action: "status", planId: value.planId, itemId: value.steps[0].stepId,
     status: "completed", operationId: "durable-completion", expectedRevision: value.revision };
   f.update(command);
+  const dispatched = { context: sessionToolTestContext(f.store, {sessionId:f.task.id,providerBindingId:f.context.bindingId}),
+    invocationId:"persistent-add",arguments:{ action:"add",planId:value.planId,steps:[{text:"Persist"}] } };
+  const receipt = executeChecklistTool(f.service, dispatched);
   // A second real connection exercises durable state rather than a JS cache.
   const reopened = new CorptieStore({ dbPath, configPath: "/unused-checklist-reopened-config", manageProcessEnvironment: false });
   await reopened.initialize({ resolveDataPath: false }); t.after(() => reopened.close());
@@ -244,6 +258,10 @@ test("SQLite reopen retains progress and dedup receipts without any continuation
   assert.equal(service.read(f.task.id).completedCount, 1);
   assert.equal(service.read(f.task.id).steps[0].assignment.workerSessionId, child.id);
   assert.equal(service.mutate(f.task.id, command, f.context).receipt.revision, 3);
+  const replay = executeChecklistTool(service, dispatched);
+  assert.equal(replay.replayed,true);
+  assert.deepEqual(replay.affectedItemIds,receipt.affectedItemIds);
+  assert.equal(replay.totalSteps,4);
   assert.equal(reopened.selectAll("SELECT * FROM execution_checklist_continuations").length, 0);
 });
 
@@ -280,8 +298,7 @@ test("desktop HTTP mutations require local user authority and preview remains re
 test("model tool creates through authenticated binding and returns bounded remaining pages", async t => {
   const f = await fixture(t);
   const metadata = sessionToolTestContext(f.store, { sessionId: f.logical.logicalSessionId, providerBindingId: f.context.bindingId });
-  const response = executeChecklistTool(f.service, { context: metadata, arguments: { action: "create", expectedRevision: 0,
-    operationId: "tool-create", steps: Array.from({ length: 100 }, (_, index) => ({ text: `Project ${index}` })) } });
+  const response = executeChecklistTool(f.service, { context: metadata, invocationId: "tool-create", arguments: { action: "create", steps: Array.from({ length: 100 }, (_, index) => ({ text: `Project ${index}` })) } });
   assert.equal(response.totalSteps, 100); assert.equal(response.checklist.steps.length, 8);
   assert.equal(response.remaining.length, 8); assert.equal(response.checklist.authorizationRef, undefined);
   const page = executeChecklistTool(f.service, { context: metadata, arguments: { action: "get", offset: 20, limit: 10 } });
@@ -462,4 +479,151 @@ test("completing a checklist leaves the Session and its queued message intact wi
   assert.equal(f.store.getLogicalSession(f.logical.logicalSessionId).archived,false);
   assert.equal(f.store.getAgentTask("next").status,"queued");
   assert.equal(f.store.selectOne("SELECT current_plan_id FROM execution_checklists WHERE worker_session_id=?",[f.task.id]).current_plan_id,plan.planId);
+});
+
+function boundTool(f) {
+  const context = sessionToolTestContext(f.store, {sessionId:f.logical.logicalSessionId,providerBindingId:f.context.bindingId});
+  return (args,invocationId) => executeChecklistTool(f.service,{context,arguments:args,invocationId});
+}
+
+test("independent tool creation ignores historical plan counters and only replace retires its exact target", async t => {
+  const f = await fixture(t), tool = boundTool(f);
+  let plan = f.create().checklist;
+  for (const revision of [378,394,28,548]) {
+    plan.revision = revision;
+    f.service.save(plan);
+    const previous = plan.planId;
+    const created = tool({action:"create",steps:[{text:"独立工作"}]});
+    assert.notEqual(created.checklist.planId,previous);
+    assert.equal(tool({action:"get",planId:previous}).checklist.closed,false);
+    plan = f.service.read(f.task.id);
+    assert.equal(plan.planId, created.checklist.planId);
+    assert.doesNotMatch(JSON.stringify(created),/"(?:revision|executionRevision|generation|operationId|receipt|stepId)"/);
+  }
+  const replaced = tool({action:"replace",planId:plan.planId,steps:[{text:"替换"}],fixed:true});
+  assert.equal(tool({action:"get",planId:plan.planId}).checklist.closed,true);
+  assert.throws(()=>tool({action:"add",planId:plan.planId,steps:[{text:"迟到"}]}),{code:"CHECKLIST_CONTINUATION_RETIRED"});
+  assert.throws(()=>tool({action:"add",planId:replaced.checklist.planId,steps:[{text:"扩项"}]}),{code:"CHECKLIST_FIXED_SCOPE"});
+  assert.throws(()=>tool({action:"get",planId:"missing"}),{code:"CHECKLIST_NOT_FOUND"});
+});
+
+test("host dispatches, no-ops and interleaved item changes never duplicate or resurrect items", async t => {
+  const f = await fixture(t), tool = boundTool(f);
+  const initial = tool({action:"create",steps:[{text:"A"}]});
+  const {planId} = initial.checklist;
+  const add = {action:"add", planId, steps:[{text:"同名"}],limit:1};
+  const one = tool(add, "one"), two = tool(add, "two");
+  const itemId = one.affectedItemIds[0];
+  assert.equal(one.checklist.steps.length,1);
+  assert.equal(one.item.itemId,itemId);
+  assert.notEqual(itemId,two.item.itemId);
+  const complete = {action:"status",planId,itemId,status:"completed",requiresUser:false,reason:"已完成"};
+  assert.equal(tool(complete).effect,"applied");
+  assert.equal(tool({...complete,itemId:two.item.itemId}).checklist.completedCount,2);
+  const changes = f.changes.length, revision = f.service.read(f.task.id).revision;
+  assert.equal(tool(complete).effect,"unchanged");
+  assert.equal(tool({...complete,status:"inProgress"}).item.status,"completed");
+  assert.equal(tool({action:"edit",planId,itemId,text:"同名"}).effect,"unchanged");
+  assert.equal(tool(add,"one").replayed,true);
+  assert.equal(f.changes.length,changes);
+  assert.equal(f.service.read(f.task.id).revision,revision);
+  assert.throws(()=>tool({...add,steps:[{text:"改写"}]},"one"),{code:"CHECKLIST_OPERATION_CONFLICT"});
+  assert.equal(tool({action:"edit",planId,itemId,condition:"新验收条件"}).item.status,"pending");
+  tool({action:"remove",planId,itemId});
+  assert.throws(()=>tool(complete),{code:"CHECKLIST_ITEM_NOT_FOUND"});
+  const replay = tool(add,"one");
+  assert.equal(replay.totalSteps,2);
+  assert.equal(replay.item,undefined);
+  assert.deepEqual(replay.affectedItemIds,[itemId]);
+  assert.equal(tool({action:"get"}).checklist.steps[1].status,"completed");
+});
+
+test("atomic add validates the entire array, dependencies, maximum size and Unicode text", async t => {
+  const f = await fixture(t), tool = boundTool(f);
+  const {planId,steps} = tool({action:"create",steps:[{text:"一".repeat(2000)}]}).checklist;
+  const add = steps => tool({action:"add",planId,steps,limit:1});
+  assert.throws(()=>add([{text:"B"},{text:"C",dependsOnStepIds:["outside"]}]),{code:"CHECKLIST_INVALID_DEPENDENCY"});
+  assert.throws(()=>add([{text:"B"},{text:"字".repeat(2001)}]),{code:"CHECKLIST_INVALID_TEXT"});
+  assert.equal(tool({action:"get"}).totalSteps,1);
+  const batch = add(Array.from({length:199},(_,i)=>({text:String(i),dependsOnStepIds:[steps[0].itemId]})));
+  assert.equal(batch.totalSteps,200);
+  assert.equal(batch.affectedItemIds.length,199);
+  assert.equal(batch.checklist.steps.length,1);
+  assert.throws(()=>add([{text:"多余"}]),{code:"CHECKLIST_TOO_MANY_ITEMS"});
+  const tail = tool({action:"get",planId,offset:199,limit:50});
+  assert.equal(tail.nextOffset,null);
+  const itemId = tail.checklist.steps[0].itemId;
+  assert.equal(itemId,batch.affectedItemIds.at(-1));
+  assert.throws(()=>tool({action:"status",planId,itemId,status:"completed"}),{code:"CHECKLIST_PREREQUISITES_PENDING"});
+  assert.throws(()=>tool({action:"edit",planId,itemId:steps[0].itemId,dependsOnStepIds:[itemId]}),{code:"CHECKLIST_DEPENDENCY_CYCLE"});
+  tool({action:"status",planId,itemId:steps[0].itemId,status:"completed"});
+  const result = tool({action:"status",planId,itemId,status:"completed",requiresUser:false});
+  assert.equal(result.item.itemId,itemId);
+  assert.equal(result.checklist.completedCount,2);
+  assert.equal(result.remainingCount,198);
+  assert.equal(result.remaining.length,8);
+});
+
+test("fixed and paused tool plans retain ordering, scope and the user's stop across writes",async t=>{
+  const f=await fixture(t),tool=boundTool(f);
+  const {planId,steps}=tool({action:"create",fixed:true,steps:[{text:"A"},{text:"B"}]}).checklist;
+  const status=(item,status)=>tool({action:"status",planId,itemId:item.itemId,status});
+  for(const state of ["inProgress","completed"])
+    assert.throws(()=>status(steps[1],state),{code:"CHECKLIST_PREREQUISITES_PENDING"});
+  f.service.control(f.task.id,{action:"pause",planId,expectedRevision:f.service.read(f.task.id).revision},{authenticated:true});
+  assert.equal(status(steps[0],"completed").checklist.continuation.state,"paused_user");
+  assert.throws(()=>tool({action:"replace",planId,steps:[{text:"C"}]}),{code:"CHECKLIST_FIXED_SCOPE"});
+  const auth=sessionToolTestContext(f.store,{sessionId:f.task.id,providerBindingId:f.context.bindingId});
+  assert.throws(()=>executeChecklistTool(f.service,{context:{...auth,metadata:{...auth.metadata,providerBindingId:"retired"}},
+    arguments:{action:"get",planId}}),{code:"CHECKLIST_SESSION_LEASE_CHANGED"});
+  assert.equal(f.service.read(f.task.id).completedCount,1);
+});
+
+// Synthetic requests match the aggregate action and error counts, not the
+// exact pairing of each action and cause. No production data is replayed.
+test("the 51 historical checklist failures map to explicit outcomes on the new contract",async t=>{
+  const f=await fixture(t), tool=boundTool(f);
+  const validate=new Ajv({strict:false}).compile(executionChecklistDynamicTools[0].inputSchema);
+  const steps=[{text:"检查"},{text:"验收"}];
+  let accepted=0, rejected=0;
+  const accept=args=>{
+    assert.equal(validate(args),true,JSON.stringify(args));
+    const result=tool(args);
+    accepted++;
+    return result;
+  };
+  const invalid=args=>{assert.equal(validate(args),false);rejected++;};
+  const original=f.create().checklist;
+  const planId=original.planId,itemId=original.steps[0].stepId;
+  for(const revision of [378,394,28,548]){
+    const previous=f.service.read(f.task.id);
+    previous.revision=revision;
+    f.service.save(previous);
+    accept({action:"create",steps});
+  }
+  for(let i=0;i<5;i++) accept({action:"create",steps});
+  invalid({action:"create",steps:[{text:"旧字段",phase:"verification"}]});
+  const add={action:"add",planId,steps:[{text:"追加"}]};
+  const status={action:"status",planId,itemId,status:"inProgress"};
+  for(let i=0;i<12;i++){
+    const result=accept({...status,reason:"继续 "+i});
+    assert.equal(result.checklist.planId,planId);
+  }
+  for(let limit=1;limit<=13;limit++) accept({...(limit<=10 ? add : status),limit});
+  invalid({...status,limit:100});
+  for(let i=0;i<5;i++) accept({...status,requiresUser:false,status:i%2?"pending":"inProgress"});
+  for(let size=1;size<=5;size++) accept({...add,steps:Array.from({length:size},()=>({text:"追加"}))});
+  const before=tool(add).item;
+  tool(add);
+  accept({...status,itemId:before.itemId});
+  const fixed=tool({action:"create",fixed:true,steps}).checklist;
+  for(const state of ["inProgress","completed"]){
+    assert.throws(()=>tool({...status,planId:fixed.planId,itemId:fixed.steps[1].itemId,status:state}),
+      {code:"CHECKLIST_PREREQUISITES_PENDING"});
+    rejected++;
+  }
+  accept({...status,status:"completed",reason:"目检完成"});
+  const another=accept(add);
+  assert.notEqual(another.item.itemId,before.itemId);
+  assert.deepEqual({accepted,rejected},{accepted:47,rejected:4});
 });

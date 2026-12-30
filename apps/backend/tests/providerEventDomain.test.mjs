@@ -689,3 +689,20 @@ test("single reader and writer terminal latency with and without a concurrent de
         openP95Ms: p95("open"), readQueueP95Ms: p95("readQueue") }));
     }
   });
+
+test("a lost response can only be settled by its original action and a replay receipt",async t=>{
+  const {store,binding}=await fixture(t);
+  await store.ingestProviderEvent(event("turn.started"));
+  const entry={...binding,turnId:"turn:one"};
+  const put=(status,data)=>store.saveProviderToolResults(entry,[{id:"wrapped",type:"commandExecution",turnId:entry.turnId,
+    status,text:"receipt",rawMetadataJSON:JSON.stringify({toolExecution:{name:"corptie_execution_checklist_manage",
+      schemaVersion:1,toolId:"wrapped",status,checklist:{action:"add",...data}}})}]);
+  const errorCode="CHECKLIST_RESPONSE_LOST";
+  assert.equal((await put("failed",{errorCode})).saved,1);
+  const settled={replayed:true,previousErrorCode:errorCode,completedCount:1,totalSteps:2};
+  assert.equal((await put("completed",{...settled,replayed:false})).saved,0);
+  assert.equal((await put("completed",{...settled,action:"status"})).saved,0);
+  assert.equal((await put("completed",settled)).saved,1);
+  assert.equal((await store.getSessionItem(entry.sessionId,"wrapped")).status,"completed");
+  assert.equal((await put("failed",{errorCode})).saved,0);
+});

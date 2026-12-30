@@ -38,7 +38,7 @@ export function createHostToolCatalog({
     ...(verificationBudgetService ? [{ id: "verification", domainRevision: "3", tools: verificationBudgetDynamicTools,
       authorizeDiscover: hasBoundWorkerSession,
       execute: input => callVerificationBudgetTool(verificationBudgetService, input) }] : []),
-    { id: "execution-checklist", domainRevision: "3", tools: executionChecklistDynamicTools,
+    { id: "execution-checklist", domainRevision: "4", tools: executionChecklistDynamicTools,
       authorizeDiscover: hasBoundWorkerSession,
       execute: input => callExecutionChecklistTool(executionChecklistService, input) },
     { id: "mailbox", tools: sessionMailboxDynamicTools,
@@ -131,6 +131,7 @@ export function createHostToolCatalog({
     },
     {
       id: "context-read",
+      domainRevision: "2",
       tools: contextReadDynamicTools,
       execute: (input) => callContextReadDynamicTool(contextReadService, input)
     },

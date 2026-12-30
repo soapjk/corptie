@@ -316,7 +316,7 @@ export class HostToolCatalog {
       error.tool = registered.canonicalName;
       throw error;
     }
-    validateArguments(registered.definition.inputSchema, input.arguments ?? {});
+    validateArguments(registered.definition.inputSchema, input.arguments ?? {}, registered.canonicalName);
     return registered.execute({ ...input, tool: registered.canonicalName, arguments: input.arguments ?? {} });
   }
 
@@ -477,13 +477,19 @@ function normalizedExposure(value) {
   return exposure;
 }
 
-function validateArguments(schema, value) {
+function validateArguments(schema, value, tool) {
   const issues = Object.freeze(validateSchema(schema, value));
   if (issues.length === 0) return;
-  const error = catalogError(
-    "TOOL_ARGUMENT_SCHEMA_INVALID",
-    `Tool arguments contain ${issues.length} schema violation${issues.length === 1 ? "" : "s"}.`
-  );
+  const details = issues.slice(0, 3).map(issue => `${issue.path.slice(0, 160)} ${issue.message}`).join(". ");
+  let hint = "";
+  if (tool === "corptie_execution_checklist_manage") {
+    hint = " Refresh execution-checklist. Omit version and operation fields. Use steps for create/add and replace for a named plan.";
+  } else if (tool?.startsWith("corptie_automations_") && value?.task_id !== undefined) {
+    hint = " Use automation_id for the target Automation.";
+  } else if (tool === "corptie_context_read" && value?.section === "checklist") {
+    hint = " Read checklist on workerSession with a TaskSession ID.";
+  }
+  const error = catalogError("TOOL_ARGUMENT_SCHEMA_INVALID", details + hint);
   error.path = issues[0]?.path ?? "$";
   error.issues = issues;
   error.statusCode = 400;

@@ -1421,13 +1421,15 @@ test("a fixed design checklist can finish visual review and archive without a ve
   const {checklist:plan} = await f.checklists.mutate(f.task.id,{action:"create",fixed:true,operationId:"design",expectedRevision:0,
     steps:[{text:"设计"},{text:"目检浅色与深色"},{text:"归档"}]},
     {model:true,logicalSessionId:f.logicalId,turnId:"design",bindingId:f.route.activeBinding.bindingId});
-  const complete = (item, revision, reason = "") => tool({action:"status",planId:plan.planId,
-    operationId:"done:"+item.stepId,expectedRevision:revision,itemId:item.stepId,status:"completed",reason});
-  const first = await complete(plan.steps[0],plan.revision);
-  const review = await complete(plan.steps[1],first.receipt.revision,"浅色与深色布局均已目检");
+  const complete = (item, reason = "") => tool({action:"status",planId:plan.planId,
+    itemId:item.stepId,status:"completed",reason});
+  const first = await complete(plan.steps[0]);
+  assert.equal(first.effect,"applied");
+  assert.equal(first.receipt,undefined);
+  const review = await complete(plan.steps[1],"浅色与深色布局均已目检");
   assert.equal(review.checklist.steps[1].reason,"浅色与深色布局均已目检");
   assert.equal(review.checklist.steps[1].completionEvidence,undefined);
-  const archived = await complete(plan.steps[2],review.receipt.revision);
+  const archived = await complete(plan.steps[2]);
   await f.flush();
   assert.equal(archived.checklist.lifecycle,"completed");
   assert.equal((await f.repository.runtime(plan.planId)).state,"completed");
@@ -1453,8 +1455,9 @@ test("answer, verification and automation wake-up keep the same plan even when a
     run:async()=>{ launches++; return {stdout:"ok",stderr:""}; }});
   const run = executionId => callVerificationBudgetTool(budget,{context,arguments:{
     action:"run",executionId,developmentComplete:true,commands:[{file:"check",args:[]}]}});
-  const changed = (await tool({action:"status",planId:checklist.planId,itemId:checklist.steps[0].stepId,
-    status:"completed",operationId:"answer:done",expectedRevision:checklist.revision})).checklist;
+  const changed = (await tool({action:"status",planId:checklist.planId,itemId:checklist.steps[0].itemId,
+    status:"completed"})).checklist;
+  assert.equal(changed.completedCount,1);
   const other = await f.create([{text:"Other verification"}],{turnId:"answer",sourceOperationId:"answer"});
   await f.checklists.control(f.task.id,{action:"pause",planId:other.planId,expectedRevision:other.revision},{authenticated:true});
   const paused = (await tool({action:"get",planId:other.planId})).checklist;
@@ -1466,13 +1469,13 @@ test("answer, verification and automation wake-up keep the same plan even when a
   assert.equal((await f.repository.runtime(other.planId)).verification,undefined);
   f.store.updateAgentTask("answer",{status:"completed"});
   start("wakeup",{type:"scheduled_session_task",triggerKind:"process"});
-  const finish = {action:"status",status:"completed",reason:"check passed",operationId:"wake:finish"};
-  const command = {...finish,planId:plan.planId,itemId:plan.steps[1].stepId,expectedRevision:changed.revision};
+  const finish = {action:"status",status:"completed",reason:"check passed"};
+  const command = {...finish,planId:plan.planId,itemId:changed.steps[1].itemId};
   const completed = await tool(command);
   assert.equal(completed.checklist.completedCount,2);
   assert.equal(completed.checklist.steps[1].reason,"check passed");
   assert.equal(completed.checklist.steps[1].completionEvidence,undefined);
-  assert.deepEqual((await tool(command)).receipt,completed.receipt);
+  assert.equal((await tool(command)).effect,"unchanged");
   assert.equal((await tool({action:"get"})).checklist.planId,other.planId);
   assert.equal((await f.checklists.read(f.task.id,{planId:other.planId})).completedCount,0);
   assert.equal(launches,1);

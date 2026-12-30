@@ -45,7 +45,9 @@ export function createClaudeTimelineWriter({ maxItems, emitProviderEvent }) {
     if (appendedItem.toolUseId) {
       appendedItem.rawMetadataJSON = withToolExecutionMetadata(
         appendedItem.rawMetadataJSON,
-        toolExecutionForItem(appendedItem, { input: item.canonical?.toolInput ?? appendedItem.text })
+        toolExecutionForItem(appendedItem, {
+          native: { tool: item.title }, input: item.canonical?.toolInput ?? appendedItem.text, result: item.toolResult
+        })
       );
     }
     appendedItem.rawMetadataJSON = withChangeSetMetadata(

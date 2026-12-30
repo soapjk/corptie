@@ -832,8 +832,8 @@ export class CorptieStore {
     return this.timelineReadRepository.readContextConversationPage(sessionId, options);
   }
 
-  readContextMessageChunk(sessionId, itemId, offset = 0, length = 2000) {
-    return this.timelineReadRepository.readContextMessageChunk(sessionId, itemId, offset, length);
+  readContextMessageChunk(sessionId, itemId, offset = 0, length = 2000, withContentTag = false) {
+    return this.timelineReadRepository.readContextMessageChunk(sessionId, itemId, offset, length, withContentTag);
   }
 
   listSessionTitleIdentities() {

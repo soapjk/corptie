@@ -115,7 +115,16 @@ export function createProviderEventDomain(store, { terminal }) {
     for (const item of items) {
       const row = existing.get(item.id);
       if (row && (row.binding_id !== entry.bindingId || row.turn_id !== entry.turnId || row.type !== item.type
-          || ["completed", "failed", "cancelled"].includes(row.status))) continue;
+          || ["completed", "cancelled"].includes(row.status))) continue;
+      if (row?.status === "failed") {
+        if (item.status !== "completed" || !item.rawMetadataJSON?.includes('"previousErrorCode"')) continue;
+        const receipt = JSON.parse(item.rawMetadataJSON).toolExecution?.checklist;
+        if (!receipt?.replayed || receipt.previousErrorCode !== "CHECKLIST_RESPONSE_LOST") continue;
+        const original = store.selectOne(`SELECT json_extract(raw_metadata_json,'$.toolExecution.checklist') AS detail
+          FROM session_items WHERE session_id=? AND id=? AND json_valid(raw_metadata_json)`, [entry.sessionId, item.id]);
+        const failure = JSON.parse(original?.detail ?? "null");
+        if (failure?.errorCode !== receipt.previousErrorCode || failure.action !== receipt.action) continue;
+      }
       if (probe) return;
       const settled = ["completed", "failed", "cancelled"].includes(turn.execution_status);
       if (projector.persistItem(entry.sessionId, { ...item, turnStatus: settled ? turn.execution_status : "inProgress" },

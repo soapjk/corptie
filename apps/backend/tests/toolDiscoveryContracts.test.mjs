@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { executionChecklistDynamicTools } from "../src/application/executionChecklistDynamicTools.mjs";
+import { contextReadDynamicTools } from "../src/application/contextReadDynamicTools.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import { artifactDynamicTools } from "../src/application/artifactDynamicTools.mjs";
 import { memoryDynamicTools } from "../src/application/memoryDynamicTools.mjs";
@@ -42,6 +44,8 @@ test("Role management discovers the existing canonical tool without adding anoth
 });
 
 const domains = {
+  "execution-checklist": executionChecklistDynamicTools,
+  "context-read": contextReadDynamicTools,
   artifacts: artifactDynamicTools,
   collaboration: collaborationDynamicTools,
   "task-acceptance": taskAcceptanceDynamicTools,
@@ -193,4 +197,22 @@ test("schema validation aggregates missing, enum, range, combination, and unknow
     assert.ok(paths.has("$.unexpected"));
     return true;
   });
+});
+
+test("checklist discovery starts with a read and outdated argument shapes fail before execution",async () => {
+  const catalog = catalogFixture();
+  const [tool] = catalog.domainContract({},"execution-checklist").tools;
+  assert.deepEqual(tool.minimalExample,{action:"get"});
+  assert.doesNotMatch(JSON.stringify(tool),/expectedRevision|operationId/);
+  const call = args => catalog.execute({tool:tool.canonicalName,arguments:args});
+  for (const args of [{action:"add",planId:"p",text:"bad"}, {action:"get",expectedRevision:12},
+    {action:"move",itemId:"a",planId:"p",position:2,operationId:"model"}, {action:"create",steps:[{text:"x"}],planId:"p"}])
+    await assert.rejects(call(args),{code:"TOOL_ARGUMENT_SCHEMA_INVALID",message:/Refresh execution-checklist/});
+  const action = {action:"status",planId:"p",itemId:"i",status:"completed",requiresUser:false};
+  assert.deepEqual(await call(action),action);
+  await assert.rejects(catalog.execute({tool:"corptie_automations_get",arguments:{task_id:"wrong"}}),
+    {code:"TOOL_ARGUMENT_SCHEMA_INVALID",message:/automation_id/});
+  const channel = catalog.domainContract({},"collaboration").tools.find(tool=>tool.canonicalName==="corptie_collaboration_channel_get");
+  assert.ok(channel);
+  await catalog.execute({tool:channel.canonicalName,arguments:channel.minimalExample});
 });

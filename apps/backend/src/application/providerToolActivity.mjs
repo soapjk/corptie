@@ -16,7 +16,7 @@ function execution(item) {
 
 // Carry the start time and input across sparse progress/result snapshots.
 // Only the timeline representation crosses the Store boundary.
-function toolItem(event, previous, finished) {
+function toolItem(event, previous, finished, recovery) {
   const item = event.payload.item;
   const createdAt = previous?.createdAt ?? item.createdAt ?? event.occurredAt ?? event.receivedAt;
   const status = !finished ? "running" : event.type === "tool.failed" || item.status === "failed"
@@ -29,11 +29,16 @@ function toolItem(event, previous, finished) {
     createdAt, status };
   const current = execution(item), prior = execution(previous);
   const tool = toolExecutionForItem(result, {
+    native: item, current, prior,
     metrics: finished ? { durationMs: current?.durationMs ?? item.durationMs, exitCode: current?.exitCode ?? item.exitCode } : {},
     input: prior?.input ?? current?.input ?? item.command ?? item.arguments ?? (!finished ? item.text : null),
     result: current?.result ?? (finished ? item.aggregatedOutput ?? item.result ?? item.output ?? item.error ?? item.text : null)
   });
   if (tool) {
+    if (tool.checklist) {
+      if (tool.checklist.errorCode) result.status = tool.status = "failed";
+      if (recovery) tool.checklist = { ...tool.checklist, previousErrorCode: recovery.errorCode };
+    }
     result.toolExecution = { ...tool, startedAt: createdAt, ...(finished && { endedAt: event.occurredAt ?? event.receivedAt }) };
     result.rawMetadataJSON = withToolExecutionMetadata(result.rawMetadataJSON, result.toolExecution);
   }
@@ -77,7 +82,7 @@ export class ProviderToolActivity {
     if (!turn && this.turns.size >= 512) this.turns.delete(this.turns.keys().next().value);
     const { sessionId, logicalSessionId, providerId, providerSessionId, bindingId, routingVersion } = binding;
     this.turns.set(key, { binding: { sessionId, logicalSessionId, providerId, providerSessionId, bindingId, routingVersion },
-      turnId: event.turnId, items: new Map(), finished: new Set(), bytes: 0 });
+      turnId: event.turnId, items: new Map(), finished: new Map(), bytes: 0 });
   }
 
   reference(providerId, providerSessionId) {
@@ -110,10 +115,16 @@ export class ProviderToolActivity {
     const event = normalizeProviderEvent(input);
     const finished = event.type === "tool.completed" || event.type === "tool.failed";
     const previous = turn.items.get(item.id);
-    if (turn.finished.has(item.id)) return { status: "duplicate" };
+    const failure = turn.finished.get(item.id);
+    if (turn.finished.has(item.id)) {
+      // Only a receipt for the same call in this bound Turn can settle a lost response.
+      const receipt = failure && event.type === "tool.completed" && execution(item)?.checklist;
+      if (!receipt?.replayed || receipt.action !== failure.action || item.status !== "completed")
+        return { status: "duplicate" };
+    }
     // Codex uses repeated item/started for progress, and can refine a tool
     // into a file change once the diff arrives.
-    const next = toolItem(event, previous?.item, finished);
+    const next = toolItem(event, previous?.item, finished, failure);
     const bytes = Buffer.byteLength(JSON.stringify(next));
     if (bytes > maxBatchBytes || (!previous && turn.items.size >= maxTools)) return null;
     const size = turn.bytes - (previous?.bytes ?? 0);
@@ -122,8 +133,9 @@ export class ProviderToolActivity {
     turn.items.set(item.id, { item: next, bytes });
     turn.bytes = size + bytes;
     if (!finished) return { status: "live" };
-    turn.finished.add(item.id);
-    if (turn.finished.size > 4096) turn.finished.delete(turn.finished.values().next().value);
+    const detail = next.toolExecution?.checklist;
+    turn.finished.set(item.id, detail?.errorCode === "CHECKLIST_RESPONSE_LOST" ? detail : null);
+    if (turn.finished.size > 4096) turn.finished.delete(turn.finished.keys().next().value);
     const { toolExecution, ...stored } = next;
     const committed = this.enqueue(turn, stored, bytes);
     return new PendingToolWrite(committed);
@@ -155,7 +167,9 @@ export class ProviderToolActivity {
       batch.reject(error);
     }).finally(() => {
       for (const item of batch.items) {
-        turn.bytes -= turn.items.get(item.id)?.bytes ?? 0;
+        const current = turn.items.get(item.id);
+        if (current?.item.rawMetadataJSON !== item.rawMetadataJSON) continue;
+        turn.bytes -= current.bytes;
         turn.items.delete(item.id);
       }
       if (turn.writing === settled) turn.writing = null;

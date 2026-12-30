@@ -65,7 +65,7 @@ async function fixture(t, providerId) {
           "x-corptie-mcp-binding-proof": collaborationMcpEnvironment({ metadata: { providerBindingId: bindingId } }).CORPTIE_MCP_BINDING_PROOF,
           "x-corptie-provider-binding-id": overrides.bindingId ?? bindingId
         } }, response: {}, url: new URL("http://localhost/internal/session/tool"), toolHostService: host,
-        readJson: async () => ({ tool, arguments: args, metadata: { logicalSessionId: "forged" } }),
+        readJson: async () => ({ tool, arguments: args, invocationId: overrides.invocationId, metadata: { logicalSessionId: "forged" } }),
         sendJson: (_, status, result) => status === 200 ? resolve(result) : reject(Object.assign(new Error(result.error), { code: result.code })),
         errorStatus: error => error.statusCode ?? 403
       });
@@ -121,14 +121,28 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky", "antigra
     assert.notEqual(f.sessionId, f.task.id);
     assert.deepEqual(await f.invoke("corptie_project_code_snapshot"), { logicalSessionId: f.task.id, cancelled: false });
     assert.deepEqual(await f.invoke("corptie_list_workspaces"), { logicalSessionId: f.task.id, workerSessionId: f.task.id });
+    const effects = [];
+    f.host.assertExecutionAllowed = ({executionEffect}) => effects.push(executionEffect);
     const plan = await f.invoke("corptie_execution_checklist_manage", { action: "get" });
     assert.equal(plan.checklist.lifecycle, "not_created");
-    const checklist = args => f.invoke(TOOL_RESTRICTED_GATEWAY, { tool:"corptie_execution_checklist_manage", arguments:args });
-    const create = { action:"create", operationId:"create", expectedRevision:0, fixed:true };
+    const checklist = (args,invocationId) => f.invoke(TOOL_RESTRICTED_GATEWAY,
+      {tool:"corptie_execution_checklist_manage",arguments:args},{invocationId});
+    await checklist({action:"get"});
+    await assert.rejects(checklist({action:"invalid"}),{code:"TOOL_ARGUMENT_SCHEMA_INVALID"});
+    assert.deepEqual(effects,["read","read","write"]);
+    const create = { action:"create", fixed:true };
+    await assert.rejects(checklist({...create,steps:[{text:"Old"}],expectedRevision:0,operationId:"old"}),
+      {code:"TOOL_ARGUMENT_SCHEMA_INVALID"});
     await assert.rejects(checklist({...create,steps:[{text:"Check",phase:"verification"}]}), {code:"TOOL_ARGUMENT_SCHEMA_INVALID"});
-    const { checklist: created } = await checklist({...create, steps:[{text:"目检设计稿"}]});
+    const creation = {...create, steps:[{text:"目检设计稿"}]};
+    const { checklist: created } = await checklist(creation,"first-dispatch");
+    const duplicate = await checklist(creation,"first-dispatch");
+    assert.equal(duplicate.checklist.planId,created.planId);
+    assert.equal(duplicate.replayed,true);
+    assert.equal(effects.at(-1),"write");
     assert.equal(Object.hasOwn(created.steps[0], "phase"), false);
-    const update = { action:"status", operationId:"finish", expectedRevision:created.revision, itemId:created.steps[0].stepId, status:"completed" };
+    assert.equal(created.revision, undefined);
+    const update = { action:"status", itemId:created.steps[0].itemId, status:"completed" };
     await assert.rejects(checklist(update), { code:"TOOL_ARGUMENT_SCHEMA_INVALID" });
     assert.equal((await checklist({...update,planId:created.planId})).checklist.completedCount, 1);
     const gateway = await f.invoke(TOOL_RESTRICTED_GATEWAY, {

@@ -853,10 +853,12 @@ for (const scenario of ["queued", "claimed", "legacy wait", "attempted", "pendin
 
 test("only the current scheduler enqueues when a lease expires during routing", async () => {
   const f = await fixture({ leaseMs: 100 });
-  let releaseRoutes;
-  const routeGate = new Promise((resolve) => { releaseRoutes = resolve; });
-  const route = async (logicalSessionId) => {
-    await routeGate;
+  const firstClaim = Promise.withResolvers(), secondClaim = Promise.withResolvers();
+  const routeGate = Promise.withResolvers();
+  const route = async (logicalSessionId, task) => {
+    const claim = task.leaseOwner === f.service.leaseOwner ? firstClaim : secondClaim;
+    claim.resolve(task.leaseOwner);
+    await routeGate.promise;
     const logical = f.store.getLogicalSession(logicalSessionId);
     return { sessionId: logical.legacySessionId, agentId: "agent:owner", binding: logical.activeBinding };
   };
@@ -887,12 +889,14 @@ test("only the current scheduler enqueues when a lease expires during routing", 
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
     f.advance(1_000);
+    // A single event-loop turn does not guarantee that the database Worker
+    // has claimed the lease. Advance time only while routing is suspended.
     const firstTick = f.service.tick();
-    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await Promise.race([firstClaim.promise, firstTick]), f.service.leaseOwner);
     f.advance(101);
     const secondTick = second.tick();
-    await new Promise((resolve) => setImmediate(resolve));
-    releaseRoutes();
+    assert.equal(await Promise.race([secondClaim.promise, secondTick]), second.leaseOwner);
+    routeGate.resolve();
     await Promise.all([firstTick, secondTick]);
 
     assert.equal(attempts, 1);
@@ -908,6 +912,7 @@ test("only the current scheduler enqueues when a lease expires during routing", 
     assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryCommitted").length, 1);
     assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryDeduplicated").length, 0);
   } finally {
+    routeGate.resolve();
     second.stop();
     await cleanup(f);
   }

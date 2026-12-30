@@ -652,6 +652,9 @@ export class OpenClackyManager {
           ...(context.metadata?.providerBindingId ? { providerBindingId: context.metadata.providerBindingId } : {})
         },
         tool,
+        ...(event.arguments?.tool === "corptie_execution_checklist_manage" && {
+          invocationId: JSON.stringify([event.turn_id ?? this.activeTurns.get(sessionId)?.turnId, callId])
+        }),
         arguments: event.arguments ?? {}
       });
       respond({ success: true, result });
