@@ -240,6 +240,84 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
+    func testTelegramSlowWheelKeepsLongReplyWhenHistoryBodyReplacesEstimate() async throws {
+        @MainActor final class Movement { var maximum: CGFloat = 0 }
+        let reply = row(id: "latest", text: String(repeating: "正在阅读最新的长回复。\n", count: 100), showsHeader: false)
+        let history = (0..<48).map { index in
+            row(id: "older-\(index)", text: String(repeating: "较早的长消息 \(index)。\n", count: 80), showsHeader: false)
+        }
+        func timeline(in view: NSView) -> TelegramTimelineTableView? {
+            if let table = view as? TelegramTimelineTableView { return table }
+            return view.subviews.lazy.compactMap { timeline(in: $0) }.first
+        }
+        for live in [false, true] {
+            let inset: CGFloat = live ? 32 : 0
+            func page(_ rows: [AppKitChatTimelineRow]) -> some View {
+                AppKitChatTimelineView(sessionID: "slow-history", rows: rows, scrollToBottomRevision: 0,
+                    followsLatest: .constant(false), onToggleExpansion: { _ in }, topClearance: inset,
+                    bottomClearance: 48, centersReadingLane: true)
+                    .frame(width: 520, height: 360)
+            }
+            let host = NSHostingView(rootView: page([reply]))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderBack(nil)
+            defer { window.orderOut(nil); window.contentView = nil }
+            await settleTimeline(in: window)
+            let scroll = try XCTUnwrap(timeline(in: host))
+            let list = try XCTUnwrap(scroll.documentView as? NSTableView)
+            let clip = scroll.contentView
+            clip.postsBoundsChangedNotifications = true
+            let replyTop = list.rect(ofRow: 1).maxY
+            XCTAssertGreaterThan(replyTop, 3 * clip.bounds.height)
+
+            // Supply the older page and cross the row boundary in one main
+            // turn so the previous reply is still waiting for its first body.
+            host.rootView = page(history + [reply])
+            window.layoutIfNeeded()
+            XCTAssertEqual(list.numberOfRows, history.count + 2)
+            let previous = try XCTUnwrap(scroll.optionalItem(at: 2))
+            clip.scroll(to: CGPoint(x: 0, y: replyTop - clip.bounds.height + inset - 1))
+            scroll.reflectScrolledClipView(clip)
+            window.layoutIfNeeded()
+            if live { scroll.scrollWillStartLiveScrolling() }
+            defer { if live { scroll.scrollDidEndLiveScrolling() } }
+            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+            let event = try XCTUnwrap(NSEvent(cgEvent: wheel))
+            let before = clip.bounds.minY
+            scroll.scrollWheel(with: event)
+            let target = clip.bounds.minY
+            let movement = Movement()
+            let observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                object: clip, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    movement.maximum = max(movement.maximum, abs(clip.bounds.minY - target))
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            window.layoutIfNeeded()
+            let estimate = list.rect(ofRow: 2)
+            XCTAssertGreaterThan(target, before + 1)
+            XCTAssertLessThan(target - before, MacSharedMessageTextCard.estimatedHeight)
+            XCTAssertEqual(list.row(at: CGPoint(x: clip.bounds.midX, y: clip.bounds.maxY - inset - 0.5)), 2)
+            XCTAssertFalse(previous.canBeAnchor)
+            XCTAssertTrue(scroll.item(at: 1).canBeAnchor)
+            let diffs = ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs]
+            await settleTimeline(in: window)
+            let growth = list.rect(ofRow: 2).height - estimate.height
+            XCTAssertGreaterThan(growth, 2 * clip.bounds.height)
+            XCTAssertTrue(previous.canBeAnchor)
+            XCTAssertLessThanOrEqual(movement.maximum, 1, "A correction followed by a snap back is still a jump")
+            XCTAssertEqual(clip.bounds.minY, target, accuracy: 1)
+            XCTAssertEqual(list.rect(ofRow: 1).maxY - clip.bounds.minY, replyTop - target, accuracy: 1)
+            XCTAssertEqual(ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs], diffs)
+            print("HISTORY_WHEEL live=\(live) step=\(target - before) growth=\(growth) maxExtra=\(movement.maximum)")
+        }
+    }
+
     func testContinuousTelegramWindowResizeWithHistory() async throws {
         let rows = (0..<160).map { index in
             row(id: "resize-\(index)", text: String(repeating: "消息正文与换行 ", count: 20 + index % 15))

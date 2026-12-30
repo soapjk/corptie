@@ -988,6 +988,12 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     var scheduleBodyCommit: (() -> Void)?
     private var bodyCommitPending = false
     var isPreparingBody: Bool { renderTask != nil || bodyCommitPending }
+    // The worker may already have replaced measuredLayout while the host still
+    // displays its initial estimate. A rewrite keeps the previous card height.
+    var hasEstimatedBodyHeight: Bool {
+        guard let displayed = mountedLayout.value else { return false }
+        return displayed.awaitingBody && displayed.cardHeight == 0
+    }
     private var renderTask: Task<Void, Never>?
     private var renderedRequest: ConversationMessageRenderer.Request?
     private var renderGeneration: UInt64 = 0

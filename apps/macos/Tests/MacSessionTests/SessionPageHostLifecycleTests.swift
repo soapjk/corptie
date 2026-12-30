@@ -1327,6 +1327,154 @@ import class TGUIKit.TableView
         XCTAssertFalse(probe.scroll.isAtBottom)
     }
 
+    // Opt in with local session IDs only. Read the same stored pages as the
+    // desktop client, then mount them under an isolated, unsubscribed page ID.
+    func testWheelFromLatestThroughRealHistory() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let ids = env["CORPTIE_REAL_SCROLL_SESSIONS"], !ids.isEmpty else {
+            throw XCTSkip("Set CORPTIE_REAL_SCROLL_SESSIONS to replay local sessions read-only.")
+        }
+        guard ChatTimelineFeatureFlags.current.fixtureMode == .standard,
+              CorptieAppEnvironment.isDevelopment else {
+            return XCTFail("Use the development test host with live subscriptions disabled.")
+        }
+        let transport = URLSession(configuration: .ephemeral)
+        defer { transport.invalidateAndCancel() }
+        for (index, id) in ids.split(separator: ",").enumerated() {
+            let parts = id.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2, UUID(uuidString: String(parts[1])) != nil else {
+                return XCTFail("Expected a local session ID")
+            }
+            let url = URL(string: "http://127.0.0.1:47321/sessions/")!.appending(component: String(id))
+            let (data, response) = try await transport.data(from: url.appending(path: "stored-snapshot"))
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                return XCTFail("Could not read stored history for sample \(index)")
+            }
+            var detail = try JSONDecoder().decode(UnifiedSessionSnapshotResponse.self, from: data).session
+            var pages = 1
+            while detail.hasMoreHistory == true, detail.items.count < ResidentTimelineWindow.itemBudget {
+                let cursor = try XCTUnwrap(SessionHistoryPageMerger.oldestHistoryItem(in: detail.items)?.id)
+                let earlier = url.appending(path: "history").appending(queryItems: [
+                    .init(name: "before", value: cursor), .init(name: "limit", value: "200")
+                ])
+                let page = try await SessionTimelineReadAPI.requestEarlierHistoryPage(
+                    at: earlier, urlSession: transport, errorMessage: { _ in nil })
+                detail.items = try XCTUnwrap(SessionHistoryPageMerger.prepend(
+                    pageItems: page.items, to: detail.items, requestedBeforeID: cursor))
+                detail.hasMoreHistory = page.hasMoreHistory
+                detail.historyItemsCount = page.historyItemsCount
+                if page.hasMoreHistory == true, SessionHistoryPageMerger.oldestHistoryItem(in: detail.items)?.id == cursor {
+                    return XCTFail("History did not advance")
+                }
+                pages += 1
+            }
+            let latest = try XCTUnwrap(detail.items.last { $0.type == "agentMessage" && $0.presentationRole == "final_answer" })
+            print("REAL_HISTORY sample=\(index) pages=\(pages) items=\(detail.items.count) turns=\(detail.turnCount) latestChars=\(latest.text.count)")
+            try await scrollFromLatest(in: detail, latestID: latest.id, sample: index)
+        }
+    }
+
+    private func scrollFromLatest(in detail: SessionTimelineSnapshot, latestID: String, sample: Int) async throws {
+        let id = "read-only-replay-" + UUID().uuidString
+        let (inputs, _, client, timeline) = makeInputs(richToolbar: true, sessionID: id)
+        client.markBackendConnectedFromSessionStream()
+        timeline.apply(detail)
+        inputs.resume()
+        let host = NSHostingView(rootView: SessionConversationSurface(sessionId: id,
+            presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
+            backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
+            topChromeClearance: 32, renderInputs: inputs))
+        let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 720, height: 640),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer {
+            inputs.retire()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+            SessionTimelineRepository.shared.remove(id)
+        }
+        await settle()
+        let probe = try transcript(in: host)
+        let table = probe.table, scroll = probe.scroll, clip = scroll.contentView
+        for _ in 0..<60 {
+            await settle()
+            window.layoutIfNeeded()
+            if table.numberOfRows > 4, scroll.optionalItem(at: 1)?.canBeAnchor == true,
+               !table.dockViews(AppKitSharedMessageTextCell.self).contains(where: { $0.isPreparingBody }) { break }
+        }
+        probe.assertBottom()
+        // A child report can follow the final answer. Keep it in the timeline
+        // and scroll through it from the real bottom, without seeking the reply.
+        let reply = try XCTUnwrap(scroll.item(stableId: "message:" + latestID),
+                                  "Missing latest answer in sample \(sample)")
+        let replyRow = try XCTUnwrap(scroll.index(of: reply))
+        let replyFrame = table.rect(ofRow: replyRow)
+        let start = probe.bottom
+        print("REAL_START sample=\(sample) offset=\(start) viewport=\(clip.bounds.height) replyRow=\(replyRow) replyHeight=\(replyFrame.height) rows=\(table.numberOfRows)")
+
+        // Use only wheel input. Track the same rendered message across each
+        // step as the native table can move the text without moving the clip.
+        @MainActor final class Trace {
+            var target: CGFloat?
+            var peak: CGFloat = 0
+        }
+        let trace = Trace()
+        clip.postsBoundsChangedNotifications = true
+        let observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+            object: clip, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                if let target = trace.target { trace.peak = max(trace.peak, abs(clip.bounds.minY - target)) }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        var step: CGFloat = 0, largestDrift: CGFloat = 0, largestStep: CGFloat = 0
+        var visited = Set<Int>(), steps = 0, tracked = 0
+        var sawReply = false
+        for i in 0..<800 {
+            let bounds = clip.bounds
+            let answer = table.rect(ofRow: replyRow)
+            if !sawReply, bounds.intersects(answer), reply.canBeAnchor { sawReply = true }
+            if bounds.maxY + max(1, step) >= table.bounds.height { break }
+            if bounds.minY > answer.maxY + 6 * bounds.height, visited.count >= 5 { break }
+            let row = table.row(at: CGPoint(x: bounds.midX, y: bounds.midY))
+            let anchor = row > 0 && scroll.optionalItem(at: row)?.canBeAnchor == true
+            if anchor { visited.insert(row) }
+            let top = anchor ? table.rect(ofRow: row).maxY - bounds.minY : 0
+            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+            trace.target = nil
+            scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+            let delta = probe.bottom - bounds.minY
+            if i == 0 { step = delta }
+            largestStep = max(largestStep, abs(delta - step))
+            trace.target = bounds.minY + step
+            steps += 1
+            try await Task.sleep(for: .milliseconds(i.isMultiple(of: 12) ? 150 : 45))
+            window.layoutIfNeeded()
+            if anchor {
+                let drift = abs(table.rect(ofRow: row).maxY - probe.bottom - top + step)
+                if drift > max(1, largestDrift) {
+                    print("REAL_DRIFT sample=\(sample) tick=\(i) row=\(row) input=\(delta) actual=\(probe.bottom - bounds.minY) drift=\(drift)")
+                }
+                largestDrift = max(largestDrift, drift)
+                tracked += 1
+            }
+        }
+        await settle()
+        print("REAL_SCROLL sample=\(sample) steps=\(steps) tracked=\(tracked) rowsCrossed=\(visited.count) step=\(step) travelled=\(probe.bottom - start) stepError=\(largestStep) maxExtra=\(trace.peak) rowDrift=\(largestDrift)")
+        XCTAssertGreaterThan(step, 0)
+        XCTAssertGreaterThanOrEqual(visited.count, 4)
+        XCTAssertTrue(sawReply, "Did not scroll through the rendered latest answer")
+        XCTAssertGreaterThan(probe.bottom, table.rect(ofRow: replyRow).maxY)
+        XCTAssertLessThanOrEqual(largestStep, 1)
+        XCTAssertLessThanOrEqual(trace.peak, 1)
+        XCTAssertLessThanOrEqual(largestDrift, 1)
+        XCTAssertEqual(probe.bottom - start, CGFloat(steps) * step, accuracy: 1)
+    }
+
     // Run the scoped native tests with CORPTIE_CHAT_PERFORMANCE_FIXTURE=standard
     // so observeSessionPage does not subscribe to a real Session.
     func testNativeReadingPositionFollowingTheTail() async throws {

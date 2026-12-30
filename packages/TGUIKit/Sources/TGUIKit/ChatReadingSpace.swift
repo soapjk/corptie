@@ -632,10 +632,14 @@ public final class ChatReadingSpace {
         var readingAnchor: (id: AnyHashable, rect: CGRect)?
         var preservingJump = false
         if list.usesAutomaticRowHeights, !atBottom {
+            func canAnchor(_ index: Int) -> Bool {
+                guard let item = table.optionalItem(at: index) else { return false }
+                return item.stableId != spacerId && item.canBeAnchor
+            }
             // Prefer the known row when the entire viewport is inside a long
             // reply. The list's visibleRect can include extra animation rows.
             let index: Int?
-            if let stableIndex, table.rectOf(index: stableIndex).contains(viewport) {
+            if let stableIndex, table.rectOf(index: stableIndex).contains(viewport), canAnchor(stableIndex) {
                 index = stableIndex
             } else if stableIndex == nil, !table.liveScrolling,
                       let requested = table.requestedReadingItem,
@@ -645,15 +649,23 @@ public final class ChatReadingSpace {
                 index = row
                 preservingJump = true
             } else {
-                let range = list.rows(in: viewport)
-                index = range.length == 0 ? nil : (flipped ? range.location : NSMaxRange(range) - 1)
+                // A new history row grows upward from its estimate. Pinning
+                // its top would add the entire height change to a wheel step.
+                // Keep the first readable row below the header instead.
+                let range = table.visibleRows()
+                if range.location != NSNotFound, range.length > 0 {
+                    let rows = range.location..<NSMaxRange(range)
+                    index = flipped ? rows.first(where: canAnchor) : rows.last(where: canAnchor)
+                } else {
+                    index = nil
+                }
             }
             if let index, let item = table.optionalItem(at: index), item.stableId != spacerId {
                 readingAnchor = (item.stableId, table.rectOf(index: index))
             }
         }
         // Only structural changes can remove the chosen reading anchor.
-        let fallback = !atBottom && (stableIndex == nil || readingAnchor == nil) ? capture(at: CACurrentMediaTime()) : nil
+        let fallback = !atBottom && stableIndex == nil ? capture(at: CACurrentMediaTime()) : nil
         let textOrigin = readingAnchor == nil || preservingJump ? nil : captureStreamingOrigin?(table)
         // When the spacer is remeasured, AppKit can move the clip and the
         // row's origin together. The reader has not moved within the row.
@@ -973,7 +985,8 @@ public final class ChatReadingSpace {
         var seen = Set<AnyHashable>()
         func add(_ index: Int) {
             let item = table.item(at: index)
-            guard item.stableId != spacerId, !seen.contains(item.stableId), let top = modelTop(item.stableId) else {
+            guard item.stableId != spacerId, item.canBeAnchor,
+                  !seen.contains(item.stableId), let top = modelTop(item.stableId) else {
                 return
             }
             seen.insert(item.stableId)
