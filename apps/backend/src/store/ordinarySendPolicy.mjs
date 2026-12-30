@@ -34,7 +34,9 @@ register("setWorkerSessionArchived", worker, ([, archived]) => archived ? unavai
 register("projectTaskUpdateWorkerSession projectTaskReviseWorkerSession projectTaskDeleteWorkerSession coordinationTurnPolicyChanged", worker);
 register("beginAuthorizedWorkerSessionDeletion beginWorkerSessionDeletionOperation markWorkerSessionDeletion finalizeWorkerSessionDeletion", worker, deletion);
 register("updateRoleWithRegistrySkills updateRole deleteRole deleteAgent setAgentRegistrySkills coordinationCoreUnbindSession", agent);
-register("projectTaskUpdateProject projectTaskDeleteProject updateProject", id("project"));
+register("projectTaskUpdateProject updateProject", id("project"));
+register("projectTaskDeleteProject", id("project"), deletion);
+register("retireDeletedProjectDiscussion", ([, sessionId]) => [resource("session", sessionId)], deletion);
 register("updateSessionAbilities activateSessionAbilityMentions resetStartupSessionBinding removeSessionApplicationBinding", reference);
 register("retireLogicalSessionWorkspace restoreLogicalSessionWorkspace beginSessionToolCatalogRefresh cancelSessionToolCatalogMaterialization", id("logical"));
 register("beginWorkspaceTransition freezeSessionRecoveryAttempt rebindActiveWorkspacePath commitManagedProviderWorkspaceProjection writeSessionToolCatalogDesired applySessionToolCatalogReceipt failSessionToolCatalogRefresh invalidateSessionToolCatalogAppliedProof markSessionToolCatalogRecoveryRequired recordSessionToolCatalogPendingReceipt", reference);

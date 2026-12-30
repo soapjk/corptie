@@ -888,10 +888,10 @@ export function handleEntityHttpRequest({
           return sendJson(response, 200, await projectService.updateProject(id, input, automation));
         }
         if (request.method === "DELETE") {
+          await projectService.deleteProject(id);
           await clearProjectAvatarFile(id, {
             environmentName: normalizeEnvironment(process.env.CORPTIE_ENV)
-          });
-          await projectService.deleteProject(id);
+          }).catch(error => logError("project.avatar.cleanup", error));
           return sendJson(response, 200, { ok: true });
         }
       }

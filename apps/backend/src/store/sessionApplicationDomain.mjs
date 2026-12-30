@@ -245,6 +245,19 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     return {job,cleanupIntent:op?.input.cleanupIntent};
   }
 
+  function retireSession(session, logical, reason) {
+    const sessionId = session.id;
+    const logicalSessionId = logical?.logicalSessionId ?? null;
+    if (sessionHasActiveRun(session) || store.hasUnsettledSessionRuntimeWork(sessionId)) fail("SESSION_BUSY");
+    core.detachSession(sessionId);
+    const binding = logical?.activeBinding;
+    preparePermanentDeletion({ sessionId, logicalSessionId, bindingId: binding?.bindingId,
+      providerId: binding?.providerId, providerSessionId: binding?.providerSessionId }, logical);
+    productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${sessionId}:${logicalSessionId ?? "unbound"}`,
+      createdAt: new Date().toISOString(), payload: {sessionId, logicalSessionId, provider: binding?.providerId ?? session.external?.provider, reason},
+      options: {detachedSession:true} });
+  }
+
   return {
     bindExistingManagedSessionAgent,
     upsertManagedProviderSession,
@@ -428,6 +441,24 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         bindingId:logical.activeBinding?.bindingId, routingVersion:logical.activeBinding?.routingVersion});
       return sessionWithLogicalWorkspace(session, route);
     },
+    listOrphanProjectDiscussions() {
+      // An archived Project still owns its discussion. This is a host database
+      // check, independent of which projects a client has loaded.
+      return store.selectAll(`SELECT s.project_id AS projectId, s.id AS sessionId
+        FROM sessions s WHERE s.session_kind='projectChat' AND s.deleted_at IS NULL
+          AND s.project_id IS NOT NULL AND s.project_id<>''
+          AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=s.project_id)`);
+    },
+    retireDeletedProjectDiscussion(projectId, expectedSessionId) {
+      // Recheck both identities in the writer when repairing an older deletion.
+      if (!projectId || store.getProject(projectId)) return null;
+      const discussion = store.getProjectChatSession(projectId);
+      if (!discussion || (expectedSessionId !== undefined && discussion.id !== expectedSessionId)) return null;
+      const logical = currentRoute({sessionId:discussion.id, logicalSessionId:discussion.logicalSessionId},
+        {allowMissing: !discussion.logicalSessionId});
+      retireSession(discussion, logical, "projectDeleted");
+      return discussion.id;
+    },
     retireRepositoryWorktreeSessions(worktreeId, bindings, reason) {
       const retired = [];
       for (const {sessionId, logicalSessionId} of bindings) {
@@ -436,14 +467,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         if (!session) continue;
         const logical = currentRoute({sessionId, logicalSessionId});
         if (logical.activeWorkspaceId !== worktreeId) fail("SESSION_BINDING_CHANGED");
-        if (sessionHasActiveRun(session) || store.hasUnsettledSessionRuntimeWork(sessionId)) fail("SESSION_BUSY");
-        core.detachSession(sessionId);
-        const binding = logical.activeBinding;
-        preparePermanentDeletion({ sessionId, logicalSessionId, bindingId: binding?.bindingId,
-          providerId: binding?.providerId, providerSessionId: binding?.providerSessionId }, logical);
-        productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${sessionId}:${logicalSessionId}`,
-          createdAt: new Date().toISOString(), payload: {sessionId, logicalSessionId, provider: logical.activeBinding?.providerId ?? session.external?.provider, reason},
-          options: {detachedSession:true} });
+        retireSession(session, logical, reason);
         retired.push(sessionId);
       }
       return retired;

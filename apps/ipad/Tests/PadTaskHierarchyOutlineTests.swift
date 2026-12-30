@@ -284,6 +284,32 @@ import CorptieConversation
         #expect(visible(archived: true) == ["old-helper", "old-task"])
     }
 
+    @Test func discussionDeletionRemovesTheCachedRowAndKeepsAnIdenticallyNamedChat() throws {
+        let workspace = PadWorkspace()
+        let decoder = JSONDecoder()
+        func rows() -> PadDeviceRows {
+            PadDeviceRows(workspace: workspace, sort: .standard, searchText: "测试", showingArchived: false,
+                          archivedSessions: [], focusedProject: nil, expandedParentIDs: [])
+        }
+        try workspace.applyInventory(decoder.decode(ClientInventoryDelta.self, from: Data("""
+        {"baseRevision":0,"revision":1,"reset":true,
+         "upserts":{"projects":[],"workerSessions":[],"sessions":[
+           {"id":"discussion","title":"测试_Chat","projectId":"missing","sessionKind":"projectChat","executionStatus":"completed","updatedAt":"now"},
+           {"id":"personal","title":"测试_Chat","sessionKind":"assistantChat","executionStatus":"completed","updatedAt":"now"}]},
+         "deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
+        """.utf8)))
+        #expect(rows().ungroupedSessions.map(\.id) == ["discussion"])
+        try workspace.applyInventory(decoder.decode(ClientInventoryDelta.self, from: Data("""
+        {"baseRevision":1,"revision":2,"reset":false,
+         "upserts":{"projects":[],"workerSessions":[],"sessions":[]},
+         "deletes":{"projects":[],"workerSessions":[],"sessions":["discussion"]}}
+        """.utf8)))
+        #expect(workspace.sessionsByID["discussion"] == nil)
+        #expect(workspace.sessions.map(\.id) == ["personal"])
+        #expect(rows().ungroupedSessions.isEmpty)
+        #expect(rows().visibleChats.map(\.id) == ["personal"])
+    }
+
     @Test func shadowOnlyParentUsesActualChildCountAndSearchKeepsOrphans() throws {
         let workspace = PadWorkspace()
         let parent = try padBoundSession("parent", logicalID: "logical:parent",
