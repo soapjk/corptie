@@ -47,7 +47,9 @@ struct PadScheduleMessageView: View {
                             submitting = false
                             if workspace.pending != nil || (workspace.drafts[sessionID] ?? "").isEmpty { dismiss() }
                         }
-                    }.buttonStyle(.corptiePrimary)
+                    }
+                    .buttonStyle(.corptieContainer)
+                    .fontWeight(.semibold)
                     .disabled(submitting || connection.busy || workspace.selection != sessionID
                         || runAt <= Date() || expiresAt.map { $0 <= runAt } == true)
                 }

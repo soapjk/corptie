@@ -84,6 +84,22 @@ final class ProjectGitEditorTests: XCTestCase {
         return .init(options: try JSONDecoder().decode(ClientProjectGitOptions.self, from: Data(options.utf8)))
     }
 
+    func testOnlyTheInspectedPlainDirectoryHidesTheBranchRow() throws {
+        let source = ProjectGitCreationState.Source(device: "one", location: .directory("F:/projects/sample"))
+        let json = #"{"schemaVersion":1,"git":false,"defaultName":"sample","branches":[],"remoteBranches":[],"remotes":[]}"#
+        let options = try JSONDecoder().decode(ClientProjectGitOptions.self, from: Data(json.utf8))
+        let plain = ProjectGitCreationState(source: source, draft: .init(options: options))
+        XCTAssertFalse(plain.showsFields(for: source))
+        XCTAssertTrue(plain.isReady(for: source))
+        XCTAssertEqual(plain.defaultName(for: source), "sample")
+        XCTAssertNil(plain.maintenance(for: source))
+        XCTAssertTrue(plain.showsFields(for: .init(device: "two", location: source.location)))
+        XCTAssertTrue(plain.showsFields(for: .init(device: "one", location: .directory("F:/projects/repo"))))
+        XCTAssertTrue(ProjectGitCreationState().showsFields(for: source))
+        XCTAssertTrue(ProjectGitCreationState(source: source, draft: nil).showsFields(for: source))
+        XCTAssertTrue(ProjectGitCreationState(source: source, draft: try draft()).showsFields(for: source))
+    }
+
     func testFolderAndHostScopePreventStaleInputs() throws {
         let source = ProjectGitCreationState.Source(device: "one", location: .directory("/repo"))
         var selection = try draft()

@@ -1137,6 +1137,33 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPlainProjectDirectoryKeepsTheNameFieldNextToTheDirectorySection() {
+        let app = launchOutline()
+        app.buttons["project-outline-create"].tap()
+        app.buttons["creation-project-button"].tap()
+        let newProject = app.buttons["新建项目"]
+        XCTAssertTrue(newProject.waitForExistence(timeout: 3))
+        newProject.tap()
+        let choose = app.buttons["选择项目目录"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+        let create = app.navigationBars["新建项目"].buttons["创建"]
+        XCTAssertFalse(create.isEnabled)
+        let name = app.textFields.firstMatch
+        let gap = name.frame.minY - choose.frame.maxY
+
+        choose.tap()
+        let select = app.buttons["选择此目录"]
+        XCTAssertTrue(select.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        select.tap()
+        let directory = app.buttons["F:/projects/sample"]
+        XCTAssertTrue(directory.waitForExistence(timeout: 5))
+        XCTAssertTrue(create.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(name.frame.minY - directory.frame.maxY, gap, accuracy: 2)
+        app.navigationBars["新建项目"].buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["creation-project-button"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
     func testUnrelatedDeletionDoesNotShowABannerOrBlockFirstMessage() {
         let app = launchOutline(lostDeletion: true)
         let deletion = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "删除会话")).firstMatch

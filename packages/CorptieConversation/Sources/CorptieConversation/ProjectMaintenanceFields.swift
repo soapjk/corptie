@@ -34,6 +34,13 @@ public struct ProjectGitCreationState {
         source != nil && source == self.source && legacy
     }
 
+    /// Keep the form row for loading, retry and unsupported hosts. Only a confirmed
+    /// non-Git directory on the selected device has no fields to display.
+    public func showsFields(for source: Source) -> Bool {
+        guard self.source == source, let draft else { return true }
+        return draft.options.git
+    }
+
     public func isReady(for source: Source?) -> Bool {
         guard let source else { return true } // Server-managed project folder.
         guard self.source == source else { return false }
