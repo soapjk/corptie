@@ -4,6 +4,38 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 
+// Load legacy project deletions once per startup. Retry only the candidates
+// that could not be retired. New project deletions already enqueue their jobs.
+export function createSessionErasureRecovery({store, deleteSession, logError}) {
+  let pendingDiscussions;
+  let draining = false;
+  async function recoverDiscussions() {
+    pendingDiscussions ??= await store.listOrphanProjectDiscussions();
+    const retry = [];
+    for (const target of pendingDiscussions) {
+      try {
+        await store.retireDeletedProjectDiscussion(target.projectId, target.sessionId);
+      } catch (error) {
+        retry.push(target);
+        logError("project.discussion.erasure", error);
+      }
+    }
+    pendingDiscussions = retry;
+  }
+  return async function drainSessionErasures() {
+    if (draining) return;
+    draining = true;
+    try {
+      // Existing erasure jobs must keep progressing even if discovery failed.
+      await recoverDiscussions().catch(error => logError("project.discussion.discovery", error));
+      for (const row of await store.listSessionErasures(null, {independentOnly:true})) {
+        await deleteSession(row.session_id, {source:"erasure-retry"})
+          .catch(error => logError("session.erasure", error));
+      }
+    } finally { draining = false; }
+  };
+}
+
 // Retry only a database checkpoint whose outcome is known. Never replay
 // Provider deletion, filesystem reclamation or an unacknowledged commit.
 async function checkpoint(write) {

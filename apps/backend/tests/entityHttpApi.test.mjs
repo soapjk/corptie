@@ -1219,6 +1219,31 @@ test("POST /projects rejects retired role fields before creating a Project or Pr
   }
 });
 
+test("project deletion preserves the project and avatar while the discussion is busy", async () => {
+  const services = await createServices();
+  try {
+    const {store} = services;
+    const project = store.createProject({name:"Busy"});
+    const discussion = store.createSession({id:"session:discussion", sessionKind:"projectChat",
+      projectId:project.id, title:"Busy_Chat", provider:"test-provider", status:"running"});
+    const cleared = [];
+    const remove = () => callApi({...services, method:"DELETE", pathname:`/projects/${project.id}`,
+      clearProjectAvatarFile: async id => { cleared.push(id); }});
+    const blocked = await remove();
+    assert.equal(blocked.body.code, "SESSION_BUSY");
+    assert.ok(store.getProject(project.id));
+    assert.ok(store.getSession(discussion.id));
+    assert.deepEqual(cleared, []);
+    store.closeSession(discussion.id);
+    assert.equal((await remove()).statusCode, 200);
+    assert.deepEqual(cleared, [project.id]);
+    assert.equal(store.getSession(discussion.id), null);
+  } finally {
+    await services.store.close();
+    await rm(services.directory, {recursive:true, force:true});
+  }
+});
+
 test("Project create and edit persist a managed avatar", async () => {
   const services = await createServices();
   try {

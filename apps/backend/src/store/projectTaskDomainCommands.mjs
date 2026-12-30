@@ -92,8 +92,16 @@ class ProjectTaskDatabaseService {
     const project = this.getProject(id);
     // This command runs synchronously on the database worker. No write may interleave
     // between checking membership and the repository's deletion transaction.
-    if (expectedImpact != null && projectDeletionImpact(project, this.store.listWorkerSessionsByProject(id)).stamp !== expectedImpact)
+    const workers = this.store.listWorkerSessionsByProject(id);
+    if (expectedImpact != null && projectDeletionImpact(project, workers).stamp !== expectedImpact)
       throw Object.assign(new Error("PROJECT_IMPACT_CHANGED"), { code: "PROJECT_IMPACT_CHANGED", statusCode: 409 });
+    // A standalone, unstarted worker has no runtime Session to drive erasure.
+    // Retire its reservation through the same guarded command as manual deletion.
+    for (const worker of workers) {
+      if (worker.lifecycle_state === "todo" && !worker.legacy_session_id && !worker.active_thread_id
+          && !worker.active_workspace_id && !worker.parent_logical_session_id
+          && !this.store.hasWorkerSessionChildren(worker.id)) this.store.deleteWorkerSession(worker.id);
+    }
     const deleted = this.store.deleteProject(id);
     this.emit("ProjectChanged", { id }, "deleted");
     return deleted;
@@ -360,7 +368,6 @@ export const projectTaskDomainHandlers=Object.freeze({
   projectTaskListProjects(store,...args) { return new ProjectTaskDatabaseService({store}).listProjects(...args); },
   projectTaskGetProject(store,...args) { return new ProjectTaskDatabaseService({store}).getProject(...args); },
   projectTaskUpdateProject(store,...args) { return new ProjectTaskDatabaseService({store}).updateProject(...args); },
-  projectTaskDeleteProject(store,...args) { return new ProjectTaskDatabaseService({store}).deleteProject(...args); },
   projectTaskCreateWorkerSession(store, input, options = {}) {
     let notify = false;
     const service = new ProjectTaskDatabaseService({ store, onEntityChanged: () => { notify = true; } });

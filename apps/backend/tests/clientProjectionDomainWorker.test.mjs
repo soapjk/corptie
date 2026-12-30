@@ -398,6 +398,39 @@ test('repeated read acknowledgement creates no durable worker receipt', async t 
   assert.equal(count(), before + 1);
 });
 
+test("project deletion retires its discussion and sends a session deletion to both client directories", async t => {
+  const {seed, store, addSession, project, task} = await clientProjectionFixture(t);
+  const chat = addSession("session:personal", {sessionKind: "assistantChat", title: "测试_Chat"});
+  const discussion = addSession("session:discussion", {sessionKind: "projectChat", title: "测试_Chat"});
+  const api = new ClientReadAPI(store);
+  const before = await api.realtimeSnapshot();
+  assert.deepEqual(before.sessions.map(row => row.id).sort(), [discussion.id, chat.id]);
+  const projects = new ProjectApplicationService({store});
+  await projects.deleteProject(project.id);
+  assert.equal(seed.getSession(discussion.id), null);
+  assert.equal(seed.getProject(project.id), null);
+  assert.equal(seed.getWorkerSession(task.id), null);
+  assert.equal((await store.readSessionErasure(discussion.id)).logicalSessionId, discussion.logicalSessionId);
+  const mobile = await store.readClientInventoryChanges(before.revision);
+  const desktop = await store.readClientControlPlaneChanges(before.revision, {});
+  assert.equal(mobile.reset, false);
+  assert.equal(desktop.snapshotRequired, false);
+  for (const delta of [mobile, desktop]) {
+    assert.deepEqual(delta.deletes.sessions, [discussion.id]);
+    assert.deepEqual(delta.deletes.projects, [project.id]);
+    assert.deepEqual(delta.upserts.sessions, []);
+  }
+
+  const page = await api.list("sessions", new URLSearchParams({limit: "1"}));
+  assert.equal(page.hasMore, false);
+  for (const rows of [page.items, (await api.realtimeSnapshot()).sessions,
+      (await store.readClientInventoryChanges(null)).upserts.sessions,
+      (await store.readClientControlPlaneSnapshot({})).state.sessions,
+      (await store.readClientSessionPage({limit: 1}, {})).items]) {
+    assert.deepEqual(rows.map(row => row.id), [chat.id]);
+  }
+});
+
 test("mobile inventory includes old discussions, large deltas and deletions without scrolling", async t => {
   const f = await clientProjectionFixture(t);
   const discussion = f.addSession("session:discussion", { sessionKind: "projectChat" });

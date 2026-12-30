@@ -111,6 +111,7 @@ const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
 const toolBinding = createSessionToolBindingProjection({ store });
 const resolveToolInvocation = createSessionToolContextResolver({ store, projectToolHostBinding: toolBinding.projectToolHostBinding });
 const mcpRegistry = new McpRegistryDatabase(store);
+const sessionApplication = createSessionApplicationDomain(store, { core: coordination.services.core, productEvents });
 handlers = {
   readStoreWriteReceipt: requestId => readStoreWriteReceipt(store, requestId),
   ...createPlatformOperationDatabase(store),
@@ -163,11 +164,11 @@ handlers = {
   ...abilityHandlers,
   ...productEvents,
   ...coordination.handlers,
-  ...createProjectWorkspaceDomain(store, coordination.services.childDelivery),
+  ...createProjectWorkspaceDomain(store, coordination.services.childDelivery, sessionApplication),
   ...createEntityPresentationDomain(store),
   ...knowledge.handlers,
   ...createMemoryUserDomain(store),
-  ...createSessionApplicationDomain(store, { core: coordination.services.core, productEvents }),
+  ...sessionApplication,
   ...createRuntimeQueueDomain(store, { core: coordination.services.core, mailbox: coordination.services.mailbox, requests: coordination.services.requests, productEvents: workProductEvents }),
   ...createClientProjectionDomain(store),
   ...createClientInspectorDatabase(store, (sessionId, logicalSessionId) =>

@@ -26,7 +26,8 @@ import {AgentProviderRegistry} from '../src/agent-provider/agentProviderRegistry
 import {CallbackAgentProvider} from '../src/agent-provider/callbackAgentProvider.mjs';
 import {AGENT_PROVIDER_CAPABILITIES as C} from '../src/agent-provider/contracts.mjs';
 import {createSessionApplicationComposition} from '../src/application/sessionApplicationComposition.mjs';
-import {createSessionErasure} from '../src/application/sessionErasureService.mjs';
+import {createSessionErasure, createSessionErasureRecovery} from '../src/application/sessionErasureService.mjs';
+import {ProjectApplicationService} from '../src/application/projectApplicationService.mjs';
 import {createControlPlaneProjection} from '../src/application/controlPlaneProjection.mjs';
 
 test("committing deletion retires the old live send even before the open window refreshes", async t => {
@@ -52,13 +53,16 @@ test("committing deletion retires the old live send even before the open window 
   }
 });
 
-async function fixture(t,{lostAcknowledgement=false,providerFailures=0,worker=false}={}){
+async function fixture(t,{lostAcknowledgement=false,providerFailures=0,worker=false,discussion=false}={}){
  const directory=await mkdtemp(join(tmpdir(),'corptie-delete-consistency-'));
  const paths={dbPath:join(directory,'db.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory};
  const seed=new CorptieStore(paths);await seed.initialize();
  const agent=seed.createAgent({name:'Deletion_worker',role:'independentContributor'});
  const input={id:'session:delete',title:'Delete_test',provider:'test',agentId:agent.agentId,sessionKind:'assistantChat',external:{provider:'test',threadId:'native:delete'}};
- if (worker) {
+ if (discussion) {
+  const project=seed.createProject({name:"测试"});
+  Object.assign(input,{sessionKind:"projectChat",projectId:project.id,title:"测试_Chat",status:"complete"});
+ } else if (worker) {
   const project=seed.createProject({name:"History_project"});
   seed.createWorkerSession({id:input.id,title:input.title,projectId:project.id,mainAgentId:agent.agentId});
   Object.assign(input,{sessionKind:"worker",workerSessionId:input.id,projectId:project.id});
@@ -90,6 +94,86 @@ async function fixture(t,{lostAcknowledgement=false,providerFailures=0,worker=fa
  return {directory,seed,input,agent,calls,events,timeline,resolve,application,get store(){return store;},get core(){return core;},get notifications(){return notifications;},
   restart:async()=>{await store.close();store=new AsyncCorptieStore({...paths,readConcurrency:1,startupTimeoutMs:10000});await store.initialize();core=new AsyncCollaborationCore({store});}};
 }
+
+function recoverDiscussions(f, errors) {
+  const service = f.application();
+  return createSessionErasureRecovery({store: f.store,
+    deleteSession: (id, context) => service.deleteSession(id, context),
+    logError: (_, error) => errors.push(error.message)});
+}
+
+function assertDiscussionErased({seed, input}) {
+  assert.equal(seed.selectOne("SELECT 1 FROM sessions WHERE id=?", [input.id]), null);
+  assert.equal(seed.selectOne("SELECT 1 FROM logical_sessions WHERE logical_session_id='logical:delete'"), null);
+  assert.equal(seed.selectOne("SELECT 1 FROM session_items WHERE session_id=?", [input.id]), null);
+  assert.equal(seed.selectOne("SELECT 1 FROM provider_thread_bindings WHERE binding_id='binding:delete'"), null);
+  assert.equal(seed.selectOne("SELECT 1 FROM session_erasure_jobs WHERE session_id=?", [input.id]), null);
+  assert.ok(seed.getSession('session:unrelated'));
+  assert.deepEqual(seed.selectAll("PRAGMA foreign_key_check"), []);
+}
+
+test("project discussion erasure is atomic with project deletion and resumes after a Provider failure", async t => {
+  const f = await fixture(t, {discussion:true, providerFailures:1});
+  const {seed, input, store} = f;
+  const projects = new ProjectApplicationService({store});
+  const pending = seed.createWorkerSession({projectId:input.projectId, title:"Pending", mainAgentId:f.agent.agentId});
+  const errors = [];
+  const recover = recoverDiscussions(f, errors);
+  await recover();
+  await assert.rejects(projects.deleteProject(input.projectId, "stale"), {code:"PROJECT_IMPACT_CHANGED"});
+  seed.db.run(`CREATE TRIGGER fail_discussion_erasure BEFORE INSERT ON session_erasure_jobs
+    BEGIN SELECT RAISE(ABORT,'discussion erasure failed'); END`);
+  try {
+    await assert.rejects(projects.deleteProject(input.projectId), /discussion erasure failed/);
+  } finally { seed.db.run("DROP TRIGGER fail_discussion_erasure"); }
+  assert.ok(seed.getProject(input.projectId));
+  assert.ok(seed.getWorkerSession(pending.id));
+  assert.ok(seed.getSession(input.id));
+  assert.equal(await store.readSessionErasure(input.id), null);
+  assert.deepEqual(f.calls, []);
+
+  await projects.deleteProject(input.projectId);
+  assert.equal(seed.getProject(input.projectId), null);
+  assert.equal(seed.getWorkerSession(pending.id), null);
+  assert.equal(seed.getSession(input.id), null);
+  await recover();
+  assert.deepEqual(errors, ["offline provider"]);
+  assert.equal((await store.readSessionErasure(input.id)).threads[0].providerSessionId, "native:delete");
+  await f.restart();
+  await recoverDiscussions(f, errors)();
+  assert.deepEqual(errors, ["offline provider"]);
+  assert.deepEqual(f.calls, ["native:delete", "native:delete"]);
+  assertDiscussionErased(f);
+});
+
+test("project discussion recovery checks the missing project and exact Session again before permanent erasure", async t => {
+  const f = await fixture(t, {discussion:true});
+  const {store, seed, input} = f;
+  const {projectId} = input;
+  seed.updateProject(projectId, {status:"archived"});
+  assert.deepEqual(await store.listOrphanProjectDiscussions(), []);
+  assert.equal(await store.retireDeletedProjectDiscussion(projectId, input.id), null);
+  assert.ok(seed.getSession(input.id));
+  // Reproduce a pre-fix deletion, with no erasure job and a live discussion.
+  seed.db.run("DELETE FROM projects WHERE id=?", [projectId]);
+  assert.deepEqual(await store.listOrphanProjectDiscussions(), [{projectId,sessionId:input.id}]);
+  assert.equal(await store.retireDeletedProjectDiscussion(projectId, "session:unrelated"), null);
+  assert.ok(seed.getSession(input.id));
+  const errors = [];
+  const recover = recoverDiscussions(f, errors);
+  seed.db.run("UPDATE sessions SET status='running' WHERE id=?", [input.id]);
+  await recover();
+  assert.deepEqual(errors.splice(0), ["SESSION_BUSY"]);
+  assert.deepEqual(f.calls, []);
+  assert.ok(seed.getSession(input.id));
+  seed.closeSession(input.id);
+  await recover();
+  await recover();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(f.calls, ["native:delete"]);
+  assertDiscussionErased(f);
+  assert.deepEqual(await store.listOrphanProjectDiscussions(), []);
+});
 
 for (const delegated of [false,true]) test("worker deletion keeps the primary route until its delegates retire (delegated="+delegated+")", async t=>{
   const f=await fixture(t,{worker:true});

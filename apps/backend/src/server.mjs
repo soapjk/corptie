@@ -110,6 +110,7 @@ import { createRepositoryWorktreeStatusReader } from "./application/repositoryWo
 import { WorktreeAutoFollowService } from "./application/worktreeAutoFollowService.mjs";
 import { ProjectChatContextService } from "./application/projectChatContextService.mjs";
 import { ProjectDiscussionApplicationService } from "./application/projectDiscussionApplicationService.mjs";
+import { createSessionErasureRecovery } from "./application/sessionErasureService.mjs";
 import { ProjectChatOperationService } from "./application/projectChatDynamicTools.mjs";
 import { createSessionWorkspaceComposition } from "./application/sessionWorkspaceComposition.mjs";
 import { createWorkspaceSessionToolAuthority } from "./application/workspaceSessionToolAuthority.mjs";
@@ -605,10 +606,14 @@ const managedProviderSessionProjection = createManagedProviderSessionProjection(
   workspaceRoutePreparationCache,
   reportedUnclassifiedProviderSessionIds, now, emitEvent
 });
+let wakeSessionErasures;
 const projectService = new ProjectApplicationService({
   prepareParentForChild: input => gitWorkspaces.prepareParentForChild(input),
   store: domainStore,
-  onEntityChanged: (type, payload) => emitEvent(type, payload)
+  onEntityChanged: (type, payload) => {
+    if (type === "ProjectChanged" && payload.action === "deleted") wakeSessionErasures?.();
+    return emitEvent(type, payload);
+  }
 });
 const projectDiscussionService = new ProjectDiscussionApplicationService({ projectService, launch: (input) => launchProjectChatSession(input) });
 let sessionRuntimeReleaseService = null;
@@ -3163,19 +3168,12 @@ if (firstRunSetup.state.defaultProviderId) {
   sessionCollaborationService.defaultProviderId = firstRunSetup.state.defaultProviderId;
 }
 if (!developmentPreview) {
-  let draining = false;
-  const drainSessionErasures = async () => {
-    if (draining) return;
-    draining = true;
-    try {
-      for (const row of await domainStore.listSessionErasures(null,{independentOnly:true})) {
-        await sessionApplicationService.deleteSession(row.session_id,{source:"erasure-retry"})
-          .catch(error => logError("session.erasure",error));
-      }
-    } finally { draining = false; }
-  };
-  void drainSessionErasures().catch(error=>logError("session.erasure",error));
-  setInterval(()=>void drainSessionErasures().catch(error=>logError("session.erasure",error)),30000).unref();
+  const drainSessionErasures = createSessionErasureRecovery({
+    store: domainStore, deleteSession: (id, context) => sessionApplicationService.deleteSession(id, context), logError
+  });
+  wakeSessionErasures = () => void drainSessionErasures().catch(error => logError("session.erasure", error));
+  wakeSessionErasures();
+  setInterval(wakeSessionErasures, 30000).unref();
 }
 await seedDevelopmentFixtures({
   store: domainStore,
