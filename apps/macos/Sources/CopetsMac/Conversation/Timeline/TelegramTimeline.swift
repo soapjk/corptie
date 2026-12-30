@@ -1693,6 +1693,12 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
     override var height: CGFloat {
         MainActor.assumeIsolated { mountedCell.map { max(1, $0.frame.height) } ?? MacSharedMessageTextCard.estimatedHeight }
     }
+    override var canBeAnchor: Bool {
+        MainActor.assumeIsolated {
+            guard let cell = mountedCell else { return false }
+            return (cell.content as? AppKitSharedMessageTextCell)?.hasEstimatedBodyHeight != true
+        }
+    }
     override var accessibilityLabel: String? { row.title.isEmpty ? row.nativeText : row.title }
     override var accessibilityIncludesChildren: Bool { true }
     override var allowsEditingWithoutSelection: Bool { row.userInputStatus == "pending" }
