@@ -424,7 +424,8 @@ async function interruptedDeletion(t, { held = true, checkpoint = false } = {}) 
 }
 
 for (const held of [false, true]) test(`startup releases only an intact user deletion for explicit retry (already held: ${held})`, async t => {
-  const { service, store, operationId, claim, target, calls, changes, actor } = await interruptedDeletion(t, { held });
+  const { service, store, operationId, claim, target, worktree, calls, changes, actor } = await interruptedDeletion(t, { held });
+  if (held) worktree.headOid = "b".repeat(40);
   await assert.rejects(store.claimWorkerSessionDeletionPass(operationId), { code: "WORKSPACE_EFFECT_OUTCOME_UNKNOWN" });
   assert.equal(await service.recoverInterruptedDeletions(), 1);
   const outcome = await service.inFlight.get(operationId);
@@ -437,16 +438,19 @@ for (const held of [false, true]) test(`startup releases only an intact user del
   assert.equal(await service.recoverInterruptedDeletions(), 0);
   await assert.rejects(store.settleWorkerSessionDeletionPass(claim, { state: "succeeded" }), { code: "TASK_DELETE_STATE_CONFLICT" });
   const retry = await service.request(target.workerSessionId, { idempotencyKey: "next-click" }, actor);
-  assert.equal(retry.operation.operationId, operationId);
-  const done = await service.inFlight.get(operationId);
+  assert.notEqual(retry.operation.operationId, operationId);
+  assert.equal(retry.operation.input.target.headOid, worktree.headOid);
+  assert.equal(retry.operation.input.mode, "safe");
+  const done = await service.inFlight.get(retry.operation.operationId);
   assert.equal(done.state, "succeeded", done.errorMessage);
   assert.deepEqual(calls, ["remove", "artifacts", "erase"]);
 });
 
-for (const change of ["head", "dirty", "checkpoint", "inspection", "session"]) test(`interrupted cleanup stays fenced after ${change} changes`, async t => {
+for (const change of ["branch", "unmerged", "dirty", "checkpoint", "inspection", "session"]) test(`interrupted cleanup stays fenced after ${change} changes`, async t => {
   const { service, store, operationId, target, worktree, calls } = await interruptedDeletion(t, { checkpoint: change === "checkpoint" });
   if (change === "session") await store.deleteSession("session:worker-one");
-  if (change === "head") worktree.headOid = "b".repeat(40);
+  if (change === "branch") worktree.branchName = "other";
+  if (change === "unmerged") worktree.mergedIntoMain = false;
   if (change === "dirty") worktree.dirty = true;
   if (change === "inspection") service.inspectWorktree = async () => { throw new Error("Unavailable"); };
   await service.recoverInterruptedDeletions();

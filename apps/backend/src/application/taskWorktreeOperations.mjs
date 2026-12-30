@@ -163,7 +163,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     return gitWorkspaces.removeWorktreeForRepository({
       repositoryId, workingDirectory, projectGitBinding, sourceWorktreeId: worktreeId,
       deleteBranch: true, safeOnly: !force, forceDeleteUnmerged: force,
-      acknowledgeIrrecoverable: force, taskDeletionOperationId: operationId
+      acknowledgeIrrecoverable: force, taskDeletionOperationId: operationId, taskDeletionDirectory: target.directory
     });
   }
 

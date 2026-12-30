@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { completedCleanupStamp } from "../domain/taskDeletionUser.mjs";
 
 const minute = 60_000;
 const grace = 30 * minute;
@@ -192,29 +191,20 @@ export class ProjectSessionAutomation {
           if (item.reason) {
             // A lightweight list cannot rediscover failures in task history.
             if (item.scope) this.windows.set(id,{projectId,sessionId:item.sessionId,scope:item.scope,
-              selection:null,checkedAt:this.now(),reason:item.reason});
+              checkedAt:this.now(),reason:item.reason});
             else this.windows.delete(id);
             this.inspecting.get(id).finished=true;
             continue;
           }
           const actor={type:"project_cleanup",id:"project-cleanup:"+projectId,projectId,
             workerSessionId:id,proof:item.stamp,revision:item.revision};
-          let plan, reason;
-          try {
-            plan=await this.cleanup.deletion.inspect(id,actor,null,true,{item,preview:true});
-            reason=this.cleanup.planReason(plan,item);
-            if (!reason && !await this.cleanup.deletion.canEraseSelection(item)) reason="PROVIDER_UNAVAILABLE";
-          } catch (error) {
-            reason=error.code==="STORE_READ_TIMEOUT" ? error.code : "INSPECTION_FAILED";
-            console.warn("[project-automation]",id,error.code ?? reason);
-          }
+          const {plan,reason}=await this.cleanup.inspectPreview(item,actor);
           if (this.stopped) return;
           const w={projectId,sessionId:item.sessionId,proof:item.stamp,scope:item.scope,
-            selection:reason ? null : completedCleanupStamp(item,plan.inspection.worktree),
             checkedAt:this.now(),due:item.lastActivityAt+grace,reason};
           this.windows.set(id,w);
           this.inspecting.get(id).finished=true;
-          if (mode!=="manual" && item.automatic && !this.retentionReason(item,w.selection,w)) {
+          if (mode!=="manual" && item.automatic && !this.retentionReason(w)) {
             await this.remove(item,plan,actor,w);
           }
         }
@@ -236,10 +226,10 @@ export class ProjectSessionAutomation {
     return (item.stamp ? w.proof===item.stamp : item.scope && item.scope===w.scope) ? w : null;
   }
 
-  retentionReason(item,selection,w=this.preparedWindow(item)) {
-    if (!w || selection!==w.selection) return "CLEANUP_SCOPE_CHANGED";
+  retentionReason(w) {
+    if (!w) return "CLEANUP_SCOPE_CHANGED";
     if (w.reason) return w.reason;
-    if (!selection || !Number.isFinite(w.due)) return "INSPECTION_FAILED";
+    if (!w.proof || !Number.isFinite(w.due)) return "INSPECTION_FAILED";
     if (w.due>this.now()) return "CLEANUP_GRACE";
     return w.deleting ? "RESOURCE_BUSY" : null;
   }
@@ -269,9 +259,8 @@ export class ProjectSessionAutomation {
           || this.stopped || this.preparedWindow(item)!==w) throw changed();
     };
     try {
-      // Reuse this scan's inspection. The writer checks the recommendation and
-      // exact target again, and Git checks the live checkout before removal.
-      const result=await this.cleanup.start({...actor,proof:w.selection},randomUUID(),item,plan,authenticate);
+      // The writer checks the selected session. Git checks the live checkout before removal.
+      const result=await this.cleanup.start(actor,randomUUID(),item,plan,authenticate);
       if (result.state==="succeeded") this.notice(w.projectId,"cleanup");
       else if (result.state==="failed") this.notice(w.projectId,"cleanupFailed",result.errorCode);
     } catch (error) {

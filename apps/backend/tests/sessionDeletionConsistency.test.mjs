@@ -340,7 +340,7 @@ test("single deletion retires a stopped session's checklist, mailbox and idle sc
   assert.deepEqual(f.seed.selectAll("SELECT * FROM execution_checklist_plans WHERE plan_id='open'"),[]);
 });
 
-test("completed conflict cleanup stops only its occupants and removes ignored outputs, branch and session",
+test("completed conflict cleanup retries an old failed operation after a merged change, stopping only its occupants",
   {skip:!["darwin", "linux"].includes(process.platform), timeout:30000}, async t => {
     const f = await fixture(t, {worker:true});
     const id = f.input.id, jobId = "worktree_integration:cleanup";
@@ -357,7 +357,7 @@ test("completed conflict cleanup stops only its occupants and removes ignored ou
     await git(mainPath, "worktree", "add", "-b", "integration/resolve", path);
     await git(path, "commit", "--allow-empty", "-m", "resolution");
     await git(mainPath, "merge", "--ff-only", "integration/resolve");
-    const head = await git(mainPath, "rev-parse", "HEAD");
+    const previous = await git(mainPath, "rev-parse", "HEAD");
     await mkdir(join(path, ".build"));
     await writeFile(join(path, ".build", "cache"), "build cache");
     await writeFile(join(path, "corptie_native.node"), "binary");
@@ -391,7 +391,24 @@ test("completed conflict cleanup stops only its occupants and removes ignored ou
         inspectWorktree:ops.inspectWorkerSessionWorktree,removeWorktree:ops.removeWorkerSessionDeletionWorktree,
         deleteSession:(...args)=>app.deleteSessionForWorkerSessionDeletion(...args),
         handleArtifacts:({artifacts})=>assert.deepEqual(artifacts,[])});
+      const background = service.backgroundProject;
+      service.backgroundProject = {cancelWakeups() {}, stopOccupants() {
+        throw Object.assign(new Error("busy"),{code:"TASK_BACKGROUND_WORK_RUNNING"});
+      }};
+      await assert.rejects(service.requestConflictCleanup(job), {code:"TASK_BACKGROUND_WORK_RUNNING"});
+      const failed = await f.store.getWorkerSessionDeletionOperationByKey(id, "conflict-cleanup:"+jobId);
+      assert.equal(failed.input.target.headOid,previous);
+      assert.equal((await f.store.getWorkerSession(id)).deletion_status,"delete_failed");
+      assert.ok(children.every(child => child.signalCode === null && child.exitCode === null));
+      f.seed.db.run("UPDATE session_deletion_operations SET input_json=json_remove(input_json,'$.target.directory') WHERE operation_id=?",
+        [failed.operationId]);
+      await git(path, "commit", "--allow-empty", "-m", "updated resolution");
+      await git(mainPath, "merge", "--ff-only", source.branchName);
+      const head = await git(mainPath, "rev-parse", "HEAD");
+      assert.notEqual(head,previous);
+      service.backgroundProject = background;
       const receipt = await service.requestConflictCleanup(job);
+      assert.equal(receipt.operationId,failed.operationId);
       assert.equal(receipt.state, "succeeded");
       assert.equal(receipt.result.cleanup.forced, false);
       assert.equal(receipt.result.cleanup.branchDeleted, true);

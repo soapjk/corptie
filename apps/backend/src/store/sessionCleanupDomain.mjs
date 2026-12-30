@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { sessionQueuePending, sessionRuntimeBusy } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { sameGitBinding } from "../runtime/projectGitTarget.mjs";
-import { completedCleanupStamp, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
+import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { ChildTaskDeliveryRepository } from "./repositories/childTaskDeliveryRepository.mjs";
 import { canRetryReclamation, reworkVersion } from "./childRework.mjs";
 
@@ -20,6 +20,7 @@ function reject(code) {
 // Only active work needs to finish before that cleanup.
 function activityChecks(single, {delegate = false} = {}) {
   return `
+    WHEN t.deletion_status='delete_failed' THEN 'DELETE_FAILED'
     WHEN t.deletion_status IS NOT NULL OR t.creation_state IS NOT 'ready' OR t.transition_state IS NOT NULL
       OR t.processing_source IS NOT NULL OR t.execution_status IN ('running','blocked','queued') THEN 'RESOURCE_BUSY'
     WHEN EXISTS (SELECT 1 FROM execution_spaces e WHERE e.worker_session_id=t.logical_session_id
@@ -91,7 +92,7 @@ function resumableCleanup(store, projectId, row, sessions, workspace) {
       || snapshot.sessionIds?.length !== sessions.length || sessions.some(s=>!snapshot.sessionIds.includes(s.sessionId))) return null;
   const parent = store.getWorkerSession(op.parentWorkerSessionId);
   if (!parent || parent.archived || parent.deletion_status) return null;
-  return {operationId:op.operationId, version:reworkVersion(op), parentId:parent.id, head:snapshot.git?.headOid ?? null};
+  return {operationId:op.operationId, version:reworkVersion(op), parentId:parent.id};
 }
 
 function singleScope(store, projectId, row) {
@@ -193,11 +194,9 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", pu
       return {...item,reason:"CLEANUP_SCOPE_CHANGED"};
     if (!manual && !review) return {...item,reason:"CLEANUP_PENDING_REVIEW",
       ...(purpose === "review" && {reviewContent:summary.content,reviewUserId:evidence.userId})};
-    // Reuse the current scope's last user message without a second lookup.
-    const batchStamp=automationKey([sessionId,item.workspace,evidence.userId]);
     return {...item,reason,projectId,repositoryId:binding.repositoryId,projectGitBinding:binding,
       revision:evidence.revision,automatic:recommendCleanup && evidence.autoCleanupSessions===1,lastActivityAt:evidence.lastActivityAt,
-      stamp:automationKey([evidence.stamp,binding,batchStamp,summary.content.generation]),reviewReason:review?.reason};
+      stamp:automationKey([evidence.stamp,binding,summary.content.generation]),reviewReason:review?.reason};
   });
 }
 
@@ -285,7 +284,7 @@ export const sessionCleanupHandlers = {
       [current]=candidates(store,actor.projectId,[item],"","completed");
       if (!current?.automatic || current.reason || actor.id!=="project-cleanup:"+current.projectId
           || actor.workerSessionId!==current.workerSessionId || !actor.proof
-          || actor.proof!==completedCleanupStamp(current,target)) reject("CLEANUP_SCOPE_CHANGED");
+          || actor.proof!==current.stamp) reject("CLEANUP_SCOPE_CHANGED");
       store.db.run(`INSERT INTO session_cleanup_items(actor_id,request_id,project_id,intent,worker_session_id,logical_id,stamp)
         VALUES(?,?,?,'completed',?,?,?)`,[actor.id,requestId,current.projectId,current.workerSessionId,current.logicalSessionId,actor.proof]);
     } else if (!isTaskDeletionUser(actor)) reject("TASK_DELETE_FORBIDDEN");
@@ -298,7 +297,7 @@ export const sessionCleanupHandlers = {
     current ??= candidates(store,row.projectId,[item],"",row.intent,"manual")[0];
     const sessionIds = current && [current.sessionId,...(current.shadows ?? []).map(s=>s.sessionId)].sort();
     if (!current || current.reason || current.logicalSessionId !== row.logicalSessionId
-        || (row.intent==="completed" ? completedCleanupStamp(current,target) : current.stamp)!==row.stamp
+        || current.stamp!==row.stamp
         || row.intent==="completed" && (!sameGitBinding(current.projectGitBinding,target.projectGitBinding)
           || !target.headOid || !target.branchName
           || current.projectId!==target.projectId || current.repositoryId!==target.repositoryId || target.parentWorkerSessionId)
@@ -309,8 +308,8 @@ export const sessionCleanupHandlers = {
     const attach = operationId => store.db.run(`UPDATE session_cleanup_items SET operation_id=?
       WHERE actor_id=? AND request_id=? AND worker_session_id=?`,[operationId,actor.id,requestId,item.workerSessionId]);
     if (current.resume) {
-      const {operationId,parentId,head} = current.resume;
-      if (target.parentWorkerSessionId !== parentId || target.headOid !== head || target.projectId !== row.projectId)
+      const {operationId,parentId} = current.resume;
+      if (target.parentWorkerSessionId !== parentId || target.projectId !== row.projectId)
         reject("CLEANUP_SCOPE_CHANGED");
       // Bind the UI request and wake the original job in the same writer commit.
       // A new deletion here would supersede the delivery that owns the receipt.

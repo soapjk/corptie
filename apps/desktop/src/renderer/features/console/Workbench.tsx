@@ -310,7 +310,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           <button disabled={creating} onClick={() => prompt({ session: summary, action: 'restore' })}>恢复会话</button>
           : <p>选择归档会话查看摘要</p>}
       </div> : current?.summaryOnly ? <div className="empty archive-preview">
-        <h2>{current.title}</h2><span>{current.device?.name} · 只读</span><p>{current.summary || current.updatedAt}</p>
+        <h2>{current.title}</h2><span>{current.device?.name} · 只读</span><p>{current.deletionStatus === 'delete_failed' ? '上次删除未完成，请在主机的会话列表中重新检查。' : current.summary || current.updatedAt}</p>
       </div> : current && device && device.messages !== false && !device.readOnly ? <Conversation key={current.id + '/' + reload}
           item={current} updateRow={sessions.patch} openFloating={openFloating === current.id} floatingDone={floatingDone}
           project={currentProject} {...onDevice} anchor={anchor?.session === current.id ? anchor : undefined}

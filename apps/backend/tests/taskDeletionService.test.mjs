@@ -615,7 +615,7 @@ test("only a claimed conflict checkout can stop current occupants, with the same
   t.after(() => rm(root, {recursive:true, force:true}));
   const actor = {type:"conflict_cleanup",id:"job"};
   const id = "session:worker-one";
-  for (const mode of ["external","shared","replaced","unproven","unmerged","busy","retry","retryChanged"]) {
+  for (const mode of ["external","shared","replaced","unproven","unmerged","busy","retry","retryChanged","retryNoIdentity","retryUnmerged","retryBranch"]) {
     const path = join(root, mode);
     await mkdir(path);
     const worktree = {path,worktreeId:"tree",headOid:"merged",branchName:"integration/one",
@@ -624,7 +624,7 @@ test("only a claimed conflict checkout can stop current occupants, with the same
       sessions:[{id:"resolver",status:mode === "busy" ? "running" : "complete"}]});
     const store = f.service.store;
     store.getWorktreeIntegrationJob = () => ({id:"job",status:"completed",details:{
-      conflictAutomation:{workspaceId:"tree",workspaceBranch:worktree.branchName}}});
+      conflictAutomation:{workspaceId:"tree",workspaceBranch:"integration/one"}}});
     store.readWorkerSessionDeletionRecoveryScope = target => {
       assert.equal(target.path, path);
       if (mode === "shared") throw Object.assign(new Error("shared"),{code:"SHARED_WITH_ACTIVE_TASK"});
@@ -635,7 +635,10 @@ test("only a claimed conflict checkout can stop current occupants, with the same
     store.beginAuthorizedWorkerSessionDeletion = (worker, input) => {
       const operation = begin(worker, input);
       if (retry) operation.attempt = 2;
-      if (mode === "retryChanged") worktree.headOid = "different";
+      if (mode === "retryNoIdentity") delete operation.input.target.directory;
+      if (retry && mode !== "retry") worktree.headOid = "different";
+      if (mode === "retryUnmerged") worktree.mergedIntoMain = false;
+      if (mode === "retryBranch") worktree.branchName = "other";
       return operation;
     };
     f.service.stopSession = assert.fail;
@@ -656,7 +659,7 @@ test("only a claimed conflict checkout can stop current occupants, with the same
     const result = remove(f.service,id,{deleteWorktree:true,stopRunning:false},actor);
     const code = {shared:"SHARED_WITH_ACTIVE_TASK",replaced:"TASK_DELETE_SCOPE_INVALID",
       unproven:"TASK_BACKGROUND_IDENTITY_UNPROVEN",unmerged:"CONFLICT_CLEANUP_WORKTREE_CHANGED",
-      busy:"SESSION_BUSY",retryChanged:"TASK_DELETE_SCOPE_INVALID"}[mode];
+      busy:"SESSION_BUSY",retryUnmerged:"CONFLICT_CLEANUP_WORKTREE_CHANGED",retryBranch:"CONFLICT_CLEANUP_WORKTREE_CHANGED"}[mode];
     if (code) {
       await assert.rejects(result, {code});
       assert.ok(!f.calls.some(([name]) => ["stop","remove","deleteSession"].includes(name)));

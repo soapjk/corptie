@@ -197,7 +197,7 @@ test("session list deltas show commentary until the final reply without advancin
   assert.equal((await store.readClientControlPlaneEntity("session", session.id, {})).replyPreview, null);
 });
 
-test('device inventory hides frozen sessions and tasks while retaining message cursors if cleanup is cancelled',async t=>{
+test('device inventory restores a failed session for review without a message preview and retains its cursor',async t=>{
  const f=await clientProjectionFixture(t),session=f.addSession();
  f.seed.upsertTimelineItemProjection(session.id,{id:'answer:1',type:'agentMessage',text:'reply',createdAt:'2026-09-30T10:00:00Z'});
  f.seed.appendSessionEvent({eventId:'cursor:answer',sessionId:session.id,type:'CodexThreadCompleted',surface:false,payload:{hasAgentMessage:true},createdAt:'2026-09-30T10:00:00Z'});
@@ -211,9 +211,14 @@ test('device inventory hides frozen sessions and tasks while retaining message c
   f.seed.markWorkerSessionDeletion(f.task.id, status);
   const projected=(await api.list('workerSessions',new URLSearchParams())).items.find(row=>row.id===f.task.id);
   const visible=(await api.list('sessions',new URLSearchParams())).items.find(row=>row.id===session.id);
-  if (status) {
+  if (status === 'deleting') {
     assert.equal(projected,undefined);
     assert.equal(visible,undefined);
+  } else if (status === 'delete_failed') {
+    assert.equal(projected.deletionStatus,status);
+    assert.equal(projected.currentSessionId,session.id);
+    assert.equal(visible.deletionStatus,status);
+    assert.equal(visible.replyPreview,null);
   } else {
     assert.equal(projected.hasPendingScheduledWake,true);
     assert.equal(visible.lastAgentMessageSequence,cursor.lastAgentMessageSequence);

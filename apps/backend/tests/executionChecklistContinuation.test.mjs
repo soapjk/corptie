@@ -1,7 +1,6 @@
 import {drainCoordinationTestEffects,committedProductEvents} from "./helpers/coordinationEffectsTest.mjs";
 import { TaskSummaryRepository } from "../src/store/taskSummaryRepository.mjs";
 import { automationEvidence, currentAutomationScope } from "../src/store/projectSessionAutomation.mjs";
-import { completedCleanupStamp } from "../src/domain/taskDeletionUser.mjs";
 import { SessionCleanup } from "../src/application/sessionCleanup.mjs";
 import { ProjectSessionAutomation } from "../src/application/projectSessionAutomation.mjs";
 import { reviewCleanupSessions } from "../src/application/sessionCleanupReview.mjs";
@@ -391,13 +390,14 @@ test("retiring a successful integration job preserves eligibility but incomplete
   const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
     branchName:"feature",headOid:"abc",artifactIds:[],projectGitBinding:item.projectGitBinding};
   const actor={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,
-    workerSessionId:id,proof:completedCleanupStamp(item,target)};
+    workerSessionId:id,proof:item.stamp};
   await assert.rejects(namedStore.claimSessionCleanupItem(actor,"request-stale",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
   store.db.run("UPDATE logical_sessions SET pinned=0 WHERE logical_session_id=?",[id]);
-  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"wrong-branch",item,{...target,branchName:"other"}),{code:"CLEANUP_SCOPE_CHANGED"});
+  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"wrong-worktree",item,{...target,worktreeId:"other"}),{code:"CLEANUP_SCOPE_CHANGED"});
   await assert.rejects(namedStore.claimSessionCleanupItem(actor,"wrong-binding",item,
     {...target,projectGitBinding:{...target.projectGitBinding,revision:42}}),{code:"CLEANUP_SCOPE_CHANGED"});
-  const operation=await namedStore.claimSessionCleanupItem(actor,"request-safe",item,target);
+  const operation=await namedStore.claimSessionCleanupItem(actor,"request-safe",item,{...target,headOid:"def"});
+  assert.equal(operation.input.target.headOid,"def");
   assert.equal(operation.input.mode,"safe");
   assert.equal(operation.input.deleteWorktree,true);
   assert.equal(operation.input.quickCleanup,true);
@@ -429,7 +429,7 @@ test("only an explicit user selection can claim a safe task while the model reco
   assert.ok(pending.stamp);
   const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
     branchName:"feature",headOid:"abc",artifactIds:[],projectGitBinding:pending.projectGitBinding};
-  const stamp=completedCleanupStamp(pending,target);
+  const stamp=pending.stamp;
   const actor={type:"user",id:"user:local-macos"};
   await store.enqueueSessionCleanup(actor,"manual-selection",project.id,[{...key,stamp}],"completed");
   const [input]=await store.readCleanupReviewInputs(project.id,[id]);
@@ -440,7 +440,7 @@ test("only an explicit user selection can claim a safe task while the model reco
   assert.equal(kept.automatic,false);
   assert.equal(kept.recommendCleanup,false);
   assert.equal(kept.reviewReason,"Keep this reference");
-  assert.equal(completedCleanupStamp(kept,target),stamp);
+  assert.equal(kept.stamp,stamp);
   const auto={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:stamp};
   await assert.rejects(store.claimSessionCleanupItem(auto,"auto-selection",kept,target),{code:"CLEANUP_SCOPE_CHANGED"});
   f.store.db.run("UPDATE logical_sessions SET pinned=1 WHERE logical_session_id=?",[id]);
@@ -507,7 +507,7 @@ for (const trigger of ["host startup","sheet open"]) test(`${trigger} preselects
       targets:[{...target,checking:"inspecting"}]},actor)).items[0];
   assert.equal(manual.state,"eligible");
   assert.equal(manual.recommendCleanup,true);
-  assert.equal(manual.stamp,cleanup.automation.windows.get(id).selection);
+  assert.equal(manual.stamp,cleanup.automation.windows.get(id).proof);
   assert.ok(manual.stamp);
   now+=10_000;
   await cleanup.automation.tick();
@@ -621,12 +621,12 @@ test("cleanup review without checklist or automatic opt-in follows the exact sum
   assert.notEqual(item.stamp,(await read("batch")).stamp);
   const target={projectId:project.id,workerSessionId:id,sessionIds:[id],repositoryId:"repo",worktreeId:"feature",
     branchName:"feature",headOid:"abc",artifactIds:[],projectGitBinding:item.projectGitBinding};
-  const stamp=completedCleanupStamp(item,target);
+  const stamp=item.stamp;
   const automatic={type:"project_cleanup",id:"project-cleanup:"+project.id,projectId:project.id,workerSessionId:id,proof:stamp};
   await assert.rejects(namedStore.claimSessionCleanupItem(automatic,"disabled",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
   const actor={type:"user",id:"user:local-macos"};
   await namedStore.enqueueSessionCleanup(actor,"manual-1",project.id,[{...item,stamp}],"completed");
-  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"manual-1",item,{...target,headOid:"different"}),{code:"CLEANUP_SCOPE_CHANGED"});
+  await assert.rejects(namedStore.claimSessionCleanupItem(actor,"manual-1",item,{...target,headOid:null}),{code:"CLEANUP_SCOPE_CHANGED"});
   repo.publish(id,"stale");
   await assert.rejects(namedStore.claimSessionCleanupItem(actor,"manual-1",item,target),{code:"CLEANUP_SCOPE_CHANGED"});
   assert.equal(store.getWorkerSession(id).deletion_status,null);

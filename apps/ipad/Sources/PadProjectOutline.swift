@@ -1998,8 +1998,8 @@ private struct PadOutlineRow: View {
         let session = showingArchived ? item : workspace.sessionsByID[item.id] ?? item
         let layout = sessionListRow(session, grouped: grouped, showsSeparator: showsSeparator, nextDepth: nextDepth)
         let task = session.sessionPurpose == .coordinationShadow ? nil : session.workerSessionId.flatMap { taskMetadata[$0] }
-        if (session.sessionPurpose ?? .ordinary) == .ordinary, let task, task.projectId == session.projectId,
-           (task.sessionPurpose ?? .ordinary) == .ordinary {
+        if let task, task.projectId == session.projectId,
+           task.deletionStatus == "delete_failed" || ((session.sessionPurpose ?? .ordinary) == .ordinary && (task.sessionPurpose ?? .ordinary) == .ordinary) {
             hierarchyTaskRow(task, session: session, layout: layout)
         } else if let task, task.canRequestConflictDeletion(for: session) {
             sessionRow(session, layout: layout)
@@ -2277,7 +2277,8 @@ private struct PadOutlineRow: View {
             ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: session.executionStatus,
                         taskExecutionStatus: task.executionStatus)
         let isDeleting = task.deletionStatus == "deleting"
-        let mutationBlocked = isDeleting || !canManageHere || deletions.isPending(.task(task.id))
+        let failed = task.deletionStatus == "delete_failed"
+        let mutationBlocked = task.deletionStatus != nil || !canManageHere || deletions.isPending(.task(task.id))
             || deletions.isPending(.project(task.projectId))
         let reclamation = (task.hierarchy?.activity).flatMap {
             ["reclamation", "reclamation_request"].contains($0.phase) ? $0 : nil
@@ -2291,16 +2292,18 @@ private struct PadOutlineRow: View {
             if verificationPaused {
                 Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange)
             }
-            if isDeleting {
-                TaskReclaimingLabel()
+            if task.deletionStatus != nil {
+                TaskReclaimingLabel(failed: failed)
             } else if let reclamation {
                 Label(LocalizedStringKey(reclamation.title), systemImage: reclamation.symbol)
                     .font(.caption2).fixedSize()
             }
         }
-        let visibleActivity = isDeleting || reclamation != nil ? nil : activity
+        let visibleActivity = task.deletionStatus != nil || reclamation != nil ? nil : activity
         let primary = Button {
-            if showingArchived {
+            if failed {
+                requestTaskSessionDeletion(task, session)
+            } else if showingArchived {
                 selectedArchivedTask = task
             } else if let sessionID, !workspace.sessionIsKnownUnavailable(sessionID) {
                 onOpenSession(sessionID)
@@ -2318,7 +2321,7 @@ private struct PadOutlineRow: View {
         }
         .buttonStyle(ProjectOutlineRowButtonStyle())
         .disabled(isDeleting)
-        .accessibilityValue(Text(LocalizedStringKey(isDeleting ? "回收中"
+        .accessibilityValue(failed ? Text(TaskReclaimingLabel.failureTitle) : Text(LocalizedStringKey(isDeleting ? "回收中"
             : reclamation?.title ?? (isPhone ? phoneStatusTitle(activity) : activity.labelKey))))
         .accessibilityAddTraits(layout.selected ? .isSelected : [])
         .accessibilityIdentifier("project-task-\(task.id)")
@@ -2326,7 +2329,7 @@ private struct PadOutlineRow: View {
             if (sessionID == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
                 Button("启动状态与恢复", systemImage: "arrow.clockwise") { startupRecoveryTask = task }
             }
-            if task.hierarchy?.canCreateChild == true {
+            if task.deletionStatus == nil, task.hierarchy?.canCreateChild == true {
                 Button("新建子会话", systemImage: "plus") { createChild(task) }
                     .disabled(task.logicalSessionId == nil || !canCreate(in: task.projectId, parentID: task.logicalSessionId))
             }

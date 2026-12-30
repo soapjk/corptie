@@ -72,7 +72,7 @@ test('backfill yields at the UTF-8 byte budget using the indexed presentation te
   }finally{await reopened?.close();await f.close();}
 });
 
-test('search hides titles and message links when the logical worker is deleted', async () => {
+test('failed deletion restores title search only and successful deletion removes every result', async () => {
   const f = await fixture();
   try {
     item(f, 'msg:worker', 'unique worker message');
@@ -83,7 +83,7 @@ test('search hides titles and message links when the logical worker is deleted',
     for (const status of ["deleting", "delete_failed"]) {
       f.store.markWorkerSessionDeletion('session:one', status);
       assert.deepEqual(results('unique worker message'), []);
-      assert.deepEqual(results('search_title'), []);
+      assert.deepEqual(results('search_title').map(row=>row.sessionId),status==="delete_failed" ? ["session:one"] : []);
     }
     f.store.markWorkerSessionDeletion('session:one', null);
     f.store.db.run('UPDATE logical_sessions SET deleted_at=? WHERE logical_session_id=?',

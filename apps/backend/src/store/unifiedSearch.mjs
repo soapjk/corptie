@@ -76,7 +76,7 @@ export function unifiedSearch(store, input) {
   const titleRank=(field)=>`CASE WHEN lower(${field})=lower(?) THEN 0 WHEN lower(${field}) LIKE lower(?) ESCAPE '\\' THEN 1 ELSE 2 END`;
   // Resolve titles and visibility at read time, including results from the message index.
   // A worker must have its own live logical binding. Unbound chats keep their public link.
-  const visibleSession=`s.deleted_at IS NULL AND l.deleted_at IS NULL AND l.deletion_status IS NULL
+  const visibleSession=`s.deleted_at IS NULL AND l.deleted_at IS NULL
     AND (l.logical_session_id IS NULL OR l.project_id IS s.project_id)
     AND (s.session_kind IS NOT 'worker' OR l.session_kind='worker')
     AND (l.creation_state IS NOT 'pending' OR NOT EXISTS (SELECT 1 FROM session_fork_operations f WHERE f.target_session_id=s.id))
@@ -94,7 +94,7 @@ export function unifiedSearch(store, input) {
       '' AS snippet,COALESCE(l.updated_at,s.updated_at) AS createdAt,s.project_id AS projectId,s.id AS sessionId,
       ${workerId} AS workerSessionId,NULL AS messageId,(s.archived OR COALESCE(l.archived,0)) AS archived,
       ${titleRank(sessionTitle)} AS rank FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
-      WHERE ${sessionTitle} LIKE ? ESCAPE '\\' AND ${visibleSession}`);
+      WHERE ${sessionTitle} LIKE ? ESCAPE '\\' AND ${visibleSession} AND (l.deletion_status IS NULL OR l.deletion_status='delete_failed')`);
     params.push(q,pattern.slice(1),pattern,...(projectId?[projectId]:[]));
   }
   if(scope!=='titles') {
@@ -103,7 +103,7 @@ export function unifiedSearch(store, input) {
     const searchableIndex=indexed && ready;
     const match=searchableIndex && [...q].length>=3;
     const content=searchableIndex?'f.text':text('i');
-    sources.push(`SELECT 'message' AS kind,'message:'||i.id AS id,i.id AS resourceId,${sessionTitle} AS title,substr(${content},max(1,instr(lower(${content}),lower(?))-60),240) AS snippet,i.created_at AS createdAt,s.project_id AS projectId,s.id AS sessionId,${workerId} AS workerSessionId,i.id AS messageId,(s.archived OR COALESCE(l.archived,0)) AS archived,3 AS rank FROM session_items i JOIN sessions s ON s.id=i.session_id LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id ${searchableIndex?'JOIN conversation_search_v1 f ON f.rowid=i.rowid':''} WHERE ${eligible('i')} ${historyVisibility(db,'i')} AND ${match?'conversation_search_v1 MATCH ?':content+" LIKE ? ESCAPE '\\'"} AND ${visibleSession}`);
+    sources.push(`SELECT 'message' AS kind,'message:'||i.id AS id,i.id AS resourceId,${sessionTitle} AS title,substr(${content},max(1,instr(lower(${content}),lower(?))-60),240) AS snippet,i.created_at AS createdAt,s.project_id AS projectId,s.id AS sessionId,${workerId} AS workerSessionId,i.id AS messageId,(s.archived OR COALESCE(l.archived,0)) AS archived,3 AS rank FROM session_items i JOIN sessions s ON s.id=i.session_id LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id ${searchableIndex?'JOIN conversation_search_v1 f ON f.rowid=i.rowid':''} WHERE ${eligible('i')} ${historyVisibility(db,'i')} AND ${match?'conversation_search_v1 MATCH ?':content+" LIKE ? ESCAPE '\\'"} AND ${visibleSession} AND l.deletion_status IS NULL`);
     params.push(q,match?'"'+q.replaceAll('"','""')+'"':pattern,...(projectId?[projectId]:[]));
   }
   const rows=db.all(`SELECT r.*,w.name AS projectTitle,CASE WHEN r.workerSessionId IS NOT NULL THEN r.title END AS workerSessionTitle FROM (SELECT * FROM (${sources.join(' UNION ALL ')}) ${anchor?'WHERE rank>? OR (rank=? AND createdAt<?) OR (rank=? AND createdAt=? AND id>?)':''} ORDER BY rank,createdAt DESC,id LIMIT ?) r LEFT JOIN projects w ON w.id=r.projectId ORDER BY r.rank,r.createdAt DESC,r.id`,[...params,...(anchor?[anchor.rank,anchor.rank,anchor.date,anchor.rank,anchor.date,anchor.id]:[]),limit+1]);

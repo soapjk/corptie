@@ -309,7 +309,7 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
       const failed = mode === "changed" || mode === "locked";
       if (failed) {
         assert.equal(result.state, "failed");
-        assert.equal(result.errorCode,mode === "locked" ? "WORKTREE_LOCKED" : "TASK_DELETE_SCOPE_INVALID");
+        assert.equal(result.errorCode,mode === "locked" ? "WORKTREE_LOCKED" : "NOT_DELIVERED_TO_PARENT");
         assert.ok(f.store.getWorkerSessionDeliveryBinding(child.id));
       } else {
         assert.equal(result.state, "succeeded", result.errorMessage);
@@ -655,13 +655,13 @@ test("single and batch cleanup use Git status, skip ignored files and never forc
   assert.equal((await preview("single")).risks[0].code,"NOT_MERGED_INTO_MAIN");
   await assert.rejects(remove(),{code:"NOT_MERGED_INTO_MAIN"});
   await git(["merge","--ff-only",source.branchName],f.repository);
-  await assert.rejects(remove(),{code:"CLEANUP_SCOPE_CHANGED"});
-  target.headOid=(await gitOutput(["rev-parse","HEAD"],path)).trim();
+  const mergedHead=(await gitOutput(["rev-parse","HEAD"],path)).trim();
+  assert.notEqual(target.headOid,mergedHead);
   assert.equal((await remove()).forced,false);
-  assert.ok(calls.every(args=>!args.includes("--ignored")));
+  assert.ok(calls.every(args=>!args.includes("--ignored") && !args.includes("--diff-filter=U")));
   assert.equal(await readFile(join(f.repository,"feature.swift"),"utf8"),"// untracked");
   assert.ok(calls.some(args=>args.join(" ")==="worktree remove "+path));
-  assert.ok(calls.some(args=>args[0]==="update-ref" && args.at(-1)===target.headOid));
+  assert.ok(calls.some(args=>args[0]==="update-ref" && args.at(-1)===mergedHead));
   assert.ok(calls.every(args=>!args.includes("--force") && !args.includes("-D")));
 });
 
@@ -712,7 +712,7 @@ test("conflict cleanup follows the actual task branch as it advances, independen
     const changed = await inspect(job);
     assert.equal(changed.worktree.mergedIntoMain, false);
     await git(["merge", "--no-edit", source.branchName], goalPath);
-    operation.input.target.headOid = changed.worktree.headOid;
+    assert.notEqual(operation.input.target.headOid, changed.worktree.headOid);
     await writeFile(join(f.repository, ".git", "info", "exclude"), ".build/\n*.node\n");
     await mkdir(join(f.activeWorktree, ".build"));
     await writeFile(join(f.activeWorktree, ".build", "cache"), "ignored");

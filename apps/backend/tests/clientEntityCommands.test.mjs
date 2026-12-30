@@ -179,6 +179,12 @@ test("deletion plan is inspected as the paired-device actor and never exposes ho
       risks: [{ code: "DIRTY_WORKTREE", message: "uncommitted changes", files: ["a.swift", "/Volumes/PRIVATE/b.swift"], commitCount: 2 }], blockers: [] });
     assert.equal(JSON.stringify(plan).includes("/Volumes/PRIVATE/worktree"), false);
     assert.equal(JSON.stringify(plan).includes("secret"), false);
+    const retry = f.make({entityCommands:{inspectWorkerSessionDeletion:async()=>({
+      status:"safe", conflictCleanup:{state:"blocked",code:"TASK_DELETE_SCOPE_INVALID",message:"/Volumes/PRIVATE"}
+    })}});
+    const reviewed = await retry.workerSessionDeletionPlan(workerSessions, f.task.id);
+    assert.equal(reviewed.status,"safe");
+    assert.deepEqual(reviewed.conflictCleanup,{state:"blocked",reason:"上次回收未能确认原工作区和分支，请核对本次检查结果。"});
     const forbidden = f.make({ entityCommands: { inspectWorkerSessionDeletion: async () => { throw Object.assign(new Error("no"), { code: "TASK_DELETE_FORBIDDEN", status: 403 }); } } });
     await assert.rejects(async () => forbidden.workerSessionDeletionPlan(workerSessions, f.task.id), { code: "TASK_DELETE_FORBIDDEN", status: 403 });
     const broken = f.make({ entityCommands: { inspectWorkerSessionDeletion: async () => { throw new Error("git exploded at /Volumes/PRIVATE"); } } });
