@@ -199,6 +199,7 @@ final class PadWorkbench {
 struct PadDeviceRuntime: View {
     let source: PadOutlineDevice
     let gateway: PadConnection
+    let primary: PadWorkspace
     let workbench: PadWorkbench
     @Environment(\.scenePhase) private var scenePhase
     private var connection: PadConnection { source.connection }
@@ -232,7 +233,7 @@ struct PadDeviceRuntime: View {
             }
             .task(id: [String(connection.recoveryRevision), String(connection.connected), String(source.retry)]) {
                 guard connection.connected, connection.networkAvailable, connection.recoveryBlockedMessage == nil else { return }
-                await workspace.runRealtime(connection, ownsGlobalNotifications: false)
+                await workspace.runRealtime(connection, ownsGlobalNotifications: false, creationWorkspace: primary)
             }
             .task(id: scenePhase == .active ? workspace.reconciliationKey(connection) : nil) {
                 if scenePhase == .active, connection.connected { await workspace.reconcileAutomatically(connection) }
@@ -712,9 +713,10 @@ struct PadProjectOutline: View {
                 }
             }
             .sheet(item: $creationDetails) { item in
-                PadCreationProgress(item: item, primary: connection, workspace: workspace) {
+                PadCreationProgress(item: item, primary: connection, workspace: workspace) { id in
+                    guard item.isVisible(on: connection), let source = workbench.source(for: item.connection) else { return }
                     creationDetails = nil
-                    openCreationRow(item)
+                    openSession(source, id)
                 }
             }
             .sheet(item: $botTarget) { target in
@@ -2443,7 +2445,7 @@ private struct PadCreationProgress: View {
     let item: PadConversationCreation
     let primary: PadConnection
     let workspace: PadWorkspace
-    let open: () -> Void
+    let open: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var discard = false
 
@@ -2458,7 +2460,9 @@ private struct PadCreationProgress: View {
             }, openSession: { sessionID in
                 guard item.matchesDevice else { return }
                 item.recoveredStartup(workerSessionID: id, sessionID: sessionID)
-                dismiss()
+                open(sessionID)
+            }, openParent: { parent in
+                if let id = (item.remoteWorkspace ?? workspace).sessionIDByWorkerSessionID[parent] { open(id) }
             })
         } else {
             NavigationStack {
@@ -2474,10 +2478,15 @@ private struct PadCreationProgress: View {
                                 item.resume(in: workspace)
                                 dismiss()
                             }.corptieFormRow()
-                        } else if item.phase == .ready {
-                            Button("打开会话", action: open).corptieFormRow()
+                        } else if item.phase == .ready, let receipt = item.receipt {
+                            Button("打开会话") { open(receipt.sessionID) }.corptieFormRow()
                         }
-                        if item.phase == .rejected || item.phase == .failed {
+                        if item.receiptOnly && item.phase == .failed {
+                            Button("移除") {
+                                workspace.creations.removeAll { $0 === item }
+                                dismiss()
+                            }.corptieFormRow()
+                        } else if item.phase == .rejected || item.phase == .failed {
                             Button("放弃首条消息", role: .destructive) { discard = true }.corptieFormRow()
                         }
                     }

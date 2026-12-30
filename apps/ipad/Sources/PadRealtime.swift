@@ -153,7 +153,8 @@ extension PadWorkspace {
     }
 
     /// Owned by the scene. Cancellation closes the stream and pending refreshes.
-    func runRealtime(_ connection: PadConnection, ownsGlobalNotifications: Bool = true) async {
+    func runRealtime(_ connection: PadConnection, ownsGlobalNotifications: Bool = true,
+                     creationWorkspace: PadWorkspace? = nil) async {
         prepareTimelineScope(connection)
         guard !Task.isCancelled else { return }
         synchronizeTimelineAuthorityScope(connection)
@@ -315,9 +316,7 @@ extension PadWorkspace {
                     case .receipt(let receipt):
                         // SwiftUI may coalesce several pushes into one redraw.
                         if deletions.matches(connection) { deletions.acceptPushed(receipt) }
-                        for creation in creations {
-                            creation.acceptPushed(receipt, on: connection, in: self)
-                        }
+                        (creationWorkspace ?? self).acceptCreationReceipt(receipt, on: connection)
                         pushedReceipt = receipt
                         pushedReceiptRevision += 1
                         if pending?.requestID == receipt.requestId { settle(receipt) }

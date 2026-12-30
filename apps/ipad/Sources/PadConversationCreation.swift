@@ -27,7 +27,8 @@ final class PadConversationCreation: Identifiable {
     private let commands: PadDeviceCommands
     private let chatRole: String
     private let model: String?
-    private let configuration: ClientCreationConfiguration
+    private let configuration: ClientCreationConfiguration?
+    var receiptOnly: Bool { configuration == nil }
     private var chatRequestID: String?
     private var chatOutcome: PadEntityCommandState.Outcome?
     private(set) var receipt: PadConversationCreationReceipt?
@@ -39,7 +40,7 @@ final class PadConversationCreation: Identifiable {
 
     init(primary: PadConnection, connection: PadConnection, remoteWorkspace: PadWorkspace?,
          commands: PadDeviceCommands, task: PadTaskCreationState?, projectName: String?,
-         chatRole: String, model: String?, configuration: ClientCreationConfiguration,
+         chatRole: String, model: String?, configuration: ClientCreationConfiguration?,
          prompt: String, images: [ClientDraftImage]) {
         gateway = primary
         gatewayScope = primary.automationNotificationScope
@@ -54,8 +55,13 @@ final class PadConversationCreation: Identifiable {
         self.configuration = configuration
         self.prompt = prompt
         self.images = images
-        let summary = prompt.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)
-        title = summary.isEmpty ? "图片消息" : String(summary)
+        if configuration == nil, let pending = task?.pending {
+            title = pending.input.title
+            phase = .checkNeeded
+        } else {
+            let summary = prompt.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)
+            title = summary.isEmpty ? "图片消息" : String(summary)
+        }
     }
 
     var matchesDevice: Bool {
@@ -86,7 +92,7 @@ final class PadConversationCreation: Identifiable {
     }
 
     func canStart(in workspace: PadWorkspace) -> Bool {
-        matchesDevice && gateway.includesDevice(connection.serverID) && connection.canWriteWorkspace
+        !receiptOnly && matchesDevice && gateway.includesDevice(connection.serverID) && connection.canWriteWorkspace
             && (remoteWorkspace == nil) == (connection === gateway)
             && creationBlock(in: workspace) == nil && (task?.canSubmit ?? !chatRole.isEmpty)
             && prompt.utf16.count <= 16000
@@ -114,9 +120,8 @@ final class PadConversationCreation: Identifiable {
         guard worker == nil, matchesDevice, phase != .ready, phase != .failed,
               workspace.creations.contains(where: { $0 === self }) else { return }
         let create = phase == .creating || phase == .rejected
-        if phase == .rejected && (!canStart(in: workspace) || workspace.hasUnresolvedCreation(on: connection, projectID: task?.projectID, except: self)) {
-            issue = creationBlock(in: workspace) ?? "请检查设备连接，或等待正在进行的创建操作完成。"
-            phase = .rejected
+        if phase == .rejected && (!canStart(in: workspace) || workspace.hasCreationConflict(with: self)) {
+            issue = creationBlock(in: workspace) ?? PadL10n("创建目标已变化，请重新选择。")
             return
         }
         let query = phase == .checkNeeded && pending
@@ -165,6 +170,7 @@ final class PadConversationCreation: Identifiable {
     }
 
     private func submit(in workspace: PadWorkspace) async {
+        guard let configuration else { return }
         let message = configuration.message(text: prompt, images: images)
         if let task {
             await task.submit(connection, permissions: configuration.permission, initialMessage: message) {
@@ -177,7 +183,7 @@ final class PadConversationCreation: Identifiable {
                                backgroundCreation: true, canSubmit: { self.matchesDevice }) { api, request in
                 self.chatRequestID = request
                 return try await api.createChat(.init(requestId: request, title: "新对话", roleId: self.chatRole,
-                    providerId: self.configuration.provider, model: self.model, permissions: self.configuration.permission, initialMessage: message))
+                    providerId: configuration.provider, model: self.model, permissions: configuration.permission, initialMessage: message))
             }
             if commands.chats.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.chats.outcome }
         }
@@ -186,7 +192,7 @@ final class PadConversationCreation: Identifiable {
     private func resolveReceipt() -> PadConversationCreationReceipt? {
         if let receipt { return receipt }
         if let task {
-            receipt = PadConversationCreationReceipt(task: task)
+            receipt = PadConversationCreationReceipt(task: task, receiptOnly: receiptOnly)
         } else if let outcome = chatOutcome ?? commands.chats.outcome, outcome.pending.requestID == chatRequestID {
             chatOutcome = outcome
             receipt = PadConversationCreationReceipt(chat: outcome, matching: chatRequestID)
@@ -200,7 +206,7 @@ final class PadConversationCreation: Identifiable {
             phase = .startup
         } else if pending {
             phase = .checkNeeded
-        } else if task?.result != nil || task?.submissionFailed == true || (chatOutcome != nil && chatOutcome?.status != "rejected") {
+        } else if receiptOnly || task?.result != nil || task?.submissionFailed == true || (chatOutcome != nil && chatOutcome?.status != "rejected") {
             phase = .failed
             if issue.isEmpty || task?.result != nil { issue = "创建回执与请求不匹配，请核对会话列表。" }
         } else {
@@ -218,17 +224,54 @@ final class PadConversationCreation: Identifiable {
 }
 
 extension PadWorkspace {
-    func hasUnresolvedCreation(on device: PadConnection, projectID: String?, except item: PadConversationCreation? = nil) -> Bool {
-        creations.contains {
-            $0 !== item && $0.matchesDevice && $0.connection.automationNotificationScope == device.automationNotificationScope
-                && $0.task?.projectID == projectID && $0.receipt == nil && $0.phase != .rejected && $0.phase != .failed
+    func acceptCreationReceipt(_ receipt: ClientCommandReceipt, on connection: PadConnection) {
+        for item in creations where item.connection === connection {
+            item.acceptPushed(receipt, on: connection, in: self)
+        }
+    }
+
+    // Restore only orphaned requests. The original message and attachments are
+    // never journaled, so a restored row may read a receipt but cannot submit.
+    func newTaskComposer(projectID: String, primary: PadConnection, connection: PadConnection,
+                         remoteWorkspace: PadWorkspace?, projectName: String?,
+                         defaults: UserDefaults = .standard) -> PadTaskCreationState {
+        let composer = PadTaskCreationState(projectID: projectID, connection: connection,
+                                             defaults: defaults, forConversation: true)
+        guard !composer.recoveryBlocked, primary.includesDevice(connection.serverID),
+              (remoteWorkspace == nil) == (connection === primary) else { return composer }
+        if composer.result != nil { composer.startAnother() }
+        let owned = Set(creations.compactMap { item -> String? in
+            guard item.task?.projectID == projectID, item.isVisible(on: primary),
+                  item.task?.matches(connection) == true else { return nil }
+            return item.task?.pending?.input.requestId
+        })
+        let restored = composer.recoveries(on: connection, excluding: owned).map { task in
+            PadConversationCreation(primary: primary, connection: connection, remoteWorkspace: remoteWorkspace,
+                commands: connection.deviceCommands(), task: task, projectName: projectName,
+                chatRole: "", model: nil, configuration: nil, prompt: "", images: [])
+        }
+        if !restored.isEmpty {
+            creations.append(contentsOf: restored)
+            for item in restored { item.resume(in: self) }
+        }
+        return composer
+    }
+
+    fileprivate func hasCreationConflict(with item: PadConversationCreation) -> Bool {
+        // Reserve a draft synchronously before its worker runs. Standalone chats
+        // still share a single device command journal.
+        if let task = item.task { return creations.contains { $0 !== item && $0.task === task } }
+        return creations.contains {
+            $0 !== item && $0.task == nil && $0.matchesDevice
+                && $0.connection.automationNotificationScope == item.connection.automationNotificationScope
+                && $0.receipt == nil && $0.phase != .rejected && $0.phase != .failed
         }
     }
 
     @discardableResult
     func startCreation(_ item: PadConversationCreation) -> Bool {
         guard item.canStart(in: self), item.phase == .creating,
-              !hasUnresolvedCreation(on: item.connection, projectID: item.task?.projectID) else { return false }
+              !creations.contains(where: { $0 === item }), !hasCreationConflict(with: item) else { return false }
         creations.insert(item, at: 0)
         item.resume(in: self)
         return true
