@@ -156,6 +156,36 @@ pub fn write_local_state_file(root_path:String, relative_path:String, content:na
 }
 
 #[napi]
+pub fn begin_local_state_file(root_path:String, relative_path:String, temporary:String,
+    receipt:LocalStateDirectory) -> Result<LocalFileWrite> {
+    let root=c_string(root_path)?; let relative=c_string(relative_path)?; let name=c_string(temporary)?;
+    let mut local=local_state_native(receipt)?;
+    let mut out=NativeSafeTreeResult::default();
+    let mut parent=-1;
+    let fd=unsafe { corptie_begin_local_file(root.as_ptr(),relative.as_ptr(),name.as_ptr(),&mut local,&mut parent,&mut out) };
+    if fd < 0 { convert_result(-1,out,"bound openat(O_EXCL)")?; }
+    Ok(LocalFileWrite { parent, fd })
+}
+
+#[napi(object)]
+pub struct LocalFileWrite {
+    pub parent:i32,
+    pub fd:i32,
+}
+
+#[napi]
+pub fn finish_local_state_file(root_path:String, relative_path:String, temporary:String,
+    receipt:LocalStateDirectory, file:LocalFileWrite, publish:bool) -> Result<()> {
+    let root=c_string(root_path)?; let relative=c_string(relative_path)?; let name=c_string(temporary)?;
+    let mut local=local_state_native(receipt)?;
+    let mut out=NativeSafeTreeResult::default();
+    let status=unsafe { corptie_finish_local_file(root.as_ptr(),relative.as_ptr(),name.as_ptr(),
+        &mut local,file.parent,file.fd,publish as i32,&mut out) };
+    convert_result(status,out,"bound linkat(no-replace)")?;
+    Ok(())
+}
+
+#[napi]
 pub fn open_local_state_file(root_path:String, relative_path:String, receipt:LocalStateDirectory) -> Result<i32> {
     let root=c_string(root_path)?; let relative=c_string(relative_path)?;
     let mut local=local_state_native(receipt)?;
@@ -182,6 +212,10 @@ unsafe extern "C" {
     fn corptie_local_state_rollback(root:*const c_char, receipt:*mut NativeLocalStateResult) -> i32;
     fn corptie_write_local_file(root:*const c_char, relative:*const c_char, bytes:*const u8, length:usize,
         receipt:*mut NativeLocalStateResult, out:*mut NativeSafeTreeResult) -> i32;
+    fn corptie_begin_local_file(root:*const c_char, relative:*const c_char, temporary:*const c_char,
+        receipt:*mut NativeLocalStateResult, parent:*mut i32, out:*mut NativeSafeTreeResult) -> i32;
+    fn corptie_finish_local_file(root:*const c_char, relative:*const c_char, temporary:*const c_char,
+        receipt:*mut NativeLocalStateResult, parent:i32, fd:i32, publish:i32, out:*mut NativeSafeTreeResult) -> i32;
     #[cfg(target_os = "macos")]
     fn corptie_mcp_keychain_put(service: *const c_char, account: *const c_char, bytes: *const u8, length: usize) -> i32;
     #[cfg(target_os = "macos")]

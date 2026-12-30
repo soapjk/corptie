@@ -94,6 +94,7 @@ public struct ConversationToolExecution: Codable, Sendable, Hashable {
     public let result: String?
     public var durationMs: Int? = nil
     public var exitCode: Int? = nil
+    public var commandOutcome: String? = nil
     public var checklist: Checklist? = nil
     public var gateway: Bool? = nil
 

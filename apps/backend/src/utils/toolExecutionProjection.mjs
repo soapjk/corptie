@@ -78,6 +78,8 @@ export function toolExecutionForItem(item, { input = null, result = null, metric
     toolId: boundedUnicodeText(item.id ?? "", 200),
     name: hostName ?? boundedUnicodeText(item.title ?? item.type, MAX_NAME),
     ...(hostName && { gateway: true }),
+    ...(item.type === "commandExecution" && !hostName && (current ?? native)?.commandOutcome === "no_matches"
+      && metrics?.exitCode === 1 && item.status === "completed" && { commandOutcome: "no_matches" }),
     status: checklist?.errorCode ? "failed" : toolStatus(item.status),
     ...(checklist && { checklist }),
     input: preview(request?.arguments ?? input),
@@ -107,6 +109,7 @@ export function publicToolExecution(value) {
     toolId: value.toolId,
     name: value.name,
     ...(value.gateway === true && isHostTool(value.name) && { gateway: true }),
+    ...(["no_matches", "output_not_recorded"].includes(value.commandOutcome) && { commandOutcome: value.commandOutcome }),
     status: toolStatus(value.status),
     input: preview(value.input),
     result: previous ? boundedUnicodeText(`${previous}\n${preview(value.result) ?? ""}`, MAX_PREVIEW, "…") : preview(value.result),

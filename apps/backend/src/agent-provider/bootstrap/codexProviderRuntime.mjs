@@ -21,6 +21,7 @@ import { acpPermissionItem } from "../../adapters/codexApprovalProtocol.mjs";
 import { codexNoToolsConfig } from "../../adapters/codexNoToolsPolicy.mjs";
 import { normalizeCodexSandbox } from "../../utils/codexPermissions.mjs";
 import { codexFastModeOption } from "../../utils/codexRuntimeConfig.mjs";
+import { providerSafeToolText } from "../../utils/providerRawMetadata.mjs";
 
 import { logError } from "../../utils/errorDiagnostics.mjs";
 
@@ -29,6 +30,22 @@ const require = createRequire(import.meta.url);
 const resolveOption = value => typeof value === "function" ? value() : value;
 const unsupported = operation => Object.assign(new Error(`ACP does not expose ${operation}.`), { code: "CAPABILITY_UNSUPPORTED" });
 const localCommand = Symbol("ACP local command");
+
+// Retain the start and complete trailing lines within the timeline preview budget.
+// Redact after joining chunks: a credential can straddle two notifications.
+function appendOutput(buffer, data) {
+  const text = (buffer?.tail ?? "") + data;
+  if (text.length <= (buffer?.head === undefined ? 2000 : 1000)) return { head: buffer?.head, tail: text };
+  // Copy both slices so a tiny preview cannot retain a huge backing string.
+  return { head: buffer?.head ?? Buffer.from(text.slice(0, 990)).toString(),
+    tail: Buffer.from(text.slice(-1000)).toString() };
+}
+
+function commandPreview({ head, tail }) {
+  if (head === undefined) return providerSafeToolText(tail);
+  const firstNewline = tail.indexOf("\n");
+  return providerSafeToolText(head + "\n…\n" + (firstNewline < 0 ? "" : tail.slice(firstNewline + 1)));
+}
 
 export async function readRateLimitsWithEnvironment(environment, command) {
   const env = { ...environment, CODEX_PATH: command };
@@ -75,7 +92,7 @@ export class CodexProviderRuntime {
     return { onUpdate() {}, executionAuthentication: separateAccount ? this.options.executionAuthentication : undefined, providerId: "codex-app-server", cwd: input.cwd ?? tmpdir(),
       executable: await resolveOption(this.options.command), signal: input.signal,
       clientCapabilities: { plan: {}, session: { compaction: {} }, elicitation: { form: {}, url: {} },
-        _meta: { jetbrains: { air: { version: 1, capabilities: ["sessionIndex"] } } } },
+        _meta: { terminal_output_delta: true, jetbrains: { air: { version: 1, capabilities: ["sessionIndex"] } } } },
       env: { ...env, ...(storage?.CODEX_HOME ? { CODEX_HOME: storage.CODEX_HOME, CODEX_SQLITE_HOME: storage.CODEX_SQLITE_HOME ?? storage.CODEX_HOME } : {}),
         ...(input.modelProvider ? { MODEL_PROVIDER: input.modelProvider } : {}), CODEX_CONFIG: JSON.stringify({ ...JSON.parse(env.CODEX_CONFIG || "{}"), ...config }) } };
   }
@@ -411,6 +428,7 @@ export class CodexProviderRuntime {
     if (record.turn !== turn) return;
     clearTimeout(turn.retryTimer);
     clearTimeout(turn.flush);
+    if (status !== "completed") record.commandOutput?.clear();
     for (const item of turn.items.values()) {
       if (item.type === "agentMessage" || item.type === "reasoning") this.emit(record, "item/completed", { item });
     }
@@ -508,24 +526,59 @@ export class CodexProviderRuntime {
     const turn = record.turn;
     // ACP tool updates carry a call ID, but can arrive after prompt settlement.
     const cached = this.liveItemForThread(record.id, id);
-    const turnId = cached?.turnId ?? turn?.id;
+    const start = update.sessionUpdate === "tool_call";
+    const turnId = start && turn ? turn.id : cached?.turnId ?? turn?.id;
     if (!turnId) return;
     const current = turn?.id === turnId;
     if (current) this.markProgress(record);
-    const previous = (current && turn.items.get(id)) || (cached && JSON.parse(cached.rawMetadataJSON).payload);
+    const finished = ["completed", "failed", "cancelled"].includes(update.status);
+    const delta = update._meta?.terminal_output_delta;
+    const exit = update._meta?.terminal_exit;
+    if (start) record.commandOutput?.delete(id);
+    if (!start && ["completed", "failed", "cancelled"].includes(cached?.status) && (delta || exit)) return;
+    if (delta?.terminal_id === id && typeof delta.data === "string" && delta.data.length) {
+      const buffers = record.commandOutput ??= new Map();
+      buffers.set(id, appendOutput(buffers.get(id), delta.data));
+    }
+    // Output notifications are not new timeline events, even for very chatty processes.
+    if (delta && !start && !finished && !exit && update.rawOutput === undefined && !update.content?.length) return;
+    const previous = (current && turn.items.get(id)) || (cached?.turnId === turnId && JSON.parse(cached.rawMetadataJSON).payload);
     const changes = update.content?.filter(part => part.type === "diff").map(part => ({
       path: part.path, kind: { type: "update" }, diff: part.newText
     }));
     const output = update.content?.map(acpToolContentText).filter(Boolean).join("\n");
-    const type = changes?.length ? "fileChange" : previous?.type ?? (update.kind === "execute" ? "commandExecution" : "mcpToolCall");
+    const search = update.kind === "search" && typeof update.rawInput?.command === "string" && !update.rawInput.server;
+    const type = changes?.length ? "fileChange" : previous?.type ?? (update.kind === "execute" || search ? "commandExecution" : "mcpToolCall");
     const item = { ...previous, id, type, status: update.status ?? previous?.status,
       tool: update.title ?? previous?.tool, arguments: update.rawInput ?? previous?.arguments,
       ...(type === "commandExecution" ? { command: update.rawInput?.command ?? previous?.command ?? update.title,
         aggregatedOutput: output || previous?.aggregatedOutput } : {}),
       ...(changes?.length ? { changes } : {}),
       ...(update.rawOutput !== undefined || output ? { result: update.rawOutput ?? output } : {}) };
+    if (search) item.searchCommand = true;
+    if (exit?.terminal_id === id && Number.isInteger(exit.exit_code)) item.exitCode = exit.exit_code;
+    if (finished) {
+      const chunks = record.commandOutput?.get(id);
+      record.commandOutput?.delete(id);
+      if (item.searchCommand && update.rawOutput && typeof update.rawOutput === "object") {
+        if (Number.isInteger(update.rawOutput.exit_code)) item.exitCode = update.rawOutput.exit_code;
+        const text = update.rawOutput.output;
+        delete item.result;
+        if (typeof text === "string") {
+          item.aggregatedOutput = commandPreview(appendOutput(null, text));
+          // Only the native single-search action with an empty result qualifies.
+          if (item.status === "failed" && item.exitCode === 1 && text === "" &&
+              /^(?:rg|grep)\s+[^;&|<>`$\r\n]+$/.test(item.command)) {
+            item.status = "completed";
+            item.commandOutcome = "no_matches";
+          }
+        }
+      } else if (type === "commandExecution" && (chunks !== undefined || exit?.terminal_id === id)) {
+        item.aggregatedOutput = commandPreview(chunks ?? appendOutput(null, item.aggregatedOutput ?? ""));
+      }
+    }
     if (current) turn.items.set(id, item);
-    this.emit(record, ["completed", "failed"].includes(item.status) ? "item/completed" : "item/started", { turnId, item });
+    this.emit(record, finished ? "item/completed" : "item/started", { turnId, item });
   }
 
   elicitation(record, { params, signal }) {

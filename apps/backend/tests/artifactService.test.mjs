@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { createReadStream, writeSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat, symlink, truncate, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
@@ -25,6 +26,8 @@ import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { inspectGitWorkspace } from "../src/utils/gitWorktreeInventory.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
+import { ensureRepositoryLocalState } from "../src/runtime/repositoryLocalStateDirectory.mjs";
+import { safeFiles } from "../src/runtime/system/files.mjs";
 
 function attachRoute(store, directory, sessionId) {
   const session = store.getSession(sessionId);
@@ -432,6 +435,149 @@ test("binary documents export outside projects, materialize inside managed stora
     assert.equal(promoted.staged, false);
     assert.equal(git("ls-files"), "");
   } finally { f.store.close(); await rm(f.directory, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
+});
+
+async function materializeFixture(t) {
+  const f = await fixture();
+  t.after(async () => { f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
+  execFileSync("git", ["-C", f.workspace, "init", "--quiet"]);
+  const service = new AsyncArtifactService({ store: projectWorkspaceTestStore(f.store), contentRoot: f.service.contentRoot });
+  await service.initialize({ performMaintenance: false });
+  service.readVersionBytes = () => assert.fail("The entire Artifact must not be read into memory");
+  return { f, service, context: workerContext(f) };
+}
+
+async function checkWorkingCopy(t, f, api, artifact, name) {
+  const baseline = process.memoryUsage().arrayBuffers;
+  let peak = baseline;
+  const sample = setInterval(() => { peak = Math.max(peak, process.memoryUsage().arrayBuffers); }, 2);
+  let result;
+  try {
+    result = await callArtifactDynamicTool(api, { tool: "corptie_artifact_materialize", actorId: f.worker.agentId,
+      metadata: { sessionId: "session:one" }, arguments: { artifact_id: artifact.artifactId, version: 1,
+        content_hash: artifact.contentHash, path: "artifacts/" + name } });
+  } finally { clearInterval(sample); }
+  t.diagnostic("materialize bytes=" + artifact.byteLength + " sampled peak ArrayBuffer growth=" + (peak - baseline));
+  assert.ok(peak - baseline < 8 * 1024 * 1024);
+  assert.equal(result.byteLength, artifact.byteLength);
+  assert.equal(result.contentHash, artifact.contentHash);
+  assert.equal(result.gitIgnored, true);
+  assert.equal(result.gitTracked, false);
+  assert.equal(result.storageKey, undefined);
+  assert.equal(result.content, undefined);
+  assert.equal(result.path, join(await realpath(f.workspace), ".corptie", "artifacts", name));
+  const source = join(f.service.contentRoot, f.store.getArtifactVersion(artifact.artifactId, 1).storageKey);
+  const copy = await stat(result.path, { bigint: true });
+  assert.equal(copy.size, BigInt(artifact.byteLength));
+  assert.notEqual(copy.ino, (await stat(source, { bigint: true })).ino);
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(result.path)) hash.update(chunk);
+  assert.equal(hash.digest("hex"), artifact.contentHash);
+  return result.path;
+}
+
+test("both materializers stream at and above 16 MiB while Git promotion stays bounded", async t => {
+  const { f, service, context } = await materializeFixture(t);
+  const limit = 16 * 1024 * 1024;
+  for (const size of [limit, limit + 1, 64 * 1024 * 1024]) {
+    const name = "data-" + size + ".bin";
+    const stage = await service.stageFile(context, name);
+    await writeFile(stage.path, "binary sample");
+    await truncate(stage.path, size);
+    const artifact = await service.create(context, { title: name, stagedFileId: stage.file_id, idempotencyKey: name });
+    assert.equal(artifact.byteLength, size);
+    await checkWorkingCopy(t, f, size === limit + 1 ? f.service : service, artifact, name);
+    if (size > limit) {
+      const deliveryId = "delivery:" + name;
+      f.store.createUserMessageDelivery({ deliveryId, messageId: "message:" + name, sessionId: "session:one",
+        binding: { bindingId: "binding:" + name, routingVersion: 1, providerId: "claude-sdk", providerSessionId: "thread:worker" },
+        agentId: f.worker.agentId, source: { type: "desktop" }, text: "请将 " + name + " 纳入版本控制。" });
+      const event = f.store.getSessionEvent("user-message:message:" + name);
+      const user = { ...context, turnExecutionId: deliveryId };
+      const input = { path: name, version: 1, eventId: event.eventId, sequence: event.sequence };
+      await assert.rejects(service.promoteToRepository(user, artifact.artifactId, input), { code: "ARTIFACT_EXPORT_LIMIT" });
+      await assert.rejects(f.service.promoteToRepository(user, artifact.artifactId, input), { code: "ARTIFACT_PROMOTION_TOO_LARGE" });
+    }
+  }
+  assert.equal(execFileSync("git", ["-C", f.workspace, "status", "--porcelain"], { encoding: "utf8" }), "");
+});
+
+test("ffprobe can read a 18023112-byte MP4 working copy", { skip: !process.env.CORPTIE_TEST_MEDIA }, async t => {
+  const { f, service, context } = await materializeFixture(t);
+  const name = "clip.mp4";
+  const stage = await service.stageFile(context, name);
+  execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=64x64",
+    "-frames:v", "1", "-c:v", "mpeg4", "-y", stage.path]);
+  // A legal free-space box keeps the sample decodable at the reported size.
+  const bytes = 18023112;
+  const padding = Buffer.alloc(8);
+  padding.writeUInt32BE(bytes - (await stat(stage.path)).size);
+  padding.write("free", 4);
+  const handle = await open(stage.path, "a");
+  try { await handle.writeFile(padding); await handle.truncate(bytes); }
+  finally { await handle.close(); }
+  const artifact = await service.create(context, { title: name, stagedFileId: stage.file_id, idempotencyKey: name });
+  assert.equal(artifact.byteLength, bytes);
+  const path = await checkWorkingCopy(t, f, service, artifact, name);
+  const probe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,width,height",
+    "-of", "json", path], { encoding: "utf8" }));
+  assert.deepEqual(probe.streams[0], { codec_name: "mpeg4", width: 64, height: 64 });
+  t.diagnostic("ffprobe " + JSON.stringify(probe.streams[0]));
+});
+
+test("materialization checks integrity and live authority before publication, and never replaces a racing target", async t => {
+  const { f, service, context } = await materializeFixture(t);
+  const artifact = await f.service.create(managerContext(f), { title: "Sample", content: "original" });
+  const input = { version: 1, path: "artifacts/test.bin" };
+  const destination = join(f.workspace, ".corptie", input.path);
+  const directory = dirname(destination);
+  await assert.rejects(service.materialize(context, artifact.artifactId, { path: input.path }), { code: "ARTIFACT_INVALID_INPUT" });
+  await assert.rejects(service.materialize(outsiderContext(f), artifact.artifactId, input), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  await assert.rejects(callArtifactDynamicTool(service, { tool: "corptie_artifact_materialize", actorId: f.worker.agentId,
+    metadata: { sessionId: "session:one" }, arguments: { artifact_id: artifact.artifactId, version: 1,
+      path: input.path, content_hash: "0".repeat(64) } }), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+  assert.deepEqual(await readdir(directory), []);
+  const onPublish = action => {
+    let calls = 0;
+    return service.materialize({ ...context, revalidateUser: async () => {
+      if (++calls === 2) {
+        await assert.rejects(stat(destination), { code: "ENOENT" });
+        await action();
+      }
+    } }, artifact.artifactId, input);
+  };
+  await assert.rejects(onPublish(() => { throw Object.assign(new Error("revoked"), { code: "ARTIFACT_READ_FORBIDDEN" }); }),
+    { code: "ARTIFACT_READ_FORBIDDEN" });
+  assert.deepEqual(await readdir(directory), []);
+  if (process.platform !== "win32") {
+    await symlink(f.directory, join(directory, "escape"));
+    await assert.rejects(service.materialize(context, artifact.artifactId, { version: 1, path: "artifacts/escape/out.bin" }),
+      { code: "ARTIFACT_PATH_UNSAFE" });
+    await assert.rejects(stat(join(f.directory, "out.bin")), { code: "ENOENT" });
+    await unlink(join(directory, "escape"));
+    const moved = directory + "-moved";
+    await assert.rejects(onPublish(async () => { await rename(directory, moved); await mkdir(directory); }), { code: "ARTIFACT_PATH_UNSAFE" });
+    assert.deepEqual(await readdir(moved), []);
+  }
+  await assert.rejects(onPublish(() => writeFile(destination, "other file")), { code: "ARTIFACT_DESTINATION_EXISTS" });
+  assert.equal(await readFile(destination, "utf8"), "other file");
+  assert.deepEqual(await readdir(directory), ["test.bin"]);
+  assert.equal(f.store.listArtifactAudit("work:one", artifact.artifactId).filter(event => event.action === "artifact.materialized").length, 0);
+  const source = join(f.service.contentRoot, artifact.versions[0].storageKey);
+  await truncate(source, 3);
+  await assert.rejects(service.materialize(context, artifact.artifactId, { version: 1, path: "artifacts/short.bin" }),
+    { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+  assert.deepEqual(await readdir(directory), ["test.bin"]);
+});
+
+test("a partial write followed by ENOSPC leaves no named copy or temporary file", async t => {
+  const { f } = await materializeFixture(t);
+  const state = await ensureRepositoryLocalState(await realpath(f.workspace), { scope: "worktreeLocal" });
+  await assert.rejects(safeFiles().streamLocalStateFile(state.root, "artifacts/test.bin", state.nativeReceipt, async fd => {
+    writeSync(fd, "partial");
+    throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  }), { code: "ENOSPC" });
+  assert.deepEqual(await readdir(join(f.workspace, ".corptie", "artifacts")), []);
 });
 
 test("materialization binds the Session workspace, verifies fixed content and leaves Git untouched", async () => {

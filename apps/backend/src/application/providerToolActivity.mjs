@@ -32,7 +32,8 @@ function toolItem(event, previous, finished, recovery) {
     native: item, current, prior,
     metrics: finished ? { durationMs: current?.durationMs ?? item.durationMs, exitCode: current?.exitCode ?? item.exitCode } : {},
     input: prior?.input ?? current?.input ?? item.command ?? item.arguments ?? (!finished ? item.text : null),
-    result: current?.result ?? (finished ? item.aggregatedOutput ?? item.result ?? item.output ?? item.error ?? item.text : null)
+    result: current?.result ?? (finished ? item.aggregatedOutput ?? item.result ?? item.output ?? item.error
+      ?? (current && item.type === "commandExecution" ? null : item.text) : null)
   });
   if (tool) {
     if (tool.checklist) {

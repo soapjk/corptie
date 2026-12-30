@@ -223,6 +223,24 @@ struct MessageBubbleWidthPolicyTests {
         }
     }
 
+    @Test @MainActor func historicalTerminalReferenceShowsMissingOutputOnlyForFlaggedRows() throws {
+        _ = NSApplication.shared
+        func detail(_ missing: Bool) throws -> ConversationExecutionStep {
+            var json: [String: Any] = ["schemaVersion": 1, "name": "Command", "toolId": "exec-a", "status": "failed"]
+            if missing { json["commandOutcome"] = "output_not_recorded" }
+            let tool = try JSONDecoder().decode(ConversationToolExecution.self, from: JSONSerialization.data(withJSONObject: json))
+            return .init(id: "exec-a", kind: .action, state: .failed, title: "Command", detail: nil,
+                         tool: tool, sourceType: "commandExecution")
+        }
+        let missing = try detail(true), empty = try detail(false)
+        #expect(ExecutionToolFields.supports(missing))
+        #expect(!ExecutionToolFields.supports(empty))
+        func height(_ step: ConversationExecutionStep) -> CGFloat {
+            NSHostingView(rootView: ExecutionToolFields(step: step).frame(width: 300)).fittingSize.height
+        }
+        #expect(height(missing) > height(empty))
+    }
+
     @Test @MainActor func compactCommandActionsExpandInlineWithoutMountingEveryOutput() throws {
         _ = NSApplication.shared
         let commands = [

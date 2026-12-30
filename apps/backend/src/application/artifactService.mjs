@@ -15,7 +15,7 @@ import { resolvePlatformAdminSession } from "../utils/platformAdminSession.mjs";
 import { hasArtifactAccess, checkedArtifactHash, verifyArtifactBytes, ArtifactReferenceAuthorizer, SessionAuthorizationResolver, artifactError as pinnedReadError } from "./artifactAuthorization.mjs";
 import { buildArtifactContextIndex } from "./artifactContextIndex.mjs";
 import { ArtifactReadCoordinator, ARTIFACT_READ_DEFAULT_LIMITS } from "./artifactReadCoordinator.mjs";
-import { assertArtifactExportOutsideProjects, materializeArtifactBytes, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
+import { assertArtifactExportOutsideProjects, assertArtifactPromotionSize, materializeArtifactFile, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
 import { authorizeArtifactPromotion } from "./artifactPromotionAuthorization.mjs";
 import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
@@ -1915,6 +1915,8 @@ export class ArtifactService {
     // An explicit reference always constrains the request, including after revocation.
     const requiresPin = kind === "export" || (kind === "localFile" &&
       (context.kind !== "local_user" || context.imageViewer || context.inspectorOwner));
+    if (kind === "materialize" && (!Number.isSafeInteger(input.version) || input.version < 1))
+      throw artifactError("ARTIFACT_INVALID_INPUT", "An exact Artifact version is required.", 400);
     let artifact, version, pin, authorization = null;
     if (requiresPin || input.referenceId != null) {
       pin = this.referenceAuthorizer.authorize(context, { artifactId, version: input.version,
@@ -1937,13 +1939,20 @@ export class ArtifactService {
     if (kind === "download" && input.expectedRevision !== artifact.resourceVersion)
       throw artifactError("RESOURCE_REVISION_CONFLICT", "Refresh this resource before exporting.", 409);
     if (!version.storageKey) throw artifactError("ARTIFACT_MATERIALIZE_UNAVAILABLE", "Artifact has no stored content.", 409);
-    if (["materialize", "promote"].includes(kind) && version.byteLength > 16 * 1024 * 1024) throw artifactError("ARTIFACT_EXPORT_LIMIT", "File operation is limited to 16 MiB.", 413);
+    if (kind === "promote") assertArtifactPromotionSize(version);
     if (kind === "promote" && admitted && (admitted.sessionId !== context.sessionId || admitted.path !== input.path ||
         admitted.turnId !== contextInput.turnExecutionId || admitted.eventId !== input.eventId || admitted.sequence !== input.sequence))
       throw artifactError("ARTIFACT_EFFECT_INVALID", "The promotion receipt changed.", 409);
     if (kind === "promote") authorization = admitted ?? authorizeArtifactPromotion({ store: this.store, sessionId: context.sessionId,
       currentTurnId: contextInput.turnExecutionId, eventId: input.eventId, sequence: input.sequence, path: input.path });
     const session = context.sessionId ? this.store.getSession(context.sessionId) : null;
+    if (kind === "materialize") {
+      const cwd = session?.external?.cwd ?? null;
+      if (admitted && (admitted.cwd !== cwd || admitted.storageKey !== version.storageKey || admitted.byteLength !== version.byteLength))
+        throw artifactError("ARTIFACT_EFFECT_INVALID", "The workspace or fixed Artifact changed during materialization.", 409);
+      const contentHash = checkedArtifactHash(input.contentHash, version.contentHash, pin?.contentHash, admitted?.contentHash);
+      return { context: { ...context, revalidateUser: undefined }, artifact, version, cwd, contentHash };
+    }
     return { context: { ...context, revalidateUser: undefined }, artifact, version, authorization,
       cwd: session?.external?.cwd ?? null,
       projectRoots: kind === "export" ? [...this.store.listWorkspaces().filter(value => value.location?.transport !== "ssh")
@@ -2335,22 +2344,12 @@ export class ArtifactService {
   }
 
   async materialize(contextInput, artifactId, input = {}) {
-    const context = this.context(contextInput);
-    const artifact = this.#readableArtifact(context, artifactId);
-    const versionNumber = boundedInteger(input.version, 1, Number.MAX_SAFE_INTEGER, null, "version");
-    const version = this.store.getArtifactVersion(artifactId, versionNumber);
-    if (!version) {
-      throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "An exact immutable Artifact version and SHA-256 are required.", 409);
-    }
-    if (!version.storageKey) throw artifactError("ARTIFACT_MATERIALIZE_UNAVAILABLE", "Artifact has no stored content.", 409);
-    if (version.byteLength > 16 * 1024 * 1024) throw artifactError("ARTIFACT_MATERIALIZE_TOO_LARGE", "Materialization is limited to 16 MiB.", 413);
-    const buffer = await readFile(this.#safeStoragePath(version.storageKey));
-    const current = this.context(contextInput);
-    this.#readableArtifact(current, artifactId);
-    const session = current.sessionId ? this.store.getSession(current.sessionId) : null;
-    const receipt = await materializeArtifactBytes({ cwd: session?.external?.cwd, relativePath: input.path, content: buffer });
-    this.#audit(current, artifact.artifactId, "artifact.materialized", { ...receipt }, versionNumber, versionNumber);
-    return { artifactId, version: versionNumber, ...receipt, auditAction: "artifact.materialized" };
+    const { context, cwd, version, contentHash } = this.fileAccessDatabase(contextInput, artifactId, input, "materialize");
+    const receipt = await materializeArtifactFile({ cwd, version, contentHash, relativePath: input.path,
+      contentRoot: this.contentRoot,
+      beforePublish: copied => this.fileAccessDatabase(contextInput, artifactId, input, "materialize", copied) });
+    this.#audit(context, artifactId, "artifact.materialized", receipt, version.version, version.version);
+    return { artifactId, version: version.version, ...receipt, auditAction: "artifact.materialized" };
   }
 
   async localFile(contextInput, artifactId, input = {}) {

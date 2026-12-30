@@ -49,6 +49,22 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         var icon: String
         switch step.phaseCategory {
         case .command:
+            // A single action is also its collapsed header. Show the exit code
+            // once, where it stays visible in both states.
+            if failed, let code = exitStatus {
+                let fallback = (zh ? "命令" : "Command") + (ordinal.map { " \($0)" } ?? "")
+                title = Self.commandPreview(step.tool?.input) ?? fallback
+                symbol = "terminal"
+                preview = code
+                exitStatus = nil
+                return
+            }
+            if step.tool?.commandOutcome == "no_matches" {
+                title = zh ? "未找到匹配" : "No matches"
+                symbol = "magnifyingglass"
+                preview = nil
+                return
+            }
             let prompt = step.tool?.input == nil && step.sourceType == "commandExecution" && step.detail?.hasPrefix("$ ") == true
                 ? step.detail.map { String($0.dropFirst(2).prefix(while: { !$0.isNewline })) } : nil
             let parsed = Self.commandAction(step.tool?.input ?? prompt, zh: zh)
@@ -152,6 +168,8 @@ public struct ExecutionToolLabel: Equatable, Sendable {
                     : (zh ? "正在运行命令" : "Running command")
             } else if failure != nil {
                 action = zh ? "命令执行失败" : "Command failed"
+            } else if !multiple && step.tool?.commandOutcome == "no_matches" {
+                action = zh ? "未找到匹配" : "No matches"
             } else if step.state == .completed {
                 action = zh ? "已运行 \(n) 条命令" : "Ran \(n) \(n == 1 ? "command" : "commands")"
             } else {
@@ -219,7 +237,16 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         if let failure {
             icon = "exclamationmark.circle"
             if active != nil || (category != .command && step.tool?.checklist == nil) { action += zh ? " · 有调用失败" : " · Failed" }
-            if active == nil, step.tool?.checklist == nil {
+            if active == nil && category == .command &&
+                (failure.sourceType == "commandExecution" || failure.tool?.exitCode != nil || failure.tool?.input != nil) {
+                var command = Self.commandPreview(failure.tool?.input)
+                if command == nil, multiple, let index = steps.firstIndex(where: { $0.id == failure.id }) {
+                    command = (zh ? "命令 " : "Command ") + String(index - steps.startIndex + 1)
+                }
+                let code = failure.tool?.exitCode.map { zh ? "退出码 \($0)" : "Exit \($0)" }
+                let parts = [command, code].compactMap { $0 }
+                sample = parts.isEmpty ? nil : parts.joined(separator: " · ")
+            } else if active == nil, step.tool?.checklist == nil {
                 let reason = failure.tool?.result ?? failure.detail
                 sample = reason.flatMap { text in
                     let line = text.prefix(120).split(whereSeparator: \.isNewline).first

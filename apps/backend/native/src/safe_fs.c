@@ -232,9 +232,7 @@ int corptie_local_state_rollback(const char *root, CorptieLocalStateResult *rece
 
 // Atomically publish a new file relative to a trusted project directory.
 // Every descendant is descriptor-relative and symlinks are never followed.
-static int write_relative_at(int trusted_root, const char *relative,
-                          const unsigned char *bytes, size_t length,
-                          CorptieSafeTreeResult *out) {
+static int write_parent_at(int trusted_root, const char *relative, int create, CorptieSafeTreeResult *out) {
   if (!relative || !relative[0] || relative[0] == '/' || strchr(relative, '\\'))
     return fail(out, "ARTIFACT_PATH_INVALID", "Expected a safe relative path.");
   char *copy = strdup(relative);
@@ -249,17 +247,31 @@ static int write_relative_at(int trusted_root, const char *relative,
   if (parent < 0) { free(copy); return fail_errno(out, "ARTIFACT_PATH_UNSAFE", "open project root"); }
   cursor = copy;
   while ((part = strsep(&cursor, "/")) != NULL && cursor != NULL) {
-    if (mkdirat(parent, part, 0700) != 0 && errno != EEXIST) {
+    if (create && mkdirat(parent, part, 0700) != 0 && errno != EEXIST) {
       fail_errno(out, "ARTIFACT_WRITE_FAILED", "mkdirat"); goto failed_write;
     }
     int next = openat(parent, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (next < 0) { fail_errno(out, "ARTIFACT_PATH_UNSAFE", "openat parent"); goto failed_write; }
     close(parent); parent = next;
   }
-  int published = publish_at(parent, part, bytes, length, out);
-  close(parent); free(copy); return published;
+  free(copy);
+  return parent;
 failed_write:
   close(parent); free(copy); return -1;
+}
+
+static const char *leaf_name(const char *relative) {
+  const char *slash = strrchr(relative, '/');
+  return slash ? slash + 1 : relative;
+}
+
+static int write_relative_at(int root, const char *relative, const unsigned char *bytes, size_t length,
+                             CorptieSafeTreeResult *out) {
+  int parent = write_parent_at(root, relative, 1, out);
+  if (parent < 0) return -1;
+  int result = publish_at(parent, leaf_name(relative), bytes, length, out);
+  close(parent);
+  return result;
 }
 
 int corptie_write_new_file(const char *root, const char *relative,
@@ -270,8 +282,7 @@ int corptie_write_new_file(const char *root, const char *relative,
   close(fd); return status;
 }
 
-int corptie_write_local_file(const char *root, const char *relative, const unsigned char *bytes, size_t length,
-                            CorptieLocalStateResult *receipt, CorptieSafeTreeResult *out) {
+static int bound_local_dir(const char *root, CorptieLocalStateResult *receipt, CorptieSafeTreeResult *out) {
   int parent = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   int dir = parent < 0 ? -1 : openat(parent, ".corptie", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   struct stat base, local, ignore_stat;
@@ -288,8 +299,77 @@ int corptie_write_local_file(const char *root, const char *relative, const unsig
     if (parent >= 0) close(parent);
     return fail(out, "ARTIFACT_PATH_UNSAFE", "Bound local state directory or ignore rules changed.");
   }
+  close(ignore); close(parent); return dir;
+}
+
+int corptie_write_local_file(const char *root, const char *relative, const unsigned char *bytes, size_t length,
+                            CorptieLocalStateResult *receipt, CorptieSafeTreeResult *out) {
+  int dir = bound_local_dir(root, receipt, out);
+  if (dir < 0) return -1;
   int status = write_relative_at(dir, relative, bytes, length, out);
-  close(ignore); close(dir); close(parent); return status;
+  close(dir); return status;
+}
+
+// Hold the original parent across asynchronous writes. Publish only if the
+// bound path still reaches it and the temporary name still identifies our fd.
+int corptie_begin_local_file(const char *root, const char *relative, const char *temporary,
+                             CorptieLocalStateResult *receipt, int *parent, CorptieSafeTreeResult *out) {
+  if (!safe_component(temporary)) return fail(out, "ARTIFACT_PATH_INVALID", "Invalid temporary name.");
+  int dir = bound_local_dir(root, receipt, out);
+  if (dir < 0) return -1;
+  *parent = write_parent_at(dir, relative, 1, out);
+  close(dir);
+  if (*parent < 0) return -1;
+  struct stat existing;
+  if (!fstatat(*parent, leaf_name(relative), &existing, AT_SYMLINK_NOFOLLOW)) {
+    close(*parent);
+    return fail(out, "ARTIFACT_DESTINATION_EXISTS", "Destination already exists.");
+  }
+  if (errno != ENOENT) {
+    fail_errno(out, "ARTIFACT_PATH_UNSAFE", "inspect destination");
+    close(*parent);
+    return -1;
+  }
+  int fd = openat(*parent, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    fail_errno(out, "ARTIFACT_WRITE_FAILED", "create temporary");
+    close(*parent);
+  }
+  return fd;
+}
+
+int corptie_finish_local_file(const char *root, const char *relative, const char *temporary,
+                              CorptieLocalStateResult *receipt, int parent, int fd, int publish,
+                              CorptieSafeTreeResult *out) {
+  struct stat file, entry, before, after;
+  int result = -1;
+  if (!safe_component(temporary) || fstat(fd, &file) || !S_ISREG(file.st_mode) ||
+      fstatat(parent, temporary, &entry, AT_SYMLINK_NOFOLLOW) ||
+      entry.st_dev != file.st_dev || entry.st_ino != file.st_ino) {
+    fail(out, "ARTIFACT_PATH_UNSAFE", "Temporary file changed.");
+    goto done;
+  }
+  if (!publish) { result = 0; goto cleanup; }
+  int dir = bound_local_dir(root, receipt, out);
+  if (dir < 0) goto cleanup;
+  int current = write_parent_at(dir, relative, 0, out);
+  close(dir);
+  if (current < 0) goto cleanup;
+  int changed = fstat(parent, &before) || fstat(current, &after) || before.st_dev != after.st_dev ||
+      before.st_ino != after.st_ino || file.st_nlink != 1;
+  close(current);
+  if (changed) { fail(out, "ARTIFACT_PATH_UNSAFE", "Destination changed."); goto cleanup; }
+  if (linkat(parent, temporary, parent, leaf_name(relative), 0)) {
+    fail_errno(out, errno == EEXIST ? "ARTIFACT_DESTINATION_EXISTS" : "ARTIFACT_WRITE_FAILED", "publish new file");
+    goto cleanup;
+  }
+  result = 0;
+cleanup:
+  if (unlinkat(parent, temporary, 0) && !result) result = fail_errno(out, "ARTIFACT_WRITE_FAILED", "remove temporary");
+  if (publish && !result && fsync(parent)) result = fail_errno(out, "ARTIFACT_WRITE_FAILED", "fsync parent");
+done:
+  close(fd); close(parent);
+  return result;
 }
 
 static int duplicate_dir(int fd, CorptieSafeTreeResult *out) {

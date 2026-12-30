@@ -17,7 +17,7 @@ export function acpToolContentText(part) {
   switch (part.type) {
     case "content": return acpContentText(part.content);
     case "diff": return part.path;
-    case "terminal": return part.terminalId;
+    case "terminal": return ""; // A reference to the output channel, never its contents.
     case "session": return part.sessionId;
     default: return "";
   }
