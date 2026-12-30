@@ -201,7 +201,7 @@ test("a reused SSH grant learns its icon on the first stream and keeps it across
   assert.equal(restarted.list()[0].deviceIcon, undefined);
 });
 
-test("one device switch grants only live SSH workspaces and disconnects active streams", async t => {
+test("trusted devices inherit live SSH workspaces with independent principals and revocable streams", async t => {
   async function host(options) {
     const dir = await mkdtemp(join(tmpdir(), "corptie-relay-test-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -226,12 +226,22 @@ test("one device switch grants only live SSH workspaces and disconnects active s
         { method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() };
     }
-    return { authority, port, call, relay: gateway.hostRelay };
+    return { authority, gateway, port, call, relay: gateway.hostRelay };
   }
   const root = await realpath(await mkdtemp(join(tmpdir(), "relay-projects-")));
   t.after(() => rm(root, { recursive: true, force: true }));
+  let settings = { roots: [root] };
   const a = await host({ readAPI: { list: async (kind, params) => ({ items: ["A"], cursor: params.get("cursor") }) },
+    controlAPI: { list: async kind => ({ kind, items: [{ id: "one" }] }), resourceRevision: () => 1 },
+    worktreeAPI: {},
     sessionAPI: {
+      managementSettings: {
+        read: async route => ({ route }),
+        write: async (route, input, principal, revalidate) => {
+          revalidate();
+          return { route, input, principal };
+        }
+      },
       capabilities: (identity, owner, options) => ({ owner, workspace: options.workspace, principal: identity.deviceId }),
       configuration: (identity, owner, input, authenticate, provider) => {
         assert.equal(identity.sshWorkspace, true);
@@ -265,8 +275,17 @@ test("one device switch grants only live SSH workspaces and disconnects active s
         assert.equal(input.text, "hello A");
         return { messageId: "accepted-on-A" };
       },
-      store: { getRuntimeState: () => ({ roots: [root] }), listAgents: () => [] }
+      session: async sessionId => ({ sessionId }),
+      fork: { preview: async (sessionId, itemId, actor) => ({ sessionId, itemId, actor: actor.actorId }) },
+      store: { getRuntimeState: () => settings, setRuntimeState: (_, next) => { settings = next; }, listAgents: () => [] }
     } });
+  a.gateway.resourceAPI = {
+    list: async () => ({ items: [{ id: "artifact:one" }] }),
+    command: async (identity, id, input) => {
+      identity.revalidate();
+      return { id, input, principal: identity.deviceId };
+    }
+  };
   const saved = { connectionId: "saved", hostIdentity: "pinned", label: "A" };
   const configPath = process.env.CORPTIE_TEST_RELAY_SSH_CONFIG;
   const pinnedTransport = configPath && new SshWorkspaceTransport({ spawnProcess: (binary, args, options) => {
@@ -301,16 +320,12 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   const phone = randomUUID(), other = randomUUID();
   const { deviceId } = await mac.authority.registerCloudRelayPeer({ cloudDeviceId: phone, name: "Phone", deviceIcon: "iphone" });
   assert.equal(mac.authority.list().devices.find(d => d.id === deviceId).deviceIcon, "iphone");
-  await mac.authority.registerCloudRelayPeer({ cloudDeviceId: other, name: "Other" });
+  const second = await mac.authority.registerCloudRelayPeer({ cloudDeviceId: other, name: "Other" });
   const hostId = a.authority.state.serverId;
   const path = "/client/v1/hosts/" + hostId + "/api/client/v1/projects";
-  const access = (enabled, actor = "desktop") => mac.call("/internal/client-devices/remote-access", { deviceId, enabled }, actor);
   const list = async (peer = phone) => (await mac.call("/client/v1/hosts", undefined, peer)).body.hosts;
   assert.equal((await mac.call("/internal/client-devices/host-read-invite", {})).status, 404);
   assert.equal((await mac.call("/internal/client-devices/share-host", { deviceId, connectionId: "saved" })).status, 404);
-  assert.equal((await access(true, phone)).status, 403);
-  assert.equal((await access(true, null)).status, 403);
-  assert.equal((await access(true)).status, 200);
   assert.deepEqual(await list(), []);
   const desktop = await mac.call("/internal/client-devices/open-desktop-host", { connectionId: "saved" }, "desktop");
   assert.deepEqual(desktop, { status: 200, body: { hostId } });
@@ -339,8 +354,9 @@ test("one device switch grants only live SSH workspaces and disconnects active s
     };
   };
   const disconnect = await publish();
-  assert.deepEqual(await list(other), []);
-  assert.equal((await mac.call(path, undefined, other)).status, 403);
+  assert.equal((await mac.call(path, undefined, other)).status, 403, "each route must be enrolled first");
+  const [otherWorkspace] = await list(other);
+  assert.equal((await mac.call(path, undefined, other, otherWorkspace.principalId)).status, 200);
   assert.equal((await list()).length, 1);
   await disconnect();
   assert.deepEqual(await list(), []);
@@ -350,9 +366,34 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.equal(workspace.scope, "workspace");
   assert.equal(workspace.deviceIcon, await localDeviceIcon);
   assert.ok(workspace.principalId);
-  // The target uses a recording stub. Only the enrolled desktop may reach its management command.
+  assert.notEqual(workspace.principalId, otherWorkspace.principalId);
+  const capabilities = path.replace(/projects$/, "capabilities");
+  assert.equal(a.authority.canDeliverScheduledMessage(workspace.principalId), true);
+  assert.equal(a.authority.canDeliverScheduledMessage(otherWorkspace.principalId), true);
+  assert.equal(a.authority.canDeliverScheduledMessage(randomUUID()), false);
+  const remoteFeatures = (await mac.call(capabilities, undefined, phone, workspace.principalId)).body;
+  const localFeatures = (await a.call("/client/v1/capabilities", undefined, "desktop")).body;
+  assert.deepEqual(remoteFeatures, localFeatures);
+  for (const key of ["resourceLibrary", "worktreeSync", "controlRead", "controlWrite"]) {
+    assert.equal(remoteFeatures[key], true);
+  }
+  const resources = path.replace(/projects$/, "resources");
+  assert.deepEqual(await mac.call(resources, undefined, phone, workspace.principalId),
+    { status: 200, body: { items: [{ id: "artifact:one" }] } });
+  assert.deepEqual(await mac.call(resources + "/artifact:one/commands", { action: "keep" }, phone, workspace.principalId),
+    { status: 200, body: { id: "artifact:one", input: { action: "keep" }, principal: workspace.principalId } });
+  assert.equal((await mac.call(resources, undefined, other, workspace.principalId)).status, 403);
+  for (const kind of ["agents", "skills", "automations"]) {
+    assert.deepEqual(await mac.call(path.replace(/projects$/, "control/" + kind), undefined, phone),
+      { status: 200, body: { kind, items: [{ id: "one" }] } });
+  }
+  const proxy = path.replace(/projects$/, "settings/proxy");
+  assert.deepEqual((await mac.call(proxy, undefined, phone)).body.value, { route: ["proxy"] });
+  assert.deepEqual((await mac.call(proxy, { enabled: true }, phone)).body.value,
+    { route: ["proxy"], input: { enabled: true }, principal: workspace.principalId });
   const deleteProject = path + "/work:first/delete";
-  assert.equal((await mac.call(deleteProject, {}, phone, workspace.principalId)).status, 403);
+  assert.deepEqual(await mac.call(deleteProject, {}, phone, workspace.principalId),
+    { status: 202, body: { projectId: "work:first", action: "delete", principal: workspace.principalId } });
   assert.equal((await mac.call(deleteProject, {}, "desktop", workspace.principalId)).status, 403);
   assert.deepEqual(await mac.call(deleteProject, {}, "desktop", principal),
     { status: 202, body: { projectId: "work:first", action: "delete", principal } });
@@ -366,7 +407,8 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.equal((await mac.call(renameChat, { title: "Denied" }, other, workspace.principalId)).status, 403);
   const created = await mac.call(path + "/create", { name: "on A" }, phone);
   assert.deepEqual(created, { status: 202, body: { project: "on A", principal: workspace.principalId } });
-  assert.ok((await mac.call(path + "/create", { name: "other" }, other)).status >= 400);
+  assert.deepEqual(await mac.call(path + "/create", { name: "other" }, other),
+    { status: 202, body: { project: "other", principal: otherWorkspace.principalId } });
   assert.equal(desktopHosts[0].hostId, hostId);
   assert.notEqual(principal, workspace.principalId);
   assert.equal(workspace.connectionId, undefined);
@@ -377,6 +419,12 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.equal((await mac.call(path + "/git/unknown", {}, phone)).status, 403);
   const owner = "logical:one";
   const sessionURL = "/client/v1/hosts/" + hostId + "/api/client/v1/sessions/" + owner;
+  const preview = "/client/v1/sessions/" + owner + "/fork?itemId=msg";
+  for (const [peer, key] of [[phone, workspace.principalId], ["desktop", principal]]) {
+    assert.deepEqual(await mac.call(sessionURL + "/fork?itemId=msg", undefined, peer, key),
+      { status: 200, body: { sessionId: owner, itemId: "msg", actor: "user:paired-device:" + key } });
+  }
+  assert.equal((await a.call(preview, undefined, "desktop")).status, 200);
   assert.deepEqual(await mac.call(sessionURL + "/capabilities", undefined, "desktop", principal,
     "application/json; profile=corptie-workspace-session"), { status: 200, body: { owner, workspace: true, principal } });
   assert.deepEqual(await mac.call(sessionURL + "/composer?providerId=engine", undefined, "desktop", principal),
@@ -396,8 +444,17 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.deepEqual(await mac.call(workerSessionURL, { title: "First" }, "desktop", principal),
     { status: 202, body: { projectId: "work:first", title: "First", principal } });
   assert.equal((await mac.call(path, undefined, "desktop")).status, 200);
-  assert.deepEqual((await mac.call(path + "/create", undefined, "desktop")).body.directoryRoots, ["/"]);
-  assert.deepEqual((await mac.call(`/client/v1/hosts/${hostId}/api/client/v1/settings/project-directories`, undefined, "desktop")).body.roots, ["/"]);
+  const folders = "/client/v1/settings/project-directories";
+  const forwarded = "/client/v1/hosts/" + hostId + "/api" + folders;
+  assert.deepEqual((await mac.call(path + "/create", undefined, "desktop")).body.directoryRoots, [root]);
+  assert.deepEqual(await mac.call(forwarded, undefined, phone, workspace.principalId), await a.call(folders, undefined, "desktop"));
+  const nextRoot = await mkdtemp(join(root, "settings-"));
+  assert.equal((await mac.call(forwarded, { roots: [nextRoot] }, phone, principal)).status, 403);
+  assert.deepEqual(settings.roots, [root]);
+  assert.equal((await mac.call(forwarded, { roots: [nextRoot] }, phone, workspace.principalId)).status, 200);
+  assert.deepEqual((await a.call(folders, undefined, "desktop")).body.roots, [nextRoot]);
+  assert.deepEqual((await mac.call(path + "/create", undefined, other, otherWorkspace.principalId)).body.directoryRoots, [nextRoot]);
+  assert.equal((await mac.call(path + "/browse-directory", {}, phone, workspace.principalId)).body.path, nextRoot);
   for (const action of ["options","refresh","switch-preview","switch","port-preview","port"]) {
     const routed = await mac.call(path+"/git/"+action,{maintenance:{branch:"develop"}},"desktop");
     assert.equal(routed.status,200);
@@ -413,9 +470,12 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   const picker = await mac.call(path + "/browse-directory", { path: nested, checkProjectRoot: true }, "desktop");
   assert.equal(picker.body.path, nested);
   assert.deepEqual(picker.body.gitRestriction, { kind: "subdirectory", mainPath: root });
-  const ordinary = await a.call("/client/v1/projects/browse-directory", { path: "/", sshWorkspace: true }, "desktop");
-  assert.equal(ordinary.status, 403);
-  assert.equal(ordinary.body.code, "DIRECTORY_OUTSIDE_ROOT");
+  const ordinary = await a.call("/client/v1/projects/browse-directory", { path: "/" }, "desktop");
+  assert.equal(ordinary.status, 200);
+  assert.equal(ordinary.body.path, outside.body.path);
+  assert.equal(ordinary.body.parent, null);
+  const forged = await a.call("/client/v1/projects/browse-directory", { path: "/", sshWorkspace: true });
+  assert.equal(forged.status, 401);
   assert.equal(mac.relay.workspaceRoute(hostId, deviceId)?.principalId, workspace.principalId);
   const ws = new WebSocket("ws://127.0.0.1:" + mac.port + "/client/v1/hosts/" + hostId + "/api/session-sync", "corptie.session.v1",
     { headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": phone,
@@ -439,29 +499,46 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.match(Buffer.from((await reader.read()).value).toString(), /event: reset/);
   const closed = once(ws, "close");
   reachable = false;
-  assert.equal((await access(false)).status, 200);
+  await mac.authority.revoke(deviceId);
   await closed;
-  assert.deepEqual(await list(), []);
-  assert.equal((await mac.call(path + "/create", { name: "revoked" }, phone)).status, 403);
+  assert.equal((await mac.call("/client/v1/hosts", undefined, phone)).status, 401);
+  assert.equal((await mac.call(resources, undefined, phone)).status, 401);
+  assert.equal((await mac.call(path + "/create", { name: "revoked" }, phone)).status, 401);
   assert.equal((await list("desktop")).length, 1);
   await mac.relay.retryReleases();
   assert.equal(mac.authority.state.pendingHostReleases.length, 1);
   reachable = true;
   await mac.relay.retryReleases();
   assert.equal(mac.authority.state.pendingHostReleases.length, 0);
-  assert.equal((await access(true)).status, 200);
-  assert.equal((await list())[0].principalId, workspace.principalId);
-  const grants = (await a.call("/internal/client-devices")).body.incomingHostGrants;
-  const grant = grants.find(g => g.deviceId === deviceId);
-  assert.equal(Object.hasOwn(grant, "expires"), false);
-  assert.ok(a.authority.messageGrantRevision(workspace.principalId) > 0);
-  await a.call("/internal/client-devices/revoke-incoming-host", { gatewayId: grant.gatewayId, deviceId });
   assert.throws(() => a.authority.messageGrantRevision(workspace.principalId), { code: "DEVICE_REVOKED" });
-  assert.equal((await mac.call(path + "/create", { name: "revoked" }, phone)).status, 403);
+  assert.equal(a.authority.canDeliverScheduledMessage(workspace.principalId), false);
+  assert.equal(a.authority.canDeliverScheduledMessage(otherWorkspace.principalId), true);
+  assert.equal((await list(other))[0].principalId, otherWorkspace.principalId);
+  const grants = (await a.call("/internal/client-devices")).body.incomingHostGrants;
+  const grant = grants.find(g => g.deviceId === second.deviceId);
+  assert.equal(Object.hasOwn(grant, "expires"), false);
+  assert.ok(a.authority.messageGrantRevision(otherWorkspace.principalId) > 0);
+  await a.call("/internal/client-devices/revoke-incoming-host", { gatewayId: grant.gatewayId, deviceId: second.deviceId });
+  assert.throws(() => a.authority.messageGrantRevision(otherWorkspace.principalId), { code: "DEVICE_REVOKED" });
+  assert.equal(a.authority.canDeliverScheduledMessage(otherWorkspace.principalId), false);
+  assert.equal((await mac.call(path + "/create", { name: "revoked" }, other)).status, 403);
   await finish();
 });
 
-test("the workspace relay permits the scoped conversation surface only", () => {
+test("trusted clients share business routes without access to internal controls", () => {
+  for (const [method, suffix] of [
+    ["GET", "sessions/logical:one/fork?itemId=item"],
+    ["GET", "worker-sessions/task/deletion"], ["POST", "worker-sessions/task/update"],
+    ["POST", "worker-sessions/task/archive"], ["POST", "worker-sessions/task/delete"],
+    ["GET", "worker-sessions/task/artifacts"], ["POST", "worker-sessions/task/artifacts/a/publish"],
+    ["GET", "worker-sessions/task/execution-checklist"], ["POST", "worker-sessions/task/execution-checklist"],
+    ["GET", "worker-sessions/task/verification-budgets"], ["POST", "worker-sessions/task/verification-budgets/b/extend"],
+    ["GET", "child-progress/notices"], ["GET", "child-deliveries/job"],
+    ["POST", "child-deliveries/job/retry"], ["POST", "child-deliveries/job/withdraw"]
+  ]) assert.equal(workspacePath(method, "/client/v1/" + suffix), true, suffix);
+  for (const suffix of ["hosts", "auth/refresh", "host-grants/owner-endpoint", "pairing/claim", "child-deliveries/job/other"]) {
+    for (const method of ["POST", "GET"]) assert.equal(workspacePath(method, "/client/v1/" + suffix), false, suffix);
+  }
   assert.equal(workspacePath("GET", "/client/v1/projects/p/session-hierarchy?limit=50"), true);
   assert.equal(workspacePath("GET", "/client/v1/sessions/logical:one/coordination-history"), true);
   assert.equal(workspacePath("POST", "/client/v1/sessions/logical:one/coordination-history"), false);
@@ -482,19 +559,16 @@ test("the workspace relay permits the scoped conversation surface only", () => {
   assert.equal(workspacePath("GET", "/client/v1/worker-session-deletion-operations/job"), true);
   assert.equal(workspacePath("POST", "/client/v1/chats/chat:one/delete"), true);
   assert.equal(workspacePath("GET", "/client/v1/chats/chat:one/delete"), false);
-  assert.equal(workspacePath("POST", "/client/v1/session-cleanups"), false);
-  assert.equal(workspacePath("POST", "/client/v1/projects/p/delete"), false);
-  assert.equal(workspacePath("POST", "/client/v1/projects/p/delete", true), true);
-  assert.equal(workspacePath("GET", "/client/v1/projects/p/delete", true), false);
-  assert.equal(workspacePath("POST", "/client/v1/projects/%2e%2e/delete", true), false);
-  assert.equal(workspacePath("POST", "/client/v1/session-cleanups/preview", true), true);
-  assert.equal(workspacePath("POST", "/client/v1/session-cleanups/notices", true), true);
-  assert.equal(workspacePath("POST", "/client/v1/session-cleanups/notices"), false);
+  assert.equal(workspacePath("POST", "/client/v1/session-cleanups"), true);
+  assert.equal(workspacePath("POST", "/client/v1/projects/p/delete"), true);
+  assert.equal(workspacePath("GET", "/client/v1/projects/p/delete"), false);
+  assert.equal(workspacePath("POST", "/client/v1/projects/%2e%2e/delete"), false);
+  assert.equal(workspacePath("POST", "/client/v1/session-cleanups/preview"), true);
+  assert.equal(workspacePath("POST", "/client/v1/session-cleanups/notices"), true);
   for (const route of ["child-delivery", "child-deliveries"]) {
     const path = "/client/v1/sessions/logical:one/" + route;
     for (const method of ["GET", "POST"]) {
-      assert.equal(workspacePath(method, path, true), true);
-      assert.equal(workspacePath(method, path), false);
+      assert.equal(workspacePath(method, path), true);
     }
   }
   for (const [method, path] of [
@@ -503,28 +577,24 @@ test("the workspace relay permits the scoped conversation surface only", () => {
     ["POST", ""], ["POST", "/artifact:report/commands"]
   ]) {
     const endpoint = "/client/v1/resources" + path;
-    assert.equal(workspacePath(method, endpoint, true), true);
-    assert.equal(workspacePath(method, endpoint), false);
+    assert.equal(workspacePath(method, endpoint), true);
   }
   for (const path of ["artifact:report/local-file", "artifact:report/reveal", "artifact:report%2Fsecret/read", "artifact:report/commands"]) {
-    assert.equal(workspacePath("GET", "/client/v1/resources/" + path, true), false);
+    assert.equal(workspacePath("GET", "/client/v1/resources/" + path), false);
   }
-  assert.equal(workspacePath("POST", "/client/v1/resources/artifact:one/read", true), false);
+  assert.equal(workspacePath("POST", "/client/v1/resources/artifact:one/read"), false);
   const trees = "/client/v1/worktrees/repositories";
   for (const [method,suffix] of [
     ["GET",""], ["GET","/r/worktrees/t/diff?path=dir%2Ffoo%2Bbar"], ["GET","/r/worktrees/t/local-state"],
     ["POST","/r/integration-candidates"], ["POST","/r/workspaces/t/actions/commit-prepare"],
     ["POST","/r/worktrees/t/delete"], ["POST","/r/branches"]
   ]) {
-    assert.equal(workspacePath(method, trees + suffix, true), true, suffix);
-    assert.equal(workspacePath(method, trees + suffix), false, suffix);
+    assert.equal(workspacePath(method, trees + suffix), true, suffix);
   }
-  assert.equal(workspacePath("POST", trees + "/r/worktrees/t/diff", true), false);
-  assert.equal(workspacePath("POST", trees + "/r/workspaces/t/actions/shell", true), false);
+  assert.equal(workspacePath("POST", trees + "/r/worktrees/t/diff"), false);
+  assert.equal(workspacePath("POST", trees + "/r/workspaces/t/actions/shell"), false);
   const job = "/client/v1/worktrees/jobs/job:one/actions/";
-  assert.equal(workspacePath("POST", job + "retry", true), true);
-  assert.equal(workspacePath("POST", job + "retry"), false);
-  assert.equal(workspacePath("POST", job + "confirm", true), false);
-  assert.equal(workspacePath("POST", "/internal/client-devices/share-host", true), false);
+  assert.equal(workspacePath("POST", job + "retry"), true);
+  assert.equal(workspacePath("POST", job + "confirm"), false);
   assert.equal(workspacePath("POST", "/internal/client-devices/share-host"), false);
 });

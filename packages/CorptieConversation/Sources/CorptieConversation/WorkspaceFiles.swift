@@ -160,7 +160,7 @@ private func fileStatus(_ error: Error) -> Int? {
 
 func fileFailure(_ error: Error) -> String {
     switch fileStatus(error) {
-    case 403: String(localized: "主机未授权此设备读取文件。", bundle: .module)
+    case 403: String(localized: "主机拒绝了文件请求，请检查连接和工作区状态。", bundle: .module)
     case 404: String(localized: "文件不可用，或主机不支持此操作。", bundle: .module)
     case 409: String(localized: "工作区或文件已变化，请重新打开。", bundle: .module)
     case 413: String(localized: "文件超过当前预览大小上限。", bundle: .module)

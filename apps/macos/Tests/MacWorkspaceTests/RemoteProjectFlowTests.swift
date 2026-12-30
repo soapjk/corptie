@@ -213,21 +213,21 @@ private func inventoryDelta(_ frame: String) throws -> ClientInventoryDelta {
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
-    @MainActor func testCloudWindowsUsesDeviceIdentityAndKeepsMacSharingSeparate() throws {
+    @MainActor func testWindowsRegistrationCanConnectInBothDirections() throws {
         let id = UUID()
         func entry(_ name: String, _ epoch: Int) throws -> CloudDevice {
             try JSONDecoder().decode(CloudDevice.self, from: Data("""
-            {"id":"\(id)","kind":"windows","relay":{"host":"approval"},"displayName":"\(name)","publicKeyAlgorithm":"X25519",
+            {"id":"\(id)","kind":"windows","relay":{"host":"approval","client":["account","approval"]},"displayName":"\(name)","publicKeyAlgorithm":"X25519",
              "publicKey":"fixture","authEpoch":\(epoch),"createdAt":0,"updatedAt":0,"lastSeenAt":0}
             """.utf8))
         }
         let pc = try entry("PC", 1)
         let device = ProjectDevice.cloud(pc)
         XCTAssertEqual(device.deviceIcon, .windows)
-        XCTAssertFalse(device.requiresExplicitConnection)
+        XCTAssertFalse(device.isConfiguredSSH)
         XCTAssertTrue(device.hasSameAccess(as: .cloud(try entry("renamed", 1))))
         XCTAssertFalse(device.hasSameAccess(as: .cloud(try entry("PC", 2))))
-        XCTAssertTrue(CloudRemoteAccessController.mobileDirectory([pc]).isEmpty)
+        XCTAssertEqual(CloudRemoteAccessController.accountClients([pc])[pc.id], pc)
     }
 
     @MainActor func testSavedSSHIconsFollowThePinAndPreferTheLiveStreamToLateDiscovery() throws {
@@ -256,7 +256,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         cache.restore([grant])
     }
 
-    @MainActor func testSSHIconUpdatesOnFirstStreamAndReconnectWithoutDeviceSettings() async throws {
+    @MainActor func testSSHIconUpdatesOnFirstStreamAndManualReconnectWithoutDeviceSettings() async throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
         let host = SSHConnectionResource(connectionId: UUID().uuidString, label: "Build", hostIdentity: "pin", hostAlias: "build")
@@ -280,14 +280,24 @@ final class RemoteProjectFlowTests: XCTestCase {
                                                 "X-Corptie-Device-Icon": resumed ? "debian" : "ubuntu"])))
         })
         let route = try base.workspaceTransport(to: grant)
-        let directory = DesktopProjectDirectory()
+        let directory = DesktopProjectDirectory(openHost: { target in
+            XCTAssertEqual(target, selected)
+            return route
+        })
         let project = try directory.insert(.init(host: selected, transport: route, id: "p", name: "Demo"))
         XCTAssertEqual(selected.deviceIcon, .computer)
-        let stream = directory.observeInventory(host.id, route: route, cache: ClientInventoryStore(directory: temp))
-        defer { stream.cancel() }
+        let cache = ClientInventoryStore(directory: temp)
         for expected in [DeviceIcon.ubuntu, .debian] {
+            if expected == .debian {
+                XCTAssertNil(directory.connection(to: selected))
+                XCTAssertNotNil(directory.pages[host.id]?.error)
+                await directory.connect(host)
+                XCTAssertTrue(directory.connection(to: selected) === route)
+            }
+            let stream = directory.observeInventory(host.id, route: route, cache: cache)
+            defer { stream.cancel() }
             for _ in 0..<160 {
-                if selected.deviceIcon == expected { break }
+                if selected.deviceIcon == expected && (expected != .ubuntu || directory.connection(to: selected) == nil) { break }
                 try await Task.sleep(for: .milliseconds(20))
             }
             XCTAssertEqual(selected.deviceIcon, expected)
@@ -297,26 +307,38 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertTrue(directory.connection(to: selected) === route)
     }
 
-    @MainActor func testManualDisconnectPersistsOnlyForTheConfiguredSSHIdentity() async throws {
+    @MainActor func testEverySSHHostStartsOncePerLaunchAndFailureDoesNotRetry() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let host = SSHConnectionResource(connectionId: "saved", label: "Studio", hostIdentity: "mac-a", hostAlias: "studio")
-        let changed = SSHConnectionResource(connectionId: "saved", label: "Studio", hostIdentity: "mac-b", hostAlias: "studio")
-        let directory = DesktopProjectDirectory(defaults: defaults)
-        await directory.discover(loadProjects: false, fetch: { [.configured(host)] })
-        XCTAssertEqual(directory.intent(host), .onDemand)
-        XCTAssertNil(directory.sshStatus(host).state)
-        let waiting = directory.sshStatus(host).text
+        let other = SSHConnectionResource(connectionId: "other", label: "Desk", hostIdentity: "mac-b", hostAlias: "desk")
+        let saved: [ProjectDevice] = [.configured(host), .configured(other)]
+        var attempts: [String:Int] = [:]
+        func launch() -> DesktopProjectDirectory {
+            DesktopProjectDirectory(defaults: defaults, openHost: {
+                attempts[$0.id, default: 0] += 1
+                throw URLError(.cannotConnectToHost)
+            })
+        }
+        let directory = launch()
+        await directory.discover(loadProjects: false) { saved }
+        for _ in 0..<100 where attempts.count < 2 { await Task.yield() }
+        XCTAssertEqual(attempts, [host.id:1, other.id:1])
+        XCTAssertNotNil(directory.pages[host.id]?.error)
         directory.disconnect(host)
-        let reopened = DesktopProjectDirectory(defaults: defaults)
-        await reopened.discover(fetch: { [.configured(host)] })
-        XCTAssertEqual(reopened.intent(host), .disconnected)
-        XCTAssertNil(reopened.sshStatus(host).state)
-        XCTAssertNotEqual(reopened.sshStatus(host).text, waiting)
-        XCTAssertEqual(reopened.intent(changed), .onDemand)
-        XCTAssertNil(reopened.connection(to: .configured(host)))
-        XCTAssertEqual(reopened.hosts.map(\.id), [host.id])
+        await directory.discover { saved }
+        await directory.load(other.id)
+        await Task.yield()
+        XCTAssertTrue(directory.manuallyDisconnected(host))
+        XCTAssertEqual(attempts, [host.id:1, other.id:1])
+        let reopened = launch()
+        await reopened.discover { saved }
+        for _ in 0..<100 where attempts.values.reduce(0,+) < 4 { await Task.yield() }
+        XCTAssertEqual(attempts, [host.id:2, other.id:2])
+        XCTAssertFalse(reopened.manuallyDisconnected(host))
+        await reopened.connect(other)
+        XCTAssertEqual(attempts[other.id], 3)
     }
 
     @MainActor func testDeviceFilterSupportsMultipleHostsAndNeverHidesEverything() {
@@ -336,23 +358,26 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNil(filter.ids)
     }
 
-    @MainActor func testDeviceScopePersistsAndRequiresAuthoritativeRemovalWithoutOpeningSSH() async throws {
+    @MainActor func testDeviceScopePersistsAndRequiresAuthoritativeRemovalAfterSSHFailure() async throws {
         let suite = "RemoteProjectFlowTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let host = ProjectDevice.configured(.init(connectionId: "ssh:one", label: "Build", hostIdentity: "A", hostAlias: "one"))
         let other = ProjectDevice.configured(.init(connectionId: "ssh:two", label: "Build", hostIdentity: "B", hostAlias: "two"))
-        let first = AppStateStore(deviceDefaults: defaults).deviceProjects
+        func offlineDirectory() -> DesktopProjectDirectory {
+            DesktopProjectDirectory(defaults: defaults, openHost: { _ in throw URLError(.cannotConnectToHost) })
+        }
+        let first = offlineDirectory()
         await first.discover { [host, other] }
         first.selectDevices([host.id])
-        await Task.yield()
+        for _ in 0..<100 where first.pages[host.id]?.error == nil { await Task.yield() }
         await first.load(host.id)
-        XCTAssertNil(first.pages[host.id])
+        XCTAssertNotNil(first.pages[host.id]?.error)
         XCTAssertNil(first.connection(to: host))
         XCTAssertFalse(first.allowsCreation(in: nil))
         XCTAssertEqual(first.coverage, .init(local: false, remote: true))
 
-        let directory = AppStateStore(deviceDefaults: defaults).deviceProjects
+        let directory = offlineDirectory()
         XCTAssertEqual(directory.selection.ids, [host.id])
         await directory.discover { throw URLError(.notConnectedToInternet) }
         XCTAssertNotNil(directory.discoveryError)
@@ -369,6 +394,9 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertEqual(directory.visibleHosts.map(\.id), [host.id])
         XCTAssertTrue(directory.includesDevice(host))
         XCTAssertFalse(directory.includesDevice(other))
+        for _ in 0..<100 where directory.pages[host.id]?.error == nil || directory.pages[other.id]?.error == nil {
+            await Task.yield()
+        }
         let previous = directory.revision
         await directory.discover(refresh: false) { XCTFail("Repeated tab discovery"); return [] }
         directory.selectDevices([host.id])

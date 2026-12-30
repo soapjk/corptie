@@ -72,7 +72,7 @@ final class PadOutlineDevice: Identifiable {
     }
     func key(_ id: String) -> String { PadProjectOrder.key(device.id, id) }
     var titleDevice: ProjectTitleDevice {
-        if !connection.supportsHostManagement, let host = device.relayGrant {
+        if connection.isRelayed, let host = device.relayGrant {
             let icon = host.deviceIcon ?? connection.currentHostIcon
             return .init(id: device.id, icon: icon, name: PadManagedDevice.displayName(host.name, icon: icon))
         }
@@ -211,7 +211,7 @@ struct PadDeviceRuntime: View {
                 source.failure = nil
                 if let host = source.directoryOnly {
                     await loadDirectory(host)
-                } else if case .paired(_, let relay) = source.device.route, connection.supportsHostManagement {
+                } else if case .paired(_, let relay) = source.device.route, !connection.isRelayed {
                     source.loading = true
                     defer { source.loading = false }
                     await connection.connectIfNeeded()
@@ -258,7 +258,7 @@ struct PadDeviceRuntime: View {
         source.loading = true
         defer { source.loading = false }
         do {
-            let api = ClientInventory(transport: try await gateway.transport().readOnlyTransport(to: host))
+            let api = ClientInventory(transport: try await gateway.directoryTransport(to: host))
             var projects: [ClientProject] = []
             var cursor: String?
             var seen = Set<String>()
@@ -1338,7 +1338,7 @@ struct PadProjectOutline: View {
     }
 
     private func botCreationIssue(_ source: PadOutlineDevice) -> String? {
-        if !source.connection.supportsHostManagement || source.directoryOnly != nil { return PadL10n("无 BOT 管理权限") }
+        if source.directoryOnly != nil { return PadL10n("此连接仅供浏览目录") }
         guard source.ready, source.connection.inventoryScope != nil else { return PadL10n("设备暂不可用") }
         return nil
     }
@@ -2081,7 +2081,7 @@ private struct PadOutlineRow: View {
                 Label("新建会话", systemImage: "plus")
             }
             .disabled(!canCreate(in: project.id))
-            if connection.supportsHostManagement {
+            if source.directoryOnly == nil {
                 Divider()
                 Button("批量删除任务会话…", systemImage: "checklist") {
                     workspace.cleanupScope = .init(projectId: project.id, completedOnly: false)
@@ -2097,7 +2097,7 @@ private struct PadOutlineRow: View {
                 Label("编辑", systemImage: "square.and.pencil")
             }
             .disabled(!canManageHere || deletions.isPending(.project(project.id)))
-            if connection.supportsHostManagement {
+            if source.directoryOnly == nil {
                 Divider()
                 Button(role: .destructive) {
                     workspace.deletionIssues[.project(project.id)] = nil
@@ -2107,7 +2107,7 @@ private struct PadOutlineRow: View {
                 }
                 .disabled(!canManageHere || deletions.isBusy)
             } else {
-                Text(source.directoryOnly == nil ? "转接授权不含项目删除和批量清理" : "仅共享项目目录")
+                Text("此连接仅供浏览目录")
             }
         }
     }
@@ -2646,7 +2646,7 @@ struct PadSharedHostDirectory: View {
                 listing = nil
                 error = nil
                 do {
-                    let transport = try await connection.transport().readOnlyTransport(to: host)
+                    let transport = try await connection.directoryTransport(to: host)
                     let result = try await ClientSessionAPI(transport: transport).browseProjectDirectory(path)
                     try Task.checkCancellation()
                     listing = result

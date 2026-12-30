@@ -71,7 +71,7 @@ public struct ProjectDirectorySettingsSection: View {
                 HStack {
                     TextField(strings("主机上的绝对路径"), text: $input)
                         .onSubmit { acceptInput() }
-                    Button(strings("添加"), action: acceptInput).buttonStyle(.corptieAction).disabled(!input.hasPrefix("/"))
+                    Button(strings("添加"), action: acceptInput).buttonStyle(.corptieAction).disabled(!isAbsolutePath)
                     Button(strings("取消")) { input = ""; enteringPath = false }.buttonStyle(.corptieInline)
                 }
             }
@@ -88,8 +88,12 @@ public struct ProjectDirectorySettingsSection: View {
         if !draft.contains(path) { draft.append(path) }
     }
 
+    private var isAbsolutePath: Bool {
+        input.hasPrefix("/") || input.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
+    }
+
     private func acceptInput() {
-        guard input.hasPrefix("/") else { return }
+        guard isAbsolutePath else { return }
         append(input)
         input = ""
         enteringPath = false

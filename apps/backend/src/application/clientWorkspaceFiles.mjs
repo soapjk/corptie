@@ -18,12 +18,6 @@ const types = new Map(Object.entries({
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 }));
 
-export function canReadWorkspaceFiles(identity, devices) {
-  return identity.desktopOwner === true || (identity.sshWorkspace === true && identity.workspaceOwner === true)
-    || (identity.pairedDevice === true && !identity.cloudWorkspace &&
-      devices.some(device => device.id === identity.deviceId && !device.revoked && device.workspaceFiles === true));
-}
-
 function visible(name) {
   return name && !name.startsWith(".") && !/[\/\\:\x00-\x1f\x7f\ufffd\u202a-\u202e\u2066-\u2069]|[ .]$/u.test(name)
     && !/^(?:id_(?:rsa|ed25519|dsa|ecdsa)|credentials|secrets?)(?:\.|$)|\.(?:pem|key|pfx|p12|keychain|kdbx|sqlite|db)$/i.test(name);

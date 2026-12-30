@@ -615,8 +615,6 @@ test("workspace file access resolves a real worker binding and never falls back 
     method: "POST", headers, body: JSON.stringify(input)
   });
   const list = { action: "list", path: "" };
-  assert.equal((await post(list)).status, 403);
-  await authority.setWorkspaceFiles({ deviceId: credentials.deviceId, enabled: true });
   const response = await post(list);
   assert.equal(response.status, 200);
   const page = await response.json();
@@ -626,6 +624,6 @@ test("workspace file access resolves a real worker binding and never falls back 
   const file = await (await post(input)).json();
   assert.equal(Buffer.from(file.dataBase64, "base64").toString(), "unstaged\n");
   assert.equal((await post({ ...input, path: "../main/tracked.txt" })).status, 400);
-  await authority.setWorkspaceFiles({ deviceId: credentials.deviceId, enabled: false });
-  assert.equal((await post(input)).status, 403);
+  await authority.revoke(credentials.deviceId);
+  assert.equal((await post(input)).status, 401);
 });

@@ -581,7 +581,7 @@ test("complete mobile inventory keeps the revision until all fragments have been
       deletes: after === null ? rows : { ...rows, sessions: ["old"] } };
   } });
   try {
-    hub.attachV2(response, () => identity, { ...options, workspaceOnly: true });
+    hub.attachV2(response, () => identity, options);
     const [client] = hub.clients;
     await client.tail;
     const parts = response.frames.filter(frame => frame.includes("event: inventory-part")).map(data);
@@ -607,29 +607,30 @@ test("complete mobile inventory keeps the revision until all fragments have been
   } finally { hub.close(); }
 });
 
-test("workspace inventory publishes only chat role summaries on bootstrap", async () => {
+test("trusted inventory publishes the full control surface on bootstrap and updates", async () => {
   const response = new Response();
   const calls = [];
   const hub = new ClientEventStream({
     inventoryChanges: async () => ({ reset: true, revision: 1,
       upserts: { projects: [], workerSessions: [], sessions: [] }, deletes: { projects: [], workerSessions: [], sessions: [] } }),
-    controlPage: async (kind, scoped) => {
-      calls.push([kind, scoped]);
+    controlPage: async kind => {
+      calls.push(kind);
       return { kind, schemaVersion: 1, items: [], nextCursor: null };
     }
   });
   try {
     hub.attachV2(response, () => identity, {
-      ...parseRealtimeResumeQuery(new URLSearchParams("inventoryMode=complete&backgroundTimelineLimit=0")), workspaceOnly: true
+      ...parseRealtimeResumeQuery(new URLSearchParams("inventoryMode=complete&backgroundTimelineLimit=0"))
     });
     const [client] = hub.clients;
     await client.tail;
-    assert.deepEqual(calls, [["agents", true]]);
-    assert.equal(response.frames.filter(frame => frame.includes("event: control-page")).length, 1);
+    const bootstrap = ["agents", "skills", "repositories", "automations"];
+    assert.deepEqual(calls, bootstrap);
+    assert.equal(response.frames.filter(frame => frame.includes("event: control-page")).length, 4);
     hub.publishControl("agents");
     hub.publishControl("skills");
     await new Promise(resolve => setTimeout(resolve, 50));
     await client.tail;
-    assert.deepEqual(calls, [["agents", true], ["agents", true]]);
+    assert.deepEqual(calls, [...bootstrap, "agents", "skills"]);
   } finally { hub.close(); }
 });

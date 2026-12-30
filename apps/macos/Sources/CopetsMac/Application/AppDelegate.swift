@@ -1,3 +1,4 @@
+import CorptieClientCore
 import CorptieConversation
 import AppKit
 import Combine
@@ -34,6 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // scene serve as an automatic untitled launch/reopen window.
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
+    nonisolated private static func sameHosts(_ previous: [CloudDevice], _ current: [CloudDevice]) -> Bool {
+        previous.elementsEqual(current) { lhs, rhs in
+            ProjectDevice.cloud(lhs).hasSameAccess(as: .cloud(rhs)) &&
+                lhs.displayName == rhs.displayName && lhs.displayIcon == rhs.displayIcon
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
         let launchedAt = ContinuousClock.now
@@ -53,11 +61,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         // Start the backend immediately; the main content hosts first-run setup.
         CorptieBackendSupervisor.ensureBackendStarted()
-        Task {
-            let cloud = CloudRemoteAccessController.shared
-            await cloud.restore()
-            await cloud.loadAccountDevicesIfNeeded()
-        }
+        let cloud = CloudRemoteAccessController.shared
+        Task { await cloud.restore() }
+        cloud.$devices
+            .map { $0.filter(\.isReachableHost) }
+            .removeDuplicates(by: Self.sameHosts)
+            .dropFirst()
+            .sink { _ in
+                Task { await AppStateStore.shared.deviceProjects.discover(loadProjects: false) }
+            }
+            .store(in: &cancellables)
 
         // The production backend is started alongside the app, so the first
         // Entity request can legitimately race its launch. Refresh the Entity
@@ -74,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     id: BackgroundTaskCenter.backendConnectionTaskID,
                     detail: L10n("Connected to the server")
                 )
+                Task { await AppStateStore.shared.deviceProjects.discover(loadProjects: false, refresh: false) }
                 Task { @MainActor in
                     await EntityAPIClient.shared.refreshAfterBackendConnected()
                 }

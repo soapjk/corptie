@@ -2,6 +2,7 @@ import { dialog, shell, type BrowserWindow } from 'electron'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
@@ -122,10 +123,15 @@ export class WindowsHost {
     }
     return state
   }
-  async invitation(scope: ShareScope) {
+  async invitation(scope: 'directory') {
     return z.object({ code: z.string(), expires: z.number() }).parse(await this.send({ scope, action: 'invite' }))
   }
   async sharing(win: BrowserWindow, scope: ShareScope, action: 'enable' | 'disable' | 'status') {
+    if (scope === 'workspace') {
+      if (action === 'disable') throw Error('INVALID_INPUT')
+      if (action === 'enable') await this.prepare('PrepareRemote', homedir())
+      return sharing.parse(await this.send({scope, action:'status'}))
+    }
     let path: string | undefined
     if (action === 'enable') {
       const choice = await dialog.showOpenDialog(win, { title: '选择允许访问的本机目录', properties: ['openDirectory'] })
@@ -133,7 +139,7 @@ export class WindowsHost {
       path = choice.filePaths[0]
       const confirm = await dialog.showMessageBox(win, {
         type: 'question', buttons: ['取消', '允许'], defaultId: 0, cancelId: 0,
-        message: scope === 'workspace' ? '允许已授权设备查看项目并在此账户下执行任务？' : '允许已授权设备在应用退出后浏览目录？',
+        message: '允许已授权设备在应用退出后浏览目录？',
         detail: path + '\n目录限制仅适用于目录浏览与项目绑定。首次注册可能需要管理员确认并重启 SSH 服务。'
       })
       if (!confirm.response) return null

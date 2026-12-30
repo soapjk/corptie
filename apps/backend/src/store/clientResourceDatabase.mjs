@@ -37,6 +37,7 @@ export class ClientResourceDatabase {
       : row.sourceSessionId ? this.store.getSession(row.sourceSessionId) : null;
     return { id: row.artifactId, type: "artifact", title: bounded(row.title), summary: bounded(row.summary, 1000),
       owner: { type: row.scope, id: row.scope === "session" ? row.boundSessionId : row.projectId },
+      ...(row.retainedAfterDeletion && { retainedAfterDeletion: true }),
       projectId: row.projectId ?? null, projectName: bounded(row.projectName ?? (row.projectId ? this.store.getProject(row.projectId)?.name : null)),
       sourceSessionId: source && !source.deletedAt ? source.logicalSessionId ?? source.id : null, sourceTitle: bounded(source?.title),
       updatedAt: row.updatedAt, createdAt: row.createdAt, revision: row.resourceVersion,

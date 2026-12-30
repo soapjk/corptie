@@ -1,4 +1,4 @@
-import { canReadWorkspaceFiles, workspaceFiles } from "./clientWorkspaceFiles.mjs";
+import { workspaceFiles } from "./clientWorkspaceFiles.mjs";
 import { sessionOwnerRoute, workspacePath } from "./hostWorkspaceRelay.mjs";
 import { localDeviceIcon } from "./deviceIcon.mjs";
 import { currentBuild } from "./backendBuildInfo.mjs";
@@ -20,7 +20,7 @@ import https from "node:https";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
 import { readFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
-import { ClientDeviceAuthority, deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
+import { ClientDeviceAuthority, deviceError, isTrustedClient, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { ClientEventStream, parseRealtimeResumeQuery } from "./clientEventStream.mjs";
 import { ClientInspectorStream } from "./clientInspectorStream.mjs";
 import { detailServiceFor, acceptsNativeDetail, sendNegotiatedDetailSnapshot, detailCapabilitiesUpdate, requestsNativeBusiness, sendNativeBusinessSnapshot } from "./detailDocumentService.mjs";
@@ -32,13 +32,6 @@ import { ClientResourceAPI } from "./clientResourceAPI.mjs";
 import { TaskIntegrationAcceptanceService } from "./taskIntegrationAcceptanceService.mjs";
 import { integrationJobAccepted, worktreeErrorBody } from "./repositoryWorkspaceHttpApi.mjs";
 import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
-
-// Delegated workspaces can already list chat roles. Keep settings, descriptions
-// and other controls off their directory and push channels.
-export function workspaceRolePage(page) {
-  return { ...page, items: page.items.map(({ id, name, status, avatarReference, updatedAt }) =>
-    ({ id, name, status, avatarReference, updatedAt })) };
-}
 
 export const reply = (response, status, body) => {
   logHttpFailure("clientDeviceGateway.response", response, status, body);
@@ -125,9 +118,8 @@ export class ClientDeviceGateway {
       userDecisionNotices,
       inventoryChanges: after => this.readAPI.store.readClientInventoryChanges(after),
       stateSnapshot: async () => this.readAPI?.realtimeSnapshot?.() ?? null,
-      controlPage: this.controlAPI && (async (kind, workspaceOnly) => {
+      controlPage: this.controlAPI && (async kind => {
         const page = await this.controlAPI.list(kind);
-        if (workspaceOnly) return { kind, ...workspaceRolePage(page) };
         return { kind, ...page, resourceRevision: await this.controlAPI.resourceRevision() };
       }),
       controlSnapshot: async () => this.controlAPI?.realtimeSnapshot?.() ?? null,
@@ -161,11 +153,10 @@ export class ClientDeviceGateway {
     if (request.headers["x-corptie-host-key"] !== undefined) {
       if (!this.localGrantChannel(request)) throw deviceError("HOST_ACCESS_DENIED", 403);
       const grant = this.hostRelay.delegatedGrant(request.headers);
-      const workspaceOwner = Boolean(grant.gatewayId && grant.deviceId === grant.gatewayId);
-      if (request.url !== sessionSyncPath && !workspacePath(request.method, request.url, workspaceOwner))
+      if (request.url !== sessionSyncPath && !workspacePath(request.method, request.url))
         throw deviceError("HOST_ACCESS_DENIED", 403);
       // Workspace enrollment verifies that the SSH login owns the target service.
-      return { deviceId: grant.principalId, serverId: this.authority.state.serverId, name: grant.deviceName, sshWorkspace: true, workspaceOwner };
+      return { deviceId: grant.principalId, serverId: this.authority.state.serverId, name: grant.deviceName, sshWorkspace: true };
     }
     const value = bearer(request);
     if (isLocalAdmin(request, this.authority, value)) {
@@ -177,7 +168,7 @@ export class ClientDeviceGateway {
             throw deviceError("HOST_ACCESS_DENIED", 403);
           return { ...this.authority.authenticateCloudRelayPeer(peer), pairedDevice: true, cloudWorkspace: true };
         }
-        return { ...this.authority.authenticateCloudRelayPeer(peer), pairedDevice: true };
+        return { ...this.authority.authenticateCloudRelayPeer(peer), pairedDevice: true, cloudWorkspace: true };
       }
       if (isDesktopRequest(request)) {
         const hostRoute = request.url === "/client/v1/hosts" || request.url?.startsWith("/client/v1/hosts/");
@@ -277,7 +268,8 @@ export class ClientDeviceGateway {
       const destination = /^\/client\/v1\/hosts\/([a-f0-9-]{36})\/api(\/client\/.*)$/.exec(path);
       if (destination) {
         const target = destination[2] + url.search;
-        if (!workspacePath(request.method, target, this.authenticateRequest(request).desktopOwner === true)) throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
+        if (!isTrustedClient(this.authenticateRequest(request)) || !workspacePath(request.method, target))
+          throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
         return await this.hostRelay.proxy(request, response, destination[1], target, () => this.authenticateRequest(request));
       }
       const search = path === "/client/v1/search";
@@ -372,7 +364,7 @@ export class ClientDeviceGateway {
       const settings = /^\/client\/v1\/settings\/((?:roles|proxy|gateway|mcps|memory|memory-jobs)(?:\/[^/]+){0,3})$/.exec(path);
       if (settings && this.sessionAPI?.managementSettings) {
         const service = this.sessionAPI.managementSettings;
-        if (identity.sshWorkspace || identity.deviceId === "cloud-relay-connector") throw deviceError("HOST_ACCESS_DENIED", 403);
+        if (!isTrustedClient(identity)) throw deviceError("HOST_ACCESS_DENIED", 403);
         const revalidate = () => {
           if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
         };
@@ -391,7 +383,7 @@ export class ClientDeviceGateway {
       }
       if (path === "/client/v1/settings/project-directories" && this.sessionAPI?.store) {
         const store = this.sessionAPI.store;
-        if (request.method === "GET") return reply(response, 200, { schemaVersion: 1, roots: await projectDirectoryRoots(store, identity) });
+        if (request.method === "GET") return reply(response, 200, { schemaVersion: 1, roots: await projectDirectoryRoots(store) });
         if (request.method !== "POST") throw deviceError("REQUEST_NOT_ALLOWED", 405);
         if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
         const input = await body(request, 32768);
@@ -413,7 +405,7 @@ export class ClientDeviceGateway {
       const cleanupRoute = /^\/client\/v1\/session-cleanups(?:\/([A-Za-z0-9_-]+))?$/.exec(path);
       if (cleanupRoute) {
         const cleanup = this.sessionAPI?.entityCommands?.sessionCleanup;
-        if (!this.resourceWritesAllowed || !cleanup || (identity.sshWorkspace && !identity.workspaceOwner) || identity.deviceId === "cloud-relay-connector")
+        if (!this.resourceWritesAllowed || !cleanup || !isTrustedClient(identity))
           throw deviceError("CAPABILITY_UNAVAILABLE",403);
         const id = cleanupRoute[1];
         const action = ["preview","notices","protection"].includes(id) ? id : id ? "status" : "submit";
@@ -474,11 +466,11 @@ export class ClientDeviceGateway {
         if (!service) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
         const serverId = this.authority.state.serverId;
         const readOnly = !this.resourceWritesAllowed || service.readOnly === true;
-        const canEditAPI = !!(identity.desktopOwner || identity.pairedDevice || identity.workspaceOwner);
+        const canEditAPI = isTrustedClient(identity);
         const revalidate = () => {
           const current = this.authenticateRequest(request);
-          if (identity.deviceId === "cloud-relay-connector" || current.deviceId !== identity.deviceId ||
-              serverId !== this.authority.state.serverId || current.workspaceOwner !== identity.workspaceOwner) {
+          if (!canEditAPI || !isTrustedClient(current) || current.deviceId !== identity.deviceId ||
+              serverId !== this.authority.state.serverId) {
             throw deviceError("DEVICE_AUTH_CHANGED", 403);
           }
           if (this.sessionAPI?.settingsReady?.() === false) throw deviceError("SETTINGS_UNAVAILABLE", 503);
@@ -577,15 +569,22 @@ export class ClientDeviceGateway {
           if (current.deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
         } };
         const id = resource[1] ? decode(resource[1], "INVALID_RESOURCE_ID") : null;
-        if (id === "projects" && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.projects(url.searchParams));
-        if (!id && request.method === "GET") return reply(response, 200, await this.resourceAPI.list(url.searchParams));
-        if (!id && request.method === "POST") return reply(response, 201, await this.resourceAPI.create(resourceIdentity, await body(request, 262144)));
-        if (id && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.detail(identity, id, url.searchParams.has("version") ? Number(url.searchParams.get("version")) : null, url.searchParams));
-        if (id && resource[2] === "read" && request.method === "GET") return reply(response, 200, await this.resourceAPI.read(resourceIdentity, id, url.searchParams));
-        if (id && resource[2] === "commands" && request.method === "POST") {
+        if (request.method === "GET") {
+          let result;
+          if (id === "projects" && !resource[2]) result = await this.resourceAPI.projects(url.searchParams);
+          else if (!id) result = await this.resourceAPI.list(url.searchParams);
+          else if (!resource[2]) result = await this.resourceAPI.detail(identity, id,
+            url.searchParams.has("version") ? Number(url.searchParams.get("version")) : null, url.searchParams);
+          else if (resource[2] === "read") result = await this.resourceAPI.read(resourceIdentity, id, url.searchParams);
+          else throw deviceError("RESOURCE_ROUTE_NOT_AVAILABLE", 405);
+          resourceIdentity.revalidate();
+          return reply(response, 200, result);
+        }
+        if (request.method === "POST" && (!id || resource[2] === "commands")) {
           const input = await body(request, 262144);
-          this.authenticateRequest(request);
-          return reply(response, 200, await this.resourceAPI.command(resourceIdentity, id, input));
+          resourceIdentity.revalidate();
+          return id ? reply(response, 200, await this.resourceAPI.command(resourceIdentity, id, input))
+            : reply(response, 201, await this.resourceAPI.create(resourceIdentity, input));
         }
         throw deviceError("RESOURCE_ROUTE_NOT_AVAILABLE", 405);
       }
@@ -644,7 +643,7 @@ export class ClientDeviceGateway {
         const usage = /^\/client\/v1\/provider-settings\/token-usage\/(1|7|30)$/.exec(path);
         if (usage) {
           if (request.method !== "GET") throw deviceError("REQUEST_NOT_ALLOWED", 405);
-          if (!identity.desktopOwner && !identity.pairedDevice && !identity.sshWorkspace)
+          if (!isTrustedClient(identity))
             throw deviceError("HOST_ACCESS_DENIED", 403);
           const controller = new AbortController();
           const cancel = () => controller.abort();
@@ -851,7 +850,7 @@ export class ClientDeviceGateway {
           return reply(response, 200, result);
         }
         if (request.method === "POST" && !isRead) {
-          if (identity.sshWorkspace && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+          if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           const input = await body(request, 64 * 1024);
           const revalidate = () => ({...this.authenticateRequest(request), resourceWritesAllowed:this.resourceWritesAllowed});
           const current = revalidate();
@@ -883,7 +882,6 @@ export class ClientDeviceGateway {
         let result;
         if (control) {
           result = await this.controlAPI.list(control[1], url.searchParams);
-          if (identity.sshWorkspace && control[1] === "agents") result = workspaceRolePage(result);
         } else {
           let id;
           try { id = decodeURIComponent(repository[1]); } catch { throw deviceError("INVALID_REPOSITORY_ID", 400); }
@@ -931,11 +929,10 @@ export class ClientDeviceGateway {
         } else if (request.method === "GET" && worktreeJob) {
           result = await this.worktreeAPI.job(decode(worktreeJob[1], "INVALID_JOB_ID"));
         } else if (request.method === "POST") {
-          if (identity.sshWorkspace && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+          if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           const input = await body(request, 64 * 1024);
           this.authenticateRequest(request);
           if (worktreeBranches) {
-            if (input?.action === "delete_merged" && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
             result = await this.worktreeAPI.branchAction(decode(worktreeBranches[1], "INVALID_REPOSITORY_ID"), input);
           }
           else if (worktreeDelete) result = await this.worktreeAPI.deleteWorktree(
@@ -986,8 +983,7 @@ export class ClientDeviceGateway {
         }
         return this.events.attachV2(response, () => this.authenticateRequest(request), {
           route: request.headers["x-corptie-relay-cloud-device-id"] ? "cloud" : "lan",
-          sessionId, stateRevision, timelineRevision, ...parseRealtimeResumeQuery(url.searchParams),
-          workspaceOnly: request.headers["x-corptie-host-key"] !== undefined
+          sessionId, stateRevision, timelineRevision, ...parseRealtimeResumeQuery(url.searchParams)
         });
       }
       if (conversation && this.sessionAPI) {
@@ -1115,7 +1111,7 @@ export class ClientDeviceGateway {
           const authorize = () => {
             const actor = this.authenticateRequest(request);
             if (!this.resourceWritesAllowed || actor.deviceId !== identity.deviceId ||
-                !canReadWorkspaceFiles(actor, this.authority.state.devices)) throw deviceError("WORKSPACE_FILES_DENIED", 403);
+                !isTrustedClient(actor)) throw deviceError("WORKSPACE_FILES_DENIED", 403);
           };
           authorize();
           const input = await body(request, 16 * 1024);
@@ -1206,7 +1202,7 @@ export class ClientDeviceGateway {
       }
       // Pairing readiness is deliberately distinct from business API readiness.
       if (request.method === "GET" && path === "/client/v1/capabilities") {
-        const management = !identity.cloudWorkspace && (!identity.sshWorkspace || identity.workspaceOwner);
+        const management = isTrustedClient(identity);
         return reply(response, 200, { schemaVersion: 1, service: "corptie", deviceAuthentication: true,
           deviceIcon: await localDeviceIcon,
           businessAPI: Boolean(this.readAPI), readOnly: !this.sessionAPI && !this.worktreeAPI,
@@ -1219,11 +1215,11 @@ export class ClientDeviceGateway {
           inventoryLists: Boolean(this.readAPI), messages: Boolean(this.sessionAPI),
           projectDeletion: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.entityCommands?.deleteProject),
           sessionCleanup: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.entityCommands?.sessionCleanup),
-          controlRead: Boolean(management && this.controlAPI), controlWrite: Boolean(!identity.sshWorkspace && !identity.cloudWorkspace && this.worktreeAPI),
+          controlRead: Boolean(management && this.controlAPI), controlWrite: Boolean(management && this.worktreeAPI && this.resourceWritesAllowed),
           automationDetails: Boolean(management && this.controlAPI && this.sessionAPI?.inspector?.schedules),
           automationCreation: Boolean(management && this.controlAPI && this.sessionAPI?.schedule && this.resourceWritesAllowed),
           resourceLibrary: Boolean(management && this.resourceAPI),
-          worktreeSync: Boolean(!identity.sshWorkspace && !identity.cloudWorkspace && this.worktreeAPI && this.resourceWritesAllowed),
+          worktreeSync: Boolean(management && this.worktreeAPI && this.resourceWritesAllowed),
           eventStream: true, eventRecovery: "snapshot-on-connect",
           realtime: { protocol: "sse-v2", pushPayloads: true, serverSnapshots: true, operationNotifications: { schemaVersion: 1 } }, remoteFileAccess: false });
       }
@@ -1400,8 +1396,7 @@ export class ClientDeviceGateway {
         if (!this.hostRelay.ssh) throw deviceError("SSH_CONNECTION_UNAVAILABLE", 503);
         return await handleBackendUpgrade(request.url, input, response, this.hostRelay, this.authority.state.serverId, reply);
       }
-      if (request.method === "POST" && ["/internal/client-devices/remote-access", "/internal/client-devices/workspace-files",
-          "/internal/client-devices/connected-host", "/internal/client-devices/open-desktop-host"].includes(request.url)) {
+      if (request.method === "POST" && ["/internal/client-devices/connected-host", "/internal/client-devices/open-desktop-host"].includes(request.url)) {
         if (!this.resourceWritesAllowed || !isDesktopRequest(request) || !isLocalAdmin(request, this.authority, bearer(request))
             || request.headers["x-corptie-host-key"] !== undefined) throw deviceError("ADMIN_AUTH_REQUIRED", 403);
         const input = await body(request);
@@ -1410,12 +1405,7 @@ export class ClientDeviceGateway {
             throw deviceError("INVALID_SSH_CONNECTION", 400);
           return reply(response, 200, await this.hostRelay.open({ connectionId: input.connectionId, deviceId: this.authority.state.serverId }));
         }
-        if (request.url.endsWith("/connected-host")) return this.hostRelay.connectedHost(input, response);
-        if (request.url.endsWith("/workspace-files")) {
-          if (request.headers["x-corptie-relay-cloud-device-id"] !== undefined) throw deviceError("ADMIN_AUTH_REQUIRED", 403);
-          await this.authority.setWorkspaceFiles(input);
-        } else await this.authority.setRemoteAccess(input);
-        return reply(response, 200, this.status?.() ?? this.deviceInventory());
+        return this.hostRelay.connectedHost(input, response);
       }
       if (request.method === "POST" && request.url === "/internal/client-devices/revoke-incoming-host") {
         return reply(response, 200, await this.hostRelay.revokeIncoming(await body(request)));

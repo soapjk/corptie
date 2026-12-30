@@ -51,7 +51,7 @@ struct CloudAccountRecoveryTests {
         return vault
     }
 
-    @Test func gatewayOutagePreservesLoginAndRetryRestoresProfileWithSharingOff() async throws {
+    @Test func gatewayOutagePreservesLoginAndRetryRestoresProfileAndRegistersAutomatically() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let vault = try await savedLogin(in: directory)
@@ -61,12 +61,17 @@ struct CloudAccountRecoveryTests {
         let store = AccountProfileStore { _ in profile }
         let valid = try tokens(expired: false)
         var attempts = 0
-        let cloud = CloudRemoteAccessController(vault: vault, profileStore: store, enabled: false) { _, _ in
+        var registrations = 0
+        let cloud = CloudRemoteAccessController(vault: vault, profileStore: store, register: { _, _ in
+            registrations += 1
+            return .registrationRequiresLogin(nil)
+        }, renew: { _, _ in
             attempts += 1
             if attempts == 1 { throw ClientConnectionError.httpStatus(502) }
             return valid
-        }
+        })
         await cloud.restore()
+        for _ in 0..<200 where cloud.restoring { try await Task.sleep(for: .milliseconds(5)) }
         #expect(cloud.accountState.recovery == .interrupted)
         #expect(!cloud.signedIn && !cloud.needsLogin && cloud.canRetryRestore)
         #expect(cloud.accountDirectory == .pending && cloud.accountNotice == nil)
@@ -75,8 +80,9 @@ struct CloudAccountRecoveryTests {
         await cloud.restore()
         #expect(attempts == 1)
         await cloud.restore(retry: true)
+        for _ in 0..<200 where registrations == 0 { try await Task.sleep(for: .milliseconds(5)) }
         await store.refresh()?.value
-        #expect(attempts == 2 && cloud.signedIn && !cloud.enabled && !cloud.canRetryRestore)
+        #expect(attempts == 2 && cloud.signedIn && registrations == 1 && !cloud.canRetryRestore)
         #expect(cloud.accountState.recovery == nil && store.profile == profile)
         #expect(cloud.currentDeviceID == saved.credential?.identity.id)
     }
@@ -88,12 +94,12 @@ struct CloudAccountRecoveryTests {
         let store = AccountProfileStore { _ in throw ClientConnectionError.invalidResponse }
         var attempts = 0
         var pending: CheckedContinuation<Void, Never>?
-        let cloud = CloudRemoteAccessController(vault: vault, profileStore: store, enabled: true) { _, _ in
+        let cloud = CloudRemoteAccessController(vault: vault, profileStore: store, renew: { _, _ in
             attempts += 1
             if attempts == 1 { throw ClientConnectionError.httpStatus(502) }
             if attempts == 2 { await withCheckedContinuation { pending = $0 } }
             throw CloudOAuthRefreshError.invalidGrant
-        }
+        })
         await cloud.restore()
         #expect(!cloud.signedIn)
         // Allow the real relay backoff to start a second renewal, then join it.

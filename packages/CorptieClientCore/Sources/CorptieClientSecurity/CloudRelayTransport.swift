@@ -114,8 +114,19 @@ public struct CloudRelayApplicationMessage: Codable, Equatable, Sendable {
         .init(kind: .cancel, id: id, method: nil, path: nil, headers: nil, status: nil, body: nil, final: nil)
     }
 
-    static func sync(_ kind: Kind, _ id: UUID, body: Data? = nil, final: Bool? = nil, status: Int? = nil) -> Self {
-        .init(kind: kind, id: id, method: nil, path: nil, headers: nil, status: status, body: body, final: final)
+    static func sync(_ kind: Kind, _ id: UUID, body: Data? = nil, final: Bool? = nil, status: Int? = nil,
+                     principal: UUID? = nil) -> Self {
+        .init(kind: kind, id: id, method: nil, path: nil,
+              headers: principal.map { ["x-corptie-host-principal": $0.uuidString.lowercased()] },
+              status: status, body: body, final: final)
+    }
+
+    // An optional target constraint, never a credential. The gateway verifies it
+    // against the live route belonging to the authenticated peer.
+    func targetPrincipal() throws -> UUID? {
+        guard let value = headers?["x-corptie-host-principal"] else { return nil }
+        guard let principal = UUID(uuidString: value) else { throw CloudRelayTransportError.invalidApplicationMessage }
+        return principal
     }
 }
 
@@ -223,7 +234,7 @@ public actor CloudRelayHTTPClient {
 
     public nonisolated func workspaceIdentity(for target: CloudDevice) async throws -> ClientWorkspaceScope {
         let identity = try await ClientDeviceConnectionAPI(transport: transport()).routeIdentity(timeout: 10)
-        guard target.requiresHostApproval, target.revokedAt == nil, identity.cloudHostID == target.id,
+        guard target.isDesktopHost, target.revokedAt == nil, identity.cloudHostID == target.id,
               let server = UUID(uuidString: identity.serverId), let principal = UUID(uuidString: identity.deviceId)
         else { throw CredentialVaultError.invalidIdentity }
         return ClientWorkspaceScope(hostID: server, principalID: principal)
@@ -239,19 +250,21 @@ public actor CloudRelayHTTPClient {
         }, sessionSyncSocket: { [weak self] in
             guard let self else { throw CloudRelayTransportError.disconnected }
             return try await self.openSync()
-        }, hostSyncSocket: { [weak self] target in
+        }, hostSyncSocket: { [weak self] target, principal in
             guard let self else { throw CloudRelayTransportError.disconnected }
-            return try await self.openSync(target: target)
+            return try await self.openSync(target: target, principal: principal)
         }, sessionSyncCache: sessionSyncCache, workspaceScope: workspaceScope)
     }
 
-    private func openSync(target: UUID? = nil) async throws -> any SessionSyncSocket {
+    private func openSync(target: UUID? = nil, principal: UUID? = nil) async throws -> any SessionSyncSocket {
         try startReceiver()
         let id = UUID()
         let pair = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
         syncStreams[id] = SyncStream(stream: pair.continuation)
         do {
-            try await channel.send(JSONEncoder().encode(CloudRelayApplicationMessage.sync(target == nil ? .syncOpen : .hostSyncOpen, id, body: target.map { Data($0.uuidString.utf8) })))
+            let message = CloudRelayApplicationMessage.sync(target == nil ? .syncOpen : .hostSyncOpen, id,
+                body: target.map { Data($0.uuidString.utf8) }, principal: principal)
+            try await channel.send(JSONEncoder().encode(message))
             return RelaySyncSocket(id: id, client: self, stream: pair.stream)
         } catch {
             syncStreams.removeValue(forKey: id)?.stream.finish(throwing: error)
@@ -443,7 +456,9 @@ public actor CloudRelayHTTPClient {
         let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "x-corptie-detail-capabilities", "x-corptie-route-info", "range", "if-range"])
         let headers = (request.allHTTPHeaderFields ?? [:]).reduce(into: [String: String]()) { result, entry in
             let name = entry.key.lowercased()
-            if allowed.contains(name) { result[name] = entry.value }
+            if allowed.contains(name) || (name == "x-corptie-host-principal" && path.hasPrefix("/client/v1/hosts/")) {
+                result[name] = entry.value
+            }
         }
         let id = UUID()
         guard let body, !body.isEmpty else {
@@ -881,7 +896,9 @@ public actor CloudRelayMacAgent {
                 try await registerPeer(connectionID: connectionID)
                 let target = message.body.flatMap { String(data: $0, encoding: .utf8) }.flatMap(UUID.init(uuidString:))
                 guard message.kind == .syncOpen || target != nil else { throw CloudRelayTransportError.invalidApplicationMessage }
-                let channel = try await localTransport.openSessionSyncSocket(relayPeerID: connection.peer.id, targetHostID: message.kind == .hostSyncOpen ? target : nil)
+                let channel = try await localTransport.openSessionSyncSocket(relayPeerID: connection.peer.id,
+                    targetHostID: message.kind == .hostSyncOpen ? target : nil,
+                    targetPrincipalID: message.kind == .hostSyncOpen ? try message.targetPrincipal() : nil)
                 guard connections[connectionID] != nil else { channel.close(); return }
                 connections[connectionID]?.syncSockets[message.id] = channel
                 connections[connectionID]?.syncBuffers[message.id] = RelaySyncBuffer()
@@ -1125,6 +1142,9 @@ public actor CloudRelayMacAgent {
         let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "x-corptie-detail-capabilities", "x-corptie-route-info", "range", "if-range"])
         for (name, value) in message.headers ?? [:] where allowed.contains(name.lowercased()) {
             request.setValue(value, forHTTPHeaderField: name)
+        }
+        if path.hasPrefix("/client/v1/hosts/"), let principal = try message.targetPrincipal() {
+            request.setValue(principal.uuidString.lowercased(), forHTTPHeaderField: "X-Corptie-Host-Principal")
         }
         // The peer comes from the authenticated cloud control plane AND the
         // completed E2E handshake, never from mobile HTTP headers or a body.

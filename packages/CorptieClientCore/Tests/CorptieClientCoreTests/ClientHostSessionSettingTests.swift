@@ -44,22 +44,31 @@ struct ClientHostSessionSettingTests {
         }
     }
 
-    @Test func pairedPermissionChangeNeedsOnlyTheSelectionAndDoesNotEnableProviderSwitching() async throws {
+    @Test func pairedDeviceUsesTheSameVersionedPermissionsAndConfirmedProviderSwitch() async throws {
         let endpoint = try BackendEndpoint(URL(string: "https://paired.invalid")!)
         let api = ClientSessionAPI(transport: .init(endpoint: endpoint, data: { request in
             let url = try #require(request.url)
             #expect(url.path == "/client/v1/sessions/logical:one/composer")
             let data = try #require(request.httpBody)
             let fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-            #expect(Set(fields.keys) == ["permissions", "expectedRoutingVersion"])
-            let reply = #"{"schemaVersion":1,"sessionId":"session:one","logicalSessionId":"logical:one","routingVersion":7,"sandbox":"read-only","approvalPolicy":"on-request"}"#
+            #expect(fields["expectedRoutingVersion"] as? Int == 7)
+            let reply: String
+            if let change = fields["switchProvider"] as? [String: Any] {
+                #expect(Set(fields.keys) == ["switchProvider", "expectedRoutingVersion"])
+                #expect(change["providerId"] as? String == "other")
+                #expect(change["confirmed"] as? Bool == true)
+                reply = #"{"schemaVersion":1,"sessionId":"session:one","logicalSessionId":"logical:one","routingVersion":7,"providerId":"other","status":"waitingForTurn"}"#
+            } else {
+                #expect(Set(fields.keys) == ["permissions", "expectedRoutingVersion"])
+                #expect(fields["permissions"] as? [String: String] == ["sandbox": "read-only", "approvalPolicy": "on-request"])
+                reply = #"{"schemaVersion":1,"sessionId":"session:one","logicalSessionId":"logical:one","routingVersion":7,"sandbox":"read-only","approvalPolicy":"on-request"}"#
+            }
             return (Data(reply.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
         }, bytes: { _ in throw URLError(.unsupportedURL) }))
         try await api.setSessionPermissions(.init(sandbox: "read-only", approval: "on-request"), owner: "logical:one",
             sessionID: "session:one", version: 7)
-        await #expect(throws: ClientConnectionError.outsideEndpoint) {
-            try await api.switchWorkspaceProvider(owner: "logical:one", sessionID: "session:one", version: 7, to: "other")
-        }
+        let status = try await api.switchWorkspaceProvider(owner: "logical:one", sessionID: "session:one", version: 7, to: "other")
+        #expect(status == .waitingForTurn)
     }
 
     @Test func wrongOwnerOrApprovalCannotConfirmTheRequest() async throws {

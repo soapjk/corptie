@@ -93,6 +93,21 @@ import Testing
         #expect(page.counts == nil)
         #expect(page.items[0].previewMime == nil)
     }
+    @Test func onlyExplicitlyRetainedSessionResourcesCanLackAnOwnerID() throws {
+        let unbound = Self.item.replacingOccurrences(of: #""id":"session:one""#, with: #""id":null"#)
+        let kept = unbound.dropLast() + #","retainedAfterDeletion":true}"#
+        let project = kept.replacingOccurrences(of: #""type":"session""#, with: #""type":"project""#)
+        let empty = kept.replacingOccurrences(of: #""id":null"#, with: #""id":"""#)
+        let data = Data("""
+        {"schemaVersion":1,"items":[\(unbound),\(kept),\(project),\(empty)],"hasMore":false}
+        """.utf8)
+        let page = try JSONDecoder().decode(ClientResourcePage.self, from: data)
+        #expect(page.invalidItemCount == 3)
+        #expect(page.items.count == 1)
+        #expect(page.items.first?.retainedAfterDeletion == true)
+        #expect(page.items.first?.owner.id == nil)
+    }
+
     @Test func libraryCountsAndPreviewDescriptorAreAdditive() throws {
         let row = Self.item.dropLast() + #","previewMime":"image/png","previewByteLength":132,"matchedVersion":1}"#
         let data = Data("""

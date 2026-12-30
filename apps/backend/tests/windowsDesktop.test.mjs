@@ -22,7 +22,7 @@ test("only local owner may pick a project outside the shared roots", async t => 
   const store = { hostDirectories: hostDirectoryPolicy(await captureHostRoots([shared])) };
   const owner = await resolveProjectDirectory(root, store, { desktopOwner: true });
   assert.equal(owner.path, root);
-  for (const identity of [undefined, { sshWorkspace: true, workspaceOwner: true }, { pairedDevice: true }]) {
+  for (const identity of [undefined, { sshWorkspace: true }, { pairedDevice: true }]) {
     await assert.rejects(resolveProjectDirectory(root, store, identity), { code: "DIRECTORY_OUTSIDE_ROOT" });
     assert.equal((await resolveProjectDirectory(shared, store, identity)).path, shared);
   }

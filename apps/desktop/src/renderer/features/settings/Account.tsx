@@ -139,33 +139,6 @@ function AccountDeviceRow({item, name, children}: {item: AccountDevice; name: st
     {children}</section>
 }
 
-export function CloudPeerPicker({trusted, close, submit}: {
-  trusted: string[]; close: () => void; submit: (ids: string[]) => void
-}) {
-  const {state, error, busy, refresh} = useAccount()
-  const [selected, choose] = useState(trusted)
-  useEffect(refresh, [refresh])
-  const devices = state?.devices.filter(item => item.relay?.client?.includes('approval')) ?? []
-  const ids = devices.filter(item => selected.includes(item.id)).map(item => item.id)
-  return <Modal label="允许哪些设备访问这台 Windows" close={close}>
-    {busy ? <p>正在读取账号设备…</p> : error ? <p role="alert">{error}</p> :
-      !state?.profile ? <p>请先登录 Corptie Cloud 账号。</p> :
-      !devices.length ? <p>请先在 Mac、iPhone 或 iPad 登录同一账号。</p> :
-      <><p>选中的设备可以查看本机所有项目和会话，并执行任务。未勾选的设备将失去这台电脑的云端授权。</p>
-        <div className="group">{devices.map(item => {
-          const name = item.displayName + ' · ' + item.id.slice(0, 8)
-          return <AccountDeviceRow key={item.id} item={item} name={name}>
-            <input type="checkbox" aria-label={name} checked={selected.includes(item.id)}
-              onChange={e => choose(e.target.checked ? [...selected, item.id] : selected.filter(id => id !== item.id))}/>
-          </AccountDeviceRow>
-        })}</div>
-        <p className="caption">下一步选择可浏览和新建项目的目录。已有项目不受这个目录限制。</p></>}
-    <footer><button onClick={close}>取消</button>
-      <button className="primary" disabled={busy || !!error || !state?.profile || !ids.length}
-        onClick={() => submit(ids)}>选择目录</button></footer>
-  </Modal>
-}
-
 function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => void }) {
   const { state, run, busy } = useAccount()
   const [revoke, confirm] = useState<{ revision: string; item: AccountDevice }>()

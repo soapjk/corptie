@@ -1,18 +1,17 @@
 import { access, constants, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, parse, relative, sep } from "node:path";
-import { deviceError } from "./clientDeviceAuthority.mjs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { deviceError, isTrustedClient } from "./clientDeviceAuthority.mjs";
 import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 
 const settingsKey = "client-project-directory-roots";
 
-export async function projectDirectoryRoots(store, identity) {
-  if (identity?.cloudWorkspace) return store?.hostDirectories?.cloud?.roots ?? [];
-  if (store?.hostDirectories && identity?.desktopOwner) return [homedir()];
-  if (store?.hostDirectories) return store.hostDirectories.roots;
-  if (identity?.sshWorkspace) return [parse(homedir()).root];
+export async function projectDirectoryRoots(store) {
+  const policy = store?.hostDirectories;
+  if (policy && !policy.desktop) return policy.roots;
   const settings = await store?.getRuntimeState?.(settingsKey);
   if (settings) return settings.roots;
+  if (policy) return policy.roots;
   const legacyRoot = process.env.CORPTIE_PROJECT_DIRECTORY_ROOT;
   return [legacyRoot && isAbsolute(legacyRoot) ? legacyRoot : homedir()];
 }
@@ -31,9 +30,10 @@ async function existingDirectory(path) {
 }
 
 export async function saveProjectDirectoryRoots(store, roots, revalidate) {
-  if (store?.hostDirectories) throw deviceError("DIRECTORY_ACCESS_DENIED", 403);
+  if (store?.hostDirectories && !store.hostDirectories.desktop) throw deviceError("DIRECTORY_ACCESS_DENIED", 403);
   if (!Array.isArray(roots) || !roots.length || roots.length > 64) throw deviceError("INVALID_DIRECTORY", 400);
-  const canonical = [...new Set(await Promise.all(roots.map(existingDirectory)))];
+  const paths = await Promise.all(roots.map(existingDirectory));
+  const canonical = [...new Set(store?.hostDirectories ? paths.map(store.hostDirectories.display) : paths)];
   revalidate();
   await store.setRuntimeState(settingsKey, { roots: canonical });
   return canonical;
@@ -45,18 +45,13 @@ function contains(root, canonical) {
 }
 
 export async function resolveProjectDirectory(path, store, identity) {
-  if (identity?.cloudWorkspace) {
-    const cloud = store?.hostDirectories?.cloud;
-    if (!cloud) throw deviceError("DIRECTORY_ACCESS_DENIED", 403);
-    return cloud.resolve(path).catch(directoryError);
-  }
-  if (store?.hostDirectories && !identity?.desktopOwner) return store.hostDirectories.resolve(path).catch(directoryError);
-  // Start at the SSH account's home and allow navigation up to the filesystem root.
-  if (identity?.sshWorkspace || (store?.hostDirectories && identity?.desktopOwner)) {
-    const canonical = await existingDirectory(path ?? homedir());
+  // The authenticated operating connection browses as the local desktop user.
+  if (isTrustedClient(identity) && (!store?.hostDirectories || store.hostDirectories.desktop || identity.desktopOwner)) {
+    const canonical = await existingDirectory(path ?? (await projectDirectoryRoots(store))[0]);
     const parent = dirname(canonical);
     return { path: canonical, parent: parent === canonical ? null : parent };
   }
+  if (store?.hostDirectories) return store.hostDirectories.resolve(path).catch(directoryError);
   const roots = await projectDirectoryRoots(store);
   const canonical = await existingDirectory(path ?? roots[0]);
   for (const entry of roots) {
@@ -99,7 +94,7 @@ export async function browseProjectDirectory(path, store, identity, { checkProje
   const directories = [];
   for (const entry of entries) {
     if (entry.isDirectory()) directories.push(entry.name);
-    else if (!store?.hostDirectories && identity?.sshWorkspace && entry.isSymbolicLink()) {
+    else if (entry.isSymbolicLink() && !store?.hostDirectories && isTrustedClient(identity)) {
       const target = await stat(join(current.path, entry.name)).catch(() => null);
       if (target?.isDirectory()) directories.push(entry.name);
     }

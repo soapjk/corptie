@@ -91,6 +91,40 @@ struct PadCloudAccountRecoveryTests {
         var onConnect: (() -> Void)?
     }
 
+    @Test func loginConnectsEveryOnlineComputerOnceWithoutPickingOrRequestingLANAccess() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            AccountDirectoryProtocol.hostsOnline = false
+            AccountProfileStore.shared.disconnect()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let probe = RouteProbe()
+        let connection = try directoryConnection(factory: { id in
+            probe.attempts.append(id)
+            let identity = """
+            {"serverId":"\(UUID())","deviceId":"\(UUID())","cloudHostID":"\(id)"}
+            """
+            return CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+                                        channel: RecoveryChannel(replies: ["/client/v1/me":identity]))
+        }, defaults: defaults)
+        connection.connected = false
+        connection.serverID = ""
+        connection.address = ""
+        AccountDirectoryProtocol.hostsOnline = true
+        await connection.restoreLastConnection()
+        for _ in 0..<100 where connection.cloudHosts.count < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(connection.connected && connection.usesDirectCloudWorkspace)
+        #expect(connection.workspaceDevices.count == 2 && connection.cloudHosts.count == 1)
+        #expect(probe.attempts.count == 2 && Set(probe.attempts) == Set(connection.availableCloudHosts.map(\.id)))
+        await connection.refreshCloudDevices(reportSuccess: false)
+        #expect(probe.attempts.count == 2)
+        let extra = try #require(connection.cloudHosts.keys.first)
+        connection.cloudDevices.removeAll { $0.id == extra }
+        #expect(connection.cloudHosts.isEmpty && connection.workspaceDevices.count == 1)
+        connection.disconnect()
+    }
+
     @Test func directWindowsIdentityIsRequiredAndNoLANGrantIsRequested() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -115,7 +149,8 @@ struct PadCloudAccountRecoveryTests {
         await connection.restoreCloudConnection()
         connection.cloudDevices = [target]
         let connected = await connection.connectCloud(to: target)
-        #expect(connected && connection.usesWindowsCloud && connection.currentHostIcon == .windows)
+        #expect(connected && connection.usesDirectCloudWorkspace && connection.currentHostIcon == .windows)
+        #expect(connection.canOperate && !connection.isRelayed)
         #expect(connection.serverID == server.uuidString.lowercased())
         #expect(connection.deviceID == principal.uuidString.lowercased())
         #expect(!connection.hasSavedPairing && defaults.string(forKey: "serverAddress") == nil)
@@ -128,7 +163,7 @@ struct PadCloudAccountRecoveryTests {
         await #expect(throws: CredentialVaultError.self) { try await bad.workspaceIdentity(for: target) }
         await bad.close()
         connection.disconnect()
-        #expect(!connection.usesWindowsCloud && !connection.connected)
+        #expect(!connection.usesDirectCloudWorkspace && !connection.connected)
     }
 
     @Test func verifiedLANRegistrationSelectsOnlyThatMacAndReturnsToLAN() async throws {
@@ -591,6 +626,7 @@ struct PadCloudAccountRecoveryTests {
 
 private final class AccountDirectoryProtocol: URLProtocol, @unchecked Sendable {
     static let profileStatus = OSAllocatedUnfairLock(initialState: 200)
+    nonisolated(unsafe) static var hostsOnline = false
     nonisolated(unsafe) static var listStatus = 200
     nonisolated(unsafe) static var revokeStatus = 200
     nonisolated(unsafe) static var revokeCount = 0
@@ -600,7 +636,7 @@ private final class AccountDirectoryProtocol: URLProtocol, @unchecked Sendable {
         let date = "2026-10-03T00:00:00Z"
         func device(_ index: Int, revoked: Bool = false) -> String {
             """
-            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","relay":{"host":"account","client":["approval"]},"displayName":"Studio",
+            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","hostOnline":\(Self.hostsOnline),"relay":{"host":"account","client":["account","approval"]},"displayName":"Studio",
              "publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"\(date)",
              "updatedAt":"\(date)","lastSeenAt":"\(date)","revokedAt":\(revoked ? "\"\(date)\"" : "null")}
             """

@@ -748,13 +748,24 @@ test("a workspace Session advertises only its target's public controls and binds
   for (const change of [{ model: "base" }, { reasoningLevel: "high" }, { serviceTier: "priority" }, { permissions },
     { switchProvider: { providerId: "second", confirmed: true } }]) {
     const remoteResult = await edit(change);
-    const localResult = await api.configuration(desktop, owner, { expectedRoutingVersion: 7, ...change }, () => desktop);
-    assert.deepEqual(localResult, remoteResult);
-    assert.deepEqual(calls.at(-1), calls.at(-2));
+    for (const client of [desktop, { deviceId: "mobile", serverId: "target", pairedDevice: true }]) {
+      const result = await api.configuration(client, owner, { expectedRoutingVersion: 7, ...change }, () => client);
+      assert.deepEqual(result, remoteResult);
+      assert.deepEqual(calls.at(-1), calls.at(-2));
+    }
   }
+  const paired = { deviceId: "mobile", serverId: "target", pairedDevice: true };
+  for (const client of [paired, host]) {
+    for (const id of [sessionId, owner]) {
+      await api.configuration(client, id, { model: "base" }, () => client);
+      assert.deepEqual(calls.at(-1), [sessionId, "model", "base", condition]);
+    }
+  }
+  await assert.rejects(api.configuration(paired, sessionId, { model: "base" }, () => desktop),
+    { code: "DEVICE_AUTH_CHANGED" });
 });
 
-test("paired devices can change only the active Session's permission preset, without workspace ownership", async () => {
+test("trusted paired devices receive workspace settings with route, device and protected Session checks", async () => {
   const phone = { ...identity, pairedDevice: true, serverId: "target" };
   const owner = "logical:one", sessionId = "session:one";
   const original = { sandbox: "workspace-write", approvalPolicy: "ask-risky" };
@@ -767,19 +778,19 @@ test("paired devices can change only the active Session's permission preset, wit
     actions: () => actions, composer: { writable: true, providers: () => [],
       updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; } } });
   const info = await api.capabilities(phone, sessionId, { workspace: true });
-  assert.equal(info.workspace, undefined);
+  assert.ok(info.workspace);
   assert.equal(info.routingVersion, 7);
   assert.equal(info.approvalPolicy, "ask-risky");
   assert.equal(Object.hasOwn(info, "updatePermissions"), false);
   const input = { expectedRoutingVersion: 7, permissions };
   const post = (body = input, auth = () => phone) => api.configuration(phone, owner, body, auth);
   for (const body of [{ ...input, expectedPermissions: original }, { ...input, model: "other" },
-    { ...input, permissions: { ...permissions, approvalPolicy: "on-request" } },
+    { ...input, permissions: { ...permissions, approvalPolicy: "invalid" } },
     { ...input, expectedPermissions: { sandbox: "read-only" } }, { ...input, permissions: { ...permissions, provider: "other" } }]) {
     await assert.rejects(post(body), { code: "INVALID_CONFIGURATION" });
   }
   await assert.rejects(post({ switchProvider: { providerId: "other", confirmed: true }, expectedRoutingVersion: 7 }),
-    { code: "CAPABILITY_UNSUPPORTED" });
+    { code: "CONFIRMATION_REQUIRED" });
   await assert.rejects(post(input, () => identity), { code: "DEVICE_AUTH_CHANGED" });
   await assert.rejects(post({ ...input, expectedRoutingVersion: 6 }), { code: "STALE_SESSION_ROUTE" });
   await assert.rejects(api.configuration(phone, sessionId, input, () => phone), { code: "STALE_SESSION_ROUTE" });

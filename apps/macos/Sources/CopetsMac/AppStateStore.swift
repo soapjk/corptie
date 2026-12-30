@@ -194,7 +194,7 @@ final class AppStateStore: ObservableObject {
         cachedSessions = sorted
         return sorted
     }
-    lazy var deviceProjects = DesktopProjectDirectory(defaults: deviceDefaults) { [weak self] tasksChanged, projectsChanged in
+    lazy var deviceProjects = DesktopProjectDirectory(defaults: deviceDefaults, sessionsChanged: { [weak self] tasksChanged, projectsChanged in
         guard let self else { return }
         cachedActiveSessions = nil
         var next = commitToken
@@ -206,7 +206,7 @@ final class AppStateStore: ObservableObject {
         }
         if projectsChanged { next.projects &+= 1 }
         commitToken = next
-    }
+    })
 
     var activeSessions: [TaskSession] {
         if let cachedActiveSessions { return cachedActiveSessions }

@@ -8,6 +8,7 @@ public struct ClientResourceSummary: Decodable, Sendable, Identifiable, Equatabl
     public let title: String
     public let summary: String
     public let owner: Owner
+    public let retainedAfterDeletion: Bool?
     public private(set) var projectId: String?
     public private(set) var projectName: String
 
@@ -51,8 +52,12 @@ public struct ClientResourcePage: Decodable, Sendable {
         let value: ClientResourceSummary?
         init(from decoder: Decoder) throws {
             let candidate = try? ClientResourceSummary(from: decoder)
-            value = candidate.flatMap { $0.type == "artifact" && ["session", "project", "task"].contains($0.owner.type)
-                && !($0.owner.id?.isEmpty ?? true) && $0.revision > 0 ? $0 : nil }
+            guard let candidate, candidate.type == "artifact", candidate.revision > 0,
+                  ["session", "project", "task"].contains(candidate.owner.type) else { value = nil; return }
+            // Deleting the source Session clears its ID even when the user keeps the artifact.
+            let retained = candidate.owner.type == "session" && candidate.retainedAfterDeletion == true
+                && candidate.owner.id == nil
+            value = retained || candidate.owner.id?.isEmpty == false ? candidate : nil
         }
     }
     private enum CodingKeys: CodingKey { case schemaVersion, items, hasMore, nextCursor, capabilities, counts }

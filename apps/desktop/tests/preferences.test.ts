@@ -12,7 +12,7 @@ function fixture(reply: object) {
   return { api, visits, run: (action: PreferenceAction) => preferences(api, host, host.scope, false, action) }
 }
 
-test('only the displayed directly connected device can manage its settings', async () => {
+test('direct and relayed settings require a live selected device and a matching scope', async () => {
   const { api, visits } = fixture(gateway(rows))
   const action = { op: 'mcp', id: 'mcp:1', enabled: false } as const
   await assert.rejects(preferences(api, host, 'other', false, action), /TARGET_CHANGED/)
@@ -21,6 +21,11 @@ test('only the displayed directly connected device can manage its settings', asy
   }
   await assert.rejects(preferences(api, host, host.scope, true, action), /CAPABILITY_UNSUPPORTED/)
   assert.equal(visits.length, 0)
+  assert.deepEqual(await preferences(api, host, host.scope, true, { op: 'mcps' }, 'peer'), { mcps: rows })
+  assert.deepEqual(visits, [{ path: 'settings/mcps', body: undefined }])
+  const target = fixture(gateway({ id: 'mcp:1' }))
+  await preferences(target.api, host, host.scope, true, action, 'peer')
+  assert.deepEqual(target.visits, [{ path: 'settings/mcps/mcp%3A1', body: { enabled: false } }])
   assert.equal(preferenceAction.safeParse({ ...action, path: '/login' }).success, false)
   assert.equal(preferenceAction.safeParse({ ...action, roleId: '../other' }).success, false)
 })

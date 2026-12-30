@@ -236,7 +236,7 @@ struct RoleManagementView: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(matches) { role in roleCard(role) }
                         ForEach(remote) { source in
-                            RemoteRoleSummaries(source: source, query: roleQuery)
+                            RemoteRoleSummaries(source: source, query: roleQuery).id(source.key)
                         }
                     }.padding(16)
                 }
@@ -996,30 +996,184 @@ enum CappedFlowLayoutEngine {
     }
 }
 
-/// Workspace grants expose the public role directory, never private prompts
-/// or the host's MCP configuration.
+extension DesktopManagementSource: DeviceSettingsConnection {
+    var connected: Bool { !route.local && AppStateStore.shared.deviceProjects.canUse(self) }
+
+    func settingsAPI() async throws -> ClientManagementSettingsAPI {
+        guard connected, let transport = route.transport else { throw ClientConnectionError.invalidCredential }
+        return ClientManagementSettingsAPI(transport: transport)
+    }
+
+    func settingsFeedback() -> @MainActor (OperationNotificationEvent) -> Void {
+        { event in
+            guard connected else { return }
+            OperationNotificationManager.shared.complete(event)
+        }
+    }
+}
+
 private struct RemoteRoleSummaries: View {
     let source: DesktopManagementSource
     let query: String
     private let directory = AppStateStore.shared.deviceProjects
     @State private var roles: [ClientControlItem] = []
+    @State private var editing: ClientControlItem?
+    @State private var creating = false
+    @State private var mcp = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 if let device = source.badge { ProjectTitleDeviceBadge(device) }
                 Text(source.name).font(.headline)
-                Text(source.issue ?? L10n("当前连接仅提供 BOT 目录")).font(.caption).foregroundStyle(.secondary)
+                if let issue = source.issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                if source.route.ready {
+                    Button(L10n("管理 MCP")) { mcp = true }.buttonStyle(.corptieAction)
+                    Button(L10n("新建 BOT")) { creating = true }.buttonStyle(.corptieAction)
+                }
             }
             if source.route.ready {
                 ForEach(roles.filter { query.isEmpty || "\($0.name) \($0.description ?? "")".localizedCaseInsensitiveContains(query) }) { role in
-                    Text(role.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Button { editing = role } label: {
+                        Text(role.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.corptieActionRow)
                 }
             }
+        }
+        .sheet(isPresented: $creating) { RemoteRoleSheet(source: source) }
+        .sheet(item: $editing) { role in RemoteRoleSheet(source: source, roleID: role.id) }
+        .sheet(isPresented: $mcp) {
+            NavigationStack { DeviceMCPSettings(connection: source, active: true) }
+                .frame(width: 480, height: 480)
+                .safeAreaInset(edge: .bottom) {
+                    Button(L10n("完成")) { mcp = false }.buttonStyle(.corptieAction).padding()
+                }
         }
         .onReceive(directory.$revision.map { _ in directory.roleRevision(on: source.key) }.removeDuplicates()) { _ in
             guard let scope = source.route.scope, directory.canUse(source) else { roles = []; return }
             roles = directory.roles(on: scope)
+        }
+    }
+}
+
+/// The sheet retains the exact route on which it opened. Never redirect a
+/// pending edit to the newly selected device after a reconnect.
+struct RemoteRoleSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let source: DesktopManagementSource
+    var roleID: String?
+    var created: ((String) -> Void)?
+    @State private var busy = false
+    @State private var available = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(source.name).font(.headline).lineLimit(1)
+                Spacer()
+                Button(L10n("关闭")) { dismiss() }.buttonStyle(.corptieInline).disabled(busy)
+            }.padding()
+            if !available {
+                ContentUnavailableView(L10n("设备未连接"), systemImage: "desktopcomputer")
+            } else if let roleID {
+                DeviceSettingsRemote(connection: source, active: true, load: { try await $0.role(roleID) }) { role in
+                    RemoteRoleForm(source: source, role: role, busy: $busy) { _ in dismiss() }
+                } fallback: { EmptyView() }
+            } else {
+                RemoteRoleForm(source: source, role: nil, busy: $busy) { id in
+                    if source.connected { created?(id) }
+                    dismiss()
+                }
+            }
+        }
+        .onReceive(AppStateStore.shared.deviceProjects.managementSourceUpdates) { _ in
+            available = source.connected
+        }
+        .interactiveDismissDisabled(busy)
+        .frame(width: 530, height: 580)
+    }
+}
+
+private struct RemoteRoleForm: View {
+    let source: DesktopManagementSource
+    let role: ClientRoleSettings?
+    @Binding var busy: Bool
+    let finish: (String) -> Void
+    @State private var draft: ClientRoleDraft
+    @State private var failure: String?
+    @State private var deleting = false
+
+    init(source: DesktopManagementSource, role: ClientRoleSettings?, busy: Binding<Bool>, finish: @escaping (String) -> Void) {
+        self.source = source
+        self.role = role
+        _busy = busy
+        self.finish = finish
+        _draft = State(initialValue: ClientRoleDraft(role))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let failure { Text(failure).foregroundStyle(.red) }
+                DeviceRoleFields(draft: $draft, role: role) { _, reference in
+                    if let image = BuiltinRoleAvatarImage.image(for: reference) {
+                        Image(nsImage: image).resizable().scaledToFill().frame(width: 40, height: 40).clipShape(Circle())
+                    }
+                }
+                Section {
+                    NavigationLink(L10n("技能")) { skills }
+                    if let role {
+                        NavigationLink(L10n("关联的 MCP")) { DeviceMCPSettings(connection: source, active: true, role: role) }
+                        NavigationLink(L10n("记忆")) { DeviceMemorySettings(connection: source, active: true, roleID: role.id) }
+                    }
+                }
+                HStack {
+                    if role != nil {
+                        Button(L10n("删除"), role: .destructive) { deleting = true }.buttonStyle(.corptieDestructive)
+                    }
+                    Spacer()
+                    Button(L10n("保存")) { submit() }.buttonStyle(.corptiePrimary)
+                        .disabled(!EntityTitlePolicy.isValid(draft.name))
+                }
+            }
+            .formStyle(.grouped)
+            .disabled(busy)
+            .confirmationDialog(L10n("删除 BOT？"), isPresented: $deleting, titleVisibility: .visible) {
+                Button(L10n("删除"), role: .destructive) { submit(remove: true) }
+                Button(L10n("取消"), role: .cancel) {}
+            }
+        }
+    }
+
+    private var skills: some View {
+        DeviceSettingsPages(connection: source, active: true, empty: L10n("未安装技能")) { cursor in
+            guard source.connected, let transport = source.route.transport else { throw ClientConnectionError.invalidCredential }
+            let page = try await ClientControlAPI(transport: transport).list(.skills, cursor: cursor)
+            return (page.items, page.nextCursor)
+        } row: { (item: ClientControlItem) in
+            Toggle(item.name, isOn: Binding(get: { draft.skillIds.contains(item.id) }, set: { selected in
+                draft.skillIds.removeAll { $0 == item.id }
+                if selected { draft.skillIds.append(item.id) }
+            }))
+        }
+    }
+
+    private func submit(remove: Bool = false) {
+        guard !busy else { return }
+        busy = true
+        failure = nil
+        Task {
+            defer { busy = false }
+            do {
+                let api = try await source.settingsAPI()
+                if remove, let role {
+                    try await api.deleteRole(role)
+                    finish(role.id)
+                } else {
+                    finish(try await api.saveRole(draft, id: role?.id))
+                }
+            } catch { failure = DeviceSettingsError.message(error, writing: true) }
         }
     }
 }

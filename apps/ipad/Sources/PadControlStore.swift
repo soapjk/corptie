@@ -113,13 +113,12 @@ struct PadPhoneControlScope {
     let restricted: [PadWorkspaceDevice]
 
     #if os(iOS)
-    init(devices: [PadOutlineDevice], kind: ClientControlKind) {
+    init(devices: [PadOutlineDevice]) {
         var limited: [PadWorkspaceDevice] = []
         var seen = Set<String>()
         sources = devices.compactMap { source in
             let connection = source.connection
-            let supported = kind == .automations ? connection.supportsAutomationList : connection.supportsHostManagement
-            guard supported && source.directoryOnly == nil else {
+            guard source.directoryOnly == nil else {
                 limited.append(source.device)
                 return nil
             }
@@ -132,20 +131,6 @@ struct PadPhoneControlScope {
     }
 
     #endif
-
-    init(connection: PadConnection, store: PadControlStore) {
-        let devices = connection.visibleWorkspaceDevices
-        restricted = devices.filter { !$0.supportsManagement }
-        sources = devices.compactMap { device in
-            switch device.route {
-            case .current: return PadPhoneControlSource(device: device, connection: connection, store: store)
-            case .paired(let serverID, _):
-                let paired = PadPairedHosts.shared.session(id: serverID, address: device.name)
-                return PadPhoneControlSource(device: device, connection: paired, store: paired.pairedControls())
-            case .relay, .cloud: return nil
-            }
-        }
-    }
 
     func refresh(_ kind: ClientControlKind, automatically: Bool) async {
         await withTaskGroup(of: Void.self) { group in
@@ -309,7 +294,7 @@ final class PadRoleCreationTarget: Identifiable {
     private(set) var completed = false
 
     init?(connection: PadConnection, store: PadControlStore, name: String, available: @escaping () -> Bool = { true }) {
-        guard connection.canWriteWorkspace, connection.supportsHostManagement,
+        guard connection.canWriteWorkspace,
               let scope = connection.inventoryScope, available() else { return nil }
         self.scope = scope
         deviceID = connection.deviceID
@@ -321,13 +306,13 @@ final class PadRoleCreationTarget: Identifiable {
 
     var matchesConnection: Bool { connection.inventoryScope == scope && connection.deviceID == deviceID }
     var writable: Bool {
-        matchesConnection && connection.supportsHostManagement && connection.canWriteWorkspace && available()
+        matchesConnection && connection.canWriteWorkspace && available()
     }
     var showsConnectionIssue: Bool {
         // The workspace owns realtime retries. Keep a transient stream interruption silent.
         guard connection.networkAvailable, connection.recoveryBlockedMessage == nil, available() else { return true }
         if !connection.connected { return !connection.restoringConnection && !connection.lanConnecting }
-        return !matchesConnection || !connection.supportsHostManagement
+        return !matchesConnection
     }
 
     func create(_ draft: ClientRoleDraft) async throws -> String {

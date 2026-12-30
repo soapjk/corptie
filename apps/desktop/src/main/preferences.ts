@@ -85,14 +85,14 @@ function confirm(actual: string, expected: string) {
   return { saved: actual }
 }
 
-// Workspace access is limited to the engine settings exposed by the host relay.
+// A relayed request must be bound to a workspace principal and its target server.
 export async function preferences(api: Pick<Connection,'call'|'serverID'|'put'>, host: Host, scope: string,
   delegated: boolean, input: PreferenceAction, workspaceID?: string): Promise<PreferenceReply> {
   if (host.scope !== scope) throw Error('TARGET_CHANGED')
   const serverId = delegated ? workspaceID : api.serverID
   const engine = ['engine','creation','saveCreation','budget','saveBudget','foundation','saveFoundation'].includes(input.op)
   const reading = ['creation','budget','foundation'].includes(input.op)
-  if ((delegated && (!engine || !workspaceID)) || host.demo || (host.readOnly && !reading) || !host.online)
+  if ((delegated && !workspaceID) || host.demo || (host.readOnly && !reading) || !host.online)
     throw Error('CAPABILITY_UNSUPPORTED')
   if (engine && !serverId) throw Error('TARGET_CHANGED')
   function checked<T extends { serverId: string }>(row: T) {

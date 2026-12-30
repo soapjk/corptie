@@ -7,7 +7,7 @@ import type { Source } from './host'
 import type { Hub } from './hub'
 import { Remote } from './remote'
 
-type Route = { id: string; hub: Hub; kind: Device['kind']; deferred?: boolean; events?: AbortController }
+type Route = { cloud?: boolean; id: string; hub: Hub; kind: Device['kind']; deferred?: boolean; events?: AbortController }
 
 export class DeviceDirectory {
   readonly primary: Hub
@@ -73,6 +73,21 @@ export class DeviceDirectory {
     route.hub.close()
   }
 
+  setCloud(hosts: Remote[]) {
+    if (this.closed || !this.primary.source.host.local) return
+    const next = new Map(hosts.map(source => [source.serverID, source]))
+    for (const [scope, route] of this.routes) {
+      if (route.hub === this.primary) continue
+      if (route.cloud ? next.get(route.id) !== route.hub.source : next.has(route.id)) this.drop(scope)
+    }
+    for (const source of hosts) {
+      const id = source.serverID
+      if (!id || (this.primary.source instanceof Remote && id === this.primary.source.serverID) || this.routes.has(source.host.scope)) continue
+      this.routes.set(source.host.scope, {cloud:true, id, kind:'workspace', hub:this.make(source)})
+    }
+    this.syncSubscriptions()
+  }
+
   private async discover() {
     const direct = this.primary.source
     if (!(direct instanceof Remote)) { this.complete = true; return }
@@ -82,6 +97,7 @@ export class DeviceDirectory {
       const grants = new Map(found.map(row => [row.hostId, row]))
       for (const [scope, route] of this.routes) {
         if (route.hub === this.primary) continue
+        if (route.cloud) { grants.delete(route.id); continue }
         const next = grants.get(route.id)
         const source = route.hub.source
         if (!next || !(source instanceof Remote) || source.grant?.principalId !== next.principalId) {
@@ -110,7 +126,7 @@ export class DeviceDirectory {
       // A failed directory read cannot turn an expired share into a live route,
       // or silently select the gateway in place of an explicit remote filter.
       for (const route of this.routes.values()) {
-        if (route.hub !== this.primary || this.error === 'authorization') this.offline(route, this.error === 'authorization')
+        if (!route.cloud && (route.hub !== this.primary || this.error === 'authorization')) this.offline(route, this.error === 'authorization')
       }
     }
   }

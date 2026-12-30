@@ -11,7 +11,7 @@ extension DesktopProjectDirectory {
             return pages[host.id]?.loaded == true ? (L10n("已连接"), .online) : (L10n("正在同步"), .connecting)
         }
         if pages[host.id]?.loading == true { return (L10n("正在连接"), .connecting) }
-        if intent(host) == .disconnected { return (L10n("已手动断开"), nil) }
+        if manuallyDisconnected(host) { return (L10n("已手动断开"), nil) }
         if pages[host.id]?.error != nil { return (L10n("暂时无法连接"), nil) }
         return (L10n("待连接"), nil)
     }
@@ -57,13 +57,8 @@ struct ConsoleDeviceFilter: View {
             AppTabRouter.shared.selectTab(.settings)
         })
         .accessibilityIdentifier("project-outline-devices")
-        .onReceive(CloudRemoteAccessController.shared.$devices.map { devices in
-            devices.filter { $0.requiresHostApproval && $0.revokedAt == nil }
-        }.removeDuplicates().dropFirst()) { _ in
-            Task { await directory.discover(loadProjects: loadProjects) }
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await CloudRemoteAccessController.shared.loadAccountDevicesIfNeeded(force: true) }
+            Task { await CloudRemoteAccessController.shared.refreshAccountDevices() }
         }
         .onReceive(BackendClient.shared.$isOnline.removeDuplicates()) { online = $0 }
         .onChange(of: online, initial: true) { wasOnline, online in

@@ -34,6 +34,7 @@ struct CorptieMobileApp: App {
     }
     // A new pairing may stage a different server ID before approval. Only a committed
     // primary host should change the root view while its sheet is on screen.
+    @Environment(\.scenePhase) private var appPhase
     @AppStorage("serverID") private var primaryServerID = ""
     var body: some Scene {
         WindowGroup {
@@ -83,6 +84,11 @@ struct CorptieMobileApp: App {
                 guard !runsIsolatedNativeTests,
                       !runsStandardTimelineFixture else { return }
                 await connection.restoreLastConnection()
+            }
+            .task(id: appPhase == .active && connection.cloudSignedIn) {
+                guard !runsIsolatedNativeTests, !runsStandardTimelineFixture, appPhase == .active,
+                      connection.cloudSignedIn else { return }
+                await connection.observeAccountHosts()
             }
         }
     }
@@ -519,7 +525,7 @@ struct WorkspaceView: View {
 
     private func automation(_ source: PadOutlineDevice, _ id: String, _ preview: ClientControlItem?) {
         if source.isPrimary { openAutomation(id, preview) }
-        else if source.connection.supportsAutomationList {
+        else if source.directoryOnly == nil {
             source.controlTab = source.controls.selectAutomation(id: id, preview: preview)
         }
     }
@@ -536,8 +542,8 @@ struct WorkspaceView: View {
                 else if compactPath.last == page { compactPath.append(.detail(source.id, id)) }
             } : nil, onOpenWorktrees: {
                 if source.isPrimary { onOpenWorktrees() }
-                else if source.connection.supportsHostManagement { source.controlTab = .worktrees }
-            }, openScheduledTask: source.ready && source.connection.supportsAutomationList ? { automation(source, $0.id, $0) } : nil,
+                else if source.directoryOnly == nil { source.controlTab = .worktrees }
+            }, openScheduledTask: source.ready ? { automation(source, $0.id, $0) } : nil,
             navigationGesturesEnabled: navigationGesturesEnabled && (!compact || compactPath.last == page))
             .environment(source.controls)
             .environment(source.connection.projectCommands())

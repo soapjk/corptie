@@ -4,7 +4,8 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, mkdir, writeFile, link, realpath, rm, symlink, truncate } from "node:fs/promises";
-import { canReadWorkspaceFiles, workspaceFiles } from "../src/application/clientWorkspaceFiles.mjs";
+import { deviceError, isTrustedClient } from "../src/application/clientDeviceAuthority.mjs";
+import { workspaceFiles } from "../src/application/clientWorkspaceFiles.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { workspacePath } from "../src/application/hostWorkspaceRelay.mjs";
 
@@ -67,24 +68,25 @@ test("workspace files exclude hidden paths, escapes, links, oversized files and 
   await assert.rejects(workspaceFiles({ action: "list", path: "" }, () => null), { status: 404 });
 });
 
-test("a folder grant, another principal or a revoked grant never admits a file read", async t => {
+test("trusted clients read without a separate grant and revocation during a read suppresses the bytes", async t => {
   const { scope } = await fixture(t);
   const url = "/client/v1/sessions/session/workspace-files";
-  assert.equal(workspacePath("POST", url, false), false);
-  assert.equal(workspacePath("POST", url, true), true);
-  assert.equal(workspacePath("GET", url, true), false);
-  assert.equal(canReadWorkspaceFiles({ desktopOwner: true }, []), true);
-  assert.equal(canReadWorkspaceFiles({ sshWorkspace: true, workspaceOwner: false }, []), false);
-  assert.equal(canReadWorkspaceFiles({ sshWorkspace: true, workspaceOwner: true }, []), true);
-  const device = { id: "paired", remoteAccess: true };
-  const devices = [device, { id: "other", workspaceFiles: true }];
-  let revoking = false, count = 0;
-  const gateway = new ClientDeviceGateway({ state: { devices }, checkAdmin: () => false,
-    authenticate: () => ({ deviceId: "paired" }) }, { sessionAPI: {
+  assert.equal(workspacePath("POST", url), true);
+  assert.equal(workspacePath("GET", url), false);
+  for (const identity of [{ desktopOwner: true }, { sshWorkspace: true }, { pairedDevice: true }]) {
+    assert.equal(isTrustedClient(identity), true);
+  }
+  assert.equal(isTrustedClient({ deviceId: "unverified" }), false);
+  let revoking = false, revoked = false, count = 0;
+  const gateway = new ClientDeviceGateway({ state: { devices: [] }, checkAdmin: () => false,
+    authenticate: () => {
+      if (revoked) throw deviceError("INVALID_CREDENTIAL");
+      return { deviceId: "paired" };
+    } }, { sessionAPI: {
     readSession: async (id, options) => {
       assert.equal(id, "session");
       assert.deepEqual(options, { includeWorkspaceFiles: true });
-      if (++count % 2 === 0 && revoking) delete device.workspaceFiles;
+      if (++count % 2 === 0 && revoking) revoked = true;
       return { workspaceFiles: scope };
     }
   } });
@@ -96,14 +98,11 @@ test("a folder grant, another principal or a revoked grant never admits a file r
     body: JSON.stringify(body)
   });
   const list = { action: "list", path: "" };
-  assert.equal((await post(list)).status, 403);
-  assert.equal(count, 0);
-  device.workspaceFiles = true;
   const allowed = await post(list);
   assert.equal(allowed.status, 200);
   const { binding } = await allowed.json();
   revoking = true;
   const blocked = await post({ action: "read", path: "src/demo.swift", binding });
-  assert.equal(blocked.status, 403);
+  assert.equal(blocked.status, 401);
   assert.ok(!(await blocked.text()).includes("dataBase64"));
 });

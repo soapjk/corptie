@@ -2,7 +2,7 @@ import { creationRoles, requireAvailableRole } from "./creationRoles.mjs";
 import { validPermissions } from "../contracts/sessionPermissions.mjs";
 import { createHash } from "node:crypto";
 import { requireSessionOwner } from "./clientSessionOwnershipCommands.mjs";
-import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
+import { deviceError, pairedDeviceActor, isTrustedClient } from "./clientDeviceAuthority.mjs";
 import { validateWorkerSessionInput } from "../domain/projectTaskValidation.mjs";
 import { taskHierarchyCapabilities } from "./taskHierarchyService.mjs";
 import { normalizeSelection } from "../utils/newSessionDefaults.mjs";
@@ -94,7 +94,7 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
     throw deviceError("INVALID_CREDENTIAL", 401);
   if (!input || typeof input !== "object" || Array.isArray(input)
       || Object.keys(input).some(key => !fields.includes(key) && key !== "permissions" && !(direct && key === "initialMessage"))
-      || (input.permissions !== undefined && (!direct || !validPermissions(input.permissions, { presetOnly: identity.sshWorkspace !== true })))
+      || (input.permissions !== undefined && (!direct || !validPermissions(input.permissions, { presetOnly: !isTrustedClient(identity) })))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("INVALID_TASK_CREATION", 400);
   for (const key of [...taskFields, ...providerFields]) {
     if (key === "parentLogicalSessionId" && input[key] === null) continue;

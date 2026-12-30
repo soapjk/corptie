@@ -236,7 +236,7 @@ struct PairingView: View {
                             Text(host.detail).font(.footnote).foregroundStyle(.secondary).padding(.top, 5)
                         }
                     } else if connection.canSelectCloudHost {
-                        Text("请在 Mac 或 Windows 上登录同一账号并开启远程连接。")
+                        Text("在 Mac 或 Windows 上登录同一账号后会自动连接。")
                             .font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: 220).padding(.top, 12)
                     }
                     VStack(spacing: 14) {

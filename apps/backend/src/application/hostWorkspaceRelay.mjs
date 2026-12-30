@@ -31,42 +31,40 @@ export function sessionOwnerRoute(method, path) {
 }
 
 const reads = [
-  /^\/client\/v1\/control\/agents$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(detail\/receipts\/[A-Za-z0-9_-]{8,128}|execution-checklist|coordination-progress\/[^/]+|verification-budgets)$/,
-  /^\/client\/v1\/(projects|worker-sessions|sessions|me|events|capabilities|search|settings\/project-directories|provider-settings\/task-creation)$/,
-  /^\/client\/v2\/events$/,
-  /^\/client\/v1\/(projects|chats)\/create$/,
-  /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|worker-session-hierarchy|session-hierarchy|worker-sessions)$/,
-  /^\/client\/v1\/worker-sessions\/[^/]+\/management$/,
-  /^\/client\/v1\/worker-session-deletion-operations\/[^/]+$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(management|deletion|startup-recovery)$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|resources|audio|worker-sessions|session-startup|images|quick-messages|message-queue|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation|coordination-history)$/,
-  /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
-];
-const writes = [
-  /^\/client\/v1\/sessions\/[^/]+\/(detail\/(read|actions|sync)|inspector\/commands|execution-checklist|fork)$/,
-  /^\/client\/v1\/projects\/git\/(options|refresh|switch-preview|switch|port-preview|port)$/,
-  /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
-  /^\/client\/v1\/projects\/[^/]+\/(discussion|worker-sessions|update)$/,
-  /^\/client\/v1\/chats\/[^/]+\/(rename|delete)$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(archive|delete|startup-recovery)$/,
-  /^\/client\/v1\/worker-sessions\/[^/]+\/restart$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|worker-sessions|read-receipt|image-uploads|approval|user-input|collaboration-confirmation|composer|update|conversation-commands|preparation|preparation\/[^/]+\/cancel|inspector\/read)$/
-];
-
-// A desktop acting on its own enrolled SSH workspace has project management
-// rights. Forwarded device grants retain their narrower operation set.
-const ownerReads = [
   /^\/client\/v1\/resources(?:\/projects|\/artifact(?::|%3[aA])[A-Za-z0-9:_%-]+(?:\/read)?)?$/,
   /^\/client\/v1\/projects\/[^/]+\/local-state$/,
   /^\/client\/v1\/session-cleanups\/[A-Za-z0-9_-]+$/,
   /^\/client\/v1\/control\/(?:repositories|automations)(?:\/[^/]+)?$/,
   /^\/client\/v1\/worktrees\/(?:repositories(?:\/[^/]+(?:\/(?:branches|development-service|integration-candidates|integration-jobs))?)?|jobs\/[^/]+)$/,
   /^\/client\/v1\/worktrees\/repositories\/[^/]+\/worktrees\/[^/]+\/(?:local-state|github-push-status|diff)$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(?:child-deliver(?:y|ies)|integration-acceptance|artifacts)$/
+  /^\/client\/v1\/(?:worker-sessions|sessions)\/[^/]+\/(?:child-deliver(?:y|ies)|integration-acceptance|artifacts|execution-checklist|verification-budgets)$/,
+  /^\/client\/v1\/(?:child-progress\/notices|child-deliveries\/[^/]+)$/,
+  /^\/client\/v1\/control\/(?:agents|skills)$/,
+  /^\/client\/v1\/settings\/(?:roles\/[^/]+|proxy|gateway|mcps|memory|memory-jobs)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(detail\/receipts\/[A-Za-z0-9_-]{8,128}|coordination-progress\/[^/]+|fork)$/,
+  /^\/client\/v1\/(projects|worker-sessions|sessions|me|events|capabilities|search|settings\/project-directories|provider-settings\/task-creation)$/,
+  /^\/client\/v2\/events$/,
+  /^\/client\/v1\/(projects|chats)\/create$/,
+  /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|worker-session-hierarchy|session-hierarchy|worker-sessions)$/,
+  /^\/client\/v1\/worker-sessions\/[^/]+\/(?:management|deletion)$/,
+  /^\/client\/v1\/worker-session-deletion-operations\/[^/]+$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(management|deletion|startup-recovery)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|resources|audio|worker-sessions|session-startup|images|inspector|inspector\/events|quick-messages|message-queue|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation|coordination-history)$/,
+  /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
 ];
-const ownerWrites = [
+const writes = [
+  /^\/client\/v1\/sessions\/[^/]+\/(detail\/(read|actions|sync)|inspector\/commands|fork)$/,
+  /^\/client\/v1\/projects\/git\/(options|refresh|switch-preview|switch|port-preview|port)$/,
+  /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
+  /^\/client\/v1\/projects\/[^/]+\/(discussion|worker-sessions|update)$/,
+  /^\/client\/v1\/chats\/[^/]+\/(rename|delete)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(archive|delete|startup-recovery)$/,
+  /^\/client\/v1\/worker-sessions\/[^/]+\/(?:restart|update|archive|delete)$/,
+  /^\/client\/v1\/child-deliveries\/[^/]+\/(?:retry|withdraw)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|worker-sessions|read-receipt|image-uploads|approval|user-input|collaboration-confirmation|composer|update|conversation-commands|preparation|preparation\/[^/]+\/cancel|inspector\/read)$/,
+  /^\/client\/v1\/settings\/(?:project-directories|roles(?:\/[^/]+(?:\/delete|\/mcps\/[^/]+)?)?|proxy|(?:gateway|mcps|memory)\/[^/]+)$/,
   /^\/client\/v1\/sessions\/[^/]+\/workspace-files$/,
+  /^\/client\/v1\/(?:worker-sessions|sessions)\/[^/]+\/artifacts\/[^/]+\/publish$/,
   /^\/client\/v1\/resources(?:\/artifact(?::|%3[aA])[A-Za-z0-9:_%-]+\/commands)?$/,
   /^\/client\/v1\/projects\/[^/]+\/(?:delete|repair-local-state)$/,
   /^\/client\/v1\/session-cleanups(?:\/(?:preview|notices|protection))?$/,
@@ -76,10 +74,10 @@ const ownerWrites = [
   /^\/client\/v1\/worktrees\/repositories\/[^/]+\/development-service\/actions\/(?:initialize|update|profile|start|restart|stop)$/,
   /^\/client\/v1\/worktrees\/jobs\/[^/]+\/actions\/(?:retry|cancel|cancel-preview|resume|rollback|resolve-conflict|commit-policy-prepare|commit-policy-decisions|commit-policy-residue)$/,
   /^\/client\/v1\/control\/automations(?:\/[^/]+)?$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(?:verification-budgets\/[^/]+\/(?:extend|stop)|integration-acceptance-(?:intents|confirmations)|integration-snapshots|child-acceptance-(?:intents|confirmations)|child-deliver(?:y|ies))$/
+  /^\/client\/v1\/(?:worker-sessions|sessions)\/[^/]+\/(?:execution-checklist|verification-budgets\/[^/]+\/(?:extend|stop)|integration-acceptance-(?:intents|confirmations)|integration-snapshots|child-acceptance-(?:intents|confirmations)|child-deliver(?:y|ies))$/
 ];
 
-export function workspacePath(method, raw, owner = false) {
+export function workspacePath(method, raw) {
   if (typeof raw !== "string" || raw.length > 16384 || /[\\#\x00-\x20]/.test(raw)) return false;
   const path = raw.split("?")[0];
   if (path.split("/").some(s => {
@@ -96,9 +94,7 @@ export function workspacePath(method, raw, owner = false) {
   if (raw === "/client/v1/provider-settings/quotas") return method === "GET";
   if (raw === "/client/v1/provider-settings/quotas/refresh" || raw === "/client/v1/provider-settings/engines/programs") return method === "POST";
   const routes = method === "GET" ? reads : method === "POST" ? writes : [];
-  if (routes.some(pattern => pattern.test(path))) return true;
-  if (!owner) return false;
-  return (method === "GET" ? ownerReads : method === "POST" ? ownerWrites : []).some(pattern => pattern.test(path));
+  return routes.some(pattern => pattern.test(path));
 }
 
 const pick = (headers, names) => Object.fromEntries(names.filter(n => headers[n] !== undefined).map(n => [n, headers[n]]));

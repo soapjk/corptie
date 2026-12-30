@@ -8,16 +8,14 @@ public struct DeviceAdditionButtons: View {
         let title: String
         let detail: String
         let enabled: Bool
-        let isOn: Binding<Bool>?
         let action: @MainActor () -> Void
 
         public init(_ route: DeviceConnectionRoute, title: String, detail: String,
-                    enabled: Bool = true, isOn: Binding<Bool>? = nil, action: @escaping @MainActor () -> Void) {
+                    enabled: Bool = true, action: @escaping @MainActor () -> Void) {
             id = route
             self.title = title
             self.detail = detail
             self.enabled = enabled
-            self.isOn = isOn
             self.action = action
         }
 
@@ -41,18 +39,10 @@ public struct DeviceAdditionButtons: View {
 
     public var body: some View {
         #if os(macOS)
-        // Pick columns from the available form width, independently of the
-        // current pairing message and the native switch's ideal label width.
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 10)], spacing: 10) {
             ForEach(items) { item in
-                Group {
-                    if item.isOn != nil {
-                        card(item)
-                    } else {
-                        Button { item.action() } label: { card(item) }
-                            .buttonStyle(.corptieInline)
-                    }
-                }
+                Button { item.action() } label: { card(item) }
+                .buttonStyle(.corptieInline)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 7))
                 .help(item.detail)
                 .disabled(!item.enabled)
@@ -79,11 +69,6 @@ public struct DeviceAdditionButtons: View {
                 Image(systemName: item.symbol).font(.title3).accessibilityHidden(true)
                 Text(item.title).font(.body.weight(.semibold))
                 Spacer(minLength: 0)
-                if let isOn = item.isOn {
-                    Toggle(item.title, isOn: isOn)
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small).fixedSize()
-                        .accessibilityLabel(item.title)
-                }
             }
             Text(item.detail).font(.footnote).foregroundStyle(.secondary)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)

@@ -88,10 +88,6 @@ export class Remote implements Source {
   async refreshHealth() {
     if (this.grant && !this.grant.principalId) return
     const health = await readHealth(this.connection)
-    // Only a desktop authenticated to its own gateway may use the enrolled
-    // owner routes. A forwarded grant never inherits the gateway's rights.
-    if (this.grant && !this.connection.local) Object.assign(health, { controls: false, automationDetails: false,
-      automationCreation: false, worktrees: false, resources: false })
     Object.assign(this.host, health, { online: true })
   }
   private async list<T>(schema: z.ZodType<T>, path: string, cursor: string | null, q?: string, archived = false) {
@@ -154,11 +150,10 @@ export class Remote implements Source {
     if (!this.host.search) throw new Error('CAPABILITY_UNSUPPORTED')
     const result = await this.list(hit, 'search', cursor, q)
     const items = result.items.filter(item => !item.archived)
-    // Active search hits are another authorized source of session IDs.
-    // Keep no snippets, and never overwrite archive or management metadata.
-    if (this.grant) for (const row of items) {
+    // Keep search and inventory metadata consistent for every route.
+    for (const row of result.items) {
       if (!row.sessionId || this.advertised.has(row.sessionId)) continue
-      this.advertised.set(row.sessionId, { id: row.sessionId, title: row.title, projectId: row.projectId, archived: false })
+      this.advertised.set(row.sessionId, { id: row.sessionId, title: row.title, projectId: row.projectId, archived: !!row.archived })
     }
     return { ...result, items }
   }
@@ -225,23 +220,11 @@ export class Remote implements Source {
   }
   async inspect(key: string): Promise<Details> {
     const path = sessionPath(key) + 'inspector'
-    if (this.grant) {
-      const [result, skills] = await Promise.all([
-        this.connection.call(path + '/read', { resource: 'header', parameters: {} }),
-        this.abilitySettings(key).catch(e => {
-          if (e instanceof Error && ['AUTH_REQUIRED','HOST_ACCESS_DENIED','DEVICE_REVOKED'].includes(e.message)) throw e
-          return undefined
-        })
-      ])
-      const header = z.object({ branchName: field, cwd: field }).parse(result)
-      return { branch: header.branchName, directory: header.cwd, abilities: skills?.abilities,
-        abilityVersion: skills?.resourceVersion, missing: skills ? ['项目详情'] : ['项目详情','会话能力'] }
-    }
     const [data, header] = await Promise.all([
       this.connection.call(path).then(raw => overview.parse(raw)),
       this.connection.call(path + '/read', { resource: 'header', parameters: {} }).then(raw =>
         z.object({ branchName: field, cwd: field }).parse(raw)).catch(e => {
-          if (e instanceof Error && e.message === 'AUTH_REQUIRED') throw e
+          if (e instanceof Error && ['AUTH_REQUIRED','HOST_ACCESS_DENIED','DEVICE_REVOKED'].includes(e.message)) throw e
           return undefined
         })
     ])
@@ -317,7 +300,7 @@ export class Remote implements Source {
       new URLSearchParams(around ? { around: anchor } : { limit: '40', before: anchor })))
   }
   open(key: string, emit: (value: Update) => void) {
-    if (this.host.messages === false || this.host.readOnly || (this.grant && this.advertised.get(key)?.archived !== false))
+    if (!this.host.online || !this.host.messages || this.host.readOnly || this.advertised.get(key)?.archived)
       throw new Error('CAPABILITY_UNSUPPORTED')
     return new Stream(this.connection, key, emit)
   }

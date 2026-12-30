@@ -64,7 +64,7 @@ test("browse and select an unregistered directory within the host's configured r
   await assert.rejects(resolveProjectDirectory(join(root, "file")), { code: "INVALID_DIRECTORY" });
 });
 
-test("SSH workspace browsing starts at home and follows accessible directories up to the filesystem root", async t => {
+test("direct and forwarded workspaces share starting folders and can browse to the filesystem root", async t => {
   const base = await realpath(await mkdtemp(join(tmpdir(), "corptie-ssh-picker-")));
   t.after(() => rm(base, { recursive: true, force: true }));
   const workspace = join(base, "workspace");
@@ -74,15 +74,16 @@ test("SSH workspace browsing starts at home and follows accessible directories u
   await symlink(other, join(workspace, "linked"));
   await symlink(join(base, "missing"), join(workspace, "broken"));
   await writeFile(join(workspace, "file"), "");
-  const store = { getRuntimeState: () => assert.fail("SSH must not load the shared directory allowlist") };
+  const store = { getRuntimeState: () => ({ roots: [workspace] }) };
   const identity = { sshWorkspace: true };
   const home = await realpath(homedir());
   const root = parse(home).root;
-  assert.deepEqual(await projectDirectoryRoots(store, identity), [root]);
-  assert.equal((await resolveProjectDirectory(undefined, store, identity)).path, home);
-  assert.equal((await resolveProjectDirectory(root, store, identity)).parent, null);
-  assert.deepEqual(await browseProjectDirectory(workspace, store, identity),
-    { schemaVersion: 1, path: workspace, parent: dirname(workspace), directories: ["linked"] });
+  assert.deepEqual(await projectDirectoryRoots(store), [workspace]);
+  for (const client of [identity, { pairedDevice: true }, { pairedDevice: true, cloudWorkspace: true }, { desktopOwner: true }]) {
+    assert.equal((await resolveProjectDirectory(root, store, client)).parent, null);
+    assert.deepEqual(await browseProjectDirectory(undefined, store, client),
+      { schemaVersion: 1, path: workspace, parent: dirname(workspace), directories: ["linked"] });
+  }
   assert.equal((await resolveProjectDirectory(join(workspace, "linked"), store, identity)).path, other);
   await assert.rejects(browseProjectDirectory("workspace", store, identity), { code: "INVALID_DIRECTORY" });
   await assert.rejects(browseProjectDirectory(join(workspace, "file"), store, identity), { code: "INVALID_DIRECTORY" });
@@ -95,20 +96,23 @@ test("SSH workspace browsing starts at home and follows accessible directories u
   }
 });
 
-test("Windows Cloud directory decisions never inherit SSH, desktop or an expired grant", async () => {
-  const cloud = {cloudWorkspace:true, pairedDevice:true};
-  const store = {hostDirectories:{
-    roots:["D:/ssh"], resolve:async () => ({path:"D:/ssh"}),
-    cloud:{roots:["F:/shared"], resolve:async path => {
-      if (path !== "F:/shared") throw Object.assign(Error("denied"), {code:"DIRECTORY_OUTSIDE_ROOT"});
-      return {path};
-    }}
-  }};
-  assert.deepEqual(await projectDirectoryRoots(store, cloud), ["F:/shared"]);
-  assert.deepEqual(await resolveProjectDirectory("F:/shared", store, cloud), {path:"F:/shared"});
-  assert.deepEqual(await projectDirectoryRoots(store, {sshWorkspace:true}), ["D:/ssh"]);
-  await assert.rejects(resolveProjectDirectory("D:/ssh", store, cloud), {code:"DIRECTORY_OUTSIDE_ROOT"});
-  store.hostDirectories.cloud = undefined;
-  assert.deepEqual(await projectDirectoryRoots(store, cloud), []);
-  await assert.rejects(resolveProjectDirectory("F:/shared", store, cloud), {code:"DIRECTORY_ACCESS_DENIED"});
+test("signed-in Cloud, paired and SSH clients can use desktop paths without separate directory grants", async () => {
+  const home = await realpath(homedir());
+  let settings;
+  const store = {
+    hostDirectories: { desktop: true, roots: [homedir()], display: path => path, resolve: async () => assert.fail("unexpected directory policy") },
+    getRuntimeState: () => settings, setRuntimeState: (_, next) => { settings = next; }
+  };
+  const owner = await resolveProjectDirectory(home, store, {desktopOwner:true});
+  for (const identity of [{pairedDevice:true, cloudWorkspace:true}, {sshWorkspace:true}, {pairedDevice:true}]) {
+    assert.deepEqual(await projectDirectoryRoots(store), [homedir()]);
+    assert.deepEqual(await resolveProjectDirectory(home, store, identity), owner);
+    const outside = await realpath(tmpdir());
+    assert.equal((await resolveProjectDirectory(outside, store, identity)).path, outside);
+    const configured = { getRuntimeState: async () => ({roots:[home]}) };
+    assert.equal((await resolveProjectDirectory(outside, configured, identity)).path, outside);
+  }
+  const saved = await saveProjectDirectoryRoots(store, [tmpdir()], () => {});
+  assert.deepEqual(await projectDirectoryRoots(store), saved);
+  assert.equal((await resolveProjectDirectory(undefined, store, { sshWorkspace: true })).path, saved[0]);
 });

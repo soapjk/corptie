@@ -146,19 +146,15 @@ struct PadConversationShortcuts: View {
                     .task(id: parent.id) { await workspace.loadTaskChildren(parent, connection: connection) }
                 }
             case .schedules:
-                if connection.supportsAutomationList {
-                    ConversationScheduledTasks(logicalSessionID: session?.logicalSessionId ?? sessionID,
-                        count: scheduledTaskCount, connected: connection.connected, api: {
-                            guard workspace.selection == sessionID else { throw CancellationError() }
-                            return ClientControlAPI(transport: try await connection.transport())
-                        }) { task in
-                            guard workspace.selection == sessionID else { return }
-                            close()
-                            openScheduledTask?(task)
-                        }
-                } else {
-                    Text("请在目标 Mac 上查看计划任务。").foregroundStyle(.secondary)
-                }
+                ConversationScheduledTasks(logicalSessionID: session?.logicalSessionId ?? sessionID,
+                    count: scheduledTaskCount, connected: connection.connected, api: {
+                        guard workspace.selection == sessionID else { throw CancellationError() }
+                        return ClientControlAPI(transport: try await connection.transport())
+                    }) { task in
+                        guard workspace.selection == sessionID else { return }
+                        close()
+                        openScheduledTask?(task)
+                    }
             case .notices:
                 Text(workspace.conversationNotice).accessibilityIdentifier("conversation-notice")
             }

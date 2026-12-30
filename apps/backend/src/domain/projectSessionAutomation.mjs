@@ -8,6 +8,5 @@ export function validateSessionAutomation(value) {
 }
 
 export function canManageSessionAutomation(identity) {
-  return (!identity.sshWorkspace || identity.workspaceOwner === true)
-    && identity.deviceId !== "cloud-relay-connector" && identity.resourceWritesAllowed !== false;
+  return identity.deviceId !== "cloud-relay-connector" && identity.resourceWritesAllowed !== false;
 }

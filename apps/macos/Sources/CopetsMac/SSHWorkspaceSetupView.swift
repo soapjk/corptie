@@ -408,7 +408,6 @@ struct SSHWorkspaceSetupView: View {
         if hostSetup {
             let directory = AppStateStore.shared.deviceProjects
             await directory.discover(loadProjects: false)
-            await directory.connect(connection)
         }
     }
 

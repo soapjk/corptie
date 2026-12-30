@@ -21,9 +21,9 @@
 "已离线" = "Offline";
 "请重新登录 Cloud 后重试。" = "Sign in to Cloud again and retry.";
 "尚未关联" = "Not linked";
-"请在 Mac 上开启 Cloud 共享。" = "Enable Cloud sharing on your Mac.";
+"请确认 Mac 已登录同一账号并在线。" = "Make sure your Mac is online and signed in to the same account.";
 "关联已有主机" = "Link an existing host";
-"无法确认是同一台主机。请核对设备并确认 Mac 已开启 Cloud 共享。" = "Unable to verify the same host. Check the device and enable Cloud sharing on your Mac.";
+"无法确认是同一台主机。请核对设备和登录账号。" = "Unable to verify the host. Check the device and its signed-in account.";
 "暂时无法连接 ·" = "Temporarily unavailable ·";
 "停止自动连接" = "Stop Auto-Connecting";
 "已手动断开" = "Disconnected Manually";
@@ -181,7 +181,7 @@
 "保存中" = "Saving";
 "保存代理设置" = "Save proxy settings";
 "保存原图到相册" = "Save original to Photos";
-"保存后用于主机新启动的进程。含凭据的地址只在 Mac 上管理。" = "New host processes will use these settings. Manage addresses containing credentials on the Mac.";
+"保存后用于主机新启动的进程。含凭据的地址只在主机上管理。" = "New host processes will use these settings. Manage addresses containing credentials on the host.";
 "保存图片" = "Save image";
 "保留工作树和分支，仅清理失败子会话" = "Clean up the failed child session only and keep the Worktree and branch";
 "保留当前设置" = "Keep current settings";
@@ -727,7 +727,7 @@
 "添加%@" = "Add %@";
 "添加局域网主机" = "Add local network host";
 "添加引用" = "Add reference";
-"添加机器人、配置密钥及管理目录信任范围请在 Mac 上完成。" = "Use the Mac to add bots, configure keys and manage trusted directories.";
+"添加机器人、配置密钥及管理目录信任范围请在主机上完成。" = "Add bots, configure keys and manage trusted directories on the host.";
 "添加设备" = "Add a device";
 "清理 %lld 个 Worktree" = "Clean up %lld Worktrees";
 "清理 %lld 个失效登记" = "Clean up %lld stale registrations";
@@ -752,7 +752,7 @@
 "留在原地" = "Leave in place";
 "登录 Corptie Cloud" = "Sign in to Corptie Cloud";
 "登录后可在外网连接同账号下的 Mac。账号凭据保存在系统钥匙串，通信内容端到端加密。" = "Sign in to connect remotely to Macs on this account. Credentials are stored in Keychain and communications are end-to-end encrypted.";
-"登录后选择 Mac" = "Sign in to choose a Mac";
+"登录后自动连接" = "Connect automatically after signing in";
 "登录已失效，请重新登录" = "Sign-in expired. Sign in again.";
 "登录已失效，重新登录" = "Sign-in expired. Sign in again.";
 "目标" = "Target";
@@ -850,9 +850,8 @@
 "语言与系统设置" = "Language and system settings";
 "请先处理工作区状态" = "Resolve the workspace state first";
 "请先处理当前或主 Worktree 的未提交修改" = "Resolve uncommitted changes in the current or main Worktree first.";
-"请在 Mac 上登录同一账号并开启远程连接。" = "Sign in to the same account on your Mac and enable remote access.";
+"在 Mac 或 Windows 上登录同一账号后会自动连接。" = "Sign in to the same account on a Mac or Windows computer to connect automatically.";
 "请在 Mac 恢复" = "Restore on Mac";
-"请在目标 Mac 上查看计划任务。" = "View scheduled tasks on the target Mac.";
 "请处理列出的冲突后重试；取消任务不会丢弃冲突现场。" = "Resolve the listed conflicts, then retry. Canceling preserves the conflict state.";
 "请检查连接。文件也可能已被移除、超出大小限制，或不在此会话允许访问的范围内。" = "Check your connection. The file may have been removed, may exceed the size limit or may be outside this session's permitted scope.";
 "请求配对" = "Request pairing";
@@ -895,7 +894,7 @@
 "选择仓库，当前为%@" = "Choose repository, currently %@";
 "选择其他仓库" = "Choose another repository";
 "选择合并至 main 的 Worktree" = "Choose Worktrees to merge into main";
-"选择同一账号下的 Mac" = "Choose a Mac on this account";
+"同一账号下的电脑" = "Computers on this account";
 "选择来源和目标分支，审查后确认本地合并。" = "Choose the source and target branches, then review and confirm the local merge.";
 "选择此目录" = "Choose This Folder";
 "选择 BOT" = "Choose BOT";
@@ -921,7 +920,7 @@
 "重新检查删除条件" = "Recheck deletion requirements";
 "重新检查文件" = "Recheck file";
 "重新登录" = "Sign in again";
-"重新登录后选择 Mac" = "Sign in again to choose a Mac";
+"重新登录后自动连接" = "Sign in again to connect automatically";
 "重新规划" = "Replanning";
 "重新读取处理要求" = "Reload file handling requirements";
 "重新连接服务器" = "Reconnect to server";
@@ -976,7 +975,7 @@
 "连接方式" = "Connection";
 "本机" = "This Device";
 "还没有可连接的 Mac。" = "No Macs available yet.";
-"设备列表已更新，请选择要连接的 Mac。" = "Devices updated. Choose a Mac to connect to.";
+"设备列表已更新。" = "Device list updated.";
 "已连接 %@。" = "Connected to %@.";
 "Provider 切换尚未确认，已停止后续设置。请刷新核对。" = "Provider switch unconfirmed. Further changes stopped. Refresh to check.";
 "%@ 登记 · %@" = "Registered %@ · %@";
@@ -1010,7 +1009,7 @@
 "查看主机详情" = "Show host details";
 "刷新主机列表" = "Refresh hosts";
 "使用 Corptie Cloud" = "Use Corptie Cloud";
-"在 Mac 上登录并开启远程连接。在这里登录同一账号，选择这台 Mac。" = "Sign in on your Mac and enable remote access. Sign in here with the same account and choose your Mac.";
+"在电脑和本机登录同一账号，在线后会自动连接。" = "Sign in to the same account on both devices. They connect automatically when online.";
 "通过局域网配对" = "Pair on a local network";
 "让两台设备接入同一局域网。打开 Mac 上的「设备接入」，扫码并在 Mac 上批准配对。" = "Connect both devices to the same network. Open Device Access on your Mac, scan its QR code, then approve pairing on your Mac.";
 "在 Mac 的「设备接入」中查看配对信息。" = "Find pairing details in Device Access on your Mac.";
@@ -1044,7 +1043,7 @@
 "轻点 BOT 右侧的人像加号，添加第一位助手。" = "Tap the person with a plus next to BOT to add your first assistant.";
 "已创建「%@」" = "Created “%@”";
 "选择创建位置" = "Choose where to create the BOT";
-"无 BOT 管理权限" = "BOT management unavailable";
+"此连接仅供浏览目录" = "This connection only supports directory browsing.";
 "设备暂不可用" = "Device unavailable";
 "创建位置" = "Create on";
 "尚未收到创建结果，请先核对，避免重复创建。" = "Creation is unconfirmed. Check the original request before creating another BOT.";
@@ -1082,3 +1081,12 @@
 "此设备没有可用 BOT。" = "No BOTs are available on this device.";
 "工作区文件" = "Workspace Files";
 "影子会话" = "Shadow Session";
+"此处更改主机的启用状态。安装和凭据管理请在主机上操作。" = "Change availability here. Manage installation and credentials on the host.";
+"请使用不带账号、密码或路径的代理地址。凭据请在主机上配置。" = "Use a proxy URL without a username, password or path. Configure credentials on the host.";
+"此关联包含独立凭据，请在主机上解除。" = "This link uses separate credentials. Remove it on the host.";
+"设备未连接" = "Device offline";
+"未安装技能" = "No skills installed";
+"删除 BOT？" = "Delete BOT?";
+"主机拒绝了这项请求，请检查连接。" = "The host denied the request. Check your connection.";
+"此主机暂不支持这项设置，请更新主机后端。" = "The host does not support this setting. Update the host backend.";
+"此资源或接口不可用，请检查主机版本。" = "This resource or operation is unavailable. Check the host version.";

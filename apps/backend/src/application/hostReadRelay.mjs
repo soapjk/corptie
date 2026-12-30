@@ -192,7 +192,7 @@ export class HostReadRelay {
 
   desktopRoute(state, hostId, deviceId) {
     const link = this.connected.get(hostId);
-    if (!link || link.response.destroyed || !state.devices.some(d => d.id === deviceId && !d.revoked && d.remoteAccess)) return;
+    if (!link || link.response.destroyed || !live(state, deviceId)) return;
     return state.hostShares?.find(s => s.hostId === hostId && s.deviceId === state.serverId
       && s.key === link.key && s.scope === "workspace" && s.principalId);
   }

@@ -47,14 +47,14 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     var restoring: Bool { accountState == .restoring }
     @Published private(set) var accountNotice: String?
     var canRetryRestore: Bool { accountState == .interrupted || (!restored && !restoring && accountNotice != nil) }
-    @Published private(set) var enabled = false
     @Published private(set) var connected = false
     @Published private(set) var busy = false
     @Published private(set) var devices: [CloudDevice] = [] {
         didSet {
-            activeMobileDevices = Self.mobileDirectory(devices)
+            activeAccountClients = Self.accountClients(devices)
+            if let currentDeviceID { activeAccountClients[currentDeviceID] = nil }
             for (id, access) in workspaces where !devices.contains(where: {
-                $0.id == id && $0.revokedAt == nil && $0.requiresHostApproval && $0.publicKey == access.key
+                $0.id == id && $0.isReachableHost && $0.publicKey == access.key && $0.authEpoch == access.epoch
             }) {
                 workspaces[id] = nil
                 Task { await access.client.close() }
@@ -62,25 +62,27 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             prepareAccountDirectory()
         }
     }
-    private(set) var activeMobileDevices: [UUID: CloudDevice] = [:]
+    private(set) var activeAccountClients: [UUID: CloudDevice] = [:]
 
     private struct WorkspaceAccess {
         let client: CloudRelayHTTPClient
         let transport: BackendTransport
         let key: String
+        let epoch: Int
     }
     private var workspaces: [UUID: WorkspaceAccess] = [:]
 
-    var windowsHosts: [CloudDevice] {
+    var onlineHosts: [CloudDevice] {
         guard signedIn, accountDirectory != .registrationRequiresLogin else { return [] }
-        return devices.filter { $0.requiresHostApproval && $0.revokedAt == nil }
+        let roles = devices.first { $0.id == currentDeviceID }?.relay?.client ?? []
+        return devices.filter { $0.isReachableHost && $0.id != currentDeviceID && roles.contains($0.relay?.host ?? "") }
     }
 
     func workspace(_ target: CloudDevice) async throws -> BackendTransport {
         let generation = cloudAuthGeneration
         func current() -> Bool {
-            generation == cloudAuthGeneration && windowsHosts.contains {
-                $0.id == target.id && $0.publicKey == target.publicKey
+            generation == cloudAuthGeneration && onlineHosts.contains {
+                $0.id == target.id && $0.publicKey == target.publicKey && $0.authEpoch == target.authEpoch
             }
         }
         guard current() else { throw ClientConnectionError.invalidCredential }
@@ -101,7 +103,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             }
             guard current() else { throw CancellationError() }
             let route = relay.transport(workspaceScope: scope)
-            let old = workspaces.updateValue(.init(client: relay, transport: route, key: target.publicKey), forKey: target.id)
+            let old = workspaces.updateValue(.init(client: relay, transport: route, key: target.publicKey, epoch: target.authEpoch), forKey: target.id)
             if let old { Task { await old.client.close() } }
             return route
         } catch {
@@ -110,13 +112,13 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         }
     }
 
-    static func mobileDirectory(_ devices: [CloudDevice]) -> [UUID: CloudDevice] {
+    static func accountClients(_ devices: [CloudDevice]) -> [UUID: CloudDevice] {
         var active: [UUID: CloudDevice] = [:]
         for device in devices where device.canAccessAccountHosts && device.revokedAt == nil { active[device.id] = device }
         return active
     }
 
-    static func mobileSyncBody(_ active: [UUID: CloudDevice]) -> [String: [[String: String]]] {
+    static func clientSyncBody(_ active: [UUID: CloudDevice]) -> [String: [[String: String]]] {
         // Membership must include devices which have not reported a model yet.
         let devices = active.values.map { device in
             var entry = ["id": device.id.uuidString.lowercased()]
@@ -140,6 +142,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
 
     private let vault: MacAppCredentialStore
     private let profileStore: AccountProfileStore
+    private let register: @MainActor (CloudDeviceClient, CloudDeviceRegistration) async throws -> CloudDeviceClient.Directory
     private let renew: (@MainActor (CloudOAuthConfiguration, CloudOAuthTokens) async throws -> CloudOAuthTokens)?
     private var credentialGeneration: Int?
     private var operationGeneration = UUID()
@@ -156,12 +159,14 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
 
     init(vault: MacAppCredentialStore = MacCredentialServices.store,
          profileStore: AccountProfileStore = .shared,
-         enabled: Bool = CorptieAppEnvironment.userDefaults.bool(forKey: "cloudRemoteAccessEnabled"),
+         register: @escaping @MainActor (CloudDeviceClient, CloudDeviceRegistration) async throws -> CloudDeviceClient.Directory = {
+             try await $0.registerAndList($1)
+         },
          renew: (@MainActor (CloudOAuthConfiguration, CloudOAuthTokens) async throws -> CloudOAuthTokens)? = nil) {
         self.vault = vault
         self.profileStore = profileStore
+        self.register = register
         self.renew = renew
-        self.enabled = enabled
         super.init()
     }
 
@@ -220,7 +225,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         restored = true
         accountState = .restoring
         accountNotice = nil
-        if retryingConnection && enabled && !connected && accountDirectory != .registrationRequiresLogin {
+        if retryingConnection && !connected && accountDirectory != .registrationRequiresLogin {
             // Interrupt the backoff, but let a renewal already in flight finish.
             if refreshTask == nil {
                 agentTask?.cancel()
@@ -237,7 +242,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             if saved.tokens.isNearExpiry || saved.tokens.requiresUpgrade {
                 // The relay owns automatic retries. A saved token is not a
                 // usable login until renewal completes and install runs.
-                if enabled && !retry {
+                if !retry {
                     startAgent()
                     return
                 }
@@ -246,8 +251,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             } else {
                 try install(saved, generation: stored.generation, configuration: configuration)
             }
-            if enabled { startAgent() }
-            else { status = "已登录，本机共享已关闭" }
+            startAgent()
         } catch {
             guard generation == operationGeneration, !requireLoginIfExpired(error),
                   accountState != .interrupted else { return }
@@ -262,11 +266,10 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         guard !busy, !restoring else { throw CloudEmailError.busy }
         busy = true
         accountNotice = nil
-        let keepRemoteOff = !enabled
         var installedNewLogin = false
         defer {
             busy = false
-            if !installedNewLogin && enabled && accountState.hasSavedLogin { startAgent() }
+            if !installedNewLogin && accountState.hasSavedLogin { startAgent() }
         }
         do {
             let configuration = try Self.configuration()
@@ -299,13 +302,6 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             restored = true
             try install(next, generation: savedGeneration, configuration: configuration)
             installedNewLogin = true
-            if keepRemoteOff {
-                status = "已登录，本机共享已关闭"
-                _ = try await registerAndLoad(next, configuration: configuration)
-                return
-            }
-            enabled = true
-            CorptieAppEnvironment.userDefaults.set(true, forKey: "cloudRemoteAccessEnabled")
             guard try await registerAndLoad(next, configuration: configuration) else { return }
             status = "正在连接 Corptie Cloud…"
             startAgent()
@@ -315,28 +311,13 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                 accountNotice = status
                 throw update
             }
-            if installedNewLogin && enabled {
+            if installedNewLogin {
                 if requireLoginIfExpired(error) { return }
                 status = "账号已登录，设备注册未完成，正在自动重试…"
                 startAgent()
             } else {
                 throw error
             }
-        }
-    }
-
-    func setEnabled(_ value: Bool) {
-        guard signedIn else { return }
-        enabled = value
-        CorptieAppEnvironment.userDefaults.set(value, forKey: "cloudRemoteAccessEnabled")
-        if value && accountDirectory == .registrationRequiresLogin {
-            status = "请在“我的账号”中重新登录以登记本机。"
-        } else if value {
-            status = "正在连接 Corptie Cloud…"
-            startAgent()
-        } else {
-            stopAgent()
-            status = "已登录；远程连接已关闭"
         }
     }
 
@@ -361,47 +342,28 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         }
     }
 
-    func loadAccountDevicesIfNeeded(force: Bool = false) async {
-        // Preserve the active relay’s directory reconciliation on explicit retry.
-        // When remote access is off, never enable or register a relay from the overview.
+    func refreshAccountDevices() async {
         guard signedIn, !busy else { return }
-        if accountDirectory == .registrationRequiresLogin {
-            if force { await readAccountDevices() }
-            return
+        if connected { await readAccountDevices() }
+        else {
+            await refreshDeviceDirectory()
+            startAgent()
         }
-        if enabled {
-            if force {
-                await refreshDeviceDirectory()
-                if !connected { startAgent() }
-            }
-            return
-        }
-        guard force || devices.isEmpty else { return }
-        await readAccountDevices()
     }
 
     private func readAccountDevices() async {
-        let blocked = accountDirectory == .registrationRequiresLogin
-        if !blocked { accountDirectory = .pending }
         let auth = cloudAuthGeneration
+        let generation = directoryGeneration
         do {
             let configuration = try Self.configuration()
             let current = try await validCredential(configuration)
-            let client = try cloudAPI(configuration, current.tokens.accessToken)
-            let list = try await client.list()
-            guard !Task.isCancelled, auth == cloudAuthGeneration, !enabled || blocked else { return }
-            if !blocked && !list.contains(where: { $0.id == current.identity.id }) {
-                // A previously signed-in Mac may never have published its own backend.
-                _ = try await registerAndLoad(current, configuration: configuration)
-                return
-            }
-            if !blocked { accountDirectory = .ready }
-            accountNotice = nil
-            devices = list.filter { !removedCloudDeviceIDs.contains($0.id) }
-        } catch is CancellationError {
+            let list = try await cloudAPI(configuration, current.tokens.accessToken).list()
+            guard !Task.isCancelled, auth == cloudAuthGeneration, generation == directoryGeneration else { return }
+            let latest = list.filter { !removedCloudDeviceIDs.contains($0.id) }
+            if latest != devices { devices = latest }
         } catch {
-            guard !Task.isCancelled, auth == cloudAuthGeneration, !enabled || blocked, !requireLoginIfExpired(error) else { return }
-            if !blocked { accountDirectory = .unavailable }
+            guard !Task.isCancelled, auth == cloudAuthGeneration else { return }
+            _ = requireLoginIfExpired(error)
         }
     }
 
@@ -445,7 +407,6 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             status = "已移除 \(device.displayName) 的 Cloud 访问。"
             guard accountDirectory != .registrationRequiresLogin else { return }
             do {
-                // Also reconcile the local mobile-device allowlist through the existing path.
                 try await registerAndLoad(current, configuration: configuration)
             } catch {
                 guard generation == cloudAuthGeneration else { return }
@@ -493,12 +454,10 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         credentialGeneration = nil
         directoryPolicy.invalidate()
         accountState = .signedOut
-        enabled = false
         connected = false
         accountDirectory = .pending
         devices = []
         currentDeviceID = nil
-        CorptieAppEnvironment.userDefaults.removeObject(forKey: "cloudRemoteAccessEnabled")
         status = serverRevoked
             ? "已退出 Corptie Cloud，并撤销此 Mac 的登录"
             : "已退出本机 Cloud 登录；离线时无法确认服务端撤销状态"
@@ -506,13 +465,13 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     }
 
     private func startAgent() {
-        guard enabled, restoring || accountState.hasSavedLogin, agentTask == nil,
+        guard restoring || accountState.hasSavedLogin, agentTask == nil,
               accountDirectory != .registrationRequiresLogin else { return }
         let auth = cloudAuthGeneration
         agentTask = Task { [weak self] in
             guard let self else { return }
             var delay = 1
-            while !Task.isCancelled, self.enabled {
+            while !Task.isCancelled {
                 let started = ContinuousClock.now
                 var stage = "credential"
                 do {
@@ -548,6 +507,13 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                     self.accountNotice = nil
                     self.status = "远程连接在线 · 通信内容端到端加密"
                     self.refreshDirectoryIfNeeded(current, configuration: configuration)
+                    let discovery = Task {
+                        while !Task.isCancelled {
+                            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                            if !self.busy && self.directoryTask == nil { await self.readAccountDevices() }
+                        }
+                    }
+                    defer { discovery.cancel() }
                     delay = 1
                     stage = "cloud-socket-running"
                     Self.connectionLog.info("Mac relay connected: elapsed=\(String(describing: started.duration(to: .now)), privacy: .public)")
@@ -715,7 +681,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         let directory = directoryGeneration
         let key = try CloudRelayDeviceKey(rawRepresentation: current.identity.privateKey)
         let client = try cloudAPI(configuration, current.tokens.accessToken)
-        let result = try await client.registerAndList(.init(
+        let result = try await register(client, .init(
             id: current.identity.id,
             kind: .mac,
             displayName: current.identity.displayName,
@@ -738,12 +704,11 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             accountDirectory = .ready
             accountNotice = nil
         }
-        guard enabled else { return true }
         guard let dataRoot = BackendClient.shared.settings?.dataRoot, !dataRoot.isEmpty else {
             throw ClientConnectionError.invalidResponse
         }
         _ = try await LocalDeviceAdminClient.request(
-            dataRoot: dataRoot, action: "cloud-sync", body: Self.mobileSyncBody(activeMobileDevices)
+            dataRoot: dataRoot, action: "cloud-sync", body: Self.clientSyncBody(activeAccountClients)
         )
         try Task.checkCancellation()
         guard generation == cloudAuthGeneration, directory == directoryGeneration,

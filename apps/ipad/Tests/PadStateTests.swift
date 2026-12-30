@@ -336,8 +336,9 @@ struct PadStateTests {
         #expect(devices.first?.route == .current)
         let direct = try #require(devices.first { $0.id == paired.uuidString.lowercased() })
         #expect(direct.route == .paired(serverID: paired.uuidString, fallback: fallback))
-        #expect(direct.supportsManagement)
-        #expect(devices.filter(\.supportsManagement).count == 2)
+        let gateway = PadConnection(additionalHost: true)
+        #expect(PadConnection(gateway: gateway, host: shared).canOperate)
+        #expect(!PadConnection(gateway: gateway, host: limited).canOperate)
         #expect(devices.filter(\.canOpenSessions).count == 3)
         #expect(devices.first { $0.id == readOnly.uuidString.lowercased() }?.canOpenSessions == false)
         let activeKey = direct.sessionPageKey(gateway: "a", archived: false)
@@ -427,6 +428,53 @@ struct PadStateTests {
         #expect(active.map(\.id) == ["chat", "task"])
         let archived = PadOutlineSort.standard.phoneHostSessions(items, archived: true, query: "")
         #expect(archived.map(\.id) == ["old"])
+    }
+
+    @Test func liveRelayUsesTheTargetsDirectoryAndStreamWhileOfflineBrowsingStaysReadOnly() async throws {
+        let id = UUID(), principal = UUID(), reader = UUID()
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            let payload: Data
+            if url.path == "/client/v1/hosts" {
+                payload = Data("""
+                {"schemaVersion":1,"hosts":[{"hostId":"\(id)","name":"Studio","scope":"workspace","principalId":"\(principal)"},{"hostId":"\(reader)","name":"Browse"}]}
+                """.utf8)
+            } else {
+                #expect(url.path == "/client/v1/hosts/\(id.uuidString.lowercased())/api/client/v1/settings/project-directories")
+                #expect(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == principal.uuidString.lowercased())
+                payload = Data(#"{"schemaVersion":1,"roots":["/projects"]}"#.utf8)
+            }
+            return (payload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw URLError(.cancelled) })
+        let gateway = PadConnection(additionalHost: true, transportOverride: transport)
+        gateway.serverID = "gateway"
+        gateway.connected = true
+        let discovery = Task { await gateway.observeSharedHosts() }
+        defer { discovery.cancel() }
+        for _ in 0..<100 where gateway.discoveringSharedHosts { try await Task.sleep(for: .milliseconds(5)) }
+        let host = try #require(gateway.sharedHosts.first { $0.id == id })
+        let limited = try #require(gateway.sharedHosts.first { $0.id == reader })
+        let relay = PadConnection(gateway: gateway, host: host)
+        gateway.streamInterrupted = true
+        #expect(!gateway.canWriteWorkspace)
+        #expect(relay.canWriteWorkspace)
+        let direct = try await gateway.directoryTransport(to: host)
+        let routed = try await relay.transport()
+        #expect(direct.sharesWorkspaceConnection(with: routed))
+        let api = ClientSessionAPI(transport: direct)
+        #expect(try await api.projectDirectoryRoots() == ["/projects"])
+        #expect(try await api.saveProjectDirectoryRoots(["/projects"]) == ["/projects"])
+        let readOnly = try await gateway.directoryTransport(to: limited)
+        await #expect(throws: ClientConnectionError.outsideEndpoint) {
+            _ = try await ClientSessionAPI(transport: readOnly).saveProjectDirectoryRoots(["/projects"])
+        }
+        relay.streamInterrupted = true
+        #expect(!relay.canWriteWorkspace)
+        relay.streamInterrupted = false
+        gateway.connected = false
+        #expect(!relay.canWriteWorkspace)
+        await #expect(throws: ClientConnectionError.invalidCredential) { _ = try await relay.transport() }
     }
 
     @Test func phoneArchiveUsesTheSelectedTransportAndRejectsCrossDeviceCursors() async throws {
