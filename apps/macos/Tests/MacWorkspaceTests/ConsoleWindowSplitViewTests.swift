@@ -432,6 +432,57 @@ struct ConsoleWindowSplitViewTests {
     }
 
     @Test
+    func worktreeSidebarRespondsToWindowSizeWithoutChangingTheUserPreference() async throws {
+        _ = NSApplication.shared
+        let suite = "ConsoleWindowSplitViewTests.worktree.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = MainSidebar(defaults: defaults)
+        let controller = ConsoleSplitController(mode: .sessionList, sidebar: Text("Projects"),
+                                                detail: Text("Worktrees"), defaults: defaults)
+        controller.sharedSidebar = state
+        controller.reduceMotionOverride = true
+        controller.preferredDetailWidth = WorktreeLayoutMode.sideBySideWidth
+        let window = NSWindow(contentRect: .init(x: -3000, y: -3000, width: 1240, height: 800),
+                              styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        defer { window.contentViewController = nil; window.close() }
+        let item = try #require(controller.splitViewItems.first)
+        let original = item.viewController
+        func resize(_ width: CGFloat) async {
+            window.setContentSize(.init(width: width, height: 800))
+            controller.view.layoutSubtreeIfNeeded()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            controller.view.layoutSubtreeIfNeeded()
+        }
+
+        await resize(1240)
+        #expect(!state.collapsed)
+        await resize(960)
+        #expect(item.isCollapsed && state.showsTabMenu)
+        #expect(!defaults.bool(forKey: MainSidebar.collapsedKey))
+        controller.preferredDetailWidth = nil
+        await resize(960)
+        #expect(!item.isCollapsed)
+        controller.preferredDetailWidth = WorktreeLayoutMode.sideBySideWidth
+        await resize(960)
+        #expect(item.isCollapsed)
+        await resize(560)
+        #expect(item.isCollapsed)
+        await resize(1240)
+        #expect(!item.isCollapsed)
+        #expect(abs(original.view.frame.width - state.width) < 1)
+        controller.setProjectColumnCollapsed(true)
+        await resize(960)
+        await resize(1240)
+        #expect(item.isCollapsed && defaults.bool(forKey: MainSidebar.collapsedKey))
+        #expect(controller.splitViewItems.first?.viewController === original)
+    }
+
+    @Test
     func switchingModesRetainsBothContentControllers() {
         _ = NSApplication.shared
         let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: Text("Draft"))

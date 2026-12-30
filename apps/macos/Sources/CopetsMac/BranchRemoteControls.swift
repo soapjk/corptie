@@ -25,31 +25,53 @@ struct BranchRemoteControls: View {
     @State private var failed = false
 
     var body: some View {
-        WorktreeOverviewGroup(title: L10n("Remote tracking")) {
-            Text(lastFetchAt.map { L10nFormat("Repository last fetched: %@", Self.displayDate($0)) }
-                 ?? L10n("Repository fetch time unavailable"))
-                .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary)
-                .lineLimit(2).multilineTextAlignment(.trailing)
-        } content: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    tracking.fixedSize()
-                    Spacer(minLength: 0)
-                    HStack(spacing: 8) { remoteActions }.fixedSize()
+        WorktreeOverviewGroup(title: L10n("Upstream and Sync")) {
+            Menu {
+                ForEach(remoteBranches, id: \.self) { name in
+                    Button(name) { perform("set_upstream", upstream: name) }
                 }
-                VStack(alignment: .leading, spacing: 10) {
-                    tracking
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { remoteActions }.fixedSize()
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), alignment: .leading)]) {
-                            remoteActions
-                        }
+            } label: {
+                Label(L10n("Set upstream"), systemImage: "arrow.triangle.branch")
+                    .frame(minHeight: 26)
+            }
+            .corptieMenuStyle()
+            .disabled(remoteBranches.isEmpty || busy || client.isMutating)
+        } content: {
+            tracking
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(remotes, id: \.self) { remote in
+                        Button(remote) { perform("fetch", remote: remote) }
                     }
+                } label: {
+                    WorktreeActionLabel(title: L10n("Fetch"), symbol: "arrow.clockwise", height: 38)
+                }
+                .corptieMenuStyle().disabled(remotes.isEmpty)
+
+                Button { perform("pull") } label: {
+                    WorktreeActionLabel(title: L10n("Pull (fast-forward)"), symbol: "arrow.down", height: 38)
+                }
+                .buttonStyle(.corptieAction)
+                .disabled(branch.upstream == nil || branch.upstreamGone)
+                if let upstream = branch.upstream {
+                    Button { perform("push") } label: {
+                        WorktreeActionLabel(title: branch.upstreamGone ? L10nFormat("Publish to %@", upstream) : L10n("Push"),
+                                            symbol: "arrow.up", height: 38)
+                    }
+                    .buttonStyle(.corptieAction)
+                    .disabled(branch.remote.map { !remotes.contains($0) } ?? true)
+                } else {
+                    Menu {
+                        ForEach(remotes, id: \.self) { remote in
+                            Button("\(remote)/\(branch.name)") { perform("push", remote: remote) }
+                        }
+                    } label: {
+                        WorktreeActionLabel(title: L10n("Publish branch"), symbol: "arrow.up", height: 38)
+                    }
+                    .corptieMenuStyle().disabled(remotes.isEmpty)
                 }
             }
-            .controlSize(.small)
             .disabled(busy || client.isMutating)
-            .padding(.vertical, 5)
             if busy { ProgressView().controlSize(.small) }
             if let feedback {
                 Text(feedback).font(.caption)
@@ -62,35 +84,14 @@ struct BranchRemoteControls: View {
     private var tracking: some View {
         HStack(spacing: 12) {
             Image(systemName: "cloud").foregroundStyle(.secondary).frame(width: 24)
-            Text(branch.upstreamSummary).textSelection(.enabled)
-                .lineLimit(2).truncationMode(.middle).help(branch.upstreamSummary)
-        }
-    }
-
-    @ViewBuilder private var remoteActions: some View {
-        Menu(L10n("Fetch")) {
-            ForEach(remotes, id: \.self) { remote in
-                Button(remote) { perform("fetch", remote: remote) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(branch.upstreamSummary).textSelection(.enabled)
+                    .lineLimit(2).truncationMode(.middle).help(branch.upstreamSummary)
+                Text(lastFetchAt.map { L10nFormat("Repository last fetched: %@", Self.displayDate($0)) }
+                     ?? L10n("Repository fetch time unavailable"))
+                    .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary)
             }
-        }.corptieMenuStyle().disabled(remotes.isEmpty)
-        Button(L10n("Pull (fast-forward)")) { perform("pull") }.buttonStyle(.corptieAction)
-            .disabled(branch.upstream == nil || branch.upstreamGone)
-        if let upstream = branch.upstream {
-            Button(branch.upstreamGone ? L10nFormat("Publish to %@", upstream) : L10n("Push")) { perform("push") }
-                .buttonStyle(.corptieAction)
-                .disabled(branch.remote.map { !remotes.contains($0) } ?? true)
-        } else {
-            Menu(L10n("Publish branch")) {
-                ForEach(remotes, id: \.self) { remote in
-                    Button("\(remote)/\(branch.name)") { perform("push", remote: remote) }
-                }
-            }.corptieMenuStyle().disabled(remotes.isEmpty)
         }
-        Menu(L10n("Set upstream")) {
-            ForEach(remoteBranches, id: \.self) { name in
-                Button(name) { perform("set_upstream", upstream: name) }
-            }
-        }.corptieMenuStyle().disabled(remoteBranches.isEmpty)
     }
 
     private static func displayDate(_ raw: String) -> String {

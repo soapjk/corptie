@@ -95,6 +95,45 @@ final class WorktreePresentationTests: XCTestCase {
         XCTAssertEqual(WorktreeLayoutMode.threeColumns.resized(to: .nan), .threeColumns)
     }
 
+    func testPaneSizesKeepBothNavigationAndDetailsReachable() {
+        XCTAssertEqual(WorktreeLayoutMode.twoColumns.resized(to: 740), .compact)
+        XCTAssertEqual(WorktreeLayoutMode.twoColumns.resized(to: 741), .twoColumns)
+        XCTAssertEqual(WorktreeLayoutMode.listWidth(preferred: 390, available: 741), 320)
+        XCTAssertEqual(WorktreeLayoutMode.listWidth(preferred: 620, available: 960), 520)
+        XCTAssertEqual(WorktreeLayoutMode.listWidth(preferred: 10, available: 1140), 320)
+        XCTAssertEqual(WorktreeLayoutMode.listHeight(available: 480, collapsed: false), 258)
+        XCTAssertEqual(WorktreeLayoutMode.listHeight(available: 480, collapsed: true), 425)
+        XCTAssertEqual(WorktreeLayoutMode.listHeight(available: 1200, collapsed: false), 390)
+    }
+
+    func testRepositoryIconUsesWorkspaceIdentityAndNeverReadsPairedDevicePaths() throws {
+        let raw = #"{"id":"r","workspaceId":"w","path":"/repo/.git","name":"same","discoveredAt":"","lastValidatedAt":"","availability":"available","worktreeCount":3}"#
+        let repo = try JSONDecoder().decode(ManagedRepository.self, from: Data(raw.utf8))
+        let project = Project(id: "p", workspaceId: "w", name: "renamed", description: "", avatarPath: "/icon",
+                              status: "active", profile: "general", tags: [], createdAt: "", updatedAt: "")
+        let other = Project(id: "q", workspaceId: "another", name: "same", description: "", avatarPath: "/other",
+                            status: "active", profile: "general", tags: [], createdAt: "", updatedAt: "")
+        let workspace = WorkspaceResource(workspaceId: "w", kind: "git", ownership: "user", rootPath: "/repo",
+                                          canonicalRootPath: "/repo", status: "active")
+        let icons = WorktreeProjectIcons(projects: [other, project], workspaces: [workspace])
+        XCTAssertEqual(icons.source(for: repo, local: true), ConsoleProjectIconSource(avatar: "/icon", root: "/repo"))
+        XCTAssertEqual(icons.source(for: repo, local: false), ConsoleProjectIconSource(avatar: nil, root: nil))
+        XCTAssertEqual(icons.source(for: nil, local: true), ConsoleProjectIconSource(avatar: nil, root: nil))
+    }
+
+    func testWorktreeActionHeightIncludesSharedStyleInsets() {
+        for height in [CGFloat(38), 40, 44] {
+            let action = Button {} label: {
+                WorktreeActionLabel(title: "同步", symbol: "arrow.down", height: height)
+            }
+            .buttonStyle(.corptieAction)
+            .frame(width: 144)
+            let size = NSHostingView(rootView: action).fittingSize
+            XCTAssertEqual(size.width, 144, accuracy: 1)
+            XCTAssertEqual(size.height, height, accuracy: 1)
+        }
+    }
+
     func testUnknownDirtyIsNeitherCleanNorZeroChanges() throws {
         let unknown = try tree("unknown", dirty: nil)
         let dirty = try tree("dirty", dirty: true)
@@ -232,7 +271,7 @@ final class WorktreePresentationTests: XCTestCase {
                 .frame(width: 288).environment(\.colorScheme, scheme)
             let rowSize = NSHostingView(rootView: row).fittingSize
             XCTAssertEqual(rowSize.width, 288, accuracy: 1)
-            XCTAssertEqual(rowSize.height, 35, accuracy: 1)
+            XCTAssertEqual(rowSize.height, 40, accuracy: 1)
             let summary = WorktreeChangeSummary(tree: dirty, mainBranch: "main") {
                 HStack {
                     Button("View changes") { XCTFail("Unexpected review") }

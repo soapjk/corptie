@@ -213,11 +213,7 @@ actor ConsoleSidebarPlanner {
                  availableRoleIDs: [String] = [])
         -> ConsoleSidebarSnapshot? {
         guard !Task.isCancelled else { return nil }
-        var roots: [String: String] = [:]
-        for repository in repositories { roots[repository.workspaceId] = repository.path }
-        for workspace in workspaces {
-            roots[workspace.workspaceId] = workspace.location == nil ? workspace.rootPath : nil
-        }
+        let roots = ConsoleProjectIconSource.workspaceRoots(repositories: repositories, workspaces: workspaces)
         var taskProjects: [String: String]?
         var chats: [TaskSession] = []
         var workers: [String: [TaskSession]] = [:]

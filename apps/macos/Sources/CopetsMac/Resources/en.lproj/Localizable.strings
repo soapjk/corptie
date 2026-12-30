@@ -2648,6 +2648,16 @@
 "Worktree count" = "Worktree count";
 "%d Worktrees" = "%d Worktrees";
 "Behind %@" = "Behind %@";
+"Branch list width" = "Branch list width";
+"Expand Details" = "Expand Details";
+"Collapse Details" = "Collapse Details";
+"Copy Path" = "Copy Path";
+"More Actions" = "More Actions";
+"Child branch actions" = "Child branch actions";
+"Sync from %@" = "Sync from %@";
+"Merge into %@" = "Merge into %@";
+"Upstream and Sync" = "Upstream and Sync";
+"Local branch" = "Local branch";
 "Local branches" = "Local branches";
 "Show branch list" = "Show branch list";
 "Hide branch list" = "Hide branch list";

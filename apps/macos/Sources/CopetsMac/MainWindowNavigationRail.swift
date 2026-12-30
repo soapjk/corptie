@@ -44,10 +44,10 @@ final class MainSidebar: ObservableObject {
         if width >= MainWindowMinimumSizePolicy.projectColumnMinimumWidth, width != self.width { self.width = width }
     }
 
-    func synchronize(_ value: Bool) {
+    func synchronize(_ value: Bool, persist: Bool = true) {
         guard collapsed != value else { return }
         collapsed = value
-        defaults.set(value, forKey: Self.collapsedKey)
+        if persist { defaults.set(value, forKey: Self.collapsedKey) }
     }
 
 }

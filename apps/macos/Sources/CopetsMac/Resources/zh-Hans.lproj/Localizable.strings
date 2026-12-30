@@ -2978,6 +2978,16 @@
 "Worktree count" = "Worktree 数";
 "%d Worktrees" = "%d 个 Worktree";
 "Behind %@" = "落后 %@";
+"Branch list width" = "分支列表宽度";
+"Expand Details" = "展开详情";
+"Collapse Details" = "收起详情";
+"Copy Path" = "复制路径";
+"More Actions" = "更多操作";
+"Child branch actions" = "子分支操作";
+"Sync from %@" = "从 %@ 同步";
+"Merge into %@" = "合并至 %@";
+"Upstream and Sync" = "上游与同步";
+"Local branch" = "本地分支";
 "Local branches" = "本地分支";
 "Show branch list" = "显示分支列表";
 "Hide branch list" = "隐藏分支列表";

@@ -290,6 +290,7 @@ private struct DeviceRepositoryRows: View {
     let source: DesktopManagementSource
     @ObservedObject var client: WorktreeManagementClient
     let query: String
+    let icons: WorktreeProjectIcons
     let current: Bool
     let choose: (String) -> Void
 
@@ -310,8 +311,11 @@ private struct DeviceRepositoryRows: View {
                 Button { choose(row.id) } label: {
                     HStack(spacing: 4) {
                         if let device = source.badge { ProjectTitleDeviceBadge(device) }
-                        WorktreeRepositoryRow(repository: row, selected: selected)
-                    }.contentShape(Rectangle())
+                        WorktreeRepositoryRow(repository: row, selected: selected,
+                                               icon: icons.source(for: row, local: source.route.local))
+                    }
+                    .background(selected ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieContainer)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -332,6 +336,20 @@ struct WorktreeManagementView: View {
     private let backendClient: BackendClient
     private let localHierarchy: @MainActor () async throws -> ClientWorkerSessionHierarchyAPI
     @State private var devices: [RepositoryDevice] = []
+    @State private var icons = WorktreeProjectIcons()
+
+    private var iconUpdates: AnyPublisher<WorktreeProjectIcons, Never> {
+        let store = backendClient.appState
+        return store.$commitToken.removeDuplicates {
+            $0.projects == $1.projects && $0.repositories == $1.repositories
+        }
+        .combineLatest(EntityAPIClient.shared.$workspaces.removeDuplicates())
+        .map { _, workspaces in
+            WorktreeProjectIcons(projects: store.projects, repositories: store.repositories, workspaces: workspaces)
+        }
+        .removeDuplicates()
+        .eraseToAnyPublisher()
+    }
     @State private var chosen: String?
     @State private var query = ""
     @State private var showingRepositoryPicker = false
@@ -358,7 +376,7 @@ struct WorktreeManagementView: View {
             } icon: {
                 Image(systemName: "arrow.triangle.merge").foregroundStyle(CorptiePalette.primaryText)
             }
-            .frame(maxWidth: .infinity, minHeight: 22)
+            .frame(maxWidth: .infinity, minHeight: 32)
         }
         .buttonStyle(.corptieAction)
     }
@@ -378,7 +396,7 @@ struct WorktreeManagementView: View {
             if let client = current?.client {
                 WorktreeDeviceDetail(client: client, router: router, directory: directory,
                                      sidebar: sidebar, backendClient: backendClient,
-                                     showingPicker: $showingRepositoryPicker) {
+                                     icons: icons, showingPicker: $showingRepositoryPicker) {
                     if let transport = client.remote {
                         return ClientWorkerSessionHierarchyAPI(transport: transport, surface: .pairedDevice)
                     }
@@ -396,7 +414,10 @@ struct WorktreeManagementView: View {
                        !directory.selection.includes(id) {
                         Button(L10n("显示该设备")) { directory.include(router.worktreeScope) }.buttonStyle(.corptieAction)
                     }
-                    Button(L10n("Repositories")) { sidebar.controller?.setProjectColumnCollapsed(false) }
+                    Button(L10n("Repositories")) {
+                        if sidebar.requestedCollapse { showingRepositoryPicker = true }
+                        else { sidebar.controller?.setProjectColumnCollapsed(false) }
+                    }
                         .buttonStyle(.corptieAction)
                 }
             }
@@ -423,6 +444,7 @@ struct WorktreeManagementView: View {
                 }
             }.frame(width: 360, height: 500).background(WorkbenchStyle.sidebarColor)
         }
+        .onReceive(iconUpdates) { if icons != $0 { icons = $0 } }
         .onReceive(directory.managementSourceUpdates) { sources in
             guard devices.map(\.source) != sources else { return }
             devices = sources.map { source in
@@ -469,7 +491,7 @@ struct WorktreeManagementView: View {
     private var repositoryColumn: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Text(L10n("Repositories"))
+                Text(L10n("Projects"))
                 Spacer()
                 Text(L10n("Worktree count"))
             }
@@ -477,6 +499,7 @@ struct WorktreeManagementView: View {
             .padding(.horizontal, 22).frame(height: 36)
             repositoryList
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("worktree.repository.column")
     }
 
@@ -484,7 +507,7 @@ struct WorktreeManagementView: View {
         List {
             ForEach(devices) { entry in
                 if let client = entry.client {
-                    DeviceRepositoryRows(source: entry.source, client: client, query: query, current: selected?.id == entry.id) { id in
+                    DeviceRepositoryRows(source: entry.source, client: client, query: query, icons: icons, current: selected?.id == entry.id) { id in
                         guard directory.canUse(entry.source), !client.isMutating else { return }
                         if let pending = router.pendingWorktreeNavigation { router.consumeWorktreeNavigation(pending.id) }
                         chosen = entry.id
@@ -514,6 +537,79 @@ extension AppTabRouter {
             openTaskSession(workerSessionId: worker, sessionId: id, source: .userSelection)
         } else {
             openSession(id, source: .userSelection)
+        }
+    }
+}
+
+private struct WorktreeJobContent<Content: View>: View {
+    let client: WorktreeManagementClient
+    @ViewBuilder let content: (WorktreeIntegrationJob?) -> Content
+
+    var body: some View { content(client.job) }
+}
+
+// Geometry and divider drag updates must not repeatedly rebuild the inventory
+// or replace either pane's scroll view when the window changes shape.
+private struct WorktreePanes<ListContent: View, Detail: View>: View {
+    @Binding var layoutMode: WorktreeLayoutMode
+    @Binding var shortList: Bool
+    let detailCollapsed: Bool
+    let list: ListContent
+    let detail: Detail
+    @State private var listWidth: CGFloat = 390
+    @GestureState private var dividerOffset: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geometry in
+            pageColumns(size: geometry.size)
+                .onChange(of: geometry.size.width, initial: true) { _, width in
+                    let next = layoutMode.resized(to: width)
+                    if next != layoutMode { layoutMode = next }
+                }
+                .onChange(of: geometry.size.height < 640, initial: true) { _, short in shortList = short }
+        }
+    }
+
+    private func pageColumns(size: CGSize) -> some View {
+        let stacked = layoutMode == .compact
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        let width = WorktreeLayoutMode.listWidth(preferred: listWidth, available: size.width)
+        let adjusted = WorktreeLayoutMode.listWidth(preferred: width + dividerOffset, available: size.width)
+        return layout {
+            list
+                .modifier(WorktreePanel(sidebar: true))
+                .frame(width: stacked ? nil : adjusted,
+                       height: stacked ? WorktreeLayoutMode.listHeight(available: size.height, collapsed: detailCollapsed) : nil)
+                .clipped()
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(width: stacked ? nil : 1, height: stacked ? 1 : nil)
+                .overlay {
+                    if !stacked {
+                        Color.clear.frame(width: 9)
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                .updating($dividerOffset) { value, offset, _ in offset = value.translation.width }
+                                .onEnded { value in
+                                    listWidth = WorktreeLayoutMode.listWidth(preferred: width + value.translation.width,
+                                                                            available: size.width)
+                                })
+                            .onHover { inside in
+                                (inside ? NSCursor.resizeLeftRight : NSCursor.arrow).set()
+                            }
+                            .accessibilityElement()
+                            .accessibilityLabel(L10n("Branch list width"))
+                            .accessibilityValue("\(Int(adjusted))")
+                            .accessibilityAdjustableAction { direction in
+                                let step: CGFloat = direction == .increment ? 20 : -20
+                                listWidth = WorktreeLayoutMode.listWidth(preferred: width + step, available: size.width)
+                            }
+                    }
+                }
+                .zIndex(1)
+            detail
+                .modifier(WorktreePanel())
+                .clipped()
         }
     }
 }
@@ -555,7 +651,9 @@ private struct WorktreeDeviceDetail: View {
     @State private var integrationSources: (target: String, sources: [String])?
 
     @State private var layoutMode: WorktreeLayoutMode = .threeColumns
-    @State private var compactShowsList = false
+    private let icons: WorktreeProjectIcons
+    @State private var detailCollapsed = false
+    @State private var shortList = false
     @Binding private var showingRepositoryPicker: Bool
     @State private var detailTab: WorktreeDetailTab = .overview
     @State private var worktreeQuery = ""
@@ -567,16 +665,16 @@ private struct WorktreeDeviceDetail: View {
     @State private var unattachedBranches: [ManagedLocalBranch] = []
     @State private var selectedBranchName: String?
     @State private var selectionNotice: String?
-    @AppStorage("worktrees.listHidden", store: CorptieAppEnvironment.userDefaults) private var listHidden = false
 
     init(client: WorktreeManagementClient, router: AppTabRouter, directory: DesktopProjectDirectory,
-         sidebar: MainSidebar, backendClient: BackendClient, showingPicker: Binding<Bool>,
+         sidebar: MainSidebar, backendClient: BackendClient, icons: WorktreeProjectIcons, showingPicker: Binding<Bool>,
          hierarchyAPI: @escaping @MainActor () async throws -> ClientWorkerSessionHierarchyAPI) {
         self.client = client
         self.router = router
         self.directory = directory
         self.sidebar = sidebar
         self.backendClient = backendClient
+        self.icons = icons
         _showingRepositoryPicker = showingPicker
         _pendingNavigationID = State(initialValue: router.pendingWorktreeNavigation?.id)
         _isBackendOnline = State(initialValue: client.remote != nil || backendClient.isOnline)
@@ -584,14 +682,8 @@ private struct WorktreeDeviceDetail: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            pageColumns
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onChange(of: geometry.size.width, initial: true) { _, width in
-                    let next = layoutMode.resized(to: width - 2)
-                    if next != layoutMode { layoutMode = next }
-                }
-        }
+        WorktreePanes(layoutMode: $layoutMode, shortList: $shortList, detailCollapsed: detailCollapsed,
+                      list: worktreeColumn, detail: detailColumn)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
         .ignoresSafeArea(.container, edges: .top)
@@ -599,14 +691,8 @@ private struct WorktreeDeviceDetail: View {
             .filter { $0.scope == client.remote?.workspaceScope && sidebarState.isSelected &&
                 ($0.repository == nil || $0.repository == client.selection.repositoryId) }
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)) { event in
-                guard sidebarState.isSelected, !client.isMutating, !client.isLoading else { return }
-                Task {
-                    if event.repository == nil {
-                        await client.loadRepositories(forceSelectedReload: true, presentsLoadingState: false)
-                    } else if client.job?.shouldPoll == true {
-                        await client.pollJob()
-                    } else { await client.refreshSelected() }
-                }
+                guard sidebarState.isSelected else { return }
+                Task { await client.receiveRemoteUpdate(scope: event.scope, repositoryID: event.repository) }
             }
         .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = client.remote != nil || $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
@@ -639,12 +725,13 @@ private struct WorktreeDeviceDetail: View {
         }
         .onChange(of: expandedHierarchyWorktrees) { _, _ in updateVisibleTrees() }
         .onChange(of: client.selection.worktreeId) { _, id in
-            if id != nil { compactShowsList = false }
+            if id != nil { detailCollapsed = false }
         }
         .onChange(of: pendingNavigationID) { _, id in
-            if id != nil { selectedBranchName = nil; compactShowsList = false; listHidden = false }
+            if id != nil { selectedBranchName = nil; detailCollapsed = false }
         }
         .onChange(of: client.selection.repositoryId, initial: true) { _, id in
+            detailCollapsed = false
             selectedBranchName = nil
             pendingBranchReview = nil
             endBatchSelection()
@@ -655,7 +742,7 @@ private struct WorktreeDeviceDetail: View {
             showingRepositoryPicker = false
             if client.remote == nil { OperationNotificationManager.shared.visibleRepositoryID = id }
         }
-        .onChange(of: client.visibleJob?.id, initial: true) { _, id in
+        .onChange(of: client.visibleJobID, initial: true) { _, id in
             if client.remote == nil { OperationNotificationManager.shared.visibleJobID = id }
         }
         .task(id: worktreeReloadTrigger) {
@@ -817,7 +904,7 @@ private struct WorktreeDeviceDetail: View {
         }
         .sheet(item: $pendingBranchReview) { review in
             WorktreeBranchReviewView(review: review, canDelete: isBackendOnline && !client.isMutating
-                && client.visibleJob == nil && client.selection.repositoryId == review.repositoryID) { request in
+                && client.visibleJobID == nil && client.selection.repositoryId == review.repositoryID) { request in
                 Task { await client.deleteMergedBranches(request, repositoryID: review.repositoryID) }
             }
             .frame(width: 640, height: WorktreeCleanupConfirmationLayout.preferredHeight(for: review.branches.count))
@@ -846,34 +933,6 @@ private struct WorktreeDeviceDetail: View {
                         .font(.callout).foregroundStyle(.secondary)
                     WorktreeErrorDetailsView(error, localize: L10n)
                 }.padding(14).background(WorkbenchStyle.canvas)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var pageColumns: some View {
-        VStack(spacing: 0) {
-            if layoutMode == .compact {
-                if compactShowsList || (client.selectedWorktree == nil && selectedBranchName == nil) {
-                    worktreeColumn.modifier(WorktreePanel(sidebar: true))
-                } else {
-                    detailColumn.modifier(WorktreePanel())
-                }
-            } else {
-                NavigationSplitView(columnVisibility: Binding(
-                    get: { listHidden ? .detailOnly : .all },
-                    set: { value in
-                        if value == .all { listHidden = false }
-                    }
-                )) {
-                    worktreeColumn
-                        .navigationSplitViewColumnWidth(min: 320, ideal: 390, max: 520)
-                        .modifier(WorktreePanel(sidebar: true))
-                } detail: {
-                    detailColumn
-                        .navigationSplitViewColumnWidth(min: 420, ideal: 600)
-                        .modifier(WorktreePanel())
-                }
             }
         }
     }
@@ -908,9 +967,11 @@ private struct WorktreeDeviceDetail: View {
     }
 
     private var repositoryPicker: some View {
-        let name = client.repositories.first(where: { $0.id == client.selection.repositoryId })?.name ?? L10n("Repositories")
+        let repository = client.repositories.first { $0.id == client.selection.repositoryId }
+        let name = repository?.name ?? L10n("Repositories")
         return Button(action: openRepositories) {
             HStack(spacing: 6) {
+                ConsoleProjectIcon(source: icons.source(for: repository, local: client.remote == nil), isExpanded: true)
                 Text(verbatim: name).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
             }
@@ -942,8 +1003,7 @@ private struct WorktreeDeviceDetail: View {
     private var worktreeColumn: some View {
         VStack(spacing: 0) {
             branchListHeader
-            if layoutMode == .compact { offlineNotice }
-            VStack(spacing: 10) {
+            VStack(spacing: layoutMode == .compact ? 5 : 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(CorptiePalette.mutedText)
                     TextField(L10n("Search branches and Worktrees"), text: $worktreeQuery)
@@ -985,20 +1045,6 @@ private struct WorktreeDeviceDetail: View {
                     Label(L10nFormat("Could not load branches: %@", error), systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(.horizontal, 12)
                 }
-                if let job = client.visibleJob {
-                    Button {
-                        selectedBranchName = nil
-                        detailTab = .execution
-                        compactShowsList = false
-                    } label: {
-                        HStack {
-                            Label(localizedIntegrationStatus(job.status), systemImage: "clock.arrow.circlepath")
-                            Spacer()
-                            Text("\(job.progress.completed)/\(job.progress.total)").monospacedDigit()
-                            Image(systemName: "chevron.right")
-                        }
-                    }.buttonStyle(.corptieInline).font(.callout).padding(12)
-                }
                 if inventory.worktrees.isEmpty && (inventory.branches ?? []).isEmpty {
                     ContentUnavailableView(L10n("No Git Worktrees"), systemImage: "arrow.triangle.branch")
                 } else {
@@ -1012,7 +1058,7 @@ private struct WorktreeDeviceDetail: View {
                                     selectedBranchName = nil
                                     client.selectWorktree(value)
                                 }
-                                compactShowsList = false
+                                detailCollapsed = false
                             }
                         )) {
                             worktreeRows(visibleTrees[..<mergedStart], merged: false)
@@ -1057,11 +1103,6 @@ private struct WorktreeDeviceDetail: View {
                                 }
                             }
                         }
-                        .onAppear {
-                            guard layoutMode == .compact else { return }
-                            let key = selectedBranchName.map { "refs/heads/\($0)" } ?? client.selection.worktreeId
-                            if let key { proxy.scrollTo(key) }
-                        }
                         .task(id: worktreeScrollRequest) {
                             guard let request = worktreeScrollRequest,
                                   inventory.worktrees.contains(where: {
@@ -1086,7 +1127,7 @@ private struct WorktreeDeviceDetail: View {
             } else if !worktreeEntries.isEmpty {
                 List(selection: Binding(get: { client.selection.worktreeId }, set: { id in
                     client.selectWorktree(id)
-                    compactShowsList = false
+                    detailCollapsed = false
                 })) {
                     ForEach(worktreeEntries.filter {
                         WorktreePresentationPolicy.matches(worktreeQuery, values: [$0.branchName ?? "", $0.path])
@@ -1119,6 +1160,7 @@ private struct WorktreeDeviceDetail: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, colorScheme)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("worktree.list.column")
     }
 
@@ -1145,13 +1187,12 @@ private struct WorktreeDeviceDetail: View {
                     isBatchSelecting = true
                     selectedWorktreeIds = []
                 } label: {
-                    Image(systemName: "checkmark.square").foregroundStyle(CorptiePalette.secondaryText)
+                    Image(systemName: "checkmark.square").foregroundStyle(CorptiePalette.secondaryText).frame(width: 24, height: 26)
                 }
                 .buttonStyle(.corptieInline)
                 .help(L10n("Select Worktrees"))
                 .accessibilityLabel(L10n("Select Worktrees"))
-                .controlSize(.small)
-                .disabled(!isBackendOnline || client.isMutating || client.visibleJob != nil)
+                .disabled(!isBackendOnline || client.isMutating || client.visibleJobID != nil)
                 .accessibilityIdentifier("worktree.batch.select")
             }
         }
@@ -1228,125 +1269,183 @@ private struct WorktreeDeviceDetail: View {
         projection.batchBlocker(worktree, selected: selectedWorktreeIds) ?? L10n("Include this Worktree in a batch operation.")
     }
 
-    private var detailHeader: some View {
-        let compact = layoutMode == .compact
-        let branch = selectedBranchName ?? client.selectedWorktree?.branchName
-        let toggle = L10n(compact ? "Back to Worktrees" : (listHidden ? "Show branch list" : "Hide branch list"))
-        return WorktreeColumnHeader(sidebar: sidebar) {
-            Button {
-                if compact { compactShowsList = true }
-                listHidden = compact ? false : !listHidden
-            } label: {
-                if compact {
-                    Label(L10n("Back to list"), systemImage: "chevron.left")
-                        .font(WorkbenchTypography.font(for: .navigation))
-                } else {
-                    Image(systemName: "rectangle.split.2x1").frame(width: 24, height: 26)
-                }
-            }
-            .buttonStyle(.corptieInline)
-            .accessibilityLabel(toggle).help(toggle)
-            .accessibilityIdentifier(compact || listHidden ? "worktree.show-list" : "worktree.hide-list")
-            repositoryPicker.layoutPriority(1)
-            if let branch {
-                Text("/").foregroundStyle(.tertiary)
-                Label(branch, systemImage: "arrow.triangle.branch")
-                    .truncationMode(.middle).help(branch)
-            }
-            Spacer(minLength: 0)
-            MainWindowTaskSurfaceView()
-            if client.remote == nil, selectedBranchName == nil, let tree = client.selectedWorktree {
+    private var jobStatus: some View {
+        WorktreeJobContent(client: client) { job in
+            if let job, job.id == client.visibleJobID {
+                let status = localizedIntegrationStatus(job.status)
                 Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tree.path)])
+                    selectedBranchName = nil
+                    detailTab = .execution
+                    detailCollapsed = false
                 } label: {
-                    ViewThatFits(in: .horizontal) {
-                        Label(L10n("Show in Finder"), systemImage: "folder").fixedSize()
-                        Image(systemName: "folder").frame(width: 24, height: 26)
+                    HStack(spacing: 6) {
+                        Image(systemName: job.shouldPoll ? "arrow.triangle.merge" : "exclamationmark.circle")
+                        ViewThatFits(in: .horizontal) {
+                            Text(status).fixedSize()
+                            Color.clear.frame(width: 0, height: 0)
+                        }
+                        Text("\(job.progress.completed)/\(job.progress.total)").monospacedDigit().fixedSize()
                     }
-                    .font(WorkbenchTypography.font(for: .conversationMetadata))
+                    .font(.callout.weight(.medium))
+                    .frame(height: 24)
                 }
                 .buttonStyle(.corptieInline)
-                .disabled(tree.availability != "available")
-                .accessibilityLabel(L10n("Show in Finder"))
-                .help(L10n("Show in Finder"))
+                .help(status + " · " + L10n("Execution Record"))
+                .accessibilityLabel(status + " · " + L10n("Execution Record"))
+                .accessibilityValue("\(job.progress.completed)/\(job.progress.total)")
+                .accessibilityIdentifier("worktree.job.status")
             }
         }
     }
 
+    private var detailHeader: some View {
+        let compact = layoutMode == .compact
+        let branch = selectedBranchName ?? client.selectedWorktree?.branchName
+        return WorktreeColumnHeader(sidebar: sidebar, reserveWindowControls: !compact) {
+            if compact {
+                let toggle = L10n(detailCollapsed ? "Expand Details" : "Collapse Details")
+                Button { detailCollapsed.toggle() } label: {
+                    Label(toggle, systemImage: detailCollapsed ? "chevron.up" : "chevron.down")
+                        .frame(minHeight: 26)
+                }
+                .buttonStyle(.corptieAction)
+                .fixedSize()
+                .accessibilityIdentifier("worktree.toggle-details")
+            } else if !sidebar.requestedCollapse {
+                repositoryPicker
+                Text("/").foregroundStyle(.tertiary)
+            }
+            if let branch {
+                Text(verbatim: branch).truncationMode(.middle).help(branch)
+            }
+            Spacer(minLength: 0)
+            jobStatus.layoutPriority(1)
+            MainWindowTaskSurfaceView()
+            if selectedBranchName == nil, let tree = client.selectedWorktree {
+                if client.remote == nil && !compact {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tree.path)])
+                    } label: {
+                        Image(systemName: "folder").frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.corptieInline)
+                    .disabled(tree.availability != "available")
+                    .accessibilityLabel(L10n("Show in Finder"))
+                    .help(L10n("Show in Finder"))
+                }
+                Menu {
+                    if client.remote == nil && compact {
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: tree.path)])
+                        } label: {
+                            Label(L10n("Show in Finder"), systemImage: "folder")
+                        }.disabled(tree.availability != "available")
+                        Divider()
+                    }
+                    deleteAction(tree)
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 28, height: 28)
+                }
+                .corptieIconMenuStyle()
+                .menuIndicator(.hidden)
+                .help(L10n("More Actions"))
+                .accessibilityLabel(L10n("More Actions"))
+                .accessibilityIdentifier("worktree.detail.more")
+            }
+        }
+    }
+
+    private func deleteAction(_ worktree: ManagedWorktree) -> some View {
+        Button(role: .destructive) {
+            requestDeletion(of: worktree)
+        } label: {
+            Label(L10n(worktree.isStaleRegistration ? "Clean Stale Registration" : "Delete Worktree"), systemImage: "trash")
+        }
+        .disabled(!isBackendOnline || client.isMutating)
+        .accessibilityIdentifier("worktree.delete.\(worktree.worktreeId)")
+    }
+
     private var detailColumn: some View {
         VStack(spacing: 0) {
-            detailHeader.padding(.bottom, 8)
-            Divider()
-            offlineNotice
-            if let name = selectedBranchName, let branch = branchesByName[name], let project = client.detail?.inventory {
-                ScrollView {
+            detailHeader.padding(.vertical, layoutMode == .compact ? 11 : 0)
+            if layoutMode != .compact || !detailCollapsed {
+                Divider()
+                offlineNotice
+                detailContents
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("worktree.detail.column")
+    }
+
+    @ViewBuilder private var detailContents: some View {
+        if let name = selectedBranchName, let branch = branchesByName[name], let project = client.detail?.inventory {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    operationFeedback
+                    Label(branch.name, systemImage: "arrow.triangle.branch")
+                        .font(WorkbenchTypography.font(for: .pageTitle))
+                    if let path = branch.worktreePath {
+                        Text(path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    } else {
+                        WorktreeBranchStatus(branch)
+                        Text(L10n("This local branch has no working directory. Only committed changes can be compared."))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    detailPair("HEAD", branch.headOid, monospaced: true)
+                    if branch.worktreePath == nil, branch.name != project.mainBranch {
+                        Button(L10n("Check out and sync from local main")) {
+                            Task { await client.checkoutAndSynchronize(repositoryID: project.repositoryId, branch: branch.name) }
+                        }
+                        .buttonStyle(.corptieAction)
+                        .disabled(client.isMutating || !isBackendOnline)
+                    }
+                    remoteSection(branch, project: project)
+                }
+                .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else if let worktree = client.selectedWorktree {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 14) {
-                        operationFeedback
-                        Label(branch.name, systemImage: "arrow.triangle.branch")
-                            .font(WorkbenchTypography.font(for: .pageTitle))
-                        if let path = branch.worktreePath {
-                            Text(path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                        } else {
-                            WorktreeBranchStatus(branch)
-                            Text(L10n("This local branch has no working directory. Only committed changes can be compared."))
-                                .font(.callout).foregroundStyle(.secondary)
+                        WorktreeDetailHeading(tree: worktree) { id in
+                            router.openWorktreeSession(id, scope: client.remote?.workspaceScope)
                         }
-                        detailPair("HEAD", branch.headOid, monospaced: true)
-                        if branch.worktreePath == nil, branch.name != project.mainBranch {
-                            Button(L10n("Check out and sync from local main")) {
-                                Task { await client.checkoutAndSynchronize(repositoryID: project.repositoryId, branch: branch.name) }
+                        if projection.isFiltering && !projection.matches.contains(worktree.worktreeId) {
+                            Button(L10n("Current Worktree is outside the results. Clear filters")) { worktreeQuery = ""; statusFilter = .all }
+                                .buttonStyle(.corptieAction)
+                        }
+                        Picker(L10n("Worktree details"), selection: $detailTab) {
+                            ForEach(WorktreeDetailTab.allCases, id: \.self) { tab in
+                                let count = worktree.changedFiles.count
+                                Text(tab == .changes && count > 0 ? "\(tab.title) (\(count))" : tab.title).tag(tab)
                             }
-                            .buttonStyle(.corptieAction)
-                            .disabled(client.isMutating || !isBackendOnline)
                         }
-                        remoteSection(branch, project: project)
+                        .pickerStyle(.segmented).labelsHidden()
+                        .tint(.secondary).frame(maxWidth: 320, alignment: .leading)
+                        .accessibilityIdentifier("worktree.detail.tabs")
                     }
-                    .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else if let worktree = client.selectedWorktree {
-                VStack(alignment: .leading, spacing: 18) {
-                    WorktreeDetailHeading(tree: worktree) { id in
-                        router.openWorktreeSession(id, scope: client.remote?.workspaceScope)
+                    operationFeedback
+                    if let result = client.cleanupResult {
+                        WorktreeCleanupResultView(result: result, onClose: client.dismissCleanupResult)
                     }
-                    if projection.isFiltering && !projection.matches.contains(worktree.worktreeId) {
-                        Button(L10n("Current Worktree is outside the results. Clear filters")) { worktreeQuery = ""; statusFilter = .all }
-                            .buttonStyle(.corptieAction)
-                            .controlSize(.small)
-                    }
-                    Picker(L10n("Worktree details"), selection: $detailTab) {
-                        ForEach(WorktreeDetailTab.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden()
-                    .tint(.secondary).frame(maxWidth: 256, alignment: .leading)
-                    .accessibilityIdentifier("worktree.detail.tabs")
-                }
-                .padding(.horizontal, detailInset)
-                .padding(.top, 24)
-                .padding(.bottom, 8)
-                .frame(maxWidth: 840, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 24) {
-                        operationFeedback
-                        if let result = client.cleanupResult {
-                            WorktreeCleanupResultView(result: result, onClose: client.dismissCleanupResult)
-                        }
-                        switch detailTab {
-                        case .overview:
-                        // Reset disclosures and approval state together. Sibling IDs in the
-                        // lazy stack must stay unique when a branch has an approval step.
+                    switch detailTab {
+                    case .overview:
+                        // Reset disclosures and approval together when switching Worktrees.
                         VStack(alignment: .leading, spacing: 24) {
                             overviewSections(worktree)
                         }
                         .id(worktree.worktreeId)
-                        case .changes:
-                            if let inventory = client.detail?.inventory {
-                                WorktreeChangesView(tree: worktree, revision: inventory.inventoryVersion) { file in
-                                    try await client.worktreeChanges(repositoryId: inventory.repositoryId, worktreeId: worktree.worktreeId, file: file)
-                                }.id(worktree.worktreeId)
-                            }
-                        case .execution:
-                            if let job = client.visibleJob {
+                    case .changes:
+                        if let inventory = client.detail?.inventory {
+                            WorktreeChangesView(tree: worktree, revision: inventory.inventoryVersion) { file in
+                                try await client.worktreeChanges(repositoryId: inventory.repositoryId, worktreeId: worktree.worktreeId, file: file)
+                            }.id(worktree.worktreeId)
+                        }
+                    case .execution:
+                        WorktreeJobContent(client: client) { job in
+                            if let job {
                                 jobProgress(job)
                                 WorktreeAuditView(job: job, worktreeID: worktree.worktreeId)
                             } else {
@@ -1354,26 +1453,25 @@ private struct WorktreeDeviceDetail: View {
                             }
                         }
                     }
-                    .padding(.horizontal, detailInset).padding(.top, 12).padding(.bottom, 24)
-                    .frame(maxWidth: 840, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-            } else if let entry = worktreeEntries.first(where: { $0.id == client.selection.worktreeId }) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(entry.branchName ?? URL(fileURLWithPath: entry.path).lastPathComponent)
-                        .font(WorkbenchTypography.font(for: .pageTitle))
-                    Text(entry.path).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                    if client.isLoading { ProgressView() }
-                }.padding()
-            } else {
-                ContentUnavailableView(L10n("Select a Worktree"), systemImage: "arrow.triangle.branch")
+                .padding(.horizontal, detailInset).padding(.top, 12).padding(.bottom, 24)
+                .frame(maxWidth: 840, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .accessibilityIdentifier("worktree.detail.column")
+        } else if let entry = worktreeEntries.first(where: { $0.id == client.selection.worktreeId }) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(entry.branchName ?? URL(fileURLWithPath: entry.path).lastPathComponent)
+                    .font(WorkbenchTypography.font(for: .pageTitle))
+                Text(entry.path).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                if client.isLoading { ProgressView() }
+            }.padding()
+        } else {
+            ContentUnavailableView(L10n("Select a Worktree"), systemImage: "arrow.triangle.branch")
+        }
     }
 
     private var detailInset: CGFloat {
-        layoutMode == .threeColumns ? 30 : (layoutMode == .compact ? 24 : 16)
+        layoutMode == .threeColumns ? 30 : 16
     }
 
     private func remoteSection(_ branch: ManagedLocalBranch, project: ManagedGitRepository) -> some View {
@@ -1391,11 +1489,11 @@ private struct WorktreeDeviceDetail: View {
                 if worktree.dirty == true || !worktree.conflictFiles.isEmpty {
                     Button { detailTab = .changes } label: {
                         HStack(spacing: 4) {
-                            Text(L10n("View changes"))
+                            Text(L10n("View changes")).frame(minHeight: 34)
                             Image(systemName: "chevron.right").font(.caption)
                         }
                     }
-                    .buttonStyle(.corptieInline)
+                    .buttonStyle(.corptieAction)
                     .accessibilityIdentifier("worktree.view-changes")
                 }
                 if worktree.dirty == true, !worktree.isDetached {
@@ -1403,20 +1501,23 @@ private struct WorktreeDeviceDetail: View {
                         operationChoice = .commit
                         pendingOperation = worktree
                     } label: {
-                        Text(L10n("Commit Changes")).padding(.horizontal, 8).frame(minHeight: 24)
+                        Label(L10n("Commit Changes"), systemImage: "checkmark").padding(.horizontal, 8).frame(minHeight: 34)
                     }
                     .buttonStyle(.corptiePrimary)
-                    .disabled(!isBackendOnline || client.isMutating || worktree.availability != "available" || worktree.operationState != nil)
+                    .disabled(!isBackendOnline || client.isMutating || worktree.availability != "available"
+                              || worktree.operationState != nil || !worktree.conflictFiles.isEmpty)
                     .accessibilityIdentifier("worktree.commit.\(worktree.worktreeId)")
                 }
             }
         }
-        if client.detail?.inventory.branches == nil || worktree.operationState != nil ||
-            (worktree.hierarchy == nil && !worktree.isMaintenanceRoot) {
+        if client.detail?.inventory.branches == nil || worktree.operationState != nil {
             individualActions(worktree)
         }
         if let hierarchy = worktree.hierarchy {
             branchIntegrationActions(worktree, hierarchy)
+                .disabled(!isBackendOnline)
+        } else if !worktree.isMaintenanceRoot {
+            localBranchActions(worktree)
                 .disabled(!isBackendOnline)
         }
         if let name = worktree.branchName, let branch = branchesByName[name], let project = client.detail?.inventory {
@@ -1441,7 +1542,7 @@ private struct WorktreeDeviceDetail: View {
                             ProgressView().controlSize(.small)
                             Text(L10n("Pushing to GitHub…"))
                         } else {
-                            Label(L10n("Push to GitHub"), systemImage: "arrow.up.circle")
+                            WorktreeActionLabel(title: L10n("Push to GitHub"), symbol: "arrow.up.circle", height: 40)
                         }
                     }
                     .buttonStyle(.corptieAction)
@@ -1462,7 +1563,7 @@ private struct WorktreeDeviceDetail: View {
                             action: "continue"
                         )
                     } label: {
-                        Label(L10n("Continue Git Operation"), systemImage: "play.fill")
+                        WorktreeActionLabel(title: L10n("Continue Git Operation"), symbol: "play.fill", height: 40)
                     }
                     .buttonStyle(.corptieAction)
                     .disabled(client.isMutating || !worktree.conflictFiles.isEmpty)
@@ -1476,45 +1577,13 @@ private struct WorktreeDeviceDetail: View {
                             action: "abort"
                         )
                     } label: {
-                        Label(L10n("Abort Git Operation"), systemImage: "xmark.circle")
+                        WorktreeActionLabel(title: L10n("Abort Git Operation"), symbol: "xmark.circle", height: 40)
                     }
                     .buttonStyle(.corptieAction)
                     .disabled(client.isMutating)
                     .accessibilityIdentifier("worktree.git-operation.abort.\(worktree.worktreeId)")
                 }
-                if worktree.hierarchy == nil, !worktree.isMaintenanceRoot, !worktree.isDetached {
-                    Button {
-                        operationChoice = .sync
-                        pendingOperation = worktree
-                    } label: {
-                        Label(L10n("Synchronize with main"), systemImage: "arrow.down.to.line")
-                    }
-                    .buttonStyle(.corptieAction)
-                    .disabled(client.isMutating || worktree.availability != "available" || worktree.operationState != nil)
-                }
-                if worktree.hierarchy == nil, !worktree.isMaintenanceRoot {
-                    Button {
-                        operationChoice = .merge
-                        pendingOperation = worktree
-                    } label: {
-                        Label(L10n("Merge into main"), systemImage: "arrow.triangle.merge")
-                    }
-                    .buttonStyle(.corptieAction)
-                    .disabled(
-                        client.isMutating
-                            || worktree.availability != "available"
-                            || worktree.operationState != nil
-                    )
-                    Button(role: .destructive) {
-                        requestDeletion(of: worktree)
-                    } label: {
-                        Label(L10n(worktree.isStaleRegistration ? "Clean Stale Registration" : "Delete Worktree"), systemImage: "trash")
-                    }
-                    .buttonStyle(.corptieAction)
-                    .disabled(client.isMutating)
-                }
             }
-            .controlSize(.small)
             .disabled(!isBackendOnline)
             if client.detail?.inventory.branches == nil {
                 Text(worktreePushExplanation(worktree)).font(.caption).foregroundStyle(.secondary)
@@ -1522,19 +1591,62 @@ private struct WorktreeDeviceDetail: View {
         }
     }
 
+    private func localBranchActions(_ tree: ManagedWorktree) -> some View {
+        let target = client.detail?.inventory.mainBranch ?? L10n("维护分支")
+        let merged = tree.mergedIntoMain == true && tree.dirty != true
+        return WorktreeOverviewGroup(title: L10n("Local branch")) {
+            comparison(target, ahead: tree.aheadOfMain, behind: tree.behindMain)
+        } content: {
+            HStack(spacing: 10) {
+                if !tree.isDetached {
+                    Button {
+                        operationChoice = .sync
+                        pendingOperation = tree
+                    } label: {
+                        WorktreeActionLabel(title: L10nFormat("Sync from %@", target), symbol: "arrow.down.to.line")
+                    }
+                    .buttonStyle(.corptieAction)
+                    .accessibilityIdentifier("worktree.sync.\(tree.id)")
+                }
+                Button {
+                    operationChoice = .merge
+                    pendingOperation = tree
+                } label: {
+                    WorktreeActionLabel(title: L10nFormat("Merge into %@", target), symbol: "arrow.triangle.merge")
+                }
+                .buttonStyle(tree.dirty == false && !merged ? CorptieButtonStyle.corptiePrimary : .corptieAction)
+                .disabled(merged)
+                .accessibilityIdentifier("worktree.merge.\(tree.id)")
+            }
+            .disabled(client.isMutating || tree.availability != "available" || tree.operationState != nil)
+        }
+    }
+
+    private func comparison(_ target: String, ahead: Int?, behind: Int?) -> some View {
+        HStack(spacing: 8) {
+            Text(L10nFormat("Relative to %@", target))
+                .lineLimit(1).truncationMode(.middle).help(target)
+            Text("↑\(ahead.map(String.init) ?? "—")  ↓\(behind.map(String.init) ?? "—")")
+                .monospacedDigit().fixedSize()
+                .accessibilityLabel(L10nFormat("%@ ahead, %@ behind", ahead.map(String.init) ?? "—", behind.map(String.init) ?? "—"))
+        }
+        .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary)
+    }
+
     private func gitStatus(_ worktree: ManagedWorktree) -> some View {
         WorktreeOverviewGroup(title: L10n("Git Status")) {
-            Button(L10n("检查本地目录")) {
+            Button {
                 if let repositoryID = client.detail?.repository.id {
                     localStateWorktree = WorktreeLocalStateTarget(repositoryID: repositoryID, worktree: worktree)
                 }
+            } label: {
+                Label(L10n("检查本地目录"), systemImage: "folder").frame(minHeight: 26)
             }
-                .buttonStyle(.corptieAction)
-                .disabled(!isBackendOnline || worktree.availability != "available")
-                .accessibilityIdentifier("worktree.local-state.inspect")
+            .buttonStyle(.corptieAction)
+            .disabled(!isBackendOnline || worktree.availability != "available")
+            .accessibilityIdentifier("worktree.local-state.inspect")
         } content: {
-            WorktreeGitFacts(tree: worktree, mainBranch: client.detail?.inventory.mainBranch,
-                             availability: localizedIntegrationStatus(worktree.availability),
+            WorktreeGitFacts(tree: worktree, availability: localizedIntegrationStatus(worktree.availability),
                              operation: worktree.operationState.map(localizedGitOperation) ?? L10n("None"))
             if let summary = worktree.statusSummary, !summary.isEmpty {
                 DisclosureGroup(L10n("Git status details")) {
@@ -1573,15 +1685,17 @@ private struct WorktreeDeviceDetail: View {
             }
             Divider()
             DisclosureGroup(L10n("Latest Integration Result")) {
-                if let item = client.visibleJob?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }) {
-                    detailPair(L10n("Commit"), localizedIntegrationStatus(item.commitStatus))
-                    detailPair(L10n("Merge"), localizedIntegrationStatus(item.mergeStatus))
-                    if !item.conflictFiles.isEmpty {
-                        ForEach(item.conflictFiles, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                WorktreeJobContent(client: client) { job in
+                    if let item = job?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }) {
+                        detailPair(L10n("Commit"), localizedIntegrationStatus(item.commitStatus))
+                        detailPair(L10n("Merge"), localizedIntegrationStatus(item.mergeStatus))
+                        if !item.conflictFiles.isEmpty {
+                            ForEach(item.conflictFiles, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                        }
+                        if let error = item.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+                    } else {
+                        Text(L10n("No integration result")).foregroundStyle(.secondary)
                     }
-                    if let error = item.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-                } else {
-                    Text(L10n("No integration result")).foregroundStyle(.secondary)
                 }
             }
         }
@@ -1591,78 +1705,80 @@ private struct WorktreeDeviceDetail: View {
         let isChild = hierarchy.role == "child"
         let ready = hierarchy.childCount == 0 || hierarchy.integratedChildCount == hierarchy.childCount
         let target = hierarchy.comparison.branchName ?? L10n(isChild ? "父分支" : "维护分支")
-        return WorktreeOverviewGroup(title: L10n("分支合并")) {
-            Menu(L10n("同步")) {
-                hierarchyAction(L10nFormat("从 %@ 同步到当前分支", target), tree,
-                                isChild ? "sync_children" : "sync_main",
-                                isChild ? hierarchy.actions.syncFromParent : hierarchy.actions.syncFromMain)
-                if hierarchy.childCount > 0 {
-                    hierarchyAction(L10n("将当前分支同步到所有子分支"), tree, "sync_own_children", hierarchy.actions.syncChildren)
-                }
-            }
-            .corptieMenuStyle().fixedSize()
-            if ready && hierarchy.childCount > 0 && hierarchy.actions.mergeChildren.available {
-                Menu {
-                    hierarchyAction(L10n("合入子分支改动"), tree, "merge_own_children", hierarchy.actions.mergeChildren)
-                } label: {
-                    Image(systemName: "ellipsis")
-                }
-                .corptieIconMenuStyle().accessibilityLabel(L10n("合入子分支改动"))
-            }
+        let sync = isChild ? hierarchy.actions.syncFromParent : hierarchy.actions.syncFromMain
+        let syncButton = hierarchyAction(L10nFormat("Sync from %@", target), tree, isChild ? "sync_children" : "sync_main", sync)
+        return WorktreeOverviewGroup(title: L10n("Local branch")) {
+            comparison(target, ahead: hierarchy.comparison.ahead, behind: hierarchy.comparison.behind)
         } content: {
-            VStack(alignment: .leading, spacing: 0) {
-                if hierarchy.childCount > 0 {
-                    HStack(spacing: 12) {
-                        Image(systemName: ready ? "checkmark.circle" : "arrow.triangle.branch")
-                            .font(.system(size: 16)).foregroundStyle(.secondary)
-                            .frame(width: 24)
-                        if let integrated = hierarchy.integratedChildCount {
-                            Text(L10nFormat("%d / %d 个子分支已合入当前分支", integrated, hierarchy.childCount))
-                                .font(.body.weight(.medium)).monospacedDigit()
-                        }
-                        Spacer(minLength: 0)
-                        if !ready {
-                            hierarchyAction(L10n("合入子分支改动"), tree, "merge_own_children", hierarchy.actions.mergeChildren)
-                        }
+            if hierarchy.childCount > 0 {
+                HStack(spacing: 10) {
+                    Image(systemName: ready ? "checkmark.circle" : "arrow.triangle.branch").foregroundStyle(.secondary)
+                    if let integrated = hierarchy.integratedChildCount {
+                        Text(L10nFormat("%d / %d 个子分支已合入当前分支", integrated, hierarchy.childCount))
+                            .font(.body.weight(.medium)).monospacedDigit()
                     }
-                    .frame(minHeight: 44)
-                    .padding(.bottom, 8)
+                    Spacer(minLength: 0)
+                    Menu {
+                        hierarchyAction(L10n("将当前分支同步到所有子分支"), tree, "sync_own_children", hierarchy.actions.syncChildren, menu: true)
+                        if ready && hierarchy.actions.mergeChildren.available {
+                            hierarchyAction(L10n("合入子分支改动"), tree, "merge_own_children", hierarchy.actions.mergeChildren, menu: true)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 28, height: 28)
+                    }
+                    .corptieIconMenuStyle()
+                    .accessibilityLabel(L10n("Child branch actions"))
+                    .help(L10n("Child branch actions"))
                 }
-                if isChild {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.triangle.merge").foregroundStyle(.secondary).frame(width: 24)
-                        if let state = hierarchy.changeState {
-                            let label = switch state {
-                            case "no_changes": "无代码改动"
-                            case "history_only": "仅提交历史变化"
-                            case "code_changes": "存在代码改动"
-                            default: "工作区状态需要检查"
-                            }
-                            Text(L10n(label)).font(.callout).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        hierarchyAction(L10nFormat("合入 %@", target), tree, "merge_children", hierarchy.actions.mergeToParent)
+            }
+            if isChild {
+                if let state = hierarchy.changeState {
+                    let label = switch state {
+                    case "no_changes": "无代码改动"
+                    case "history_only": "仅提交历史变化"
+                    case "code_changes": "存在代码改动"
+                    default: "工作区状态需要检查"
                     }
-                } else if ready {
-                    ConversationIntegrationAcceptance(workerSessionID: hierarchy.rootLogicalSessionId ?? "", api: hierarchyAPI,
-                       openParent: { openConflictSession(sessionId: $0, workerSessionId: hierarchy.rootWorkerSessionId) },
-                       localize: L10n, worktreeTarget: target) { status in
-                        hierarchyAction(L10nFormat("合入 %@", target), tree, "promote_parent", hierarchy.actions.promoteToMain, receipt: status?.receiptId)
+                    Text(L10n(label)).font(.callout).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 10) {
+                    syncButton
+                    hierarchyAction(L10nFormat("合入 %@", target), tree, "merge_children", hierarchy.actions.mergeToParent)
+                }
+            } else if ready {
+                ConversationIntegrationAcceptance(workerSessionID: hierarchy.rootLogicalSessionId ?? "", api: hierarchyAPI,
+                   openParent: { openConflictSession(sessionId: $0, workerSessionId: hierarchy.rootWorkerSessionId) },
+                   localize: L10n, worktreeTarget: target) { status in
+                    HStack(spacing: 10) {
+                        syncButton
+                        hierarchyAction(L10nFormat("合入 %@", target), tree, "promote_parent", hierarchy.actions.promoteToMain,
+                                        receipt: status?.receiptId)
                     }
-                    .id("\(hierarchy.rootWorkerSessionId):\(hierarchy.hierarchyRevision):\(hierarchy.bindingRevision)")
+                }
+                .id("\(hierarchy.rootWorkerSessionId):\(hierarchy.hierarchyRevision):\(hierarchy.bindingRevision)")
+            } else {
+                HStack(spacing: 10) {
+                    syncButton
+                    hierarchyAction(L10n("合入子分支改动"), tree, "merge_own_children", hierarchy.actions.mergeChildren)
                 }
             }
         }
     }
 
-
     private func hierarchyAction(_ title: String, _ tree: ManagedWorktree, _ action: String,
-                                 _ capability: TaskHierarchyAction, receipt: String? = nil) -> some View {
-        Button(title) {
+                                 _ capability: TaskHierarchyAction, receipt: String? = nil, menu: Bool = false) -> some View {
+        let merge = !action.hasPrefix("sync")
+        return Button {
             showingPlan = true
             Task { await client.prepareHierarchyOperation(tree, action: action, receiptID: receipt) }
+        } label: {
+            if menu {
+                Text(title)
+            } else {
+                WorktreeActionLabel(title: title, symbol: merge ? "arrow.triangle.merge" : "arrow.down.to.line")
+            }
         }
-        .buttonStyle(.corptieAction)
+        .buttonStyle(merge && tree.dirty == false && capability.available ? CorptieButtonStyle.corptiePrimary : .corptieAction)
         .disabled(!capability.available || client.isPreparingPlan || client.isMutating)
         .help(capability.reason ?? title)
     }
@@ -1685,7 +1801,7 @@ private struct WorktreeDeviceDetail: View {
                         catch { if client.selection.repositoryId == inventory.repositoryId { selectionNotice = error.localizedDescription } }
                     }
                 }
-                .disabled(scanningIntegrationSources || client.isMutating || client.isPreparingPlan || client.visibleJob != nil)
+                .disabled(scanningIntegrationSources || client.isMutating || client.isPreparingPlan || client.visibleJobID != nil)
                 .accessibilityIdentifier("worktree.integrate.preflight")
 
                 Menu {
@@ -1709,7 +1825,7 @@ private struct WorktreeDeviceDetail: View {
                         Label(L10n("Delete Merged Local Branches…"), systemImage: "trash")
                     }
                     .disabled(!unattachedBranches.contains(where: \.isCleanupCandidate) || client.isMutating
-                        || client.visibleJob != nil || client.isPreparingPlan)
+                        || client.visibleJobID != nil || client.isPreparingPlan)
                     .accessibilityIdentifier("worktree.branches.cleanup")
                 } label: {
                     Image(systemName: "ellipsis")
@@ -1720,10 +1836,6 @@ private struct WorktreeDeviceDetail: View {
                 .help(L10n("Clean Up Worktrees and Branches"))
                 .accessibilityLabel(L10n("Clean Up Worktrees and Branches"))
                 .accessibilityIdentifier("worktree.cleanup")
-            }
-            if client.visibleJob != nil {
-                Text(L10n("An integration is already in progress. Use its progress panel to continue or cancel before starting another."))
-                    .font(.caption).foregroundStyle(.secondary)
             }
             if let progress = client.cleanupProgress {
                 VStack(alignment: .leading, spacing: 5) {
@@ -1753,11 +1865,12 @@ private struct WorktreeDeviceDetail: View {
                 }
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, layoutMode == .compact ? 5 : 12)
     }
 
     private func requestDeletion(of worktree: ManagedWorktree) {
-        guard backendClient.isOnline, !client.isMutating else { return }
+        guard isBackendOnline, !client.isMutating else { return }
         if let blocker = ManagedWorktreeDeletionPolicy.blocker(for: worktree) {
             deletionBlocker = WorktreeDeletionBlockerPresentation(worktree: worktree, blocker: blocker)
         } else {
@@ -1780,12 +1893,15 @@ private struct WorktreeDeviceDetail: View {
                 Text(localizedIntegrationPhase(job.phase)).font(.caption.weight(.semibold))
                 Spacer()
                 Text("\(job.progress.completed)/\(job.progress.total)").font(.caption.monospacedDigit())
+            }
+            ProgressView(value: job.progress.fraction)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 154), alignment: .leading)], alignment: .leading, spacing: 8) {
                 if job.phase == "awaiting_integration_acceptance" {
                     if let sessionId = job.graphExecution?.acceptanceSessionId,
                        let state = job.graphExecution, state.steps.indices.contains(state.index) {
                         Button(L10n("Open Parent Acceptance Session")) {
                             openConflictSession(sessionId: sessionId, workerSessionId: state.steps[state.index].rootWorkerSessionId)
-                        }.buttonStyle(.corptieAction).controlSize(.small)
+                        }.buttonStyle(.corptieAction)
                     }
                 } else if job.supports("repreflight") {
                     Button(L10n("Generate New Merge Plan")) {
@@ -1801,7 +1917,6 @@ private struct WorktreeDeviceDetail: View {
                         }
                     }
                     .buttonStyle(.corptieAction)
-                    .controlSize(.small)
                     .disabled(client.isMutating)
                     .accessibilityIdentifier("worktree.integrate.repreflight")
                 } else if job.hasMergeConflict,
@@ -1812,7 +1927,6 @@ private struct WorktreeDeviceDetail: View {
                     if job.supports("retry"), resolution.status == "ready" {
                         Button(L10n("Revalidate and Continue")) { Task { await client.retryJob() } }
                             .buttonStyle(.corptieAction)
-                            .controlSize(.small)
                             .disabled(client.isMutating)
                             .accessibilityIdentifier("worktree.integrate.revalidate")
                     } else if resolution.status == "failed", job.supports("resolve_conflict_with_agent") {
@@ -1824,7 +1938,6 @@ private struct WorktreeDeviceDetail: View {
                         showingCommitPolicyResidueResolution = true
                     }
                     .buttonStyle(.corptieAction)
-                    .controlSize(.small)
                     .disabled(client.isMutating)
                     .accessibilityIdentifier("worktree.integrate.resolve-markdown-residue")
                 } else if job.canHandleCommitPolicy {
@@ -1836,7 +1949,6 @@ private struct WorktreeDeviceDetail: View {
                         }
                     }
                     .buttonStyle(.corptieAction)
-                    .controlSize(.small)
                     .disabled(client.isMutating)
                     .accessibilityIdentifier("worktree.integrate.handle-markdown-policy")
                 } else if job.hasMergeConflict, job.supports("resolve_conflict_with_agent") {
@@ -1852,7 +1964,6 @@ private struct WorktreeDeviceDetail: View {
                         Task { await client.resolveConflictWithAgent() }
                     }
                     .buttonStyle(.corptieAction)
-                    .controlSize(.small)
                     .disabled(client.isMutating || job.isStartingConflictAgent)
                     .accessibilityIdentifier("worktree.integrate.resolve-with-agent")
                     manualConflictRetryButton()
@@ -1860,9 +1971,9 @@ private struct WorktreeDeviceDetail: View {
                     Button(job.phase == "outcome_unknown" || job.stagedTreeBlocker != nil ? L10n("Revalidate and Continue") : L10n("Retry")) {
                         Task { await client.retryJob() }
                     }
-                        .buttonStyle(.corptieAction)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("worktree.integrate.retry")
+                    .buttonStyle(.corptieAction)
+                    .disabled(client.isMutating)
+                    .accessibilityIdentifier("worktree.integrate.retry")
                 }
                 if job.supports("repreflight"), let resolution = job.currentConflictResolution,
                    let sessionId = resolution.sessionId {
@@ -1872,7 +1983,7 @@ private struct WorktreeDeviceDetail: View {
                 if job.supports("resume") {
                     Button(L10n("继续合并")) {
                         Task { try? await client.resumeRollbackReview(expectedJobID: job.id) }
-                    }.buttonStyle(.corptieAction).controlSize(.small).disabled(client.isMutating)
+                    }.buttonStyle(.corptieAction).disabled(client.isMutating)
                 }
                 if job.canCancel {
                     let runningMerge = job.plan.operationType != "sync" && job.status != "awaiting_confirmation"
@@ -1880,19 +1991,16 @@ private struct WorktreeDeviceDetail: View {
                         pendingIntegrationCancellationJobID = job.id
                     }
                     .buttonStyle(.corptieAction)
-                    .controlSize(.small)
                     .disabled(client.isMutating || job.phase == "rollback_running")
                     .accessibilityIdentifier("worktree.integrate.cancel")
                     if runningMerge {
                         Button(L10n("查看回滚范围"), role: .destructive) { pendingRollbackJob = job }
                             .buttonStyle(.corptieAction)
-                            .controlSize(.small)
                             .disabled(client.isMutating)
                             .accessibilityIdentifier("worktree.integrate.review-rollback")
                     }
                 }
             }
-            ProgressView(value: job.progress.fraction)
             if let graph = job.graphExecution {
                 WorktreeIntegrationStepsView(steps: graph.steps)
                 if job.phase == "awaiting_integration_acceptance", graph.steps.indices.contains(graph.index),
@@ -2014,7 +2122,7 @@ private struct WorktreeDeviceDetail: View {
             }
         }
         .padding(10)
-        .background((job.status == "paused" ? Color.orange : Color.accentColor).opacity(0.08))
+        .background((job.status == "paused" ? Color.orange : Color.primary).opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
         .accessibilityIdentifier("worktree.integration.progress")
     }
 
@@ -2109,7 +2217,6 @@ private struct WorktreeDeviceDetail: View {
         return Button(L10n("View Resolution Session")) {
             openConflictSession(sessionId: sessionId, workerSessionId: workerSessionId)
         }.buttonStyle(.corptieAction)
-        .controlSize(.small)
         .overlay(alignment: .topTrailing) {
             if decision != nil {
                 Circle()
@@ -2131,7 +2238,6 @@ private struct WorktreeDeviceDetail: View {
     private func manualConflictRetryButton() -> some View {
         Button(L10n("Retry after Manual Resolution")) { Task { await client.retryJob() } }
             .buttonStyle(.corptieAction)
-            .controlSize(.small)
             .disabled(client.isMutating)
             .accessibilityIdentifier("worktree.integrate.retry-manual-conflict")
     }
@@ -2141,7 +2247,6 @@ private struct WorktreeDeviceDetail: View {
             Task { await client.resolveConflictWithAgent() }
         }
         .buttonStyle(.corptieAction)
-        .controlSize(.small)
         .disabled(client.isMutating)
         .accessibilityIdentifier("worktree.integrate.retry-agent-conflicts")
     }
@@ -2198,11 +2303,13 @@ private struct WorktreeDeviceDetail: View {
                         .monospacedDigit().foregroundStyle(CorptiePalette.mutedText).lineLimit(1)
                 }
             }
-            Text(branch.upstream != nil ? branch.upstreamSummary : L10n("Not checked out"))
-                .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(CorptiePalette.mutedText)
-                .lineLimit(1).padding(.leading, 26)
+            if layoutMode != .compact || !shortList {
+                Text(branch.upstream != nil ? branch.upstreamSummary : L10n("Not checked out"))
+                    .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(CorptiePalette.mutedText)
+                    .lineLimit(1).padding(.leading, 26)
+            }
         }
-        .padding(.leading, 22).frame(minHeight: 66)
+        .padding(.leading, 22).frame(minHeight: layoutMode == .compact ? (shortList ? 28 : 44) : 54)
         .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 10))
     }
 
@@ -2235,14 +2342,7 @@ private struct WorktreeDeviceDetail: View {
             .id(worktree.worktreeId)
             .tag(worktree.worktreeId)
             .accessibilityIdentifier("worktree.item.\(worktree.worktreeId)")
-            .contextMenu {
-                Button(role: .destructive) {
-                    requestDeletion(of: worktree)
-                } label: {
-                    Label(L10n(worktree.isStaleRegistration ? "Clean Stale Registration" : "Delete Worktree"), systemImage: "trash")
-                }
-                .accessibilityIdentifier("worktree.delete.\(worktree.worktreeId)")
-            }
+            .contextMenu { deleteAction(worktree) }
         }
     }
 
@@ -2250,7 +2350,8 @@ private struct WorktreeDeviceDetail: View {
         let selected = selectedBranchName == nil && client.selection.worktreeId == worktree.id
         let title = worktree.branchName ?? L10n("Detached HEAD")
         let showPath = worktree.isDetached || worktree.availability != "available"
-        let singleLine = worktree.isMaintenanceRoot && worktree.associations.isEmpty && !showPath
+        let singleLine = (layoutMode == .compact && shortList)
+            || (worktree.isMaintenanceRoot && worktree.associations.isEmpty && !showPath)
         return HStack(spacing: 0) {
             if worktree.hierarchy?.role == "parent" {
                 let expanded = expandedHierarchyWorktrees.contains(worktree.id) || (projection.isFiltering && projection.parentIDs.contains(worktree.id))
@@ -2291,7 +2392,7 @@ private struct WorktreeDeviceDetail: View {
             }
         }
         .padding(.leading, worktree.hierarchy?.role == "child" ? 16 : 0)
-        .frame(minHeight: singleLine ? 46 : 66)
+        .frame(minHeight: layoutMode == .compact ? (shortList ? 28 : 44) : (singleLine ? 42 : 54))
     }
 
     @ViewBuilder
@@ -2320,9 +2421,13 @@ private struct WorktreeDeviceDetail: View {
     private var branchListHeader: some View {
         WorktreeColumnHeader(sidebar: sidebar) {
             if !isBatchSelecting {
-                if layoutMode == .compact { repositoryPicker }
-                Text(L10n("Branches and Worktrees")).foregroundStyle(CorptiePalette.primaryText)
-                    .accessibilityAddTraits(.isHeader)
+                if sidebar.requestedCollapse || layoutMode == .compact {
+                    repositoryPicker.layoutPriority(1)
+                }
+                if !sidebar.requestedCollapse || layoutMode == .compact {
+                    Text(L10n("Branches and Worktrees")).foregroundStyle(CorptiePalette.primaryText)
+                        .accessibilityAddTraits(.isHeader)
+                }
             }
             if let inventory = client.detail?.inventory {
                 batchSelectionHeader(inventory)
@@ -2337,7 +2442,6 @@ private struct WorktreeDeviceDetail: View {
             .disabled(!isBackendOnline)
             .help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
             .accessibilityIdentifier("worktree.list.refresh")
-            if layoutMode == .compact { MainWindowTaskSurfaceView() }
         }
     }
 
@@ -2431,7 +2535,6 @@ private struct WorktreeDeviceDetail: View {
                     .buttonStyle(.corptieAction)
                 }
             }
-            .controlSize(.small)
             .disabled(client.isMutating)
 
             if status.toolset.configured, !status.toolset.profiles.isEmpty {
@@ -2445,7 +2548,6 @@ private struct WorktreeDeviceDetail: View {
                         Text(profile.label).tag(profile.id)
                     }
                 }
-                .controlSize(.small)
                 .disabled(client.isMutating)
             } else {
                 Button(status.toolset.requiresUpdate ? L10n("Update Corptie Scripts Tools Set") : L10n("Initialize Toolset")) {
@@ -2454,7 +2556,6 @@ private struct WorktreeDeviceDetail: View {
                     }
                 }
                 .buttonStyle(.corptieAction)
-                .controlSize(.small)
                 .disabled(client.isMutating)
             }
         }
@@ -2597,8 +2698,8 @@ private struct IndividualWorktreeOperationView: View {
                         Text(L10nFormat("从 %@ 同步到当前分支", hierarchy.comparison.branchName ?? "—"))
                             .tag(IndividualWorktreeAction.sync)
                     } else {
-                        Text(L10n("Synchronize with main")).tag(IndividualWorktreeAction.sync)
-                        Text(L10n("Merge into main")).tag(IndividualWorktreeAction.merge)
+                        Text(L10nFormat("Sync from %@", client.detail?.inventory.mainBranch ?? L10n("维护分支"))).tag(IndividualWorktreeAction.sync)
+                        Text(L10nFormat("Merge into %@", client.detail?.inventory.mainBranch ?? L10n("维护分支"))).tag(IndividualWorktreeAction.merge)
                             .disabled(mergeIsUnnecessary)
                     }
                     Text(L10n("Restart service")).tag(IndividualWorktreeAction.restart)
