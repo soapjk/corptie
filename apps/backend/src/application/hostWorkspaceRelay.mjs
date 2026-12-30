@@ -27,10 +27,11 @@ export function sessionOwnerRoute(method, path) {
   if (method === "GET") return /^\/client\/v1\/sessions\/([^/]+)\/messages\/([^/]+)\/(withdrawn)$/.exec(path);
   if (method !== "POST") return null;
   return /^\/client\/v1\/sessions\/([^/]+)\/messages\/([^/]+)\/(withdraw)$/.exec(path)
-    ?? /^\/client\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/changes\/(review|undo)$/.exec(path);
+    ?? /^\/client\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/changes\/(review|undo|preview|undo-reviewed)$/.exec(path);
 }
 
 const reads = [
+  /^\/client\/v1\/sessions\/[^/]+\/workspace-history$/,
   /^\/client\/v1\/resources(?:\/projects|\/artifact(?::|%3[aA])[A-Za-z0-9:_%-]+(?:\/read)?)?$/,
   /^\/client\/v1\/projects\/[^/]+\/local-state$/,
   /^\/client\/v1\/session-cleanups\/[A-Za-z0-9_-]+$/,
@@ -72,7 +73,7 @@ const writes = [
   /^\/client\/v1\/worktrees\/repositories\/[^/]+\/worktrees\/[^/]+\/(?:local-state|delete)$/,
   /^\/client\/v1\/worktrees\/repositories\/[^/]+\/workspaces\/[^/]+\/actions\/(?:commit|commit-message|commit-prepare|merge|push|restart|synchronize|git-operation)$/,
   /^\/client\/v1\/worktrees\/repositories\/[^/]+\/development-service\/actions\/(?:initialize|update|profile|start|restart|stop)$/,
-  /^\/client\/v1\/worktrees\/jobs\/[^/]+\/actions\/(?:retry|cancel|cancel-preview|resume|rollback|resolve-conflict|commit-policy-prepare|commit-policy-decisions|commit-policy-residue)$/,
+  /^\/client\/v1\/worktrees\/jobs\/[^/]+\/actions\/(?:retry|cancel|cancel-preview|resume|rollback|resolve-conflict|decide-collision|commit-policy-prepare|commit-policy-decisions|commit-policy-residue)$/,
   /^\/client\/v1\/control\/automations(?:\/[^/]+)?$/,
   /^\/client\/v1\/(?:worker-sessions|sessions)\/[^/]+\/(?:execution-checklist|verification-budgets\/[^/]+\/(?:extend|stop)|integration-acceptance-(?:intents|confirmations)|integration-snapshots|child-acceptance-(?:intents|confirmations)|child-deliver(?:y|ies))$/
 ];

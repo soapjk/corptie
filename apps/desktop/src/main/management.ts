@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto'
+import { repositoryAction, type RepositoryOperation } from './repository'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Host } from '../bridge/api'
-import { syncRestriction, type Management, type UsagePeriod, type Schedule, type AutomationRequest, type SyncRequest, type Inventory,
-  type ResourceFilter, type ResourceEdit, type Pin, type ResourceDraft } from '../bridge/management'
+import { previewImage, syncRestriction, type Management, type UsagePeriod, type Schedule, type AutomationRequest, type SyncRequest, type Inventory,
+  type ResourceQuery, type ResourceFilter, type ResourceEdit, type Pin, type ResourceDraft } from '../bridge/management'
 import { actions, id } from '../client/session'
 import type { Connection } from './connection'
 
@@ -27,17 +28,25 @@ export async function readHealth(connection: Transport) {
   const caps = z.object({ service: z.literal('corptie'), inventoryLists: z.literal(true), messages: flag, readOnly: flag,
     deviceIcon: z.string().max(24).optional().catch(undefined),
     search: z.object({ schemaVersion: z.literal(1) }).nullish().catch(null), workerSessionManagement: flag, chatCreation: flag,
-    automationDetails: flag, controlRead: flag, automationCreation: flag, controlWrite: flag,
-    worktreeSync: flag, resourceLibrary: flag }).parse(await connection.call('capabilities'))
-  return { readOnly: !!caps.readOnly, search: !!caps.search, messages: !!caps.messages && !caps.readOnly,
+    localCollaboration: flag, localWorkspaceRecovery: flag, automationOptions: flag, automationDetails: flag, controlRead: flag, automationCreation: flag, controlWrite: flag,
+    projectDiscussion: flag, projectManagement: flag, projectCreation: flag, projectDeletion: flag, sessionCleanup: flag, inspectorWrite:flag,
+    realtime: z.object({ operationNotifications: z.object({ schemaVersion: z.literal(1) }).optional() }).optional().catch(undefined),
+    worktreeSync: flag, resourceNameSort:flag, resourceLibrary: flag }).parse(await connection.call('capabilities'))
+  return { localWorkspaceRecovery: !!caps.localWorkspaceRecovery && !!caps.messages && !caps.readOnly,
+    localCollaboration: !!caps.localCollaboration && !caps.readOnly, projectDiscussion: !!caps.projectDiscussion && !caps.readOnly, projectManagement: !!caps.projectManagement,
+    projectCreation: !!caps.projectCreation && !caps.readOnly, projectDeletion: !!caps.projectDeletion && !caps.readOnly,
+    inspectorWrite: !!caps.inspectorWrite && !caps.readOnly && !!caps.messages,
+    sessionCleanup: !!caps.sessionCleanup && !caps.readOnly, controlWrite: !!caps.controlWrite && !caps.readOnly,
+    operationNotifications: !!caps.realtime?.operationNotifications, readOnly: !!caps.readOnly, search: !!caps.search, messages: !!caps.messages && !caps.readOnly,
     ...(caps.deviceIcon && { deviceIcon: caps.deviceIcon }),
-    automationCreation: !!caps.automationCreation && !caps.readOnly, controls: !!caps.controlRead, automationDetails: !!caps.automationDetails,
-    worktrees: !!caps.controlWrite && !!caps.worktreeSync && !caps.readOnly, resources: !!caps.resourceLibrary,
+    automationOptions: !!caps.automationOptions && !caps.readOnly, automationCreation: !!caps.automationCreation && !caps.readOnly, controls: !!caps.controlRead, automationDetails: !!caps.automationDetails,
+    worktrees: !!caps.controlWrite && !!caps.worktreeSync && !caps.readOnly, resourceNameSort: !!caps.resourceNameSort, resources: !!caps.resourceLibrary,
     chat: !!caps.chatCreation && !caps.readOnly, tasks: !!caps.workerSessionManagement && !caps.readOnly }
 }
 const run = z.object({ runId: id, status: z.string(), triggerKind: field, scheduledFor: field, startedAt: field, completedAt: field })
 const schedule = z.object({ id, name, logicalSessionId: id, resourceVersion: z.int().nonnegative(), sessionId: field,
   status: z.string(), scheduleType: field, runAt: field, intervalSeconds: count, nextRunAt: field, expiresAt: field, updatedAt: field,
+  nextRunCursor:field, timezone:field, missedPolicy:field, canEdit:flag, canTakeover:flag,
   actions: z.array(z.enum(['run','resume','cancel'])), runs: z.array(run).max(20), runCount: z.int().nonnegative() })
 const receipt = z.object({ requestId: id, kind: z.string(), status: z.string(), errorCode: field,
   commandResult: z.object({ id, status: z.string() }).optional() })
@@ -56,9 +65,10 @@ const resource = z.object({ id, title: name, summary: field, projectId: field, p
   capabilities: z.array(z.string()) })
 const version = z.object({ version: z.int().positive(), contentHash: z.string().min(1).optional(), byteLength: z.int().nonnegative(),
   mimeType: z.string(), approvalStatus: field, createdAt: field, isKept: z.boolean() })
-const detail = z.object({ resource, versions: z.array(version).max(100), versionsTruncated: z.boolean().default(false) })
+const detail = z.object({ resource, versions: z.array(version).max(101), versionsTruncated: z.boolean().default(false), nextBeforeVersion:z.int().min(2).optional() })
+const referenceList = z.object({ references:z.array(z.object({ id, version:z.int().nullish(), revokedAt:field, hash:field })).max(100) })
 const page = z.object({ items: z.array(resource).max(50), capabilities: z.array(z.string()), nextCursor: z.string().nullish() })
-const chunk = z.object({ artifactId: id, version: z.int(), contentHash: z.string().optional(), encoding: z.string(), content: z.string().max(131072),
+const chunk = z.object({ referenceId: field, artifactId: id, version: z.int(), contentHash: z.string().optional(), encoding: z.string(), content: z.string().max(131072),
   complete: z.boolean(), range: z.object({ offset: z.int(), byteLength: z.int().nonnegative().max(65536), nextOffset: count }) })
 
 function same(actual: string, expected: string) {
@@ -88,6 +98,7 @@ export class RemoteManagement implements Management {
   async schedule(scope: string, input: Schedule) {
     same(scope, this.host.scope)
     const { sessionId, requestId, text, ...schedule } = input
+    if ((schedule.name || schedule.timezone || schedule.missedPolicy) && !this.host.automationOptions) throw Error('CAPABILITY_UNAVAILABLE')
     const target = this.target?.(sessionId)
     if (!this.host.automationCreation || !target) throw new Error('CAPABILITY_UNAVAILABLE')
     const path = 'sessions/' + segment(id.parse(target)) + '/'
@@ -104,9 +115,10 @@ export class RemoteManagement implements Management {
     same(result.kind, 'send')
     if (result.status !== 'accepted') throw new Error('OUTCOME_UNKNOWN')
   }
-  async automation(key: string) {
+  async automation(key: string, beforeRun?:string) {
     if (!this.host.automationDetails) throw new Error('CAPABILITY_UNAVAILABLE')
-    const data = schedule.parse(await this.connection.call(automationPath(key)))
+    const data = schedule.parse(await this.connection.call(automationPath(key) + (beforeRun ? '?' + new URLSearchParams({ beforeRun }) : '')))
+    if (beforeRun && (data.nextRunCursor === beforeRun || data.runs.some(r => r.runId === beforeRun))) throw Error('AUTOMATION_CHANGED')
     same(data.id, key)
     return data
   }
@@ -128,6 +140,9 @@ export class RemoteManagement implements Management {
     same(r.commandResult.id, id)
     if (r.commandResult.status === 'failed') throw new Error('RUN_FAILED')
     return r.commandResult.status
+  }
+  repository(key: string, operation: RepositoryOperation) {
+    return repositoryAction(this.connection, this.host, key, operation, () => this.inventory(key))
   }
   async inventory(key: string): Promise<Inventory> {
     if (!this.host.worktrees) {
@@ -155,29 +170,80 @@ export class RemoteManagement implements Management {
     if (r.result.synchronized === r.result.alreadySynchronized) throw new Error('OUTCOME_UNKNOWN')
     return r.result.synchronized ? 'synced' as const : 'current' as const
   }
-  async resources(query: string, status: ResourceFilter, cursor: string | null) {
-    const params = new URLSearchParams({ query, status, limit: '50', sort: 'updated' })
+  async resources(query: string, status: ResourceFilter, cursor: string | null, filters?: ResourceQuery) {
+    const params = new URLSearchParams({ query, status, limit: '50', sort: filters?.sort ?? 'updated' })
+    if (filters?.projectId) params.set('projectId', filters.projectId)
     if (cursor) params.set('cursor', cursor)
     const data = page.parse(await this.connection.call('resources?' + params))
     return { items: data.items, nextCursor: data.nextCursor ?? null, canCreate: data.capabilities.includes('create') }
   }
-  async resource(key: string) {
-    const data = detail.parse(await this.connection.call(resourcePath(key)))
+  async resource(key: string, pin?: Pin, beforeVersion?:number) {
+    if (beforeVersion != null && (pin || !Number.isSafeInteger(beforeVersion) || beforeVersion < 2)) throw Error('INVALID_INPUT')
+    if (pin) same(key, pin.id)
+    const query = pin ? '?' + new URLSearchParams({ version: String(pin.version),
+      ...(pin.referenceId && { referenceId: pin.referenceId }) }) : beforeVersion ? '?beforeVersion=' + beforeVersion : ''
+    const response = await this.connection.call(resourcePath(key) + query)
+    const data = detail.parse(response)
+    const references = pin?.referenceId ? referenceList.parse(response).references : undefined
     same(data.resource.id, key)
+    if (beforeVersion || data.nextBeforeVersion) {
+      let ceiling = beforeVersion ?? Infinity
+      for (const item of data.versions) {
+        if (item.version >= ceiling) throw Error('TARGET_CHANGED')
+        ceiling = item.version
+      }
+      if (data.nextBeforeVersion && (!data.versionsTruncated || data.nextBeforeVersion !== data.versions.at(-1)?.version))
+        throw Error('TARGET_CHANGED')
+    }
+    if (pin) {
+      const selected = data.versions.find(row => row.version === pin.version)
+      const ref = references?.find(r => r.id === pin.referenceId && r.version === pin.version && !r.revokedAt)
+      if (!selected || data.resource.status === 'revoked' || !data.resource.capabilities.includes('read') ||
+          (pin.hash && pin.hash !== selected.contentHash) || (pin.referenceId && (!ref || (ref.hash && ref.hash !== selected.contentHash))))
+        throw Error('REFERENCE_NOT_FOUND')
+      data.versions = [selected]
+    }
     return data
   }
-  async readVersion(pin: Pin, offset: number, readId: string) {
-    const params = new URLSearchParams({ version: String(pin.version), ...(pin.hash && { hash: pin.hash }), offset: String(offset), readId })
+  private async readChunk(pin: Pin, offset: number, readId: string) {
+    const params = new URLSearchParams({ version: String(pin.version), ...(pin.hash && { hash: pin.hash }), offset: String(offset), readId,
+      ...(pin.referenceId && { referenceId: pin.referenceId }) })
     const data = chunk.parse(await this.connection.call(resourcePath(pin.id) + '/read?' + params))
     const { range } = data
-    if (data.artifactId !== pin.id || data.version !== pin.version || (pin.hash && data.contentHash !== pin.hash) || range.offset !== offset ||
+    if ((pin.referenceId && data.referenceId !== pin.referenceId) || data.complete !== (range.nextOffset == null) || data.artifactId !== pin.id || data.version !== pin.version || (pin.hash && data.contentHash !== pin.hash) || range.offset !== offset ||
         (!data.complete && (!range.byteLength || range.nextOffset !== offset + range.byteLength))) throw new Error('TARGET_CHANGED')
+    return data
+  }
+  async resourceImage(pin:Pin, current:()=>boolean) {
+    const { versions:[v] } = await this.resource(pin.id,pin)
+    if (!v || !previewImage(v)) throw Error('RESOURCE_BINARY')
+    const readId = randomUUID()
+    const digest = createHash('sha256')
+    const parts:Buffer[] = []
+    let offset = 0
+    while (offset < v.byteLength) {
+      if (!current()) throw Error('TARGET_CHANGED')
+      const data = await this.readChunk({ ...pin, hash:v.contentHash }, offset, readId)
+      const part = Buffer.from(data.content,'base64')
+      offset += part.length
+      if (data.encoding !== 'base64' || !part.length || part.length !== data.range.byteLength ||
+          part.toString('base64') !== data.content || offset > v.byteLength || data.complete !== (offset === v.byteLength))
+        throw Error('INVALID_RESPONSE')
+      digest.update(part)
+      parts.push(part)
+    }
+    if (digest.digest('hex') !== v.contentHash || !current()) throw Error('TARGET_CHANGED')
+    return 'data:' + v.mimeType + ';base64,' + Buffer.concat(parts).toString('base64')
+  }
+  async readVersion(pin: Pin, offset: number, readId: string) {
+    const data = await this.readChunk(pin, offset, readId)
+    const { range } = data
     if (!/^utf-?8$/i.test(data.encoding)) throw new Error('RESOURCE_BINARY')
     return { text: data.content, next: data.complete ? undefined : range.nextOffset }
   }
-  async exportChunk(key: string, expectedRevision: number, version: number, offset: number, hash?: string) {
+  async exportChunk(key: string, expectedRevision: number, version: number, offset: number, hash?: string, referenceId?: string) {
     const data = await this.connection.call(resourcePath(key) + '/commands', {
-      action: 'export_chunk', version, offset, expectedRevision, hash, confirmed: true
+      action: 'export_chunk', version, offset, expectedRevision, hash, confirmed: true, ...(referenceId && { referenceId })
     })
     return z.object({ schemaVersion: z.literal(2), artifactId: z.literal(key), version: z.literal(version),
       offset: z.literal(offset), totalBytes: z.int().nonnegative(), nextOffset: z.int().positive().nullable(),

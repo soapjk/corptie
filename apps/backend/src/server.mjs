@@ -267,6 +267,8 @@ import { cleanupArtifactCommitHook } from "./runtime/artifactCommitHook.mjs";
 import { ProjectToolsetManager } from "./runtime/projectToolsetManager.mjs";
 import { handleSessionGitHttpRequest } from "./application/sessionGitHttpApi.mjs";
 import { handleSessionToolsetHttpRequest } from "./application/sessionToolsetHttpApi.mjs";
+import { permittedGatewayWorkspaces } from "./application/windowsGatewayWorkspaces.mjs";
+import { desktopWorkspaceRecovery } from "./application/desktopWorkspaceRecovery.mjs";
 import { handleSessionWorkspaceHttpRequest } from "./application/sessionWorkspaceHttpApi.mjs";
 import { createProjectCodeProductionComposition } from "./application/projectCodeProductionComposition.mjs";
 import { initializeBackendStoreReadiness } from "./application/backendStoreReadiness.mjs";
@@ -626,6 +628,7 @@ const sceneService = new AsyncSceneApplicationService({ store: domainStore });
 let benchmarkControlPlane = null;
 const dataRootMigrationCoordinator = new DataRootMigrationCoordinator({
   store: dataLocation,
+  requiresNativeSelection: process.platform === "win32" && Boolean(workspaceHost),
   environment: environmentName,
   inspectBlockers: inspectDataRootMigrationBlockers,
   quiesce: quiescePersistentRuntime,
@@ -2251,7 +2254,7 @@ const feishuGateway = new FeishuGatewayManager({
   store: domainStore,
   listSessions: listGatewaySessions,
   describeSession: describeGatewaySession,
-  listWorkspaces: listGatewayWorkspaces,
+  listWorkspaces: async () => permittedGatewayWorkspaces(await listGatewayWorkspaces(),storeSettings),
   createSession: createGatewaySession,
   getSnapshot: getUnifiedSessionSnapshot,
   getUsage: getGatewayUsage,
@@ -2581,8 +2584,8 @@ async function requireAsyncSessionBinding(sessionId, bindingId) {
 
 // Turn-change review/undo is Provider-neutral orchestration. Only the stored
 // item normalisation knows the Provider id; see ProviderSessionLifecycle.
-function manageCodexTurnChanges(reference, turnId, action) {
-  return providerSessionLifecycle.manageTurnChanges(reference, turnId, action);
+function manageCodexTurnChanges(reference, turnId, action, context) {
+  return providerSessionLifecycle.manageTurnChanges(reference, turnId, action, context);
 }
 
 
@@ -3266,7 +3269,7 @@ function startBackendRuntime() {
     settingsReady: () => backendStoreReady && !dataLocation.migrationInProgress,
     foundationSettings: new FoundationSettingsService({ settings: foundationModelSettings, registry: agentProviderRegistry, sessions: sessionApplicationService,
       backgroundAgentService, taskSummaryService, memoryExtractionScheduler }),
-    feishuGateway, mcpRegistryService, proxyChanged: () => codexRuntime.close(),
+    feishuGateway, mcpRegistryService, skillRegistryService, backgroundAgentService, assistantService, proxyChanged: () => codexRuntime.close(),
     modelCatalogScope, reserveSessionTitle,
     verificationBudgetService,executionChecklistService,sessionForkService,
     sessionAbilityPreferences,
@@ -3299,6 +3302,13 @@ function startBackendRuntime() {
     onReady: async gateway => {
       if (gateway) {
         gateway.maintenance = maintenance;
+        if (workspaceHost && !developmentPreview) {
+          gateway.desktopWorkspaceRecovery = desktopWorkspaceRecovery({
+            store: domainStore, gitWorkspaces, sessionWorkspaceRecoveryStatus, switchSessionWorkspace,
+            recoverableAgentWorkDir, ensureAgentWorkDir, emitEvent,
+            supportsSwitch: id => Boolean(id && agentProviderRegistry.supports(id, AGENT_PROVIDER_CAPABILITIES.WORKSPACE_TRANSITION))
+          });
+        }
         gateway.interruptUpgradeApprovals = maintenance.guard(() => agentProviderRegistry.interruptApprovalTurns());
         gateway.inspectUpgradeBlockers = async (includeDetails = false, workloadPolicy) => {
           const forced = workloadPolicy === "interruptAll";
@@ -3314,7 +3324,7 @@ function startBackendRuntime() {
       }
       clientDeviceGateway = gateway;
       if (workspaceHost) {
-        workspaceListener = await workspaceHost.start({ gateway, shutdown, port, firstRunSetup, health: () => ({
+        workspaceListener = await workspaceHost.start({ gateway, shutdown, port, firstRunSetup, dataRootMigrationCoordinator, health: () => ({
           storeReady: backendStoreReady, deviceGatewayReady: Boolean(clientDeviceGateway),
           maintenance: Boolean(domainStore.migrationInProgress || maintenance.active || dataRootMigrationCoordinator.isMaintaining())
         }) });

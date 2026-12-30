@@ -208,3 +208,18 @@ test("removing the legacy session constraint preserves assignment ids and delive
     assert.equal(db.get("SELECT count(*) AS n FROM feishu_delivered_items").n,0);
   } finally { db.close(); }
 });
+
+test("desktop unbind targets only the confirmed bot, binding version and assignment", async () => {
+  await withStore(async store => {
+    const bot = createBot(store, "guarded");
+    const binding = createBinding(store, bot, "guarded");
+    const expected = { botId: bot.id, verifiedAt: binding.verifiedAt, assignmentId: null };
+    for (const mismatch of [{botId:"changed"}, {verifiedAt:"old"}, {assignmentId:"stale"}]) {
+      assert.throws(() => store.revokeFeishuBinding(binding.id, {...expected, ...mismatch}), {code:"TARGET_CHANGED"});
+      assert.equal(store.listFeishuBindings(bot.id).length, 1);
+    }
+    store.revokeFeishuBinding(binding.id, expected);
+    assert.equal(store.listFeishuBindings(bot.id).length, 0);
+    assert.throws(() => store.revokeFeishuBinding(binding.id, expected), {code:"TARGET_CHANGED"});
+  });
+});

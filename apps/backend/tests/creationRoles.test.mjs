@@ -31,3 +31,13 @@ test("trusted routes expose role settings through the same explicit operations",
   assert.equal(workspacePath("GET", "/client/v1/settings/roles"), false);
   assert.equal(workspacePath("GET", "/client/v1/control/skills"), true);
 });
+
+test("creation catalog shares only approved avatar references, never private file names",async()=>{
+  const reference="corptie-role-avatar://v1/pixel-robot";
+  const {agents}=await creationRoles({listAgents:()=>[
+    {...rows[0],avatarPath:reference},{...rows[1],avatarPath:"/PRIVATE/portrait.png"}
+  ]});
+  assert.equal(agents[0].avatarReference,reference);
+  assert.equal(agents[1].avatarReference,undefined);
+  assert.doesNotMatch(JSON.stringify(agents),/PRIVATE/);
+});

@@ -19,7 +19,7 @@ export const readSessions = sessions(false)
 export const readArchive = sessions(true)
 export async function readChatBots(d: Device) {
   const { agents } = await window.desktop.catalog(null, undefined, d.scope)
-  return { items: agents.map(a => ({ id: scoped(d.scope, a.id), name: a.name,
+  return { items: agents.map(a => ({ id: scoped(d.scope, a.id), name: a.name, avatarReference:a.avatarReference,
     deviceName: d.demo ? undefined : d.name, deviceId: d.id, deviceIcon: d.deviceIcon })), nextCursor: null }
 }
 type Page<T> = { items: T[]; busy?: boolean; error?: string }

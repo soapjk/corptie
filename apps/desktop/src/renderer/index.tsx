@@ -1,3 +1,4 @@
+import { enableBaseline } from './app/baseline'
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App'
 import { CloudLogin } from './features/settings/CloudLogin'
@@ -12,6 +13,7 @@ if (location.pathname === '/login' || location.pathname === '/recover') {
 } else {
   window.desktop.boot().then(boot => {
     document.documentElement.dataset.platform = boot.platform
+    if (boot.runtime?.baseline && boot.host.local && !boot.floating) enableBaseline(boot.host.scope)
     root.render(<App initial={boot}/>)
   }).catch(() => {
     root.render(<p role="alert">桌面服务未就绪，请重新启动 Corptie。</p>)

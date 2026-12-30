@@ -1,14 +1,30 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, ArchiveRestore, Copy, Pencil, Pin, PinOff, RefreshCw, SquareArrowOutUpRight } from 'lucide-react'
+import { GitFork, Archive, ArchiveRestore, Copy, Pencil, Pin, PinOff, RefreshCw, SquareArrowOutUpRight } from 'lucide-react'
 import type { Session, SessionChange } from '../../../bridge/api'
 import { useFloatingState } from '../conversation/useFloatingState'
 import { Modal } from '../../ui/common'
 
 export type MenuPoint = { session: Session; origin: HTMLButtonElement; x: number; y: number }
-export type MenuAction = 'rename' | 'pin' | 'archive' | 'float' | 'closeFloat' | 'refresh' | 'copy'
-export function SessionMenu({ point, pinned, archived, busy, manage, close, run }: {
-  point: MenuPoint; pinned: boolean; archived: boolean; busy: boolean; manage: boolean
+export function menuTrigger(session:Session, menu?:(point:MenuPoint)=>void) {
+  if (!menu || session.summaryOnly) return {}
+  return {
+    'aria-haspopup':'menu' as const,
+    onContextMenu:(e:React.MouseEvent<HTMLButtonElement>)=>{
+      e.preventDefault()
+      menu({session,origin:e.currentTarget,x:e.clientX,y:e.clientY})
+    },
+    onKeyDown:(e:React.KeyboardEvent<HTMLButtonElement>)=>{
+      if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return
+      e.preventDefault()
+      const {left,bottom} = e.currentTarget.getBoundingClientRect()
+      menu({session,origin:e.currentTarget,x:left+16,y:bottom})
+    }
+  }
+}
+export type MenuAction = 'child' | 'rename' | 'pin' | 'archive' | 'float' | 'closeFloat' | 'refresh' | 'copy'
+export function SessionMenu({ point, pinned, archived, busy, manage, close, run, sharedPin }: {
+  point: MenuPoint; sharedPin: boolean; pinned: boolean; archived: boolean; busy: boolean; manage: boolean
   close: () => void; run: (action: MenuAction) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -48,14 +64,17 @@ export function SessionMenu({ point, pinned, archived, busy, manage, close, run 
         (index + items.length + (e.key === 'ArrowDown' ? 1 : -1)) % items.length
       items[to]?.focus()
     }}>
+    {!archived && manage && owned && session.workerSessionId && session.workerSessionId===session.logicalSessionId &&
+      !session.parentLogicalSessionId && !session.shadowOwnerSessionId && <button role="menuitem" disabled={busy}
+        onClick={()=>run('child')}><GitFork size={14}/>创建子任务…</button>}
     {!archived && (owned || standalone) && <button role="menuitem" disabled={busy}
       onClick={() => run('rename')}><Pencil size={14}/>重命名</button>}
     {!archived && <>
       <button role="menuitem" disabled={floating == null} onClick={() => run(floating ? 'closeFloat' : 'float')}>
         <SquareArrowOutUpRight size={14}/>{floating ? '关闭悬浮窗' : '开启悬浮窗'}</button>
       <button role="menuitem" onClick={() => run('refresh')}><RefreshCw size={14}/>刷新会话</button>
-      <button role="menuitem" onClick={() => run('pin')}>{pinned ? <PinOff size={14}/> : <Pin size={14}/>}
-        {pinned ? '取消置顶' : '在本窗口置顶'}</button>
+      <button role="menuitem" disabled={busy} onClick={() => run('pin')}>{pinned ? <PinOff size={14}/> : <Pin size={14}/>}
+        {pinned ? '取消置顶' : sharedPin ? '置顶会话' : '在本窗口置顶'}</button>
     </>}
     <button role="menuitem" onClick={() => run('copy')}><Copy size={14}/>复制名称</button>
     {owned && <button role="menuitem" disabled={busy || session.executionStatus === 'running'}

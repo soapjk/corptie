@@ -1,14 +1,27 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ExternalLink, FileText, Plus, Bookmark, FilePlus2 } from 'lucide-react'
+import { ArrowDownAZ, Bookmark, CheckCircle, ChevronLeft, Clock, ExternalLink, FilePenLine, FileText, Folder, Folders, LibraryBig, Plus, Send, FilePlus2 } from 'lucide-react'
 import type { Project } from '../../../bridge/api'
-import { documentSuffixes, isText, isHTML, previewByteLimit, previewURL, readHTML, type Resource, type ResourceFilter, type ResourceEdit, type ResourceDraft, type Version } from '../../../bridge/management'
-import { cn, Field, IconButton, Modal, Status, useLoad } from '../../ui/common'
-import { date, label, Panel, useDevicePages, type Operation } from './Panel'
+import { type Pin, previewImage, documentSuffixes, isText, isHTML, previewByteLimit, previewURL, readHTML, type Resource, type ResourceFilter, type ResourceEdit, type ResourceDraft, type Version } from '../../../bridge/management'
+import { useViewMode } from '../../app/Sidebar'
+import { cn, explain, IconButton, Modal, Status, useLoad } from '../../ui/common'
+import { date, label, PageHeading, Panel, useDevicePages, type Operation } from './Panel'
 
 import { type Device, scoped, scopeOf, rawID } from '../../../bridge/devices'
 import { DeviceBadge } from '../../ui/DeviceBadge'
 
-const filters: [ResourceFilter, string][] = [['all','全部'],['draft','草稿'],['approved','已批准'],['delivered','已交付'],['kept','已保留']]
+const clock = new Intl.DateTimeFormat('zh-CN', { hour:'2-digit', minute:'2-digit', hourCycle:'h23' })
+const day = new Intl.DateTimeFormat('zh-CN', { year:'2-digit', month:'2-digit', day:'2-digit' })
+function updatedAt(value: string | undefined, today: number, yesterday: number) {
+  const time = value ? Date.parse(value) : NaN
+  if (!Number.isFinite(time)) return '—'
+  if (time < yesterday) return day.format(time)
+  return (time >= today ? '今天 ' : '昨天 ') + clock.format(time)
+}
+
+const filters = [
+  ['all','全部',LibraryBig], ['draft','草稿',FilePenLine], ['approved','已批准',CheckCircle],
+  ['delivered','已交付',Send], ['kept','已保留',Bookmark]
+] as const
 type Props = { hosts: Device[]; active: boolean; open: (id: string) => void; operation: Operation; tabs: ReactNode }
 type Editor = { mode: 'create'; draft: ResourceDraft } | { mode: 'metadata'; item: Resource } |
   { mode: 'publish'; item: Resource; version: Version; text: string }
@@ -20,6 +33,9 @@ export function Library({ hosts, active, open, operation, tabs }: Props) {
   const [debounced, update] = useState('')
   const [status, filter] = useState<ResourceFilter>('all')
   const [selected, select] = useState('')
+  const [project, chooseProject] = useState('')
+  const [byName, sort] = useState(false)
+  const view = useViewMode('ui.resources.cards')
   const [revision, bump] = useState(0)
   type BoundEditor = { scope?: string; value: Editor }
   const [editor, edit] = useState<BoundEditor>()
@@ -28,10 +44,36 @@ export function Library({ hosts, active, open, operation, tabs }: Props) {
     const timer = setTimeout(() => update(q.trim()), 200)
     return () => clearTimeout(timer)
   }, [q])
-  const key = JSON.stringify([debounced, status, revision])
-  const page = useDevicePages<Resource>(hosts, key, (scope, cursor) => window.desktop.resources(scope, debounced, status, cursor))
-  const items = page.items.sort((a, b) => (b.row.updatedAt ?? '').localeCompare(a.row.updatedAt ?? '') || a.key.localeCompare(b.key))
-  const item = selected ? items.find(row => row.key === selected) : items[0]
+  const directory = useDevicePages<Project>(hosts, 'projects:' + revision, (scope, cursor) => window.desktop.projects(cursor, scope))
+  const target = hosts.find(host => host.scope === scopeOf(project))
+  const ordered = (target ? [target] : hosts).every(h => h.resourceNameSort || h.demo)
+  const key = JSON.stringify([debounced, status, revision, target && project, byName && ordered])
+  const page = useDevicePages<Resource>(target ? [target] : hosts, key, (scope, cursor) =>
+    window.desktop.resources(scope, debounced, status, cursor, {
+      ...(target && { projectId:rawID(project) }), sort:byName && ordered ? 'name' : 'updated'
+    }))
+  const projects = new Map<string, string>()
+  for (const { key, row, host } of directory.items)
+    projects.set(key, row.name + (hosts.length > 1 ? ' · ' + host.name : ''))
+  for (const { row, host } of page.items) {
+    if (!row.projectId || !row.projectName) continue
+    projects.set(scoped(host.scope, row.projectId), row.projectName + (hosts.length > 1 ? ' · ' + host.name : ''))
+  }
+  const selectedProject = projects.has(project) ? project : ''
+  const items = page.items.filter(({ row, host }) => !selectedProject ||
+    (row.projectId && scoped(host.scope, row.projectId) === selectedProject))
+    .sort((a, b) => (byName ? a.row.title.localeCompare(b.row.title, 'zh-CN') :
+      (b.row.updatedAt ?? '').localeCompare(a.row.updatedAt ?? '')) || a.key.localeCompare(b.key))
+  const item = items.find(row => row.key === selected)
+  const midnight = new Date()
+  const today = midnight.setHours(0, 0, 0, 0)
+  const yesterday = midnight.setDate(midnight.getDate() - 1)
+  const title = projects.get(selectedProject) ?? filters.find(([key]) => key === status)![1]
+  const order = <IconButton label={byName ? '按更新时间排序' : '按名称排序'} onClick={() => sort(!byName)}>
+    {byName ? <ArrowDownAZ size={16}/> : <Clock size={16}/>}
+  </IconButton>
+  const back = () => select('')
+  function query(value: string) { search(value); chooseProject(''); back() }
   function refresh() { bump(n => n + 1) }
   function submit(command: Command, scope?: string, saved?: Editor) {
     const host = command.mode === 'create' ? page.creators.find(d => d.scope === scopeOf(command.draft.projectId)) :
@@ -42,7 +84,7 @@ export function Library({ hosts, active, open, operation, tabs }: Props) {
       try {
         const data = command.mode === 'create' ? await window.desktop.addResource(host.scope, { ...command.draft, projectId: rawID(command.draft.projectId) })
           : await window.desktop.editResource(host.scope, command.change)
-        if (command.mode === 'create') { filter('all'); search(''); update('') }
+        if (command.mode === 'create') { filter('all'); query(''); update('') }
         select(scoped(host.scope, data.resource.id))
         if (saved) recover(undefined)
         return command.mode === 'create' ? '已创建草稿' : ({ metadata: '已更新交付物', keep: '已保留此版本', unkeep: '已取消保留', publish: '已发布新草稿版本' })[command.change.action]
@@ -52,61 +94,107 @@ export function Library({ hosts, active, open, operation, tabs }: Props) {
       }
     }, refresh)
   }
-  return <Panel name="资源管理" refresh={refresh} tools={page.creators.length > 0 &&
-      <IconButton label="新建交付物" disabled={operation.busy || !!recovery} onClick={() => edit({ value: newDraft() })}><Plus size={16}/></IconButton>} navigation={<>
-    {tabs}
-    <Field label="搜索交付物" value={q} onChange={search}/>
-    <select className="manage-filter" aria-label="交付物状态" value={status} onChange={e => filter(e.target.value as ResourceFilter)}>
-      {filters.map(([value,title]) => <option key={value} value={value}>{title}</option>)}
-    </select>
-    {recovery && <button disabled={operation.busy} onClick={() => edit(recovery)}>继续编辑未保存的内容</button>}
-    <div className="scroller">
-      {items.map(({key, row, host}) => <button key={key} className={cn('nav-row document-row', key === item?.key && 'selected')}
-        aria-pressed={key === item?.key} onClick={() => select(key)}>
-        <FileText size={16}/>{!host.local && <DeviceBadge id={host.id} icon={host.deviceIcon} side={16}/>}<span className="clip"><strong className="clip">{row.title}</strong>
-          <small className="clip">{row.projectName} · v{row.currentVersion}</small></span></button>)}
-      {page.value && !page.items.length && <p className="no-rows">{debounced ? '没有匹配的交付物' : '暂无交付物'}</p>}
-      {page.footer}
-    </div>
-  </>}>
+  return <Panel tab="resources" refresh={refresh} view={!item ? view : undefined}
+    search={{ label:'搜索交付物', value:q, onChange:query }}
+    tools={page.creators.length > 0 && <IconButton label="新建交付物" disabled={operation.busy || !!recovery}
+      onClick={() => edit({ value: newDraft() })}><Plus size={16}/></IconButton>}
+    navigation={<>
+      {tabs}
+      {recovery && <button disabled={operation.busy} onClick={() => edit(recovery)}>继续编辑未保存的内容</button>}
+      {item ? <>
+        <div className="reading-tools">
+          <button aria-label="返回资源库" onClick={back}><ChevronLeft size={14}/><span className="clip">{title}</span></button>{order}
+        </div>
+        <div className="scroller" onKeyDown={e => { if (e.key === 'Escape') back() }}>
+          {items.map(({ key, row, host }) => <button key={key} className="nav-row document-row"
+            aria-pressed={key === item.key} onClick={() => select(key)}>
+            <FileText size={18}/>{!host.local && !host.demo && <DeviceBadge id={host.id} icon={host.deviceIcon} side={16}/>}
+            <span className="clip"><strong className="clip">{row.title}</strong>
+              <small className="clip">{row.projectName || host.name} · v{row.currentVersion}</small></span>
+          </button>)}
+          {page.footer}
+        </div>
+      </> : <div className="scroller categories">
+        <h3>资源库</h3>
+        {filters.map(([value, name, Icon]) => <button key={value} className="nav-row" aria-pressed={status === value}
+          onClick={() => { filter(value); chooseProject(''); back() }}><Icon size={16}/>{name}</button>)}
+        <h3>项目</h3>
+        <button className="nav-row" aria-pressed={!selectedProject} onClick={() => chooseProject('')}><Folders size={16}/>全部项目</button>
+        {[...projects].map(([id, name]) => <button className="nav-row" key={id} aria-pressed={selectedProject === id}
+          onClick={() => chooseProject(id)}><Folder size={16}/><span className="clip">{name}</span></button>)}
+        {directory.footer}
+      </div>}
+    </>}>
     {item ? <ResourceView scope={item.host.scope} active={active} key={JSON.stringify([key,item.key])} id={item.row.id}
-      open={id => open(scoped(item.host.scope, id))} refresh={refresh} busy={operation.busy}
+      open={id => open(scoped(item.host.scope, id))} refresh={refresh} busy={operation.busy} back={back}
       edit={value => edit({ scope: item.host.scope, value })} recovering={!!recovery}
       keep={change => submit({ mode: 'edit', change }, item.host.scope)}/> :
-      page.value && <div className="empty"><FileText size={26}/><p>{items.length ? '请选择交付物' : q || status !== 'all' ? '没有符合条件的交付物' : '暂无交付物'}</p></div>}
+      <>
+        <PageHeading title={title} icon={<LibraryBig size={16}/>}>{order}</PageHeading>
+        {byName && !ordered && <p className="caption">部分主机只支持按更新时间分页，名称排序仅适用于已加载的资源。</p>}
+        <div className={cn('resource-catalog', view.cards && 'cards')}>
+          {!view.cards && !!items.length && <div className="resource-columns" aria-hidden="true">
+            <span>名称</span><span className="resource-project">项目</span><span>版本</span><span className="resource-time">更新时间</span>
+          </div>}
+          {items.map(({ key, row, host }) => <button key={key} className="catalog-row" onClick={() => select(key)}>
+            <span className="resource-name"><FileText size={20}/>
+              <span className="clip"><strong className="clip" title={row.title}>{row.title}</strong>
+                <small className="clip">{hosts.length > 1 && host.name + ' · '}{row.summary || row.projectName || label(row.status)}</small>
+              </span>
+            </span>
+            <span className="resource-project clip">{row.projectName || (row.projectId ? '—' : '会话资源')}</span>
+            <span>v{row.currentVersion}</span>
+            <time className="resource-time clip" dateTime={row.updatedAt}>{updatedAt(row.updatedAt, today, yesterday)}</time>
+          </button>)}
+        </div>
+        {page.footer}
+        {page.value && !items.length && <div className="empty"><FileText size={26}/>
+          <p>{q || status !== 'all' ? '没有符合条件的交付物' : '暂无交付物'}</p>
+          {q && <button onClick={() => query('')}>清空搜索</button>}</div>}
+      </>}
     {editor && <ResourceEditor editor={editor.value} hosts={page.creators}
       available={!editor.scope || hosts.some(h => h.scope === editor.scope && !h.readOnly)}
       submit={(command, saved) => submit(command, editor.scope, saved)} close={() => { edit(undefined); recover(undefined) }}/>}
   </Panel>
 }
 
-function ResourceView({ scope, active, id, open, refresh, edit, keep, busy, recovering }: {
-  scope: string; active: boolean; id: string; open: (id: string) => void; refresh: () => void; edit: (editor: Editor) => void
+function ResourceView({ scope, active, id, open, back, refresh, edit, keep, busy, recovering }: {
+  scope: string; active: boolean; id: string; back: () => void; open: (id: string) => void; refresh: () => void; edit: (editor: Editor) => void
   keep: (input: ResourceEdit) => void; busy: boolean; recovering: boolean
 }) {
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
   const [chosen, choose] = useState<number>()
   const [preview, show] = useState(false)
-  const { value, error } = useLoad(() => window.desktop.resource(scope, id), id)
-  if (!value) return <Status error={error} retry={refresh}/>
+  const [history, browse] = useState<number[]>([])
+  const before = history.at(-1)
+  const { value, error } = useLoad(() => window.desktop.resource(scope, id, undefined, before), JSON.stringify([scope,id,before]))
+  function jump(pages:number[]) {
+    choose(undefined)
+    show(false)
+    setNotice('')
+    browse(pages)
+  }
+  const heading = <PageHeading title={value?.resource.title ?? '交付物'}
+    icon={<IconButton label="返回资源列表" onClick={back}><ChevronLeft size={16}/></IconButton>}/>
+  if (!value) return <>{heading}<Status error={error} retry={refresh}/></>
   const { resource: item, versions } = value
-  const version = versions.find(v => v.version === (chosen ?? item.currentVersion))
+  const version = versions.find(v => v.version === (chosen ?? (before ? versions[0]?.version : item.currentVersion)))
   const can = (action: string) => item.capabilities.includes(action)
   async function save(intent: 'save' | 'open') {
     if (!version || saving) return
     setSaving(true)
     setNotice('')
     try {
-      const result = await window.desktop.exportVersion(scope, id, version.version, item.revision, intent)
+      const result = await window.desktop.exportVersion(scope, id, version.version, item.revision, intent,
+        {id,version:version.version,hash:version.contentHash})
       if (result === 'openFailed') setNotice('副本已保存，未能使用系统 App 打开。')
       else if (result !== 'canceled') setNotice('已导出 v' + version.version)
     } catch { setNotice('导出未完成，请检查连接和文件权限后重试。') }
     finally { setSaving(false) }
   }
   const html = !!version && can('read') && isHTML(version.mimeType) && version.byteLength > 0 && version.byteLength <= previewByteLimit
-  return <div className={cn('settings-body', html && 'html-document')}>
-    <h1>{item.title}</h1>
+  return <>{heading}<div className={cn('settings-body', html && 'html-document')}>
     <div className="group">
       <section><FileText size={18}/><div><strong>{item.projectName || '交付物'} · {label(item.status)}</strong>
         <span>更新于 {date(item.updatedAt)}</span></div>
@@ -119,6 +207,13 @@ function ResourceView({ scope, active, id, open, refresh, edit, keep, busy, reco
       </button>}
     </div>
     <h3 className="subheading">版本记录</h3>
+    {(before || value.nextBeforeVersion) && <div className="reading-tools">
+      {history.length > 1 && <button disabled={saving || busy} onClick={() => jump([])}>回到最新版本</button>}
+      {before && <button disabled={saving || busy} onClick={() => jump(history.slice(0,-1))}>较新版本</button>}
+      {versions.length > 0 && <span>v{versions[0].version} – v{versions.at(-1)!.version}</span>}
+      {value.nextBeforeVersion && <button disabled={saving || busy}
+        onClick={() => jump([...history,value.nextBeforeVersion!])}>更早版本</button>}
+    </div>}
     {version ? <>
       <div className="group"><section>
         <select className="version-choice" disabled={saving} aria-label="交付物版本" value={version.version}
@@ -136,17 +231,61 @@ function ResourceView({ scope, active, id, open, refresh, edit, keep, busy, reco
           <Bookmark size={13} fill={version.isKept ? 'currentColor' : 'none'}/>{version.isKept ? '取消保留' : '保留版本'}</button>}
       </section></div>
       {notice && <p role="status" className="caption">{notice}</p>}
-      {value.versionsTruncated && <p className="caption">仅列出最近 100 个版本。</p>}
+      {value.versionsTruncated && !value.nextBeforeVersion && <p className="caption">当前主机只提供最近 100 个版本，可从消息里的固定版本链接打开早期记录。</p>}
       {can('read') && isText(version.mimeType) ? preview || html ?
         <TextPreview scope={scope} key={version.version} item={item} version={version} edit={edit} html={html} active={active}
           canPublish={!busy && !recovering && can('publish') && version.version === item.currentVersion}/> :
         <button className="preview-btn" onClick={() => show(true)}>预览此版本</button> :
-        <p className="caption">当前版本不支持文本预览。</p>}
+        can('read') && previewImage(version) ? preview && active ?
+          <ImagePreview key={version.version} scope={scope} title={item.title} pin={{id, version:version.version, hash:version.contentHash}}/> :
+          <button className="preview-btn" onClick={() => show(true)}>预览图片</button> :
+          <p className="caption">此版本暂不支持预览。</p>}
     </> : <p className="caption">此版本暂不可用，请刷新。</p>}
-  </div>
+  </div></>
 }
 
-function TextPreview({ scope, item, version, canPublish, edit, html, active }: {
+export function PinnedResource({ scope, pin, close }: { scope: string; pin: Pin; close: () => void }) {
+  const [revision, retry] = useState(0)
+  const [busy, working] = useState(false)
+  const [notice, note] = useState('')
+  const { value, error } = useLoad(() => window.desktop.resource(scope, pin.id, pin), JSON.stringify([scope, pin, revision]))
+  const item = value?.resource
+  const selected = value?.versions.find(v => v.version === pin.version)
+  async function save(intent: 'save' | 'open') {
+    if (!item || !selected || busy) return
+    working(true)
+    try {
+      const state = await window.desktop.exportVersion(scope, pin.id, pin.version, item.revision, intent, pin)
+      note(state === 'canceled' ? '' : state === 'openFailed' ? '已保存，未能打开。' : '已导出 v' + pin.version)
+    } catch (e) { note(explain(e)) } finally { working(false) }
+  }
+  return <Modal label={(item?.title || '交付物') + ' · v' + pin.version} close={close}>
+    <div className="pinned-resource">{item && selected ? <>
+      <p className="caption">{[item.projectName, item.sourceTitle, selected.mimeType, selected.byteLength + ' B'].filter(Boolean).join(' · ')}</p>
+      {isText(selected.mimeType) ? <TextPreview item={item} scope={scope} referenceId={pin.referenceId}
+        version={selected} canPublish={false} edit={() => {}} html={isHTML(selected.mimeType) && selected.byteLength <= previewByteLimit} active/> :
+        previewImage(selected) ? <ImagePreview scope={scope} pin={pin} title={item.title}/> :
+        <p>请保存此版本后在系统应用中查看。</p>}
+      <footer>{item.capabilities.includes('export') && <>
+        <button disabled={busy} onClick={() => void save('save')}>保存此版本…</button>
+        {documentSuffixes(selected.mimeType) && <button disabled={busy} onClick={() => void save('open')}>保存并打开…</button>}
+      </>}<button onClick={close}>返回会话</button></footer>
+      {notice && <p role="status">{notice}</p>}
+    </> : <Status error={error} retry={() => retry(v => v + 1)}/>}</div>
+  </Modal>
+}
+
+function ImagePreview({scope,pin,title}:{scope:string;pin:Pin;title:string}) {
+  const [attempt,retry] = useState(0)
+  const [failed,fail] = useState(false)
+  const {value,error} = useLoad(() => window.desktop.resourceImage(scope,pin),JSON.stringify([scope,pin,attempt]))
+  if (!value || failed) return <Status error={failed ? '无法解码图片，请保存后查看。' : error}
+    retry={() => { fail(false); retry(n => n + 1) }}/>
+  return <img className="resource-image" alt={title} src={value} decoding="async" onError={() => fail(true)}/>
+}
+
+function TextPreview({ scope, item, version, canPublish, edit, html, active, referenceId }: {
+  referenceId?: string
   scope: string; item: Resource; version: Version; canPublish: boolean; edit: (editor: Editor) => void; html: boolean; active: boolean
 }) {
   const [readId] = useState(() => crypto.randomUUID())
@@ -154,7 +293,7 @@ function TextPreview({ scope, item, version, canPublish, edit, html, active }: {
   const [revision, retry] = useState(0)
   const [source, showSource] = useState(false)
   const { value, error } = useLoad(isCurrent => {
-    const pin = { id: item.id, version: version.version, hash: version.contentHash }
+    const pin = { id: item.id, version: version.version, hash: version.contentHash, referenceId }
     const read = (position: number) => window.desktop.readVersion(scope, pin, position, readId)
     return html ? readHTML(version, read, isCurrent) : read(offset)
   }, offset + ':' + revision)

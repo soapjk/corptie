@@ -1,4 +1,4 @@
-import { validPermissions } from "../contracts/sessionPermissions.mjs";
+import { sessionPermissionRevision, validPermissions } from "../contracts/sessionPermissions.mjs";
 import { validAttachmentName } from "./conversationFile.mjs";
 import { messageVoiceReferences } from "./voiceClip.mjs";
 import { attachmentPin, expectedImagePin } from "./attachmentPin.mjs";
@@ -63,7 +63,7 @@ export class ClientSessionAPI {
   constructor({
     holdLiveInterrupt = null, warmMessageSession = null, liveToolItems = null, fork = null, preparations = null,
     engineSettings = null, settingsReady = () => true, foundationSettings = null, providerSettings = null, managementSettings = null, chatManagement = null, chatCreation = null,
-    searchPage = null, withdrawUserMessage = null, manageTurnChanges = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null,
+    searchPage = null, withdrawUserMessage = null, manageTurnChanges = null, supportsTurnChanges = () => false, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null,
     quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null,
     store, readWindow, send, stop, actions, resolveSession = id => id,
     readSession = null, composer = null, images = null, audio = null, files = null, schedule = null,
@@ -84,6 +84,7 @@ export class ClientSessionAPI {
     this.deleteUserMessage = deleteUserMessage;
     this.withdrawUserMessage = withdrawUserMessage;
     this.manageTurnChanges = manageTurnChanges;
+    this.supportsTurnChanges = supportsTurnChanges;
     this.cancelQueuedMessageHandler = cancelQueuedMessage;
     this.setMessageQueuePausedHandler = setMessageQueuePaused;
     this.admitReliableMessage = admitReliableMessage;
@@ -167,7 +168,7 @@ export class ClientSessionAPI {
   async ownerOperation(identity, id, resource, action, input, authenticate) {
     if (!isTrustedClient(identity)) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
     if (!resource || resource.length > 512 || /[\/\\\x00-\x1f]/.test(resource)) throw deviceError("INVALID_RESOURCE_ID", 400);
-    const { sessionId, logicalSessionId, routingVersion } = await this.session(id);
+    const { sessionId, logicalSessionId, routingVersion, session } = await this.session(id);
     const authorize = () => {
       if (!sameSessionOwner(identity, authenticate())) throw deviceError("DEVICE_AUTH_CHANGED", 403);
     };
@@ -182,12 +183,37 @@ export class ClientSessionAPI {
     }
     authorize();
     if (action === "withdraw" && this.withdrawUserMessage) return this.withdrawUserMessage(sessionId, resource);
-    if (!["review", "undo"].includes(action) || !this.manageTurnChanges) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-    if (!input || Object.keys(input).length !== 1 || !Number.isSafeInteger(input.expectedRoutingVersion)
+    const compare=action==="compare-reviewed";
+    const localCompare=identity.desktopOwner===true && !identity.sshWorkspace && !identity.pairedDevice && !identity.cloudWorkspace;
+    if (compare && !localCompare) throw deviceError("LOCAL_USER_REQUIRED",403);
+    if (compare && (!input || !["vscode","beyond-compare"].includes(input.tool) || input.confirmed!==true ||
+        !Number.isSafeInteger(input.fileIndex) || input.fileIndex<0 || input.fileIndex>=200))
+      throw deviceError("INVALID_INPUT",400);
+    const inline = action === "preview" || action === "undo-reviewed" || compare;
+    const undo = action === "undo-reviewed";
+    if (!this.manageTurnChanges || (inline ? !this.supportsTurnChanges(session.external?.provider) : !["review", "undo"].includes(action)))
+      throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+    if (!input || Object.keys(input).length !== (compare ? 5 : undo ? 2 : 1) || !Number.isSafeInteger(input.expectedRoutingVersion)
         || input.expectedRoutingVersion !== routingVersion || !logicalSessionId) throw deviceError("STALE_SESSION_ROUTE", 409);
-    const result = await this.manageTurnChanges(sessionId, resource, action,
-      { source: "device", expectedLogicalSessionId: logicalSessionId, expectedRoutingVersion: routingVersion });
+    if ((undo || compare) && (typeof input.expectedChangeRevision !== "string" || !/^[a-f0-9]{64}$/.test(input.expectedChangeRevision)))
+      throw deviceError("INVALID_CHANGE_REVISION", 400);
+    const result = await this.manageTurnChanges(sessionId, resource, inline ? (undo ? "undo" : "review") : action,
+      { source: "device", expectedLogicalSessionId: logicalSessionId, expectedRoutingVersion: routingVersion,
+        ...(inline && { inline: true, authorize }), ...((undo || compare) && { expectedChangeRevision: input.expectedChangeRevision }),
+        ...(compare && { localComparison:{tool:input.tool,fileIndex:input.fileIndex} }) });
+    authorize();
     if (result?.ok !== true) throw deviceError("TURN_CHANGES_FAILED", 409);
+    if (compare) {
+      if (result.tool!==input.tool) throw deviceError("TURN_CHANGES_FAILED",409);
+      return {schemaVersion:1,turnId:resource,action,tool:result.tool,fileIndex:input.fileIndex};
+    }
+    if (inline && !undo) {
+      if (!result.preview) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+      const { changeRevision, paths, diff, truncated, historical } = result.preview;
+      return { schemaVersion: 1, turnId: resource, action, changeRevision, paths, diff, truncated, historical,
+        undoAvailable:result.preview.undoAvailable===true,
+        ...(localCompare && result.preview.comparisonAvailable===true && {comparisonAvailable:true}) };
+    }
     return { schemaVersion: 1, turnId: resource, action, tool: result.tool ?? null };
   }
 
@@ -295,6 +321,47 @@ export class ClientSessionAPI {
   }
 
   search(_identity, query) { return this.searchPage ? this.searchPage(query) : unifiedSearch(this.store, query); }
+
+  async workspaceHistory(identity, id, query, authenticate) {
+    if (!isTrustedClient(identity)) throw deviceError("CAPABILITY_UNAVAILABLE",403);
+    const {sessionId,logicalSessionId} = await this.session(id);
+    if (!logicalSessionId || typeof this.store.readClientBindingSnapshot!=="function" ||
+        typeof this.store.readClientSessionWorkspaceInventory!=="function") throw deviceError("CAPABILITY_UNSUPPORTED",409);
+    if ([...query].some(([k,v])=>!["binding","before"].includes(k) || query.getAll(k).length!==1 ||
+        !v || v.length>512 || /[\\/\x00-\x1f]/.test(v))) throw deviceError("INVALID_QUERY",400);
+    const bindingId = query.get("binding");
+    const before = query.get("before");
+    const authorize = () => {
+      if (!sameSessionOwner(identity,authenticate())) throw deviceError("DEVICE_AUTH_CHANGED",403);
+    };
+    const header = {schemaVersion:1,logicalSessionId,readOnly:true};
+    if (!bindingId) {
+      const data = await this.store.readClientSessionWorkspaceInventory(logicalSessionId);
+      authorize();
+      if (data?.logicalSession?.logicalSessionId!==logicalSessionId || data.logicalSession.legacySessionId!==sessionId)
+        throw deviceError("SESSION_NOT_AVAILABLE",404);
+      const rows = data.history.filter(row=>row.readOnly===true && row.state!=="active" &&
+        row.bindingId!==data.logicalSession.activeBinding?.bindingId);
+      const end = before ? rows.findIndex(row=>row.bindingId===before) : rows.length;
+      if (end<0) throw deviceError("ANCHOR_NOT_FOUND",409);
+      const history = rows.slice(Math.max(0,end-40),end).reverse().map(({bindingId,providerId,branchName,availability,createdAt})=>
+        ({bindingId,providerId,branchName,availability,createdAt}));
+      return {...header,history,nextBefore:end>40 ? history.at(-1).bindingId : null};
+    }
+    const data = await this.store.readClientBindingSnapshot(sessionId,logicalSessionId,bindingId,{before});
+    authorize();
+    if (data?.bindingId!==bindingId) throw deviceError("SESSION_BINDING_NOT_FOUND",404);
+    const rows = data.items.slice(-40).map(publicClientMessage);
+    let bytes=0, start=rows.length;
+    while (start>0) {
+      const size=Buffer.byteLength(JSON.stringify(rows[start-1]))+1;
+      if (start<rows.length && bytes+size>128*1024) break;
+      bytes+=size;
+      start--;
+    }
+    const items=rows.slice(start);
+    return {...header,bindingId,items,nextBefore:data.items.length>items.length ? items[0].id : null};
+  }
 
   async messages(identity, sessionId, query) {
     sessionId = (await this.session(sessionId)).sessionId;
@@ -623,7 +690,7 @@ export class ClientSessionAPI {
       lastReadMessageSequence: Number(receipt?.lastReadMessageSequence ?? 0) };
   }
 
-  async capabilities(identity, sessionId, { workspace = false } = {}) {
+  async capabilities(identity, sessionId, { workspace = false, ownerWrites = false } = {}) {
     const includeWorkspace = workspace && isTrustedClient(identity) && Boolean(this.composer?.providers);
     const resolved = await this.session(sessionId, includeWorkspace ? { includeRoleName: true } : undefined);
     sessionId = resolved.sessionId;
@@ -640,6 +707,13 @@ export class ClientSessionAPI {
     return { schemaVersion: 1, sessionId,
       ...(includeWorkspace && { workspace: this.workspaceConfiguration(resolved, actions) }),
       routingVersion: resolved.routingVersion ?? null,
+      ...(ownerWrites && isTrustedClient(identity) && resolved.logicalSessionId && Number.isSafeInteger(resolved.routingVersion)
+        && !resolved.session.shadowOwnerSessionId && !["coordinationShadow", "temporaryProcessing"].includes(resolved.session.sessionPurpose)
+        && this.composer?.writable && this.composer.updatePermissions && resolved.session.external?.provider
+        && this.composer.supportsPermissions?.(resolved.session.external.provider) && {
+          permissionControl: { mode: identity.pairedDevice ? "preset" : "custom",
+            revision: sessionPermissionRevision(resolved.session) }
+        }),
       sandbox: resolved.session.external?.sandbox ?? null,
       approvalPolicy: resolved.session.external?.approvalPolicy ?? null,
       providerId: resolved.session.external?.provider ?? null,
@@ -660,6 +734,13 @@ export class ClientSessionAPI {
       cancelQueuedMessage: Boolean(this.cancelQueuedMessageHandler),
       messageQueue: Boolean(this.setMessageQueuePausedHandler && this.cancelQueuedMessageHandler),
       deleteUnreceivedMessage: Boolean(this.deleteUserMessage),
+      ...(isTrustedClient(identity) && resolved.logicalSessionId && this.store.readClientBindingSnapshot &&
+        this.store.readClientSessionWorkspaceInventory && { workspaceHistory:true }),
+      ...(ownerWrites && isTrustedClient(identity) && {
+        withdrawUnreceivedMessage: Boolean(this.withdrawUserMessage),
+        inlineTurnChanges: Boolean(resolved.logicalSessionId && Number.isSafeInteger(resolved.routingVersion)
+          && this.manageTurnChanges && this.supportsTurnChanges(resolved.session.external?.provider))
+      }),
       sendImages: sendImages,
       sendAudio,
       sendFiles,
@@ -784,16 +865,22 @@ export class ClientSessionAPI {
         if (["coordinationShadow", "temporaryProcessing"].includes(session.sessionPurpose))
           throw deviceError("SESSION_KIND_UNSUPPORTED", 409);
         const { permissions, expectedRoutingVersion } = input;
-        if (Object.keys(input).length !== 2 || !validPermissions(permissions))
+        const guarded = Object.hasOwn(input, "expectedPermissionRevision");
+        if (Object.keys(input).length !== (guarded ? 3 : 2) || !validPermissions(permissions, { presetOnly: identity.pairedDevice === true }))
           throw deviceError("INVALID_CONFIGURATION", 400);
         if (id !== resolved.logicalSessionId || !Number.isSafeInteger(expectedRoutingVersion)
             || expectedRoutingVersion !== resolved.routingVersion) throw deviceError("STALE_SESSION_ROUTE", 409);
+        if (guarded) {
+          if (session.shadowOwnerSessionId || ["coordinationShadow", "temporaryProcessing"].includes(session.sessionPurpose)
+              || !this.composer.supportsPermissions?.(session.external?.provider)) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+          if (input.expectedPermissionRevision !== sessionPermissionRevision(session)) throw deviceError("SESSION_PERMISSIONS_CHANGED", 409);
+        }
         const fresh = authenticate();
         if (!sameSessionOwner(identity, fresh)) {
           throw deviceError("DEVICE_AUTH_CHANGED", 403);
         }
         return this.applyPermissions({ schemaVersion: 1, logicalSessionId: id, sessionId, routingVersion: expectedRoutingVersion },
-          permissions);
+          permissions, input.expectedPermissionRevision);
       }
       const keys = Object.keys(input).filter(key => key !== "expectedRoutingVersion");
       if (keys.length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
@@ -926,9 +1013,10 @@ export class ClientSessionAPI {
     return { ...target, providerId: value.providerId, status: result.status };
   }
 
-  async applyPermissions(target, { sandbox, approvalPolicy }) {
+  async applyPermissions(target, { sandbox, approvalPolicy }, expectedPermissionRevision) {
     await this.composer.updatePermissions(target.sessionId, { sandbox, approvalPolicy }, {
-      expectedLogicalSessionId: target.logicalSessionId, expectedRoutingVersion: target.routingVersion
+      expectedLogicalSessionId: target.logicalSessionId, expectedRoutingVersion: target.routingVersion,
+      ...(expectedPermissionRevision && { expectedPermissionRevision })
     });
     return { ...target, sandbox, approvalPolicy };
   }
@@ -1079,7 +1167,10 @@ export class ClientSessionAPI {
       const schedule = input.schedule;
       if (!this.schedule) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
       if (!schedule || Array.isArray(schedule) || typeof schedule !== "object" || images.length || mentions.length
-        || Object.keys(schedule).some(key => !["runAt", "expiresAt", "intervalSeconds"].includes(key))
+        || Object.keys(schedule).some(key => !["runAt", "expiresAt", "intervalSeconds", "name", "timezone", "missedPolicy"].includes(key))
+        || ("name" in schedule && (typeof schedule.name !== "string" || !schedule.name.trim() || schedule.name.length > 80))
+        || ("timezone" in schedule && (typeof schedule.timezone !== "string" || !schedule.timezone.trim() || schedule.timezone.length > 128))
+        || ("missedPolicy" in schedule && !["skip", "coalesce_once"].includes(schedule.missedPolicy))
         || typeof schedule.runAt !== "string" || !Number.isFinite(Date.parse(schedule.runAt))
         || (schedule.expiresAt != null && (typeof schedule.expiresAt !== "string"
           || !Number.isFinite(Date.parse(schedule.expiresAt)) || Date.parse(schedule.expiresAt) <= Date.parse(schedule.runAt)))

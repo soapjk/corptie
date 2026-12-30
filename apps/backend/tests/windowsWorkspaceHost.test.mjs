@@ -206,6 +206,30 @@ test("offline revocation respects the owner lock, preserves admin credentials an
   await assert.rejects(readFile(join(f.directory, "access.sqlite")), { code: "ENOENT" });
 });
 
+test("offline revocation after Windows relocation only mutates the selected data root", async t => {
+  const { cp, writeFile } = await import("node:fs/promises");
+  const f = await setup(t);
+  const id = await f.start();
+  const key = grant();
+  const target = { gatewayId: key.gatewayId, deviceId: key.deviceId };
+  assert.equal(JSON.parse(await f.exchange(windowsHostHeader(id, "enroll", key))).status, 200);
+  await f.stop();
+  const original = await readFile(join(f.devices,"devices.json"));
+  const path = join(f.directory,"CorptieData","Data");
+  await mkdir(join(path,"database"),{recursive:true});
+  await writeFile(join(path,"database","corptie.sqlite"),"fixture");
+  await cp(f.devices,join(path,"client-devices"),{recursive:true});
+  const [root] = await captureHostRoots([path]);
+  await writeFile(join(f.layout.dataRoot,"data-root.json"),JSON.stringify({
+    schemaVersion:1, operationId:"data_root_migration:"+randomUUID(),
+    dataRoot:path, windowsIdentity:root.identity
+  }));
+  assert.equal((await f.manage("grants")).body.length,1);
+  assert.equal((await f.manage("revoke",target)).body.revoked,true);
+  assert.equal((await f.manage("grants")).body.length,0);
+  assert.deepEqual(await readFile(join(f.devices,"devices.json")),original);
+});
+
 test("changing the root set keeps the backend and account identity but invalidates execution grants", async t => {
   const f = await setup(t);
   const roots = await captureHostRoots([f.repo, f.other, f.repo]);

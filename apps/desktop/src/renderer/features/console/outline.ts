@@ -3,7 +3,7 @@ import { rawID, scoped, scopeOf } from '../../../bridge/devices'
 
 export type Order = 'standard' | 'updated' | 'name'
 export type Mode = 'groups' | 'list' | 'cards'
-export type ChatBot = { id: string; name: string; deviceName?: string; deviceId?: string; deviceIcon?: string }
+export type ChatBot = { avatarReference?:string; id: string; name: string; deviceName?: string; deviceId?: string; deviceIcon?: string }
 export function chatGroups(chats: Session[], bots: ChatBot[], archived: boolean) {
   const available = new Map(bots.map(bot => [bot.id, bot]))
   const groups = new Map<string, { id: string; name: string; deviceName?: string; bot?: ChatBot; rows: Session[] }>()

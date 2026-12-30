@@ -128,13 +128,17 @@ export class Connection {
   async put(path: string, body: unknown) {
     return this.read(path, body, await this.access(), bytes => JSON.parse(bytes.toString('utf8')) as unknown, false, 'PUT')
   }
+  async deleteUnreceived(session: string, message: string) {
+    const path = 'sessions/' + encodeURIComponent(session) + '/messages/' + encodeURIComponent(message)
+    return this.read(path, undefined, await this.access(), bytes => JSON.parse(bytes.toString('utf8')) as unknown, false, 'DELETE')
+  }
   private read<T>(path: string, body: unknown, access: string | undefined,
-    decode: (bytes: Buffer, type: string) => T, format: boolean | 'image' | 'audio' | 'document' = false, method?: 'PUT'): Promise<T> {
+    decode: (bytes: Buffer, type: string) => T, format: boolean | 'image' | 'audio' | 'document' = false, method?: 'PUT' | 'DELETE'): Promise<T> {
     if (this.relay && !this.relay.grant.principalId && (body !== undefined || !path.startsWith('projects?')))
       throw new Error('CAPABILITY_UNSUPPORTED')
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
     return new Promise((resolve, reject) => {
-      const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(20000)])
+      const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(/^settings\/local\/(form|scan|preview|install|maintain|bot-options|bot-create)$/.test(path) ? 140000 : 20000)])
       const verb = method ?? (payload ? 'POST' : 'GET')
       const headers: Record<string,string> = { ...this.principalHeader, Accept: format === 'document' ? '*/*' : format === 'audio' ? 'audio/wav' : format ? 'image/png,image/jpeg,image/webp,image/gif' : 'application/json',
         ...(payload && { 'Content-Type': 'application/json' }),

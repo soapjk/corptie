@@ -1,9 +1,31 @@
 .manage {height:100%;display:grid;grid-template-columns:min(var(--sidebar), 100% - 360px) 0 minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
-.manage aside {grid-column:1;min-width:0;background:var(--column);border-right:1px solid var(--line);padding:0 12px}
+.manage>aside {grid-column:1;min-width:0;padding:70px 10px 0}
+.manage>aside>.scroller {padding-inline:6px}
+.manage>aside>:not(.scroller) {flex:none}
+.manage>aside .device-notice {max-height:72px}
+.manage>aside .categories {padding-top:16px}
+.categories h3 {margin:0 0 8px 6px;font-weight:500;font-size:12px;color:var(--soft)}
+.categories>h3:not(:first-child) {border-top:1px solid var(--line);padding-top:15px;margin-top:15px}
+.settings-categories section {margin-top:12px}
+.settings-categories section+section {margin-top:18px}
+.settings-categories h3 {margin-left:0}
+.settings-categories .nav-row {margin-bottom:4px}
 :is(.manage aside,.panel-picker) :is(.filter,.segmented) {margin:0 0 12px}
 :is(.manage aside,.panel-picker) .segmented button {padding-inline:5px}
-.manage>.boundary {grid-column:2;grid-row:1}
-.manage main {grid-column:3;grid-row:1;overflow:auto;container-type:inline-size;min-width:0}
+.manage main {grid-column:3;grid-row:1;overflow:auto;container-type:inline-size;min-width:0;scroll-padding-block-start:var(--title)}
+.page-heading {position:sticky;top:0;justify-content:flex-start;padding:2px var(--window-end) 22px 16px;
+  z-index:3;gap:8px;background:var(--canvas)}
+.page-heading h1 {font-size:14px;font-weight:500;flex:1}
+.page-heading>svg {color:var(--soft)}
+.shell.collapsed .page-heading {padding-right:16px;-webkit-app-region:no-drag}
+.manage main>.empty {text-align:center;overflow-wrap:anywhere;padding-inline:16px}
+.page-heading~.empty {height:auto;min-height:55%;margin:12px auto}
+.shell:has(>.view-mode:not([hidden])) .page:not([hidden]) .page-heading {height:80px;padding-bottom:48px;border-bottom:1px solid var(--line)}
+.shell:has(>.view-mode:not([hidden])) .page:not([hidden]) main {scroll-padding-block-start:80px}
+.shell .view-mode {position:absolute;z-index:5;right:20px;top:40px;width:132px;-webkit-app-region:no-drag}
+.collapsed .view-mode {top:calc(var(--chrome) + 40px)}
+.shell .view-mode button {padding:3px 4px}
+
 .preference-form {display:grid;min-width:0;gap:12px;border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0;background:var(--column)}
 .preference-form label:not(.navigation-labels) {display:grid;gap:6px;min-width:0}
 .preference-form input:not([type=checkbox]),.preference-form textarea,.memory-row textarea {width:100%;min-width:0;padding:8px;border:1px solid var(--line);border-radius:6px;color:inherit;background:transparent;font:inherit}
@@ -14,11 +36,11 @@
 .ability-option {display:flex;align-items:center;gap:6px;min-height:28px;padding:3px;border-radius:5px;cursor:pointer}
 .ability-option>span {flex:1;min-width:0;overflow-wrap:anywhere}
 .ability-option input {flex:none}
-.settings-body {max-width:800px;padding:0 30px 42px;margin:0 auto}
-.settings-body h1 {min-height:42px;font-size:16px;padding:10px 0;margin:0 0 8px;overflow-wrap:anywhere;-webkit-app-region:drag}
+.settings-body {max-width:760px;padding:20px 20px 42px;margin:0 auto}
+.settings-body .group:first-child {margin-top:0}
 .settings-body .caption,.settings-body>.warning {margin:12px 5px}
-.group {border:1px solid var(--line);background:var(--column);border-radius:14px;overflow:hidden}
-.group :is(section,.action-row) {display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:15px 18px}
+.group {border:1px solid var(--line);background:var(--column);border-radius:11px;overflow:hidden}
+.group :is(section,.action-row) {display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:12px 16px}
 .group>:is(section,.action-row)+:is(section,.action-row) {border-top:1px solid var(--line)}
 .group section>div:not(.segmented) {flex:1 1 156px;min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}
 .group section>:last-child {margin-left:auto}
@@ -26,7 +48,10 @@
 .group button {background:var(--selection);flex-shrink:0}
 .group .action-row {width:100%;justify-content:flex-start;text-align:start;border-radius:0;background:transparent}
 .group .action-row>span:last-child {margin-inline-start:auto}
-.nav-row {width:100%;display:flex;gap:10px;justify-content:flex-start;height:35px;padding-inline:10px;margin-bottom:3px}
+.nav-row {width:100%;display:flex;gap:10px;justify-content:flex-start;height:36px;padding-inline:10px;margin-bottom:2px;text-align:left}
+.nav-row>svg {width:20px;color:var(--soft)}
+.nav-row[aria-pressed=true]>svg {color:var(--ink)}
+.nav-row.selected {font-weight:600}
 .segmented {display:flex;gap:2px;align-items:center;padding:3px;background:var(--selection);border-radius:9px}
 .segmented button {font-size:12px;flex:1;background:none;border-radius:6px;padding:4px 12px;white-space:nowrap}
 .segmented button[aria-pressed=true] {background:var(--card);box-shadow:var(--shadow)}
@@ -35,23 +60,43 @@
 .manage-actions,.tree-tools,.subheading,.caption.job {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .subheading {margin:24px 0 10px 4px}
 .subheading .caption {margin:0;font-weight:400}
-.operations {margin:14px 0}
+.manage-actions.operations {margin:14px 0;flex-wrap:wrap;gap:6px}
 .operations>button:not(.primary),.preview-btn {background:var(--hover)}
 .confirm-summary {margin-bottom:18px;overflow-wrap:anywhere}
 :is(.manage,.panel-picker) .nav-row small {margin-left:auto;color:var(--soft);font-size:11px;flex-shrink:0}
-.manage .nav-row {content-visibility:auto;contain-intrinsic-size:auto 35px}
+.manage .nav-row {content-visibility:auto;contain-intrinsic-size:auto 36px}
 .manage .nav-row:focus-visible,.group button:focus-visible,.manage .segmented button:focus-visible {background-color:var(--focus);color:var(--ink)}
 .group span.warning {color:var(--warn)}
-.tree-tools {margin:0 0 12px;gap:12px}
-.tree-tools .filter {flex:1 1 135px}
-.tree-rows code {font-size:11px;color:var(--quiet);user-select:text}
-.tree-rows section {content-visibility:auto;contain-intrinsic-size:auto 72px}
-.tree-rows section>span {max-width:155px}
-.manage-filter,.version-choice,.version-editor {background:var(--hover);padding:7px 9px;border-radius:8px}
-.manage-filter {margin-bottom:12px}
-.manage-filter:focus,.version-choice:focus,.version-editor:focus {background:var(--selection)}
+.tree-browser {display:grid;grid-template-columns:clamp(320px,39%,390px) minmax(420px,1fr);height:100%;min-height:0;grid-template-rows:minmax(0,1fr)}
+.branches,.branch-detail {display:flex;flex-direction:column;min-width:0}
+.branches {background:var(--column);border-right:1px solid var(--line)}
+.branches .page-heading {background:transparent}
+.tree-tools {display:grid;gap:10px;margin:0 12px 10px}
+.tree-tools .filter {height:28px}
+.tree-tools .segmented button {padding-inline:5px}
+.tree-rows {padding:0 10px 16px}
+.tree-rows button {width:100%;height:54px;justify-content:flex-start;text-align:left;gap:10px;
+  content-visibility:auto;contain-intrinsic-size:auto 54px}
+.tree-rows button>span {display:grid;gap:3px}
+.tree-rows strong {font-weight:500}
+.tree-rows small {font-size:12px;color:var(--soft)}
+.branch-body {padding:16px 20px 32px;overflow:auto;overflow-wrap:anywhere}
+.branch-body h2 {font-size:19px;user-select:text}
+.branch-body .caption {margin-block:8px}
+.branch-body code {overflow-wrap:anywhere;font-size:12px;color:var(--soft);user-select:text}
+@container (min-width:740px) {
+  .branches .page-heading {padding-right:16px}
+  .branch-back,.hide-branches .branches {display:none}
+  .tree-browser.hide-branches {grid-template-columns:minmax(0,1fr)}
+}
+@container (max-width:739.99px) {
+  .tree-browser {grid-template-columns:minmax(0,1fr)}
+  .branch-toggle,.tree-browser:not(.reading) .branch-detail,.tree-browser.reading .branches {display:none}
+}
+.version-choice,.version-editor {background:var(--hover);padding:7px 9px;border-radius:8px}
+.version-choice:focus,.version-editor:focus {background:var(--selection)}
 .version-editor {width:100%;resize:vertical;min-height:90px;max-height:46vh}
-:is(.manage,.panel-picker) .document-row {height:50px;text-align:left;contain-intrinsic-size:auto 50px}
+:is(.manage,.panel-picker) .document-row {height:62px;text-align:left;contain-intrinsic-size:auto 62px}
 .document-row>span {display:grid;gap:2px}
 :is(.manage,.panel-picker) .document-row small {margin:0}
 .document-row strong {font-weight:500}
@@ -66,10 +111,8 @@
 .panel-picker>.scroller {flex:auto}
 .panel-picker>:not(.scroller) {flex-shrink:0}
 .panel-picker .nav-row {justify-content:flex-start}
-.manage aside header {justify-content:flex-start;gap:10px;height:42px;padding-left:calc(var(--controls) + 76px)}
-.manage aside header h2 {padding-left:0;font-size:15px;white-space:nowrap}
 .manage-actions {margin-left:auto;flex-wrap:nowrap;gap:2px}
-.manage .settings-account,.settings-account {height:50px;contain-intrinsic-size:50px}
+.manage .settings-account,.settings-account {height:44px;contain-intrinsic-size:44px}
 .settings-account .account-avatar {width:34px;height:34px;font-size:14px}
 .account-summary .account-avatar,.account-photo .account-avatar {width:64px;height:64px;font-size:22px}
 .account-summary .account-name {flex:1 1 135px;font-size:21px;white-space:normal;overflow-wrap:anywhere;color:var(--ink)}
@@ -83,16 +126,22 @@
 .account-heading button {margin-left:auto}
 .account-security button,.account-heading button {background:none;color:var(--soft)}
 .account-security button:hover,.account-heading button:hover {background:var(--hover)}
-.account-security section {min-height:52px;padding-block:10px}
+.group.account-security section {min-height:52px;padding-block:10px}
 .account-security span {font-size:13px}
 .device-actions {display:flex;align-items:center;margin:19px 0 9px;gap:8px}
+.memory-controls {flex-wrap:wrap}
+.memory-controls select,.memory-row select {min-width:0;max-width:100%;padding:6px 10px;background:var(--hover);border-radius:7px}
+.memory-controls select:focus-visible,.memory-row select:focus-visible {background:var(--selection)}
 .device-actions button,.logout {background:var(--hover)}
 .logout {margin:22px 0 8px;color:var(--warn)}
 .navigation-labels {display:flex;justify-content:space-between;width:100%;align-items:center}
-.navigation-labels input {appearance:none;position:relative;width:32px;height:19px;border-radius:12px;background:var(--selection)}
-.navigation-labels input::before {content:"";position:absolute;background:var(--card);border-radius:50%;width:15px;height:15px;top:2px;left:2px;transition:transform .12s ease-out}
-.navigation-labels input:checked {background:var(--ink)}
-.navigation-labels input:checked::before {transform:translateX(13px)}
+input[role=switch] {appearance:none;position:relative;width:32px;height:19px;flex:none;border-radius:12px;
+  background:light-dark(#aaa,#666);vertical-align:middle}
+input[role=switch]::before {content:"";position:absolute;background:white;border-radius:50%;width:15px;height:15px;top:2px;left:2px;transition:transform .12s ease-out}
+input[role=switch]:checked {background:var(--ink)}
+input[role=switch]:checked::before {background:var(--canvas);transform:translateX(13px)}
+input[role=switch]:disabled {opacity:.5}
+input[role=switch]:focus-visible {background:var(--soft)}
 .navigation-labels:focus-within {background:var(--focus);border-radius:7px}
 .manage-notices {pointer-events:none;position:fixed;z-index:9;top:12px;right:16px;display:grid;justify-items:end;gap:6px}
 .manage-notices .notification {position:static}
@@ -108,3 +157,71 @@
 .engine-defaults select,.engine-defaults input:not([type=checkbox]) {border:1px solid var(--line);border-radius:6px;
   color:var(--ink);background:var(--canvas);padding:5px 8px;max-width:190px;min-height:30px}
 .engine-defaults .device-actions {position:sticky;bottom:0;background:var(--canvas);padding-block:8px}
+
+/* AutomationsView uses a single list or an adaptive grid over the same summaries. */
+.automations {padding:0 16px}
+.automations.cards {display:grid;gap:12px;padding-block:16px;align-items:start;
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))}
+.automation {min-width:0;padding:16px 0;border-bottom:1px solid var(--line);
+  content-visibility:auto;contain-intrinsic-size:auto 80px}
+.cards .automation {padding:12px;border:1px solid var(--line);background:var(--column);border-radius:11px;contain-intrinsic-size:auto 156px}
+.automation-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:14px}
+.automation-name,.automation-time {min-width:0;display:grid;gap:6px;font-size:12px;color:var(--soft)}
+.automation-name h2 {font-size:13px;color:var(--ink);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.automation-time span,.automation-tools,.reading-tools {display:flex;align-items:center;gap:6px}
+.automation-tools {justify-content:space-between}
+.automation-tools button {background:var(--hover);font-size:12px;padding:4px 8px}
+.automation-tools button[aria-expanded=true] svg {transform:rotate(180deg)}
+.status-tag {font-size:12px;padding:4px 8px;border-radius:8px;background:var(--hover)}
+.status-tag[data-state=active] {color:var(--green)}
+.status-tag:is([data-state=error],[data-state=failed]) {color:var(--warn)}
+.cards .automation-row {grid-template-columns:minmax(0,1fr);gap:10px}
+.cards .automation-time {display:flex;justify-content:space-between;gap:4px;flex-wrap:wrap}
+.cards .automation-tools {border-top:1px solid var(--line);padding-top:8px}
+.automation-detail {margin-top:14px}
+.automation-detail .group {background:var(--canvas)}
+.automation-detail .group section {padding:12px}
+.automation-detail .subheading {margin-top:16px}
+.automation-detail button.primary {padding-inline:10px}
+@container (max-width:640px) {
+  .automation-row {grid-template-columns:minmax(0,1fr);gap:10px}
+  .automation-time {display:flex;justify-content:space-between;flex-wrap:wrap}
+}
+
+/* ResourceLibraryLayout. Columns depend on reader space, not window width. */
+.reading-tools {justify-content:space-between;padding:6px 4px}
+.resource-catalog {padding:6px clamp(16px,3.8cqi,40px) 24px;--tracks:minmax(0,1fr) clamp(92px,15cqi,180px) 78px 114px}
+.resource-columns,.catalog-row {display:grid;grid-template-columns:var(--tracks);align-items:center;
+  gap:10px;padding:0 10px;color:var(--soft);font-size:12px;width:100%;text-align:left}
+.resource-columns {height:34px;border-bottom:1px solid var(--line)}
+.catalog-row {min-width:0;height:55px;content-visibility:auto;contain-intrinsic-size:auto 55px}
+.resource-name {display:flex;align-items:center;gap:10px;min-width:0}
+.resource-name strong {display:block;color:var(--ink);font-weight:500;font-size:13px}
+.resource-name small {display:block;font-size:12px;margin-top:3px}
+.resource-catalog.cards {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding-top:16px}
+.cards .catalog-row {display:flex;flex-direction:column;align-items:flex-start;justify-content:start;gap:4px;
+  border:1px solid var(--line);border-radius:11px;padding:12px;height:166px;contain-intrinsic-size:auto 166px}
+.cards .resource-name {width:100%;flex-direction:column;align-items:flex-start}
+.cards .resource-name>svg {width:100%;height:66px;padding:16px;border-radius:6px;background:var(--hover);stroke-width:1.25}
+.cards .resource-name>span {width:100%}
+.cards .resource-time,.cards .resource-project {display:none}
+@container (min-width:1050px) {
+  .resource-catalog.cards {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@container (max-width:669px) {
+  .resource-catalog {--tracks:minmax(0,1fr) 52px 94px}
+  .resource-catalog.cards {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .resource-project {display:none}
+}
+@container (max-width:479px) {
+  .resource-catalog {--tracks:minmax(0,1fr) 52px}
+  .resource-time {display:none}
+}
+
+.modal:has(.pinned-resource) { width: min(780px, 90vw) }
+.pinned-resource { display: grid; gap: 12px; min-width: 0; max-height: 72vh; overflow: auto }
+.pinned-resource pre { white-space: pre-wrap; overflow-wrap: anywhere }
+.pinned-resource iframe { width: 100%; height: 54vh; border: 0 }
+.pinned-resource footer { display: flex; justify-content: flex-end; gap: 8px }
+
+.resource-image { display:block; max-width:100%; max-height:60vh; object-fit:contain; margin:12px auto; }

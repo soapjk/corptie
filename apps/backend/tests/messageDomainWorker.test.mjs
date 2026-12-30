@@ -1,3 +1,4 @@
+import { sessionPermissionRevision } from "../src/contracts/sessionPermissions.mjs";
 import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import { ConversationPersistence, writeConversationFact } from "../src/application/conversationPersistence.mjs";
 import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
@@ -329,6 +330,8 @@ test("permission edits apply in commit order and publish the last pair in invent
   const [first, last] = await Promise.all([change(read), change(full)]);
   assert.equal(first.external.sandbox, read.sandbox);
   assert.equal(last.external.sandbox, full.sandbox);
+  await assert.rejects(store.persistSessionPermissions({ reference, permissions:read,
+    expectedPermissionRevision:sessionPermissionRevision(first) }), { code:"SESSION_PERMISSIONS_CHANGED" });
   const snapshot = await inventory.realtimeSnapshot();
   assert.ok(snapshot.revision > before.revision);
   const session = snapshot.sessions.find(item => item.id === reference.sessionId);

@@ -121,3 +121,26 @@ test("a message whose queue row is still active keeps waiting", () => {
   assert.equal(item.turnStatus, "preparing");
   assert.equal(item.executionBlock.kind, "blocked");
 });
+
+test("read-only binding pages isolate equal-time messages and reject a cursor from another workspace",async()=>{
+  const store = new CorptieStore({ dbPath:":memory:",configPath:"/unused-binding-page",manageProcessEnvironment:false });
+  try {
+    await store.initialize({resolveDataPath:false});
+    store.createAgent({id:"agent:b",name:"B"});
+    const sessionId="session:b";
+    store.upsertSession({id:sessionId,title:"Test",agentId:"agent:b",provider:"test",status:"idle"});
+    for (let i=0;i<6;i++) {
+      const id="message:"+i;
+      store.createUserMessageDelivery({deliveryId:"delivery:"+i,messageId:id,sessionId,agentId:"agent:b",text:"hello "+i,
+        binding:{bindingId:"binding:test",providerId:"test",providerSessionId:"thread:test",routingVersion:1}});
+      store.db.run("UPDATE session_items SET binding_id=?,queue_visibility=0,created_at=? WHERE session_id=? AND id=?",
+        [i===3?"other":"old","2026-12-01T00:00:00.000Z",sessionId,id]);
+    }
+    const names=before=>store.getItemsForBinding(sessionId,"old",2,{before,providerId:"test"}).map(m=>m.id);
+    assert.deepEqual(names(),["message:4","message:5"]);
+    assert.deepEqual(names("message:4"),["message:1","message:2"]);
+    assert.deepEqual(names("message:1"),["message:0"]);
+    assert.throws(()=>names("message:3"),/ANCHOR_NOT_FOUND/);
+    assert.deepEqual(store.getItemsForBinding(sessionId,"old",2).map(m=>m.id),["message:0","message:1"]);
+  } finally { await store.close() }
+});

@@ -19,7 +19,11 @@ export class ClientResourceAPI {
   list(params) { return this.store.readClientResourceList([...params], this.writesAllowed); }
   detail(identity, id, requestedVersion = null, params = null) {
     if (params && params.getAll("version").length > 1) throw deviceError("INVALID_QUERY", 400);
-    return this.store.readClientResourceDetail(id, requestedVersion, this.writesAllowed, requestedReference(params));
+    const before = params?.get("beforeVersion");
+    if (before != null && (params.size !== 1 || requestedVersion != null || !/^[1-9][0-9]*$/.test(before) ||
+        !Number.isSafeInteger(Number(before)) || Number(before) < 2)) throw deviceError("INVALID_QUERY", 400);
+    return this.store.readClientResourceDetail(id, requestedVersion, this.writesAllowed, requestedReference(params),
+      before == null ? null : Number(before));
   }
   async row(id) {
     const row = await this.store.getArtifact(id);

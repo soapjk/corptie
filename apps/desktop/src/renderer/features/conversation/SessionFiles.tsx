@@ -1,7 +1,19 @@
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { ChevronLeft, Folder, FolderOpen, RefreshCw } from 'lucide-react'
 import type { FolderPage, SessionFile } from '../../../bridge/api'
 import { explain, IconButton } from '../../ui/common'
+
+import { scopeOf } from '../../../bridge/devices'
+import type { Pin } from '../../../bridge/management'
+
+const PinnedResource = lazy(() => import('../management/Library').then(module => ({ default: module.PinnedResource })))
+export function ArtifactButton({ id, pin, children }: { id: string; pin: Pin; children: ReactNode }) {
+  const [open, show] = useState(false)
+  return <><button type="button" className="file-link" onClick={() => show(true)}>{children}</button>
+    {open && <Suspense fallback={<small>正在打开交付物…</small>}>
+      <PinnedResource scope={scopeOf(id)} pin={pin} close={() => show(false)}/>
+    </Suspense>}</>
+}
 
 export function FileButton({ id, file, children }: { id: string; file: SessionFile; children: ReactNode }) {
   const [busy, working] = useState(false)
@@ -27,16 +39,7 @@ export function FileButton({ id, file, children }: { id: string; file: SessionFi
   </>
 }
 
-export function messagePath(href: string) {
-  try {
-    if (href.startsWith('/') && !href.startsWith('//')) return decodeURIComponent(href.split(/[?#]/)[0])
-    if (href.startsWith('file:')) {
-      const url = new URL(href)
-      if (!url.host) return decodeURIComponent(url.pathname)
-    }
-  } catch { /* Leave malformed links as plain text. */ }
-  return ''
-}
+export { messagePath } from '../../../client/messagePath'
 
 type FolderState = FolderPage & { path: string }
 export function WorkspaceFiles({ id }: { id: string }) {

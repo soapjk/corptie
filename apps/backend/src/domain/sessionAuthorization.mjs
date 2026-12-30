@@ -26,6 +26,15 @@ export function decideAccess(scope, action, target, store) {
   switch (action) {
     case "create_child": return childCreationForbidden(scope.parent) ? "CHILD_TASK_MANAGEMENT_FORBIDDEN" : null;
     case "manage_descendant": return isDescendant(store, scope.parent, target) ? null : "TASK_PARENT_OUTSIDE_SCOPE";
+    case "read_channel": {
+      const endpoints = [target.sessionAId, target.sessionBId];
+      if (endpoints.includes(scope.session.id)) return null;
+      // The project history view can include a third Session. A channel
+      // spanning projects has no single project-wide read scope.
+      const project = scope.session.projectId;
+      return project && endpoints.every(id => store.getLogicalSession(id)?.projectId === project)
+        ? null : "CHANNEL_PARTICIPANT_REQUIRED";
+    }
     case "write_channel":
       return [target.sessionAId,target.sessionBId].includes(scope.session.id) ? null : "CHANNEL_PARTICIPANT_REQUIRED";
     case "share_artifact": return scope.session.projectId && target.project_id === scope.session.projectId ? null : "TASK_OUTSIDE_SCOPE";

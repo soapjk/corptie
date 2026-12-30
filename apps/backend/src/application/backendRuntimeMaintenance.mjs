@@ -87,6 +87,21 @@ export class BackendRuntimeMaintenance {
     }
   }
 
+  // Only an in-process operation can own the lease until completion. Unlike
+  // an external supervisor it cannot disconnect while this process survives.
+  async withLocalMaintenance(owner, inspect, work, keepClosed) {
+    const admission = await this.prepare(owner, inspect);
+    if (admission.state !== "prepared") {
+      throw Object.assign(new Error("Persistent work is active."), {code:"DATA_ROOT_MIGRATION_BUSY"});
+    }
+    clearTimeout(this.#timer);
+    try { return await work(); }
+    finally {
+      if (keepClosed()) this.stopping();
+      else this.release(owner);
+    }
+  }
+
   release(owner) {
     if (this.#stopping || !this.#ready || !owner || owner !== this.#owner) return;
     clearTimeout(this.#timer);

@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
-import { Archive, Ellipsis, RefreshCw } from 'lucide-react'
+import { Archive, Ellipsis, RefreshCw, FolderCog, MessagesSquare } from 'lucide-react'
 import type { Mode, Order } from './outline'
 
-export function OutlineOptions({ mode, order, archive, view, sort, toggleArchive, refresh }: {
+export function OutlineOptions({ mode, order, archive, view, sort, toggleArchive, refresh, manage, collaboration }: {
   mode: Mode; order: Order; archive: boolean; view: (mode: Mode) => void; sort: (order: Order) => void
-  toggleArchive: () => void; refresh: () => void
+  toggleArchive: () => void; refresh: () => void; manage?:()=>void; collaboration?:()=>void
 }) {
   const [open, show] = useState(false)
   const run = (action: () => void) => { show(false); action() }
@@ -21,6 +21,8 @@ export function OutlineOptions({ mode, order, archive, view, sort, toggleArchive
           {([['standard','默认顺序'],['updated','最近更新'],['name','名称']] as const).map(([id,name]) =>
             <button key={id} aria-pressed={order === id} onClick={() => run(() => sort(id))}>{name}</button>)}
         </div>
+        {collaboration && <button onClick={()=>run(collaboration)}><MessagesSquare size={15}/>协作中心</button>}
+        {manage && <button onClick={() => run(manage)}><FolderCog size={15}/>项目管理</button>}
         <button onClick={() => run(toggleArchive)}><Archive size={15}/>{archive ? '返回活动会话' : '查看归档会话'}</button>
         <button onClick={() => run(refresh)}><RefreshCw size={15}/>刷新列表</button>
       </Popover.Popup>

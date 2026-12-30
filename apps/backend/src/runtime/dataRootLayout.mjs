@@ -1,10 +1,10 @@
+import { createReadStream } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   access,
   cp,
   mkdir,
   open,
-  readFile,
   readdir,
   rename,
   rmdir,
@@ -131,7 +131,8 @@ export async function preflightDataRootMigration({ sourceLayout, targetLayout, s
   const [space, sourceArtifacts] = await Promise.all([
     assertAvailableSpace(sourceLayout.dataRoot, dirname(targetLayout.dataRoot)),
     sourceDatabasePath
-      ? dataRootDatabaseOperation("preflight", { sourcePath: sourceDatabasePath, artifactsDirectory: sourceLayout.artifactsDirectory })
+      ? dataRootDatabaseOperation("preflight", { sourcePath: sourceDatabasePath, artifactsDirectory: sourceLayout.artifactsDirectory,
+          ...(process.platform==="win32" && {windowsRoot:sourceLayout.dataRoot}) })
       : Promise.resolve({ count: 0, bytes: 0 })
   ]);
   return {
@@ -286,8 +287,13 @@ async function listFiles(root) {
 }
 
 async function fileHash(path) {
-  const content = await readFile(path);
-  return { hash: createHash("sha256").update(content).digest("hex"), bytes: content.byteLength };
+  const hash = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) {
+    hash.update(chunk);
+    bytes += chunk.length;
+  }
+  return { hash: hash.digest("hex"), bytes };
 }
 
 async function syncFile(path) {

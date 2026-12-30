@@ -1337,3 +1337,32 @@ test("creation rejects nested permissions and rechecks identity before admission
   assert.throws(() => prepare({ text: "Hello", permissions: { sandbox: "read-only", approvalPolicy: "on-request" } }), { code: "INVALID_MESSAGE" });
   await assert.rejects(prepare({ text: "Hello" })({ id: "new" }), { code: "INVALID_CREDENTIAL" });
 });
+
+test("guarded permission edits require a writable target and recheck the exact permission revision", async () => {
+  const host = {...identity, desktopOwner:true, serverId:"host"};
+  const paired = {...identity, pairedDevice:true, serverId:"peer"};
+  const session = { sessionPurpose:"ordinary", external:{provider:"engine",sandbox:"read-only",approvalPolicy:"on-request"} };
+  const calls = [];
+  const api = new ClientSessionAPI({store:{},imageUploads:{},messageStore:{initializeReliableMessageSchema(){}},
+    actions:()=>({}),readSession:async()=>({sessionId:"active",session,logical:{logicalSessionId:"owner",routingVersion:3}}),
+    composer:{writable:true,supportsPermissions:id=>id==="engine",updatePermissions:async(...args)=>calls.push(args)}});
+  const control = async (principal,ownerWrites=true) => (await api.capabilities(principal,"active",{ownerWrites})).permissionControl;
+  assert.equal(await control(host,false),undefined);
+  assert.equal(await control(identity),undefined);
+  assert.equal((await control(paired)).mode,"preset");
+  const {mode,revision} = await control(host);
+  assert.equal(mode,"custom");
+  const next = {expectedRoutingVersion:3,expectedPermissionRevision:revision,permissions:{sandbox:"workspace-write",approvalPolicy:"ask-risky"}};
+  await assert.rejects(api.configuration(paired,"owner",next,()=>paired),{code:"INVALID_CONFIGURATION"});
+  await assert.rejects(api.configuration(host,"owner",next,()=>paired),{code:"DEVICE_AUTH_CHANGED"});
+  session.external.approvalPolicy = "never";
+  await assert.rejects(api.configuration(host,"owner",next,()=>host),{code:"SESSION_PERMISSIONS_CHANGED"});
+  session.external.approvalPolicy = "on-request";
+  session.external.provider="restricted";
+  assert.equal(await control(host),undefined);
+  await assert.rejects(api.configuration(host,"owner",next,()=>host),{code:"CAPABILITY_UNSUPPORTED"});
+  session.external.provider="engine";
+  assert.equal(calls.length,0);
+  await api.configuration(host,"owner",next,()=>host);
+  assert.deepEqual(calls,[["active",next.permissions,{expectedLogicalSessionId:"owner",expectedRoutingVersion:3,expectedPermissionRevision:revision}]]);
+});

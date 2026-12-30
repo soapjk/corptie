@@ -67,7 +67,7 @@ export class ClientResourceDatabase {
     if ([...params.keys()].some(key => !allowed.includes(key) || params.getAll(key).length !== 1)) throw deviceError("INVALID_QUERY", 400);
     const projectId = params.get("projectId") || null, query = params.get("query") ?? "", status = params.get("status") ?? "all", sort = params.get("sort") ?? "updated";
     const limit = Number(params.get("limit") ?? 50);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || query.length > 256 || !["all", "draft", "approved", "delivered", "kept"].includes(status) || !["updated", "created"].includes(sort)) throw deviceError("INVALID_QUERY", 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || query.length > 256 || !["all", "draft", "approved", "delivered", "kept"].includes(status) || !["updated", "created", "name"].includes(sort)) throw deviceError("INVALID_QUERY", 400);
     const sourceSessionId = params.get("sourceSessionId");
     if (sourceSessionId !== null && !sourceSessionId.trim()) throw deviceError("INVALID_QUERY", 400);
     const source = sourceSessionId && (this.store.getLogicalSession(sourceSessionId)
@@ -92,18 +92,23 @@ export class ClientResourceDatabase {
     const last = items.at(-1), hasMore = rows.length > limit;
     return { schemaVersion: 1, items, capabilities: ["artifactRetention", ...(this.writesAllowed ? ["create"] : [])],
       ...(!after && !sourceSessionId && !query ? { counts: this.catalogCounts(projectId) } : {}),
-      hasMore, nextCursor: hasMore ? Buffer.from(JSON.stringify({ v: 1, filter, id: last.id, time: sort === "created" ? last.createdAt : last.updatedAt })).toString("base64url") : null };
+      hasMore, nextCursor: hasMore ? Buffer.from(JSON.stringify({ v: 1, filter, id: last.id, time: sort === "name" ? Array.from(last.title).slice(0,128).join("") : sort === "created" ? last.createdAt : last.updatedAt })).toString("base64url") : null };
   }
-  detail(id, requestedVersion = null, referenceId = null) {
+  detail(id, requestedVersion = null, referenceId = null, beforeVersion = null) {
+    if (beforeVersion != null && (requestedVersion != null || referenceId != null || !Number.isSafeInteger(beforeVersion) || beforeVersion < 2))
+      throw deviceError("RESOURCE_VERSION_INVALID", 400);
     if (requestedVersion != null && (!Number.isSafeInteger(requestedVersion) || requestedVersion < 1)) throw deviceError("RESOURCE_VERSION_INVALID", 400);
-    const row = this.row(id), versions = this.store.listArtifactVersions(id, { limit: 100 });
+    const row = this.row(id), versions = this.store.listArtifactVersions(id, { limit: 101, beforeVersion });
+    const hasMore = versions.length > 100;
+    if (hasMore) versions.pop();
+    const nextBeforeVersion = hasMore ? versions.at(-1).version : null;
     if (requestedVersion && !versions.some(v => v.version === requestedVersion)) {
       const selected = this.store.getArtifactVersion(id, requestedVersion);
       if (!selected) throw deviceError("RESOURCE_VERSION_NOT_FOUND", 404);
       versions.push(selected);
     }
     const kept = new Set(this.store.selectAll("SELECT version FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=?", [id]).map(pin => pin.version));
-    const current = versions.find(v => v.version === row.currentVersion);
+    const current = versions.find(v => v.version === row.currentVersion) ?? this.store.getArtifactVersion(id, row.currentVersion);
     // This bounded list describes related Sessions, not permission to open a file.
     // Include a system read reference only when validating that exact incoming pin.
     const references = this.store.selectAll(`WITH selected AS MATERIALIZED (
@@ -126,7 +131,7 @@ export class ClientResourceDatabase {
     return { schemaVersion: 1, resource: this.summary({ ...row, previewHash: current?.contentHash, previewState: current?.approvalStatus,
         previewMime: current?.mimeType, previewByteLength: current?.byteLength, previewKept: kept.has(row.currentVersion) }),
       versions: versions.map(({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt }) => ({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt, isKept: kept.has(version) })),
-      versionsTruncated: row.currentVersion > 100, referencesTruncated: references.length > 100,
+      versionsTruncated: hasMore, ...(nextBeforeVersion && !requestedVersion && { nextBeforeVersion }), referencesTruncated: references.length > 100,
       references: references.slice(0, 100),
       targets: this.store.selectAll(`SELECT s.id,s.title,l.logical_session_id AS logicalSessionId,
           CASE WHEN l.session_kind='worker' THEN l.logical_session_id END AS workerSessionId

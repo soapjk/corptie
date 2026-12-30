@@ -1,3 +1,4 @@
+import { assertInstallationRevision } from "../domain/installationReview.mjs";
 import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { McpRegistryReadRepository } from "./mcpRegistryReadRepository.mjs";
@@ -378,7 +379,13 @@ export class McpRegistryDatabase {
     }
   }
 
-  recordCheckSuccess(serverId, checkedAt, verified) {
+  #checkRevision(serverId, revision) {
+    if (revision !== undefined && this.get(serverId)?.configRevision !== revision)
+      throw registryError("MCP_CONFIG_STALE", "Configuration changed during check.", 409);
+  }
+
+  recordCheckSuccess(serverId, checkedAt, verified, revision) {
+    this.#checkRevision(serverId, revision);
     this.store.db.run(`UPDATE mcp_server_registry SET
       tool_count = ?, verified_at = ?, last_checked_at = ?, last_check_status = 'available',
       last_error_code = NULL, observed_tool_names_json = ? WHERE server_id = ?`,
@@ -387,7 +394,8 @@ export class McpRegistryDatabase {
       toolCount: verified.toolCount });
   }
 
-  recordCheckFailure(serverId, checkedAt, safeCode) {
+  recordCheckFailure(serverId, checkedAt, safeCode, revision) {
+    this.#checkRevision(serverId, revision);
     this.store.db.run(`UPDATE mcp_server_registry SET
       last_checked_at = ?, last_check_status = 'unavailable', last_error_code = ?
       WHERE server_id = ?`,
@@ -396,10 +404,11 @@ export class McpRegistryDatabase {
       errorCode: safeCode });
   }
 
-  remove(serverId, packageRoot) {
+  remove(serverId, packageRoot, expectedRevision) {
     const server = this.get(serverId);
     if (!server) return false;
     if (server.builtin) throw registryError("MCP_BUILTIN_REQUIRED", "Built-in Computer Use can be disabled, but not uninstalled.", 409);
+    if (expectedRevision !== undefined) assertInstallationRevision(expectedRevision,server,this.deletionImpact(serverId));
     const history = this.store.selectAll(`SELECT package_root, credential_ref
       FROM mcp_server_package_versions WHERE server_id = ?`, [serverId]);
     const packagePaths = [...new Set([server.packageRoot, ...history.map((row) => row.package_root)]

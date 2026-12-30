@@ -88,3 +88,13 @@ test("equivalent paths do not migrate; migration and runtime failures preserve o
   assert.deepEqual(f.calls.map(([name]) => name), ["save"]);
   assert.equal(f.dispatch("/other").handled, false);
 });
+
+test("Windows workspace settings cannot bypass the native chooser or save a partial update", async () => {
+  const f = fixture();
+  f.dependencies.dataRootMigrationCoordinator.requiresNativeSelection = true;
+  const result = await f.dispatch("/settings", "PATCH", {dataRoot:"/other", setting:"changed"}).result;
+  assert.equal(result.status, 403);
+  assert.equal(result.body.code, "DATA_ROOT_LOCAL_REQUIRED");
+  assert.deepEqual(f.calls, []);
+  assert.equal((await f.dispatch("/settings", "PATCH", {dataRoot:"/old"}).result).status, 200);
+});

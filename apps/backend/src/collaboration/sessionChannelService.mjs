@@ -232,6 +232,12 @@ export class SessionChannelService {
 
   listChannels(sessionId, options = {}) {
     this.#requireLogicalSession(sessionId, "sessionId");
+    if (options.memberOnly === true) {
+      const size = boundedLimit(options.limit, 100);
+      const rows = this.store.records.sessionChannel.memberPage(sessionId, options.after, size + 1);
+      return { channels: rows.slice(0, size).map(row => this.#presentChannel(row)),
+        next: rows.length > size ? rows[size - 1].channel_id : null };
+    }
     const statuses = Array.isArray(options.statuses) && options.statuses.length
       ? options.statuses.map((status) => {
         if (!CHANNEL_STATUSES.has(status)) throw channelError("INVALID_CHANNEL_STATUS", `Unsupported Channel status: ${status}.`);
@@ -276,7 +282,7 @@ export class SessionChannelService {
   }
 
   listMessagePage(channelId, actorSessionId, options = {}) {
-    const channel = this.#requireChannelAccess(channelId, actorSessionId,"read");
+    const channel = this.#requireChannelAccess(channelId, actorSessionId,"read_channel");
     if (options.beforeCursor && options.afterCursor) throw channelError("INVALID_CHANNEL_CURSOR", "Use one cursor direction.");
     const cursor = options.beforeCursor ?? options.afterCursor;
     if (cursor != null && !/^[1-9][0-9]*$/.test(String(cursor))) throw channelError("INVALID_CHANNEL_CURSOR", "Invalid message cursor.");
@@ -498,7 +504,7 @@ export class SessionChannelService {
     const channel = this.getChannel(channelId);
     if (!channel) throw channelError("CHANNEL_NOT_FOUND", `Channel ${channelId} was not found.`, 404);
     const actor = this.#requireLogicalSession(actorSessionId, "actorSessionId");
-    requireAccess({session:{id:actor.logicalSessionId}},action,channel);
+    requireAccess({session:{id:actor.logicalSessionId,projectId:actor.projectId}},action,channel,this.store);
     return channel;
   }
 

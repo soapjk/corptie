@@ -102,7 +102,7 @@ test('paired decisions, schedule, mentions, media and voice stay scoped to the a
   const address = host.address()
   assert.ok(address && typeof address !== 'string')
   const rows = [question, media, { id: 'allow', type: 'approval', status: 'pending', options: [{ id: 'yes', label: '批准' }] },
-    { id: 'queue', type: 'userMessage', userMessageStatus: 'queued', queuedMessageTaskId: 'queue1' },
+    { id: 'queue', type: 'userMessage', userMessageStatus: 'queued', queuedMessageOperationId: 'queue1' },
     { id: 'collab', type: 'collaborationConfirmation', status: 'pending' }]
   host.on('connection', socket => socket.on('message', bytes => {
     const f = JSON.parse(bytes.toString())
@@ -149,7 +149,7 @@ test('paired decisions, schedule, mentions, media and voice stay scoped to the a
   await stream.command('s', { op: 'cancelQueued', itemId: 'queue' })
   await stream.command('s', { op: 'collaboration', itemId: 'collab', decision: 'confirm' })
   assert.deepEqual(writes.map(w => w[0]), ['sessions/s/user-input','sessions/s/approval','sessions/s/cancel-queued-message','sessions/s/collaboration-confirmation'])
-  assert.deepEqual(writes[2][1], { taskId: 'queue1' })
+  assert.deepEqual(writes[2][1], { operationId: 'queue1' })
   assert.equal((await stream.media('s','media','preview',0)).mime, 'image/png')
   assert.equal((await stream.media('s','media','audio',0)).mime, 'audio/wav')
   await assert.rejects(stream.media('other','media','preview',0), /TARGET_CHANGED/)

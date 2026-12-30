@@ -37,10 +37,15 @@ export class MemoryLifecycleService {
     return memory;
   }
 
-  consolidate({ memoryIds, content, actorId = null } = {}) {
+  consolidate({ memoryIds, content, actorId = null, expectedVersions } = {}) {
     const memories = unique(memoryIds).map((id) => this.store.getMemory(id));
     if (memories.length < 2 || memories.some((memory) => !memory)) {
       throw lifecycleError("MEMORY_NOT_FOUND", "At least two consolidation inputs must exist.");
+    }
+    // Compare inside the same worker transaction that supersedes the inputs.
+    if (expectedVersions && (expectedVersions.length !== memories.length ||
+        memories.some((memory, index) => memory.version !== expectedVersions[index]))) {
+      throw Object.assign(lifecycleError("MEMORY_VERSION_CONFLICT", "A selected memory changed."), {statusCode:409});
     }
     const ownerKey = `${memories[0].owner_type}:${memories[0].owner_id}`;
     if (memories.some((memory) => `${memory.owner_type}:${memory.owner_id}` !== ownerKey
@@ -54,6 +59,9 @@ export class MemoryLifecycleService {
       throw lifecycleError("MEMORY_NOT_ACTIVE", "Only active memories can be consolidated.");
     }
     const first = memories[0];
+    if (expectedVersions && memories.some(memory => memory.kind !== first.kind)) {
+      throw Object.assign(lifecycleError("MEMORY_SCOPE_MISMATCH", "Select memories of the same type."), {statusCode:409});
+    }
     const consolidated = this.store.createMemory({
       ownerType: first.owner_type,
       ownerId: first.owner_id,
@@ -90,12 +98,21 @@ export class MemoryLifecycleService {
     return { memory: consolidated, audit };
   }
 
-  rollbackConsolidation(auditId, actorId = null) {
+  rollbackConsolidation(auditId, actorId = null, expected = null) {
     const audit = this.store.getMemoryAudit(auditId);
     const consolidated = audit?.action === "consolidate" ? this.store.getMemory(audit.memoryId) : null;
     const sourceIds = safeJson(consolidated?.structured_json)?.consolidation?.sourceMemoryIds;
     if (!consolidated || !Array.isArray(sourceIds)) {
       throw lifecycleError("CONSOLIDATION_AUDIT_NOT_FOUND", "Consolidation audit cannot be rolled back.");
+    }
+    if (expected && (expected.memoryId !== consolidated.id || expected.expectedVersion !== consolidated.version ||
+        audit.after?.version !== consolidated.version || consolidated.promotion_status !== "active" || consolidated.revoked_at ||
+        sourceIds.some(id => {
+          const source = this.store.getMemory(id);
+          return !source || source.replaces_memory_id !== consolidated.id || source.revoked_at ||
+            source.promotion_status !== "superseded" || source.owner_type !== consolidated.owner_type || source.owner_id !== consolidated.owner_id;
+        }))) {
+      throw Object.assign(lifecycleError("MEMORY_VERSION_CONFLICT", "Consolidation has changed."), {statusCode:409});
     }
     const revoked = this.store.updateMemory(consolidated.id, {
       revokedAt: new Date().toISOString(),

@@ -17,7 +17,7 @@ import { creationSelection, creationPermissions, resolveTaskCreationDefaults } f
 
 export function startClientDeviceGateway({
   engineSettings, settingsReady, foundationSettings, getSshWorkspaceServices, modelCatalogScope, reserveSessionTitle,
-  feishuGateway, mcpRegistryService, proxyChanged,
+  feishuGateway, mcpRegistryService, skillRegistryService, backgroundAgentService, assistantService, proxyChanged,
   store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, sessionForkService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
@@ -74,13 +74,16 @@ export function startClientDeviceGateway({
       preparations: sessionPreparations,
       engineSettings, settingsReady, foundationSettings,
       managementSettings: new ClientManagementSettings({ store: messageStore, settings: storeSettings,
-        gateway: feishuGateway, mcp: mcpRegistryService, proxyChanged, emit: emitEvent }),
+        gateway: feishuGateway, mcp: mcpRegistryService, skills:skillRegistryService, backgroundAgentService, assistantService, proxyChanged, emit: emitEvent }),
       providerSettings: new TaskCreationSettingsService({ store: storeSettings, registry: agentProviderRegistry,
         sessions: sessionApplicationService, readOnly: developmentPreview }),
       searchPage: query => getTimelineReadPool().readUnifiedSearch({ query: query.toString() }), readWindow: readSessionTimelineWindow,
       cancelQueuedMessage: developmentPreview ? null : cancelQueuedUserMessage,
       setMessageQueuePaused: developmentPreview ? null : setMessageQueuePaused,
-      deleteUserMessage, withdrawUserMessage,
+      deleteUserMessage: developmentPreview ? null : deleteUserMessage,
+      withdrawUserMessage: developmentPreview ? null : withdrawUserMessage,
+      supportsTurnChanges: provider => !developmentPreview && !!provider && !!agentProviderRegistry.resolveId(provider) &&
+        agentProviderRegistry.supports(provider, AGENT_PROVIDER_CAPABILITIES.TURN_CHANGES_MANAGE),
       manageTurnChanges: (id, turn, action, context) => sessionApplicationService.manageTurnChanges(id, turn, action, context),
 //       userMessageNavigation: input => getTimelineReadPool().readUserMessageNavigation(input),
       quickMessages: sessionId => getTimelineReadPool().readQuickMessages({ sessionId }),
@@ -196,7 +199,8 @@ export function startClientDeviceGateway({
       },
       schedule: async (id, text, schedule, identity) => scheduledSessionTaskService.create({
         logicalSessionId: (await requireAsyncSessionReference(id)).logicalSessionId,
-        name: text.slice(0, 80), message: { text },
+        name: schedule.name?.trim() || text.slice(0, 80), message: { text },
+        timezone: schedule.timezone, missedPolicy: schedule.missedPolicy,
         scheduleType: schedule.intervalSeconds ? "interval" : "at",
         runAt: schedule.runAt, expiresAt: schedule.expiresAt,
         ...(schedule.intervalSeconds ? { intervalSeconds: schedule.intervalSeconds } : {})
@@ -222,6 +226,7 @@ export function startClientDeviceGateway({
       },
       composer: {
         providers: projectProviders,
+        supportsPermissions: provider => agentProviderRegistry.supports(provider, AGENT_PROVIDER_CAPABILITIES.PERMISSIONS_UPDATE),
         writable: !developmentPreview,
         models: provider => sessionApplicationService.listModels(provider),
         switchProvider: developmentPreview ? null : switchSessionProvider,
@@ -286,9 +291,12 @@ export function startClientDeviceGateway({
         inspectWorkerSessionDeletion: (workerSessionId, actor) => taskDeletionService.review(workerSessionId, actor),
         deleteWorkerSession: (workerSessionId, input, actor) => taskDeletionService.request(workerSessionId, input, actor),
         updateProject: (projectId, patch, automation) => projectService.updateProject(projectId, patch, automation),
-        deleteProject: async projectId => {
-          await clearProjectAvatarFile(projectId, { environmentName });
-          return projectService.deleteProject(projectId);
+        deleteProject: async (projectId, expectedImpact) => {
+          const result = await projectService.deleteProject(projectId, expectedImpact);
+          await clearProjectAvatarFile(projectId, { environmentName }).catch(() => {
+            console.warn("[projects] unable to remove the retired project avatar");
+          });
+          return result;
         }
       },
       readSession: (id, options) => options ? messageStore.getSessionReferenceData(id, options)

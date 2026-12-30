@@ -3,7 +3,7 @@ import { rawID, scopeOf } from '../bridge/devices'
 
 // Project and menu IDs are scoped. Only the requested role inside a target
 // uses a server ID. The target scope identifies a single authorization grant.
-export type Creation = { scope: string; project?: Project; roleId?: string; awaitingProject?: boolean; pickedInChat?: boolean }
+export type Creation = { parent?:{id:string;title:string};scope: string; project?: Project; roleId?: string; awaitingProject?: boolean; pickedInChat?: boolean }
 
 export function chooseHost(current: Creation, scope: string): Creation {
   if (scope === current.scope) return current

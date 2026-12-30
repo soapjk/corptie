@@ -1,3 +1,5 @@
+import { gatewayFolders } from "./windowsGatewayWorkspaces.mjs";
+import { DesktopSettings } from "./desktopSettings.mjs";
 import { createHash } from "node:crypto";
 import { builtinRoleAvatarId } from "../domain/builtinRoleAvatar.mjs";
 import { validateEntityName } from "../domain/projectTaskValidation.mjs";
@@ -49,11 +51,12 @@ function proxyView(id, profile) {
 // Only named user-facing settings leave the paired boundary. Raw settings, tool
 // definitions, credentials, local paths and runtime diagnostics stay on the host.
 export class ClientManagementSettings {
-  constructor({ store, settings, gateway, mcp, proxyChanged, emit }) {
+  constructor({ store, settings, gateway, mcp, skills, backgroundAgentService, assistantService, proxyChanged, emit }) {
+    this.desktop = new DesktopSettings({store, settings, gateway, mcp, skills, backgroundAgentService, assistantService, emit});
     Object.assign(this, { store, settings, gateway, mcp, proxyChanged, emit });
   }
 
-  async read(path, query) {
+  async read(path, query, localMemory = false) {
     const [section, id] = path;
     if (id != null) key(id);
     if (query.size && section !== "memory") invalid();
@@ -67,6 +70,20 @@ export class ClientManagementSettings {
         updatedAt: role.updatedAt, skillIds, mcpIds,
         ...(builtinRoleAvatarId(role.avatarPath) && { avatarReference: role.avatarPath }) };
     }
+    if (path.length === 2 && section === "memory") {
+      if (!localMemory) throw deviceError("LOCAL_USER_REQUIRED", 403);
+      if (query.size) invalid();
+      const { memory, audit } = await this.store.readUserMemoryDetail(id);
+      if (memory.id !== id || memory.revoked_at) throw deviceError("MEMORY_VERSION_CONFLICT", 409);
+      // Keep raw audit snapshots, author IDs, routing details and source payloads on the host.
+      return { id, version: memory.version, history: audit.filter(a => a.memoryId === id).map(a => ({
+        id: a.id, action: a.action, createdAt: a.createdAt,
+        ...(a.action === "consolidate" && a.after?.id === id && memory.promotion_status === "active" &&
+          memory.version === a.after.version && { canUndoMerge: true }),
+        ...(a.before && a.before.id === id && !a.before.revoked_at && typeof a.before.content === "string"
+          && ["update", "rollback"].includes(a.action) && { previousContent: a.before.content })
+      })) };
+    }
     if (path.length !== 1) invalid();
     switch (section) {
       case "proxy": {
@@ -74,12 +91,15 @@ export class ClientManagementSettings {
         return profileNames.filter(name => profiles[name]).map(name => proxyView(name, profiles[name]));
       }
       case "gateway":
-        return { bots: (await this.gateway.listBots()).map(botSummary),
+        return { bots: (await this.gateway.listBots()).map(bot => ({
+          ...botSummary(bot), ...(localMemory && { pairing: this.desktop.pairing(bot) })
+        })),
+          ...(localMemory && {folders:gatewayFolders(this.settings)}),
           trustedWorkspaceCount: this.settings.settings().gateway?.trustedWorkspaces?.length ?? 0 };
       case "mcps":
         return (await this.mcp.list()).map(item => ({ id: item.serverId, name: item.name, enabled: item.enabled === true }));
       case "memory":
-        return this.memoryPage(query);
+        return this.memoryPage(query, localMemory);
       case "memory-jobs":
         return (await this.store.readUserMemoryJobs()).map(row => ({
           id: row.session_id, status: row.state, updatedAt: row.updated_at
@@ -88,12 +108,19 @@ export class ClientManagementSettings {
     }
   }
 
-  async memoryPage(query) {
+  async memoryPage(query, localMemory = false) {
+    const allowed = ["query", "roleId", "cursor", "status"];
+    if (localMemory) allowed.push("ownerType", "ownerId", "kind", "trustLevel");
     for (const field of query.keys()) {
-      if (!["query", "roleId", "cursor", "status"].includes(field) || query.getAll(field).length !== 1) invalid();
+      if (!allowed.includes(field) || query.getAll(field).length !== 1) invalid();
     }
+    const ownerType = query.get("ownerType"), kind = query.get("kind"), trustLevel = query.get("trustLevel");
+    if (query.has("ownerId") !== query.has("ownerType") ||
+      (ownerType != null && (query.has("roleId") || !["global","project","workerSession","agent"].includes(ownerType)))) invalid();
+    if (kind != null && !["fact","lesson","procedure","preference","feedback","dev_experience","skill","episodic"].includes(kind)) invalid();
+    if (trustLevel != null && !["trusted","untrusted"].includes(trustLevel)) invalid();
     const status = query.get("status") ?? "active";
-    if (!["active", "candidate"].includes(status)) invalid();
+    if (!["active", "candidate"].includes(status) && !(localMemory && status === "revoked")) invalid();
     let cursor = null;
     if (query.has("cursor")) {
       try {
@@ -103,25 +130,83 @@ export class ClientManagementSettings {
       } catch { invalid(); }
     }
     const page = await this.store.readUserMemoryPage({
-      ...(query.has("roleId") ? { ownerType: "agent", ownerId: key(query.get("roleId")) } : { global: true }),
-      status, ...(status === "candidate" && { sourceType: "extracted" }),
+      ...(ownerType ? { ownerType, ownerId: key(query.get("ownerId")) }
+        : query.has("roleId") ? { ownerType: "agent", ownerId: key(query.get("roleId")) } : { global: true }),
+      ...(kind && { kind }), ...(trustLevel && { trustLevel }),
+      ...(status === "revoked" ? { status: "active", revokedOnly: true } : { status }), ...(status === "candidate" && { sourceType: "extracted" }),
       query: text(query.get("query") ?? "", 256).trim(), cursor, limit: 50
     });
     return { items: page.items.map(row => ({
       id: row.id, ownerType: row.owner_type, content: row.content, kind: row.kind, version: row.version,
+      ...(localMemory && { ownerId: row.owner_id, trustLevel: row.trust_level, sourceType: row.source_type,
+        ...(row.revoked_at && { revoked: true }) }),
       reviewable: row.source_type === "extracted" && row.promotion_status === "candidate"
     })), nextCursor: page.nextCursor ? Buffer.from(JSON.stringify(page.nextCursor)).toString("base64url") : null };
   }
 
-  async write(path, input, deviceId, revalidate) {
+  async write(path, input, deviceId, revalidate, localMemory = false) {
     const [section, id, action, server] = path;
     path.slice(1).forEach(key);
+    if (section === "local") {
+      if (!localMemory || path.length !== 2) throw deviceError("CAPABILITY_UNSUPPORTED",403);
+      return this.desktop.run(id,input,deviceId,revalidate);
+    }
     if (section === "roles" && path.length <= 2) return this.saveRole(id, input, deviceId);
     if (section === "roles" && path.length === 3 && action === "delete") {
       fields(input, ["expectedUpdatedAt"]);
       await this.store.deleteRole(id, key(input.expectedUpdatedAt));
       this.emit("AgentChanged", { action: "deleted", entity: { agentId: id } });
       return { id };
+    }
+    if (section === "memory" && path.length === 3 && action === "merge") {
+      if (!localMemory) throw deviceError("LOCAL_USER_REQUIRED", 403);
+      fields(input, ["sources","content","requestId","confirmed"]);
+      if (input.confirmed !== true || !Array.isArray(input.sources) || input.sources.length < 2 || input.sources.length > 20 ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key(input.requestId))) invalid();
+      const memoryIds = input.sources.map(item => {
+        fields(item, ["id","expectedVersion"]);
+        if (!Number.isSafeInteger(item.expectedVersion) || item.expectedVersion < 1) invalid();
+        return key(item.id);
+      });
+      const content = text(input.content,32768).trim();
+      if (new Set(memoryIds).size !== memoryIds.length || memoryIds[0] !== id || !content) invalid();
+      revalidate();
+      const { memory } = await knowledgeCommand(this.store, "memoryLifecycleConsolidate", [{
+        memoryIds, content, expectedVersions: input.sources.map(item => item.expectedVersion), actorId:"user:device:" + deviceId
+      }], {operationId:"memory-merge:"+input.requestId});
+      return { id:memory.id };
+    }
+    if (section === "memory" && (path.length === 1 || (path.length === 3 && ["rollback","undo-merge","restore"].includes(action)))) {
+      if (!localMemory) throw deviceError("LOCAL_USER_REQUIRED", 403);
+      const actorId = "user:device:" + deviceId;
+      if (path.length === 1) {
+        fields(input, ["ownerType", "ownerId", "kind", "content", "sourceSessionId", "requestId"]);
+        const {requestId, ownerType, ownerId, kind, sourceSessionId} = input;
+        if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key(requestId)) ||
+            !["global","agent","workerSession","project"].includes(ownerType) ||
+            !["fact","procedure","lesson","feedback","dev_experience","preference","episodic"].includes(kind) ||
+            (ownerType === "workerSession") !== (sourceSessionId != null)) invalid();
+        const content = text(input.content,32768).trim();
+        if (!content || (ownerType === "global" && ownerId !== "user:local")) invalid();
+        const values = { ownerType, ownerId:key(ownerId), kind, content, ...(sourceSessionId != null && {sourceSessionId:key(sourceSessionId)}) };
+        revalidate();
+        const record = await knowledgeCommand(this.store, "createUserMemoryRecord", [values,{actorId}], {operationId:"memory:"+requestId});
+        return {id:record.id};
+      }
+      fields(input, action === "restore" ? ["expectedVersion","confirmed"] : ["expectedVersion", "auditId", "confirmed"]);
+      if (input.confirmed !== true || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1) invalid();
+      const context = {actorId,memoryId:id,expectedVersion:input.expectedVersion};
+      revalidate();
+      if (action === "restore") {
+        const { memory } = await knowledgeCommand(this.store, "setUserMemoryRevoked", [id, "restore", {}, context]);
+        if (memory.id !== id || memory.revoked_at) throw deviceError("MEMORY_VERSION_CONFLICT",409);
+        return {id};
+      }
+      const restored = action === "undo-merge" ?
+        await knowledgeCommand(this.store,"memoryLifecycleRollbackConsolidation",[key(input.auditId),actorId,context]) :
+        await knowledgeCommand(this.store,"rollbackUserMemoryAudit",[key(input.auditId),context]);
+      if (restored.id !== id) throw deviceError("MEMORY_VERSION_CONFLICT",409);
+      return {id};
     }
     if (section === "memory" && path.length === 2) {
       fields(input, ["action", "expectedVersion", "content"]);

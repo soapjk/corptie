@@ -100,7 +100,7 @@ export class FeishuGatewayManager {
   async listProfiles() {
     if (!this.cliPath) return [];
     const { stdout } = await execFileAsync(this.cliPath, ["profile", "list"], {
-      maxBuffer: 1024 * 1024,
+      timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024,
       env: larkCliEnvironment(this.cliPath)
     });
     const profiles = JSON.parse(stdout || "[]");
@@ -126,7 +126,7 @@ export class FeishuGatewayManager {
     }));
   }
 
-  async createBot(input = {}) {
+  async createBot(input = {}, beforeCreate = () => {}) {
     if (!this.cliPath) {
       throw new Error("lark-cli was not found. Install it before adding a Feishu bot.");
     }
@@ -143,6 +143,7 @@ export class FeishuGatewayManager {
       if (!profile) {
         throw new Error("The selected lark-cli profile was not found.");
       }
+      beforeCreate(profile);
       const bot = await this.store.createFeishuBot({
         id: randomUUID(),
         name: optionalText(input.name) || profile.name,
@@ -179,6 +180,7 @@ export class FeishuGatewayManager {
     }
     const id = randomUUID();
     const profile = `corptie-${id}`;
+    beforeCreate();
     try {
       await runWithInput(this.cliPath, [
         "profile", "add",
@@ -193,6 +195,7 @@ export class FeishuGatewayManager {
     }
     let bot;
     try {
+      beforeCreate();
       bot = await this.store.createFeishuBot({
         id,
         name: optionalText(input.name) || appId,
@@ -261,8 +264,8 @@ export class FeishuGatewayManager {
     return { code, expiresAt };
   }
 
-  async releaseSession(botId) {
-    const previous = await this.store.releaseFeishuAssignment(botId);
+  async releaseSession(botId, expectedAssignmentId) {
+    const previous = await this.store.releaseFeishuAssignment(botId, expectedAssignmentId);
     this.botRuntime.delete(botId);
     return previous;
   }

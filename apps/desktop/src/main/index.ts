@@ -1,3 +1,17 @@
+import { engineSetup } from '../bridge/engineSetup'
+import { rootAction } from '../bridge/dataRoot'
+import { sound } from './completionSounds'
+import { validExportName } from '../client/messagePath'
+import { collaborationOperation, readCollaboration } from './collaboration'
+import { messageOperation } from './messageActions'
+import { cpus, release, totalmem } from 'node:os'
+import { installedDesktop, baselineIdentity } from './windowsBaseline'
+import {contextOperation} from './contextActions'
+import {directoryOperation,projectOperation} from './projectActions'
+import { WindowsShell } from './windowsShell'
+import { behavior } from './desktopEvents'
+import { repositoryOperation } from './repository'
+import { sessionOperation } from './sessionOperations'
 import { app, dialog, shell, BrowserWindow, clipboard, ipcMain, nativeTheme, protocol, session, screen } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { saveResource, canOpenDocument, saveAtomically } from './saveResource'
@@ -16,7 +30,7 @@ import { WindowsHost } from './windowsHost'
 import { Preview } from './preview'
 import { abilityChange, preferenceAction } from './preferences'
 import { Remote } from './remote'
-import { fitBounds, WindowBounds } from './bounds'
+import { ballRegion, ballSize, compactBounds, dockBounds, expandBounds, fitBounds, WindowBounds } from './bounds'
 import { Hub } from './hub'
 import { DeviceDirectory } from './directory'
 import { rawID, scoped, scopeOf } from '../bridge/devices'
@@ -36,6 +50,7 @@ const local: WindowsHost | undefined = process.platform === 'win32' && app.isPac
     broadcast({kind:'directoryChanged'})
   }
 }) : undefined
+const baseline = app.commandLine.hasSwitch('corptie-baseline')
 const dataName = local ? 'Corptie Desktop' : 'Corptie Desktop Preview'
 const userData = testing ? mkdtempSync(join(app.getPath('temp'), 'corptie-ui-test-'))
   : join(app.getPath('appData'), dataName)
@@ -59,8 +74,45 @@ const previewFrame = `<!doctype html><meta charset="utf-8"><script>
     document.close()
   }, { once: true })
 </script>`
+let windowsShell:WindowsShell | undefined
 const windowIcon = join(__dirname, 'ui', 'icon.png')
 const windows = new Map<number, { win: BrowserWindow; key: string | null; paused?: boolean; label?: Boot['label'] }>()
+const compactWindows = new Map<BrowserWindow,{bounds:Electron.Rectangle; pinned:boolean; maximized:boolean}>()
+function expandWindow(win:BrowserWindow) {
+  const state = compactWindows.get(win)
+  if (!state) return
+  const ball = win.getNormalBounds()
+  win.setShape([])
+  win.setResizable(true)
+  win.setMaximizable(true)
+  win.setMinimumSize(380,520)
+  win.setBounds(expandBounds(ball,state.bounds,screen.getDisplayMatching(ball).workArea))
+  win.setAlwaysOnTop(state.pinned)
+  if (state.maximized) win.maximize()
+  compactWindows.delete(win)
+  post(win.webContents.id,{kind:'compact',active:false,pinned:state.pinned})
+}
+function compactWindow(win:BrowserWindow) {
+  if (compactWindows.has(win)) return
+  const bounds = win.getNormalBounds()
+  const area = screen.getDisplayMatching(win.getBounds()).workArea
+  const maximized = win.isMaximized()
+  const pinned = win.isAlwaysOnTop()
+  compactWindows.set(win,{bounds,pinned,maximized})
+  try {
+    if (maximized) win.unmaximize()
+    win.setMinimumSize(ballSize,ballSize)
+    win.setMaximizable(false)
+    win.setBounds(compactBounds(bounds,area))
+    win.setResizable(false)
+    win.setShape(ballRegion())
+    win.setAlwaysOnTop(true)
+    post(win.webContents.id,{kind:'compact',active:true,pinned})
+  } catch(error) {
+    expandWindow(win)
+    throw error
+  }
+}
 const microphones = new Map<number, { id: string; expires: number }>()
 let pending: { connection: Connection; confirm: () => Promise<void> } | undefined
 function post(to: number, message: Event) {
@@ -84,6 +136,8 @@ function makeDirectory(source: Source) {
     return new Hub(target, (to, value) => post(to, { kind: 'feed',
       value: { ...value, sessionId: scoped(scope, value.sessionId) }, scope }))
   }, scope => {
+    windowsShell?.forget(scope)
+    broadcast({ kind:'authorizationRemoved', scope })
     for (const { key, win } of windows.values()) if (key && scopeOf(key) === scope) win.destroy()
   }, (scope, denied, changes) => {
     for (const [reader, window] of windows) {
@@ -108,11 +162,19 @@ function windowOverlay() {
 function floatingChanged(id: string, open: boolean) {
   for (const [reader, state] of windows) if (!state.key) post(reader, { kind: 'floatingChanged', id, open })
 }
+// Session IDs cannot contain a slash. This reserved key is never a thread.
+function isAssistant(key: string | null) { return !!key && rawID(key)==='assistant/local' }
+function openAssistant() {
+  const host = directory.primary.source.host
+  if (!host.local && !(testing && host.demo)) throw Error('CAPABILITY_UNSUPPORTED')
+  openWindow(scoped(host.scope,'assistant/local'))
+}
 function openWindow(key: string | null, label?: Boot['label']) {
   const existing = [...windows.values()].find(w => w.key === key)?.win
   if (existing) {
     if (existing.isMinimized()) existing.restore()
-    if (!testing) existing.focus()
+    expandWindow(existing)
+    if (!testing) { existing.show(); existing.focus() }
     return
   }
   const previous = placement.get(key)
@@ -123,8 +185,8 @@ function openWindow(key: string | null, label?: Boot['label']) {
   const win = new BrowserWindow({
     ...fitBounds(initial, area, !!key), minWidth: key ? 380 : 820, minHeight: 520,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1f1f20' : '#fafafa',
-    show: false, frame: process.platform === 'win32',
-    ...(process.platform === 'win32' && { titleBarStyle: 'hidden' as const, titleBarOverlay: windowOverlay() }),
+    show: false, frame: !key && process.platform === 'win32',
+    ...(!key && process.platform === 'win32' && { titleBarStyle: 'hidden' as const, titleBarOverlay: windowOverlay() }),
     autoHideMenuBar: true, title: 'Corptie', icon: windowIcon,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), sandbox: true, nodeIntegration: false,
@@ -135,7 +197,7 @@ function openWindow(key: string | null, label?: Boot['label']) {
   const contents = win.webContents
   const reader = contents.id
   windows.set(reader, { win, key, label })
-  if (key) floatingChanged(key, true)
+  if (key && !isAssistant(key)) floatingChanged(key, true)
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', e => e.preventDefault())
   contents.on('will-frame-navigate', e => {
@@ -147,10 +209,15 @@ function openWindow(key: string | null, label?: Boot['label']) {
   contents.on('did-start-navigation', e => {
     if (e.isMainFrame && !e.isSameDocument) directory.release(reader)
   })
-  win.on('close', () => placement.remember(key, win.getNormalBounds()))
+  win.on('close', event => {
+    placement.remember(key, compactWindows.get(win)?.bounds ?? win.getNormalBounds())
+    if (!key && local?.migrationActive) {event.preventDefault();return}
+    if (!key && windowsShell?.hideOnClose(win)) event.preventDefault()
+  })
   win.once('closed', () => {
+    compactWindows.delete(win)
     windows.delete(reader); microphones.delete(reader); directory.release(reader)
-    if (key) floatingChanged(key, false)
+    if (key && !isAssistant(key)) floatingChanged(key, false)
   })
   win.once('ready-to-show', () => { if (!testing) win.show() })
   void win.loadURL(home)
@@ -176,16 +243,16 @@ const command = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('stop'), requestId: request, turnId: id }),
   z.strictObject({ op: z.literal('approval'), itemId: id, optionId: id })
 ])
-const create = z.strictObject({ projectId: id.nullable(), title: key.trim().min(1), providerId: id, agentId: id,
+const create = z.strictObject({ parentLogicalSessionId:id.optional(), discussion: z.literal(true).optional(), projectId: id.nullable(), title: key.trim().min(1), providerId: id, agentId: id,
   model: key.max(200).optional(), sandbox: z.enum(['read-only','workspace-write','danger-full-access']).optional(),
   requestId: request })
 type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
 type Operation = Exclude<keyof Desktop, 'onEvent'>
 const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command','recordInteraction',
-  'changeSession','changeAbility','inspect','folder','sessionFile','files','usage','abilities','prepareVoice','media','receipt','float','floatingState'])
-const targeted = new Set<Operation>(['projects','sessions','search','catalog','create','engines','tokenUsage'])
-const management = new Set<Operation>(['preferences','health','control','schedule','automation','automationAction','inventory','syncTree',
-  'resources','resource','readVersion','exportVersion','editResource','addResource'])
+  'messageAction','contextAction','sessionAction','changeSession','changeAbility','inspect','folder','sessionFile','files','usage','abilities','prepareVoice','media','receipt','float','floatingState','mute','completionSound'])
+const targeted = new Set<Operation>(['collaboration','localProject','projectDirectory','projectAction','projects','sessions','search','catalog','discussionCatalog','create','engines','tokenUsage'])
+const management = new Set<Operation>(['preferences','health','control','schedule','automation','automationAction','inventory','syncTree','repository',
+  'resources','resource','readVersion','resourceImage','exportVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
   run: (ctx: Context, ...args: Parameters<Desktop[K]>) => ReturnType<Desktop[K]> | Awaited<ReturnType<Desktop[K]>>) {
   ipcMain.handle('desktop:' + op, async (event, ...raw) => {
@@ -193,7 +260,11 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     const target = windows.get(reader)
     const frame = event.senderFrame
     if (!target || !frame || frame !== event.sender.mainFrame || frame.url !== home) throw new Error('DENIED')
-    if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'command', 'recordInteraction', 'media', 'sessionFile', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
+    if (isAssistant(target.key)) {
+      if (!['boot','windowAction','copy'].includes(op) &&
+          !(op==='preferences' && raw[0]===scopeOf(target.key!) && raw[1]?.op==='localAssistant')) throw Error('DENIED')
+      if (op==='windowAction' && !['minimize','maximize','close'].includes(raw[0])) throw Error('DENIED')
+    } else if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'command', 'recordInteraction', 'media', 'sessionFile', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
       throw new Error('DENIED')
     if (target.key && threads.has(op) && raw[0] !== target.key) throw new Error('DENIED')
     const original = directory
@@ -216,13 +287,13 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     }
     const host = hub.source.host
     if (management.has(op)) {
-      const library = ['resources','resource','readVersion','exportVersion','editResource','addResource'].includes(op)
+      const library = ['resources','resource','readVersion','resourceImage','exportVersion','editResource','addResource'].includes(op)
       if (library && !host.resources) throw new Error('CAPABILITY_UNSUPPORTED')
       if (!library && op !== 'preferences' && op !== 'health' && host.controls === false && !(op === 'control' && raw[1] === 'agents'))
         throw new Error('CAPABILITY_UNSUPPORTED')
     }
-    const settingsRead = op === 'preferences' && ['creation','budget','foundation'].includes(raw[1].op)
-    if (bound && host.readOnly && !settingsRead && !['health','engines','projects','sessions','search','control','inventory','automation','resource','resources','readVersion'].includes(op))
+    const settingsRead = op === 'preferences' && (['creation','budget','foundation','engineOptions'].includes(raw[1].op) || (raw[1].op === 'quota' && !raw[1].refresh))
+    if (bound && host.readOnly && !settingsRead && !['health','engines','projects','sessions','search','control','inventory','automation','resource','resources','resourceImage','readVersion'].includes(op))
       throw new Error('CAPABILITY_UNSUPPORTED')
     try {
       const result = await run({ reader, hub, ...target }, ...args.data)
@@ -251,6 +322,13 @@ function desktop() {
   if (!local || !directory.primary.source.host.local) throw Error('DENIED')
   return local
 }
+register('engineSetup',z.tuple([engineSetup]),({win,hub},input)=>{
+  const owner=desktop()
+  const current=()=>!win.isDestroyed() && directory.primary===hub && !!hub.source.host.local &&
+    hub.source.host.online && !hub.source.host.readOnly
+  if(!win.isFocused() || !current())throw Error('TARGET_CHANGED')
+  return owner.engineSetup(win,input,current)
+})
 const shareScope = z.enum(['workspace','directory'])
 register('codex', z.tuple([z.enum(['account','login','select','cancelLogin']), id.optional()]),
   (_, action, key) => {
@@ -265,14 +343,59 @@ register('sharing', z.tuple([z.union([shareScope, z.literal('cloud')]), z.enum([
     return target.cloud.status()
   })
 register('invitation', z.tuple([z.literal('directory')]), (_, scope) => desktop().invitation(scope))
-register('localProject', z.tuple([key.trim().min(1).max(100)]), async ({ win, hub }, name) => {
-  const project = await desktop().project(win, name)
-  if (project) broadcast({ kind: 'inventoryChanged', scope: hub.source.host.scope })
+register('localProject', z.tuple([key.trim().min(1).max(100),z.uuid(),z.uuid()]), async ({ win, hub }, name,requestId,scope) => {
+  if (hub !== directory.primary || !hub.source.host.local) throw Error('TARGET_CHANGED')
+  const project = await desktop().project(win,name,requestId,()=>!win.isDestroyed() && directory.resolve(scope) === hub)
+  if (project?.kind === 'created') broadcast({ kind: 'inventoryChanged', scope })
   return project
 })
+register('projectDirectory',z.tuple([directoryOperation,z.uuid()]),async ({win,hub},input,scope)=>{
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  const result = await hub.source.projectDirectory(input,()=>!win.isDestroyed() && directory.resolve(scope) === hub)
+  if (result.kind === 'created') broadcast({kind:'inventoryChanged',scope})
+  return result
+})
+register('dataRoot',z.tuple([rootAction]),async ({hub,win},input)=>{
+  const owner=desktop()
+  const current=()=>!win.isDestroyed() && directory.primary===hub && !!hub.source.host.local
+  if (!current() || input.op!=='status' && !win.isFocused())throw Error('TARGET_CHANGED')
+  const state=await owner.dataRoot(win,input,current,()=>{app.relaunch();app.quit()})
+  if (input.op==='choose' && state.restartRequired && current()) {
+    await dialog.showMessageBox(win,{type:'info',title:'Corptie',message:'数据复制与校验完成',
+      detail:'原目录已保留。请保存草稿，然后在“设置 → 设备接入”中重新启动。',buttons:['知道了']})
+  }
+  return state
+})
+register('openAssistant', z.tuple([]), () => openAssistant())
+register('snip', z.tuple([]), async ({win}) => {
+  if (process.platform !== 'win32' || !win.isFocused()) throw Error('CAPABILITY_UNSUPPORTED')
+  // Only invoke the system overlay. The image enters the draft on an explicit paste.
+  await shell.openExternal('ms-screenclip://capture/image?rectangle&user-agent=Corptie')
+})
 register('copy', z.tuple([z.string().min(1).max(1000000)]), (_, text) => clipboard.writeText(text))
-register('boot', z.tuple([]), ({ key, label, hub }) => ({ host: key ? directory.resolve(scopeOf(key), true).source.host : hub.source.host,
-  floating: key, label, platform: process.platform }))
+register('behavior', z.tuple([behavior.optional()]), (_, value) => {
+  if (!windowsShell) throw Error('CAPABILITY_UNSUPPORTED')
+  return windowsShell.settings(value)
+})
+register('baseline', z.tuple([]), ({ hub, win }) => {
+  if (!baseline || !local || hub !== directory.primary) throw Error('DENIED')
+  const identity = baselineIdentity(app.getVersion(), local.buildId, local.backendBuild, hub.source.host)
+  const start = process.getCreationTime()
+  const elapsed = start === null ? null : Date.now() - start
+  const processors = cpus()
+  const display = screen.getDisplayMatching(win.getBounds())
+  return { ...identity, windows: release(), arch: process.arch, cpu: processors[0]?.model ?? '',
+    logicalCores: processors.length, ramMiB: Math.round(totalmem() / 1048576),
+    displays: screen.getAllDisplays().map(d => ({ widthDip: d.size.width, heightDip: d.size.height,
+      scale: d.scaleFactor, dpi: Math.round(d.scaleFactor * 96), current: d.id === display.id })),
+    elapsedFromProcessStartMs: elapsed !== null && elapsed >= 0 ? elapsed : null,
+    electronWorkingSetKiB: app.getAppMetrics().reduce((sum, item) => sum + item.memory.workingSetSize, 0),
+    localSubscriptions: hub.subscriptions }
+})
+register('boot', z.tuple([]), ({ key, label, hub, win }) => ({
+  compact:compactWindows.has(win), pinned:compactWindows.get(win)?.pinned ?? win.isAlwaysOnTop(), host: key && !isAssistant(key) ? directory.resolve(scopeOf(key), true).source.host : hub.source.host,
+  assistant:isAssistant(key), floating: key, label, platform: process.platform, runtime: { version: app.getVersion(), buildId:local?.buildId, baseline: baseline && !key && !!local,
+    mode: local ? 'windows-host' : hub.source.host.demo ? 'preview' : 'paired' } }))
 register('account', z.tuple([accountAction]), async ({ win }, action) => {
   account ??= cloudAccount(win, testing, { home, partition: uiPartition, overlay: windowOverlay })
   const state = await account.perform(action)
@@ -314,8 +437,27 @@ register('selectDevices', z.tuple([z.uuid(), z.array(id).max(2000).nullable()]),
   updateFloating()
   return snapshot
 })
+register('collaboration',z.tuple([collaborationOperation,z.uuid()]),({hub},input)=>{
+  if (!local || hub!==directory.primary || !hub.source.host.local || !hub.source.host.localCollaboration)
+    throw Error('LOCAL_USER_REQUIRED')
+  return readCollaboration(local.connection,input)
+})
+register('projectAction',z.tuple([id,projectOperation,z.uuid()]),async ({hub,win},project,input,scope)=>{
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  const result = await hub.source.projectAction(project,input,()=>!win.isDestroyed() && directory.resolve(scope) === hub)
+  if (result.kind === 'saved' || result.kind === 'deleted' || result.kind === 'progress' && result.receipt.finished)
+    broadcast({kind:'inventoryChanged',scope})
+  return result
+})
 register('projects', z.tuple([cursor, z.uuid().optional()]), ({ hub }, c) => hub.source.projects(c))
-register('sessions', z.tuple([cursor, z.boolean(), z.uuid().optional()]), ({ hub }, c, archived) => hub.source.sessions(c, archived))
+register('sessions', z.tuple([cursor, z.boolean(), z.uuid().optional()]), async ({ hub }, c, archived) => {
+  const result = await hub.source.sessions(c, archived)
+  const scope = hub.source.host.scope
+  const source=hub.source
+  if (!archived && windowsShell && source instanceof Remote && directory.resolve(scope) === hub)
+    windowsShell.observe(scope,result.items,id=>source.completionKey(id))
+  return result
+})
 register('search', z.tuple([key.max(200), cursor, z.uuid()]), ({ hub }, q, c) => hub.source.search(q, c))
 register('control', z.tuple([z.uuid(), z.enum(['automations','repositories','agents','skills']), cursor]), ({ hub }, _scope, kind, c) => hub.source.control(kind, c))
 function manager(scope: string) {
@@ -328,33 +470,68 @@ const title = z.string().trim().min(1).max(512)
 const summary = z.string().max(1000)
 const content = z.string().min(1).max(131072).refine(s => Buffer.byteLength(s) <= 131072)
 const pin = z.strictObject({ id, version, hash: hash.optional() })
+const focus = pin.extend({ referenceId: z.string().regex(/^[A-Za-z0-9:_-]{1,512}$/).optional() })
 const change = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('metadata'), id, expectedRevision: revision, title, summary }),
   pin.extend({ action: z.enum(['keep','unkeep']), expectedRevision: revision }),
   pin.extend({ action: z.literal('publish'), expectedRevision: revision, content })
 ])
-register('schedule', z.tuple([z.uuid(), z.strictObject({ sessionId: id, text: z.string().trim().min(1).max(16000),
+register('schedule', z.tuple([z.uuid(), z.strictObject({ name: title.max(80).optional(), timezone:key.max(128).optional(),
+  missedPolicy:z.enum(['skip','coalesce_once']).optional(), sessionId: id, text: z.string().trim().min(1).max(16000),
   requestId: request, runAt: z.iso.datetime(), intervalSeconds: z.int().min(60).max(31536000).optional(),
   expiresAt: z.iso.datetime().optional() }).refine(d => Date.parse(d.runAt) > Date.now() &&
     (!d.expiresAt || Date.parse(d.expiresAt) > Date.parse(d.runAt)))]),
   (_, scope, input) => manager(scope).schedule(scope, input))
-register('automation', z.tuple([z.uuid(), id]), ({ hub }, _scope, k) => hub.source.management.automation(k))
+register('automation', z.tuple([z.uuid(), id, id.optional()]), ({ hub }, _scope, k, before) => hub.source.management.automation(k, before))
 register('automationAction', z.tuple([z.uuid(), z.strictObject({ id, logicalSessionId: id, expectedResourceVersion: revision,
-  action: z.enum(['run','resume','cancel']), confirmed: z.literal(true) })]), (_, scope, input) => manager(scope).automationAction(scope, input))
+  action: z.enum(['run','resume','cancel','edit','takeover']), confirmed: z.literal(true),
+  edit:z.strictObject({ name:title.max(80), timezone:key.max(128), misfirePolicy:z.enum(['skip','fireOnce','catchUp']),
+    intervalSeconds:z.int().min(60).max(31536000).optional(), runAt:z.iso.datetime(), expiresAt:z.iso.datetime().nullable() }).optional()
+  }).refine(d => (d.action === 'edit') === !!d.edit)]), (_, scope, input) => manager(scope).automationAction(scope, input))
+register('repository', z.tuple([z.uuid(), id, repositoryOperation]), async ({ hub }, scope, repository, action) => {
+  if (!(hub.source instanceof Remote) || hub.source.grant) throw Error('CAPABILITY_UNAVAILABLE')
+  const current = hub.source.management
+  const result = await current.repository(repository, action)
+  if (result.kind==='job' && windowsShell && manager(scope)===current) {
+    const jobId = result.job.id
+    const started = action.op==='resolveDocuments' || action.op==='keepIgnored' || action.op==='integrate' || action.op==='collisionApply' || action.op==='rollback' ||
+      (action.op==='jobAction' && action.action!=='cancel')
+    windowsShell.job(scope,jobId,result.job.status,started,async()=>{
+      if (manager(scope)!==current) throw Error('TARGET_CHANGED')
+      const latest=await current.repository(repository,{op:'job',jobId})
+      if(latest.kind!=='job' || manager(scope)!==current) throw Error('TARGET_CHANGED')
+      return latest.job.status
+    })
+  }
+  return result
+})
 register('inventory', z.tuple([z.uuid(), id]), ({ hub }, _scope, k) => hub.source.management.inventory(k))
 register('syncTree', z.tuple([z.uuid(), z.strictObject({ repository: id, tree: id, branch: key, head: key, confirmed: z.literal(true) })]),
-  (_, scope, input) => manager(scope).syncTree(scope, input))
-register('resources', z.tuple([z.uuid(), z.string().max(256), z.enum(['all','draft','approved','delivered','kept']), cursor]),
-  ({ hub }, _scope, q, filter, c) => hub.source.management.resources(q, filter, c))
-register('resource', z.tuple([z.uuid(), id]), ({ hub }, _scope, k) => hub.source.management.resource(k))
-register('exportVersion', z.tuple([z.uuid(), id, version, revision, z.enum(['save', 'open'])]), async ({ hub, win }, scope, key, number, expected, intent) => {
+  async (_, scope, input) => {
+    const current = manager(scope)
+    try {
+      const result=await current.syncTree(scope,input)
+      if (manager(scope)===current) windowsShell?.worktree(scope,'同步','completed',input.tree)
+      return result
+    } catch(error) {
+      windowsShell?.worktree(scope,'同步','failed',input.tree)
+      throw error
+    }
+  })
+register('resources', z.tuple([z.uuid(), z.string().max(256), z.enum(['all','draft','approved','delivered','kept']), cursor,
+  z.strictObject({ projectId: id.optional(), sort: z.enum(['updated','created','name']).optional() }).optional()]),
+  ({ hub }, _scope, q, filter, c, filters) => hub.source.management.resources(q, filter, c, filters))
+register('resource', z.tuple([z.uuid(), id, focus.optional(), z.int().min(2).optional()]),
+  ({ hub }, _scope, k, target, before) => hub.source.management.resource(k, target, before))
+register('exportVersion', z.tuple([z.uuid(), id, version, revision, z.enum(['save', 'open']), focus.optional()]), async ({ hub, win }, scope, key, number, expected, intent, target) => {
   if (!(hub.source instanceof Remote)) throw new Error('CAPABILITY_UNSUPPORTED')
   const current = hub.source.management
   const assertCurrent = () => {
     if (win.isDestroyed() || manager(scope) !== current) throw new Error('TARGET_CHANGED')
   }
   assertCurrent()
-  const { resource, versions } = await current.resource(key)
+  if (target && target.version !== number) throw Error('TARGET_CHANGED')
+  const { resource, versions } = await current.resource(key, target)
   const selected = versions.find(entry => entry.version === number)
   if (resource.revision !== expected || !selected || !resource.capabilities.includes('export')) throw new Error('TARGET_CHANGED')
   assertCurrent()
@@ -366,7 +543,7 @@ register('exportVersion', z.tuple([z.uuid(), id, version, revision, z.enum(['sav
   const choice = await dialog.showSaveDialog(win, { title: opening ? '保存并打开' : '导出此版本', defaultPath })
   if (choice.canceled || !choice.filePath) return 'canceled' as const
   assertCurrent()
-  await saveResource(choice.filePath, selected, (offset, hash) => current.exportChunk(key, expected, number, offset, hash), assertCurrent)
+  await saveResource(choice.filePath, selected, (offset, hash) => current.exportChunk(key, expected, number, offset, hash, target?.referenceId), assertCurrent)
   if (!opening) return 'saved' as const
   try {
     assertCurrent()
@@ -374,13 +551,45 @@ register('exportVersion', z.tuple([z.uuid(), id, version, revision, z.enum(['sav
   } catch { /* The user still owns the successfully saved copy. */ }
   return 'openFailed' as const
 })
-register('readVersion', z.tuple([z.uuid(), pin, revision, request]), ({ hub }, _scope, p, offset, req) => hub.source.management.readVersion(p, offset, req))
+register('resourceImage', z.tuple([z.uuid(),focus]), ({ hub, win }, scope, pin) => {
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  const target = hub.source.management
+  return target.resourceImage(pin, () => !win.isDestroyed() && manager(scope) === target)
+})
+register('readVersion', z.tuple([z.uuid(), focus, revision, request]), ({ hub }, _scope, p, offset, req) => hub.source.management.readVersion(p, offset, req))
 register('editResource', z.tuple([z.uuid(), change]), (_, scope, input) => manager(scope).editResource(scope, input))
 register('addResource', z.tuple([z.uuid(), z.strictObject({ projectId: id, title, summary, content, requestId: request })]),
   (_, scope, draft) => manager(scope).addResource(scope, draft))
-register('preferences', z.tuple([z.uuid(), preferenceAction]), ({ hub }, scope, action) => {
+register('preferences', z.tuple([z.uuid(), preferenceAction]), ({ hub,win }, scope, action) => {
   if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
-  return hub.source.preferences(scope, action)
+  if (['mcpRegister','botCredentials','mcpCredentials','packageInstall'].includes(action.op) &&
+      (win.isDestroyed() || !win.isFocused())) throw Error('TARGET_CHANGED')
+  return hub.source.preferences(scope, action, async ()=>{
+    if (win.isDestroyed() || !win.isFocused()) throw Error('TARGET_CHANGED')
+    const result = await dialog.showOpenDialog(win,action.op==='addGatewayFolder' ?
+      {title:'选择飞书网关的受信工作区',properties:['openDirectory']} : action.op==='packageScan' ?
+      {title:action.kind==='skill' ? '选择本机技能目录' : '选择本机 MCP 包目录',properties:['openDirectory']} :
+      action.op==='mcpRegister' ? {title:'选择本机 MCP 程序',properties:['openFile'],filters:[{name:'应用程序',extensions:['exe']}]} :
+      {title:'添加本机执行程序',properties:['openFile']})
+    if (result.canceled) return
+    if (win.isDestroyed() || directory.resolve(scope)!==hub || result.filePaths.length!==1) throw Error('TARGET_CHANGED')
+    if (action.op==='mcpRegister') {
+      if (action.source.transport!=='stdio') throw Error('TARGET_CHANGED')
+      const reply=await dialog.showMessageBox(win,{type:'warning',title:'添加 MCP 服务',
+        message:'启动并检测「'+action.name+'」？',
+        detail:result.filePaths[0]+'\n程序将在所在目录启动。请核对程序和参数，仅运行你信任的来源。\n'+
+          action.source.args.join('\n'),buttons:['取消','启动并登记'],defaultId:0,cancelId:0})
+      if(reply.response!==1)return
+      if(win.isDestroyed() || directory.resolve(scope)!==hub)throw Error('TARGET_CHANGED')
+    }
+    if (action.op==='addGatewayFolder') {
+      const confirm=await dialog.showMessageBox(win,{type:'question',title:'飞书网关',message:'将此目录设为受信工作区？',
+        detail:result.filePaths[0]+'\n\n已配对的机器人可以在这个目录中创建会话。',buttons:['取消','信任此目录'],defaultId:0,cancelId:0})
+      if (confirm.response!==1) return
+      if (win.isDestroyed() || directory.resolve(scope)!==hub) throw Error('TARGET_CHANGED')
+    }
+    return result.filePaths[0]
+  })
 })
 register('changeAbility', z.tuple([id, abilityChange]), ({ hub, reader }, key, input) => {
   hub.channel(reader, key)
@@ -396,7 +605,9 @@ register('health', z.tuple([z.uuid()]), async ({ hub }) => {
     if (!source.grant.principalId) throw Error('CAPABILITY_UNSUPPORTED')
     await source.refreshHealth()
     const h = source.host
-    return { controls: !!h.controls, automationDetails: !!h.automationDetails, automationCreation: !!h.automationCreation,
+    return { projectDiscussion: h.projectDiscussion, projectCreation: h.projectCreation, projectManagement: h.projectManagement,
+      projectDeletion: h.projectDeletion, sessionCleanup: h.sessionCleanup, inspectorWrite:h.inspectorWrite, controlWrite: h.controlWrite,
+      operationNotifications: h.operationNotifications, controls: !!h.controls, automationDetails: !!h.automationDetails, automationCreation: !!h.automationCreation,
       worktrees: !!h.worktrees, resources: !!h.resources, chat: h.chat, tasks: h.tasks }
   }
   return source.management.health()
@@ -404,6 +615,10 @@ register('health', z.tuple([z.uuid()]), async ({ hub }) => {
 register('cancelPair', z.tuple([]), () => {
   pending?.connection.close()
   pending = undefined
+})
+register('discussionCatalog', z.tuple([id, z.uuid()]), ({ hub }, k) => {
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  return hub.source.discussionCatalog(k)
 })
 register('catalog', z.tuple([id.nullable(), id.optional(), z.uuid()]), ({ hub }, k, provider) => hub.source.catalog(k, provider))
 register('create', z.tuple([create, z.uuid()]), ({ hub }, input) => hub.source.create(input))
@@ -437,6 +652,34 @@ register('recordInteraction', z.tuple([id,recordRequest]), (ctx,k,request) => {
   return channel.recordInteraction(k,request)
 })
 register('command', z.tuple([id, command]), (ctx, k, cmd) => ctx.hub.channel(ctx.reader, k).command(k, cmd))
+register('messageAction',z.tuple([id,messageOperation]),async({win,hub,reader},key,input)=>{
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  const channel = hub.channel(reader,key)
+  if(input.op==='compare-reviewed' && (!hub.source.host.local || hub.source.grant || process.platform!=='win32'))
+    throw Error('CAPABILITY_UNSUPPORTED')
+  return hub.source.messageAction(key,input,()=>!win.isDestroyed() && (input.op!=='compare-reviewed' || win.isFocused()) && directory.resolve(hub.source.host.scope) === hub
+    && hub.channel(reader,key) === channel && channel.snapshot().live)
+})
+register('contextAction',z.tuple([id,contextOperation]),async({win,hub,reader},key,input)=>{
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  const channel = hub.channel(reader,key)
+  const result = await hub.source.contextAction(key,input,()=>!win.isDestroyed() &&
+    directory.resolve(hub.source.host.scope) === hub && hub.channel(reader,key) === channel,async()=>{
+    const chosen = await dialog.showOpenDialog(win,{title:'选择要在当前会话中引用的本机文件',properties:['openFile']})
+    return chosen.canceled ? undefined : chosen.filePaths[0]
+  })
+  if (result.kind === 'switched' || result.kind === 'waiting') broadcast({kind:'inventoryChanged',scope:hub.source.host.scope})
+  return result
+})
+register('sessionAction', z.tuple([id, sessionOperation]), async ({ hub, reader }, k, input) => {
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  const channel = input.op === 'pin' ? null : hub.channel(reader, k)
+  const result = await hub.source.sessionAction(k, input, () =>
+    directory.resolve(hub.source.host.scope) === hub && (!channel || hub.channel(reader, k) === channel))
+  if (result.kind === 'changed' || result.kind === 'workspaceRecoveryReceipt' || result.kind === 'deliveryReceipt' || result.kind === 'revisionReceipt' || result.kind === 'fork' || result.kind === 'command')
+    broadcast({ kind: 'inventoryChanged', scope: hub.source.host.scope })
+  return result
+})
 register('changeSession', z.tuple([id, z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rename'), title: z.string().trim().min(1).max(512) }),
   z.strictObject({ action: z.literal('archive'), archived: z.boolean() })
@@ -473,7 +716,7 @@ register('sessionFile', z.tuple([id, z.discriminatedUnion('source', [
       throw new Error('TARGET_CHANGED')
   }
   const name = input.path.split(/[\\/]/).at(-1) ?? ''
-  if (!name || /[<>:"|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|[. ]$/u.test(name)) throw new Error('INVALID_INPUT')
+  if (!validExportName(name)) throw new Error('INVALID_INPUT')
   const { bytes, mime } = await hub.source.sessionFile(k, input)
   assertCurrent()
   const opening = canOpenDocument(name, mime)
@@ -512,6 +755,18 @@ register('receipt', z.tuple([id, request]), (ctx, k, req) => {
   ctx.hub.channel(ctx.reader, k)
   return ctx.hub.source.receipt(k, req)
 })
+register('completionSound', z.tuple([id,z.strictObject({sound,preview:z.boolean()}).optional()]), ({hub,reader},key,change)=>{
+  if(!windowsShell || !(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  hub.channel(reader,key)
+  const sessionKey=hub.source.completionKey(key)
+  if(!sessionKey)throw Error('TARGET_CHANGED')
+  return windowsShell.completion(scoped(hub.source.host.scope,key),sessionKey,change)
+})
+register('mute', z.tuple([id,z.boolean().optional()]), ({ hub, reader }, k, next) => {
+  if (!windowsShell) throw Error('CAPABILITY_UNSUPPORTED')
+  hub.channel(reader,k)
+  return windowsShell.mute(scoped(hub.source.host.scope,k),next)
+})
 register('floatingState', z.tuple([id, z.enum(['read','close'])]), ({ hub }, k, action) => {
   const key = scoped(hub.source.host.scope, k)
   const match = [...windows.values()].find(target => target.key === key)?.win
@@ -528,10 +783,20 @@ register('float', z.tuple([id, z.string().max(1024), z.strictObject({
   const device = host && !host.demo ? { id: host.id, name: host.name, icon: host.deviceIcon } : undefined
   openWindow(scoped(source.host.scope, k), { title, project: { ...project, icon, device } })
 })
-register('windowAction', z.tuple([z.enum(['close','minimize','maximize','pin'])]), ({ win, key }, which) => {
+register('windowAction', z.tuple([z.enum(['close','minimize','maximize','pin','dock','compact','expand'])]), ({ win, key }, which) => {
+  if (which==='compact' || which==='expand') {
+    if (!key || process.platform!=='win32') throw Error('CAPABILITY_UNSUPPORTED')
+    if (which==='compact') compactWindow(win)
+    else expandWindow(win)
+  } else if (compactWindows.has(win) && which!=='close') throw Error('CAPABILITY_UNSUPPORTED')
   if (which === 'close') win.close()
   if (which === 'minimize') win.minimize()
   if (which === 'maximize') win.isMaximized() ? win.unmaximize() : win.maximize()
+  if (which === 'dock' && key) {
+    if (win.isMaximized()) win.unmaximize()
+    const previous = win.getNormalBounds()
+    win.setBounds(dockBounds(previous,screen.getDisplayMatching(previous).workArea))
+  }
   if (which === 'pin' && key) win.setAlwaysOnTop(!win.isAlwaysOnTop())
   return !win.isDestroyed() && win.isAlwaysOnTop()
 })
@@ -541,7 +806,7 @@ register('theme', z.tuple([z.enum(['system','dark','light'])]), (_, theme) => {
 })
 let importing = false
 register('pair', z.tuple([]), async ({ win, hub }) => {
-  if (importing || pending || !hub.source.host.demo) throw new Error('TARGET_CHANGED')
+  if (importing || pending || (!hub.source.host.demo && !hub.source.host.local)) throw new Error('TARGET_CHANGED')
   importing = true
   try {
     const value = await chooseInvitation(win)
@@ -564,7 +829,16 @@ register('connect', z.tuple([]), async () => {
   const remote = await Remote.create(pair.connection)
   if (pending !== pair) { remote.close(); throw new Error('TARGET_CHANGED') }
   pending = undefined
-  switchHost(remote)
+  if (local) {
+    try { directory.attach(remote) }
+    catch (error) { remote.close(); throw error }
+    broadcast({ kind:'directoryChanged' })
+  } else switchHost(remote)
+})
+register('disconnectDevice', z.tuple([z.uuid()]), (_, scope) => {
+  if (!local) throw Error('DENIED')
+  directory.detach(scope)
+  broadcast({ kind:'directoryChanged' })
 })
 register('disconnect', z.tuple([]), () => {
   if (local) throw Error('DENIED')
@@ -573,31 +847,51 @@ register('disconnect', z.tuple([]), () => {
   switchHost(new Preview())
 })
 
+let failureShown = false
+function hostFailure(reason:string) {
+  if (failureShown) return
+  failureShown = true
+  const reasons = new Map([
+    ['INSTALLED_X64_REQUIRED','性能采样只支持 Windows x64 正式安装目录中的桌面程序。'],
+    ['DESKTOP_PERMISSION','请使用普通桌面账号启动，并检查本机数据目录权限。'],
+    ['INSTALL_INCOMPLETE','缺少安装文件，请重新安装完整的 Windows 桌面包。'],
+    ['BUILD_MISMATCH','桌面和本机后端版本不一致，请重新安装完整安装包。'],
+    ['START_TIMEOUT','本机后端在 90 秒内未能就绪，请检查正在使用的数据目录。'],
+    ['HOST_UNAVAILABLE','本机后端不可用，请检查端口和数据目录是否正被占用。'],
+    ['HOST_EXITED','本机后端已退出。重启前请保存可见的未发送内容。']
+  ])
+  const code = reasons.has(reason) ? reason : 'START_FAILED'
+  const detail = (reasons.get(reason) ?? '本机服务启动失败，请检查安装和数据目录。') +
+    '\n错误代码 ' + code + ' · 桌面版 ' + app.getVersion() + '\n不会自动重发未确认的消息。'
+  const choice = dialog.showMessageBoxSync({type:'error',title:'Corptie',message:'无法连接本机后端',detail,
+    buttons:['退出','重新启动'],defaultId:0,cancelId:0})
+  if (choice === 1) app.relaunch()
+  app.quit()
+}
+
 if (local && !app.requestSingleInstanceLock()) app.quit()
 else app.whenReady().then(async () => {
+  if (baseline && !installedDesktop(process.platform, process.arch, app.isPackaged, process.env.ProgramFiles, process.execPath)) {
+    hostFailure('INSTALLED_X64_REQUIRED')
+    return
+  }
   if (local) {
     app.on('second-instance', () => { if (directory) openWindow(null) })
     try {
       const connection = await local.start(() => {
-        dialog.showErrorBox('Corptie 本机后端已退出', '请重新启动应用。未确认的消息不会自动重发。')
-        app.quit()
+        hostFailure('HOST_EXITED')
       })
       directory = makeDirectory(await Remote.create(connection))
     } catch (error) {
       local.close()
       const reason = error instanceof Error ? error.message : ''
-      dialog.showErrorBox('无法启动 Corptie', reason === 'DESKTOP_PERMISSION'
-        ? '请在登录桌面用普通权限打开，并检查本机数据目录权限。'
-        : reason === 'BUILD_MISMATCH' ? '客户端与后端版本不一致，请重新安装完整安装包。'
-        : '请检查是否有其他后端占用端口或数据目录。错误代码 ' +
-          (/^[A-Z_]{3,64}$/.test(reason) ? reason : 'START_FAILED'))
-      app.quit()
+      hostFailure(reason)
       return
     }
   } else directory = makeDirectory(new Preview(testing))
   if (!app.isPackaged && !testing) app.dock?.setIcon(windowIcon)
   if (process.platform === 'win32') nativeTheme.on('updated', () => {
-    for (const { win } of windows.values()) if (!win.isDestroyed()) win.setTitleBarOverlay(windowOverlay())
+    for (const { win,key } of windows.values()) if (!key && !win.isDestroyed()) win.setTitleBarOverlay(windowOverlay())
   })
   const profile = session.fromPartition(uiPartition)
   // No persistent grant. Only the focused app frame can consume its own
@@ -643,8 +937,46 @@ else app.whenReady().then(async () => {
       return new Response(new Uint8Array(bytes), { headers: { 'Content-Type': file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'image/png' } })
     } catch { return new Response('', { status: 404 }) }
   })
+  if (local) {
+    app.setAppUserModelId(process.execPath)
+    let pendingFit:ReturnType<typeof setTimeout> | undefined
+    const refit = () => {
+      clearTimeout(pendingFit)
+      pendingFit = setTimeout(() => {
+        for (const {win,key} of windows.values()) {
+          if (win.isDestroyed() || win.isMaximized() || win.isFullScreen()) continue
+          const current = win.getNormalBounds()
+          const area = screen.getDisplayMatching(current).workArea
+          const next = compactWindows.has(win) ? compactBounds(current,area) : fitBounds(current,area,!!key)
+          if (current.x !== next.x || current.y !== next.y || current.width !== next.width || current.height !== next.height)
+            win.setBounds(next)
+        }
+      },150)
+    }
+    screen.on('display-removed',refit)
+    screen.on('display-metrics-changed',refit)
+    app.once('will-quit',() => {
+      clearTimeout(pendingFit)
+      screen.off('display-removed',refit)
+      screen.off('display-metrics-changed',refit)
+    })
+    windowsShell = new WindowsShell(preferences, windowIcon, route => {
+      if (route.assistant && directory.primary.source.host.local) return openAssistant()
+      openWindow(null)
+      const main = [...windows.values()].find(w => !w.key)
+      if (main) post(main.win.webContents.id,{ kind:'navigate', ...route })
+    }, (scope,trees) => {
+      try {
+        const host = directory.resolve(scope).source.host
+        return host.online && (trees ? !!host.worktrees && !!host.controlWrite && !host.readOnly : !!host.messages)
+      } catch { return false }
+    })
+  }
   openWindow(null)
   app.on('activate', () => openWindow(null))
 })
-app.on('before-quit', () => { directory?.close(); pending?.connection.close(); local?.close() })
+app.on('before-quit', event => {
+  if (local?.migrationActive) {event.preventDefault();return}
+  windowsShell?.close(); directory?.close(); pending?.connection.close(); local?.close()
+})
 app.on('window-all-closed', () => app.quit())

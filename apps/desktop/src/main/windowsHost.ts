@@ -1,7 +1,10 @@
+import { setupOutcome,type EngineSetup,type SetupOutcome } from '../bridge/engineSetup'
+import { RootMigration } from './dataRoot'
+import type { RootAction } from '../bridge/dataRoot'
 import { dialog, shell, type BrowserWindow } from 'electron'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -10,11 +13,14 @@ import { id } from '../client/session'
 import type { ShareScope, Desktop } from '../bridge/api'
 import { Connection } from './connection'
 import { WindowsCloud } from './windowsCloud'
+import { createOrReadProject } from './projectActions'
 
 const ready = z.object({ type: z.literal('ready'), port: z.int().positive(), serverId: z.uuid(),
   token: z.string().regex(/^[\w-]{43}$/), build: z.uuid() })
 const account = z.object({ enabled: z.boolean(), pending: z.boolean(), url: z.string().optional(),
-  accounts: z.array(z.object({ id, name: z.string(), ready: z.boolean(), current: z.boolean(), canLogin: z.boolean() })) })
+  revision:z.hash('sha256'),canImport:z.boolean(),canRename:z.boolean(),
+  accounts: z.array(z.object({ id, name: z.string(), ready: z.boolean(), current: z.boolean(), canLogin: z.boolean(),
+    alias:z.string(),canDelete:z.boolean(),listingOnly:z.boolean(),sessions:z.int().nonnegative(),loginRequired:z.boolean() })) })
 const sharing = z.object({ enabled: z.boolean(), roots: z.array(z.string()), unavailable: z.boolean().optional() })
 const run = promisify(execFile)
 
@@ -24,21 +30,43 @@ export class WindowsHost {
   private base = join(process.env.ProgramData || 'C:\\ProgramData', 'CorptieSSHHost')
   private child?: ChildProcess
   private transport?: Connection
+  private verifiedBuild?:string
+  private readyBuild?:string
+  get backendBuild() { return this.transport && !this.stopped ? this.readyBuild : undefined }
+  get buildId() { return this.verifiedBuild }
   private stopped = false
   private pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>()
   get connection() {
     if (!this.transport) throw Error('HOST_UNAVAILABLE')
     return this.transport
   }
-  private async prepare(action: 'PrepareDesktop' | 'PrepareRemote', path?: string) {
+  private migration=new RootMigration()
+  get migrationActive(){return this.migration.moving}
+  dataRoot(win:BrowserWindow,input:RootAction,current:()=>boolean,restart:()=>void) {
+    return this.migration.perform(input,{
+      current, restart,
+      call:args=>this.send({scope:'dataRoot',...args}),
+      prepare:container=>this.prepare('PrepareDataRoot',container),
+      pick:async()=>{
+        const result=await dialog.showOpenDialog(win,{title:'选择本机数据的上级目录',properties:['openDirectory']})
+        if(!result.canceled && result.filePaths.length===1)return result.filePaths[0]
+      },
+      confirm:async(message,detail,accept)=>(await dialog.showMessageBox(win,{
+        type:'question',title:'Corptie',message,detail,buttons:['取消',accept],defaultId:0,cancelId:0
+      })).response===1
+    })
+  }
+  private async prepare(action: 'PrepareDesktop' | 'PrepareRemote' | 'PrepareDataRoot', path?: string) {
     const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
     await run(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', join(this.base, 'scripts/windows-host.ps1'), '-Action', action, ...(path ? ['-Roots', path] : [])],
-      { windowsHide: true, timeout: 90000 }).catch(() => { throw Error(path ? 'SSH_SETUP_FAILED' : 'DESKTOP_PERMISSION') })
+      { windowsHide: true, timeout: 90000 }).catch(() => { throw Error(action==='PrepareDataRoot' ? 'DATA_ROOT_ACCESS_DENIED' : path ? 'SSH_SETUP_FAILED' : 'DESKTOP_PERMISSION') })
   }
   async start(onExit: () => void) {
-    const build = z.uuid().parse(await readFile(join(process.resourcesPath, 'desktop-build'), 'utf8'))
-    if (build !== await readFile(join(this.base, 'desktop-build'), 'utf8')) throw Error('BUILD_MISMATCH')
+    const [desktop,backend] = await Promise.all([process.resourcesPath,this.base].map(dir =>
+      readFile(join(dir,'desktop-build'),'utf8').catch(() => { throw Error('INSTALL_INCOMPLETE') })))
+    const build = z.uuid().safeParse(desktop).data
+    if (!build || build !== backend) throw Error('BUILD_MISMATCH')
     await this.prepare('PrepareDesktop')
     if (this.stopped) throw Error('HOST_UNAVAILABLE')
     const env: NodeJS.ProcessEnv = {}
@@ -79,6 +107,8 @@ export class WindowsHost {
             return
           }
           const { port, serverId, token } = result.data
+          this.verifiedBuild = build
+          this.readyBuild = result.data.build
           this.transport = Connection.local(port, serverId, token)
           this.cloud = new WindowsCloud({port, token}, input => this.send(input), this.changed)
           resolve(this.transport)
@@ -111,6 +141,79 @@ export class WindowsHost {
         if (error) { this.pending.delete(id); reject(Error('HOST_UNAVAILABLE')) }
       })
     })
+  }
+  private configuring=false
+  async engineSetup(win:BrowserWindow,input:EngineSetup,current:()=>boolean):Promise<SetupOutcome> {
+    if(this.configuring)throw Error('CONFIGURATION_BUSY')
+    this.configuring=true
+    const check=()=>{if(!current())throw Error('TARGET_CHANGED')}
+    const request=(fields:object)=>{
+      check()
+      return this.send({scope:'provider',...fields})
+    }
+    const confirm=async(message:string,detail:string,label:string)=>{
+      check()
+      const answer=await dialog.showMessageBox(win,{type:'question',title:'执行引擎设置',message,detail,
+        buttons:['取消',label],defaultId:0,cancelId:0})
+      check()
+      return answer.response===1
+    }
+    try {
+      let subject='', revision='',action:string
+      if ('providerId' in input) {
+        action='engineSetup'
+        if(input.op==='openRuntime') {
+          const {directory}=z.object({directory:z.string().regex(/^[a-z]:[\\/]/i)}).parse(await request({action,...input}))
+          const info=await lstat(directory).catch(()=>undefined)
+          check()
+          if(!info?.isDirectory() || info.isSymbolicLink() || await shell.openPath(directory))throw Error('RUNTIME_UNAVAILABLE')
+          return 'opened'
+        }
+        const review=z.object({revision:z.hash('sha256'),executable:z.boolean(),name:z.string()})
+          .parse(await request({action,op:'review',providerId:input.providerId}))
+        revision=review.revision
+        subject=review.name
+        if(input.op==='checkEngine') {
+          if(!review.executable)throw Error('ENGINE_PROGRAM_MISSING')
+          if(!await confirm('检测 '+subject+' 的连接？',
+            '将使用本机已选择的程序和账号，向服务商发送测试请求，可能消耗额度。检测通过后会保存程序配置。','开始检测'))return 'canceled'
+        }
+      } else {
+        action='editAccount'
+        const status=account.parse(await request({action:'accountReview'}))
+        const row=status.accounts.find(a=>a.id===input.id)
+        if(status.pending || status.revision!==input.revision || (input.id!==null && !row))throw Error('ACCOUNT_CHANGED')
+        revision=status.revision
+        subject=row ? [row.alias,row.name].filter(Boolean).join(' · ') : '新 Codex 账号'
+        if(input.op==='removeAccount') {
+          if(!row?.canDelete || row.current || row.listingOnly!==input.listingOnly)throw Error('CODEX_ACCOUNT_IN_USE')
+          const detail=row.listingOnly ? '只移除此列表项，保留原环境、凭据和已有会话绑定。' :
+            '将删除此账号由 Corptie 管理的登录凭据及备份，无法撤销。项目和会话记录保留。'
+          if(!await confirm('移除「'+subject+'」？',detail,'确认移除'))return 'canceled'
+        }
+      }
+      let path:string|undefined
+      if (input.op==='importAccount' || input.op==='setSource') {
+        check()
+        const model=input.op==='setSource' && input.kind==='settings'
+        const name=input.op==='importAccount'?'auth.json':model?'settings.json':'.credentials.json'
+        const result=await dialog.showOpenDialog(win,{title:'选择 '+name,properties:['openFile'],
+          filters:[{name:'JSON',extensions:['json']}]})
+        if(result.canceled)return 'canceled'
+        path=result.filePaths[0]
+        if(!path || !/^[a-z]:[\\/]/i.test(path) || !/\.json$/i.test(path))throw Error('ACCOUNT_FILE_INVALID')
+        const info=await lstat(path).catch(()=>undefined)
+        if(!info || !info.isFile() || info.isSymbolicLink())throw Error('ACCOUNT_FILE_INVALID')
+        const detail=input.op==='importAccount' ?
+          (input.id ? '仅在身份一致时更新此账号的登录凭据。' : '导入到本机独立账号目录。相同账号将复用已有条目。') :
+          (model ? '仅选择可信配置。该配置可能指定获取密钥的本机命令，执行引擎会同步此来源。' :
+            '执行引擎后续会同步此文件的凭据。请保留原文件。')
+        if(!await confirm('为「'+subject+'」设置本机来源？',path+'\n\n'+detail,'确认使用'))return 'canceled'
+      }
+      const receipt=await request({...input,action,revision,path,confirmed:true})
+      check()
+      return z.object({outcome:setupOutcome}).parse(receipt).outcome
+    } finally {this.configuring=false}
   }
   async codex(...[action, accountId]: Parameters<Desktop['codex']>) {
     const { url, ...state } = account.parse(await this.send({ scope: 'provider', action, accountId }))
@@ -147,14 +250,9 @@ export class WindowsHost {
     }
     return sharing.parse(await this.send({ scope, action, path }))
   }
-  async project(win: BrowserWindow, name: string) {
+  async project(win: BrowserWindow, name: string, requestId: string, current:()=>boolean) {
     const choice = await dialog.showOpenDialog(win, { title: '选择项目文件夹', properties: ['openDirectory', 'createDirectory'] })
     if (choice.canceled || !choice.filePaths.length) return null
-    const data = await this.connection.call('projects/create', { requestId: randomUUID(), name,
-      directoryPath: choice.filePaths[0] })
-    const receipt = z.object({ status: z.string(), errorCode: z.string().nullish(),
-      entityResult: z.object({ projectId: id, name: z.string() }).nullish() }).parse(data)
-    if (receipt.status !== 'completed' || !receipt.entityResult) throw Error(receipt.errorCode || 'PROJECT_INCOMPLETE')
-    return { id: receipt.entityResult.projectId, name: receipt.entityResult.name }
+    return createOrReadProject(this.connection,{name,requestId},current,choice.filePaths[0])
   }
 }

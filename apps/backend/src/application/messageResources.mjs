@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
-import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, relative, resolve, sep, parse } from "node:path";
 import {messageResourceReference} from "./messageResourceLinks.mjs";
 
 export const MESSAGE_RESOURCE_MAX_BYTES = 20 * 1024 * 1024;
@@ -27,7 +27,7 @@ export async function resolveMessageResource({ store, environmentRoot, ownedImag
   let permitted = false;
   for (const root of roots) {
     const canonical = await realpath(root).catch(() => null);
-    if (!canonical || canonical === sep) continue;
+    if (!canonical || canonical === parse(canonical).root) continue;
     // Both lexical and canonical containment are required: symlink escapes fail.
     const lexical = relative(resolve(root), resolve(requested));
     const actual = relative(canonical, candidate);

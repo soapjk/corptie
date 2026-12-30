@@ -1,26 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ProjectSettings } from './ProjectSettings'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Search, SquarePen, X, FolderPlus } from 'lucide-react'
+import { ChevronRight, Plus, Search, X, FolderPlus } from 'lucide-react'
 import type { Draft, Hit, Host, Project, Session, SessionChange } from '../../../bridge/api'
-import { cn, explain, Field, IconButton, Modal, Status } from '../../ui/common'
+import { cn, explain, IconButton, Modal, Status } from '../../ui/common'
 import { Conversation } from '../conversation/Conversation'
 import { seedDraft } from '../conversation/Composer'
 import type { Creation } from '../../../client/creation'
-import { Create, Find, NewProject } from './Dialogs'
-import { Boundary, useSidebar } from '../../app/Sidebar'
+import { Create, Find, NewProject, type PendingProject } from './Dialogs'
+import { NotificationButton, useOperationResult } from '../../app/Notifications'
+import { SidebarSource, useSidebar } from '../../app/Sidebar'
 import { DeviceNotice, useDevices } from './Devices'
 import { rawID, scoped, scopeOf } from '../../../bridge/devices'
 import { useInventory, readChatBots, readProjects, readArchive, readSessions } from './useInventory'
-import { sessionRow, titleDevice } from './inventory'
+import { projectRow, sessionRow, titleDevice } from './inventory'
 import { OutlineOptions } from './OutlineOptions'
+import { CodexAccounts } from '../settings/LocalHost'
 import { AccountIdentity } from '../settings/Account'
 import { ChangeDialog, SessionMenu, type MenuPoint, type MenuAction } from './SessionMenu'
 import { SessionOutline, type Reveal } from './SessionOutline'
 import type { ChatBot, Mode, Order } from './outline'
 
+const CollaborationCenter = lazy(()=>import('./CollaborationCenter'))
 const api = window.desktop
 const chat: Project = { id: '', name: '聊天' }
-export type Navigation = { id?: string; query?: boolean; archive?: boolean; token: number }
+export type Navigation = { collaboration?:boolean; id?: string; query?: boolean; archive?: boolean; token: number }
 export function Workbench({ host, navigation, account }: { host: Host; navigation?: Navigation; account: () => void }) {
   const { active, revision, directory, busy: discovering } = useDevices()
   const { folded, restore } = useSidebar()
@@ -48,11 +52,20 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const [point, menu] = useState<MenuPoint>()
   const hideMenu = useCallback(() => menu(undefined), [])
   const [change, prompt] = useState<{ session: Session; action: 'archive' | 'restore' | 'rename' }>()
-  const [pins, pin] = useState(new Set<string>())
+  const [localPins, pin] = useState(new Set<string>())
+  const pins = useMemo(() => new Set([...localPins, ...sessions.items.filter(row => row.pinned).map(row => row.id)]),
+    [localPins, sessions.items])
   const [openFloating, detach] = useState<string>()
   const [reload, reloadThread] = useState(0)
   const [creation, setCreation] = useState<Creation>()
+  const [center,showCenter] = useState(false)
+  const localCollaboration = active.find(d=>d.local && d.online && d.localCollaboration && !d.readOnly)
+  useEffect(()=>{if (!localCollaboration) showCenter(false)},[localCollaboration?.scope])
+  const [management,manage] = useState<{initial?:string;archive?:Session}>()
   const [newProject, showProject] = useState(false)
+  const [pendingProject, rememberProject] = useState<PendingProject>()
+  const projectHosts = active.filter(d => d.kind === 'direct' && d.online && !d.demo && !d.readOnly && (d.local || d.projectCreation))
+  const openProject = useCallback(() => showProject(true), [])
   const [chatPicker, pickDevice] = useState(false)
   const [anchor, setAnchor] = useState<{ session: string; id: string; nonce: number }>()
   const [target, setTarget] = useState<{ session: string }>()
@@ -60,6 +73,10 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const routeKey = active.map(d => d.scope).join(',')
   const routes = useMemo(() => new Map(active.map(d => [d.scope, d])), [active])
   const owner = (id: string) => routes.get(scopeOf(id))
+  const manageable = useMemo(()=>projects.items.filter(p=>{
+    const d = routes.get(scopeOf(p.id))
+    return d?.kind === 'direct' && d.online && d.projectManagement && !d.readOnly
+  }),[projects.items,routes])
   const selected = selection && owner(selection.id) ? selection : undefined
   const current = selected ? sessions.items.find(s => s.id === selected.id) ?? selected :
     sessions.items.find(row => !row.summaryOnly)
@@ -74,11 +91,12 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const summary = archiveItem && history.items.find(item => item.id === archiveItem.id)
   const creatingOn = creation && routes.get(creation.scope)
   const [notice, notify] = useState<{ phase: 'busy' | 'success' | 'error'; text: string }>()
+  useOperationResult(notice?.text, notice?.phase)
   const floatingDone = useCallback((error?: string) => {
     detach(undefined)
     if (error) notify({ phase: 'error', text: error })
   }, [])
-  const attempt = useRef<{ body: string; scope: string; draft: Draft; message: string } | null>(null)
+  const attempt = useRef<{ body: string; scope: string; draft: Draft; message: string; files:File[] } | null>(null)
   useEffect(() => () => { attempt.current = null }, [])
   const navVersion = useRef(0)
   useEffect(() => {
@@ -120,13 +138,19 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   function searching(on: boolean) {
     navVersion.current++
     setSearch(on)
-    setQuery('')
+    if (!on) setQuery('')
     setTarget(undefined)
     if (on) setArchive(false)
   }
   useEffect(() => {
     if (!navigation || previous.current === navigation.token) return
+    if (navigation.collaboration && (discovering || sessions.busy)) return
     previous.current = navigation.token
+    if (navigation.collaboration) {
+      if (localCollaboration) showCenter(true)
+      else notify({phase:'error',text:'请先选中允许协作的本机设备。'})
+      return
+    }
     setArchive(!!navigation.archive)
     if (navigation.archive || navigation.query) restore()
     if (navigation.archive) {
@@ -137,7 +161,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       searching(false)
       setTarget({ session: navigation.id })
     }
-  }, [navigation, host.scope, restore])
+  }, [navigation, host.scope, restore, discovering, sessions.busy])
   useEffect(() => {
     if (!target) return
     const row = sessions.items.find(s => s.id === target.session || s.logicalSessionId === target.session)
@@ -177,8 +201,23 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     device ? (device.chat ? () => setCreation({ scope: device.scope, roleId: current?.roleId && scopeOf(current.roleId) === device.scope ? rawID(current.roleId) : undefined }) : undefined) :
     canCreateChat ? () => beginChat() : undefined
 
-  async function create(input: Omit<Draft,'requestId'>, message: string) {
+  const firstMessage = useRef<{ id: string; text: string; files:WeakRef<File[]>; navigation: number; expires: number } | null>(null)
+  useEffect(() => api.onEvent(e => {
+    if (e.kind !== 'authorizationRemoved') return
+    if (attempt.current?.scope === e.scope) attempt.current = null
+    if (firstMessage.current && scopeOf(firstMessage.current.id) === e.scope) firstMessage.current = null
+    setCreation(prev => prev?.scope === e.scope ? undefined : prev)
+    manage(prev=>prev?.initial && scopeOf(prev.initial)===e.scope ? undefined : prev)
+  }),[])
+  const claimFirst = useCallback((id: string, text: string, files:File[]) => {
+    const intent = firstMessage.current
+    if (!intent || intent.id !== id) return false
+    firstMessage.current = null
+    return Date.now() < intent.expires && intent.navigation === navVersion.current && intent.text === text && intent.files.deref() === files
+  }, [])
+  async function create(input: Omit<Draft,'requestId'>, message: string, sendFirst: boolean, files:File[]) {
     if (creating || !creatingOn || !creation || creation.awaitingProject ||
+        (creation.parent ? rawID(creation.parent.id) : undefined) !== input.parentLogicalSessionId ||
         (creation.project ? !creatingOn.tasks || scopeOf(creation.project.id) !== creation.scope ||
           rawID(creation.project.id) !== input.projectId : !creatingOn.chat || input.projectId !== null)) return
     const { scope } = creatingOn
@@ -186,7 +225,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     const body = JSON.stringify(input)
     const draft = attempt.current?.body === body && attempt.current.scope === scope ?
       attempt.current.draft : { ...input, requestId: crypto.randomUUID() }
-    const pending = { body, scope, draft, message }
+    const pending = { body, scope, draft, message, files }
     attempt.current = pending
     setCreation(undefined)
     notify({ phase: 'busy', text: '正在创建「' + input.title + '」' })
@@ -194,14 +233,18 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       const raw = await api.create(draft, scope)
       if (attempt.current !== pending) return
       const id = scoped(scope, raw)
-      seedDraft(id, message)
+      const seeded = seedDraft(id, message, files)
       attempt.current = null
       const createdAt = new Date().toISOString()
-      const item = sessionRow(creatingOn, { id: raw, title: input.title, projectId: input.projectId, roleId: input.agentId,
-        sessionKind: input.projectId ? 'worker' : 'assistantChat', updatedAt: createdAt, sortAt: createdAt })
+      const item = sessionRow(creatingOn, { id: raw, parentLogicalSessionId:input.parentLogicalSessionId, title: input.title, projectId: input.projectId, roleId: input.agentId,
+        sessionKind: input.discussion ? 'projectChat' : input.projectId ? 'worker' : 'assistantChat', updatedAt: createdAt, sortAt: createdAt })
       sessions.include(item)
       sessions.reload(creatingOn)
-      if (version === navVersion.current) { setArchive(false); choose(item) }
+      if (version === navVersion.current) {
+        setArchive(false)
+        choose(item)
+        if (seeded && sendFirst) firstMessage.current = { id, text: message, files:new WeakRef(files), navigation: navVersion.current, expires: Date.now() + 30000 }
+      }
       notify({ phase: 'success', text: '已创建「' + input.title + '」' })
     } catch (e) {
       notify({ phase: 'error', text: '「' + input.title + '」' + explain(e) })
@@ -212,9 +255,23 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     hideMenu()
     const { session } = point
     const { id } = session
-    if (action === 'rename' || action === 'archive') {
+    if (action === 'child') {
+      const project = projects.items.find(p=>p.id===session.projectId && p.canCreate)
+      if (!project || !session.logicalSessionId || session.parentLogicalSessionId || scopeOf(project.id)!==scopeOf(id))
+        return notify({phase:'error',text:'项目或父任务不可用，请刷新列表。'})
+      setCreation({scope:scopeOf(id),project,parent:{id:session.logicalSessionId,title:session.title}})
+    } else if (action === 'rename' || action === 'archive') {
       prompt({ session, action: archive ? 'restore' : action })
     } else if (action === 'pin') {
+      if (menuDevice && !menuDevice.demo && session.logicalSessionId && session.sessionPurpose !== 'coordinationShadow') {
+        const pinned = !session.pinned
+        notify({ phase: 'busy', text: '正在更新置顶状态' })
+        void api.sessionAction(id, { op: 'pin', pinned, requestId: crypto.randomUUID() }).then(() => {
+          sessions.patch(id, row => ({ ...row, pinned }))
+          notify({ phase: 'success', text: pinned ? '已置顶' : '已取消置顶' })
+        }, e => { refresh(); notify({ phase: 'error', text: explain(e) }) })
+        return
+      }
       pin(prev => {
         const next = new Set(prev)
         if (prev.has(id)) next.delete(id)
@@ -265,20 +322,28 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const results = search && !!query.trim()
   const menuDevice = point && owner(point.session.id)
   return <section className="workbench">
-    <aside className="session-sidebar" aria-label="会话导航" hidden={folded}
-      onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) searching(false) }}>
-      <header className="outline-toolbar">
-        <button className="account-link" aria-label="我的账号" title="我的账号" onClick={account}><AccountIdentity/></button>
-        <span className="spacer"/>
+    <SidebarSource
+      search={search ? { label: '搜索项目和会话记录', value: query, onChange: setQuery } : undefined}
+      openSearch={() => { restore(); searching(true) }}
+      focusRequest={navigation?.token} cancel={search ? () => searching(false) : undefined}
+      tools={<>
         <IconButton label={search ? '关闭搜索' : '搜索项目和会话记录'} aria-pressed={search} onClick={() => searching(!search)}>
-          {search ? <X size={15}/> : <Search size={16}/>}
+          <Search size={15}/>
         </IconButton>
         <OutlineOptions mode={mode} order={order} archive={archive} view={setMode} sort={sort} refresh={refresh}
+          collaboration={localCollaboration ? ()=>showCenter(true) : undefined}
+          manage={!archive && manageable.length ? ()=>manage({initial:manageable.find(p=>p.id===current?.projectId)?.id}) : undefined}
           toggleArchive={() => { searching(false); inspect(undefined); setArchive(!archive) }}/>
-        {host.local && routes.has(host.scope) && <IconButton label="新建本机项目" onClick={() => showProject(true)}><FolderPlus size={15}/></IconButton>}
-        <IconButton className="create-session" label="新建会话" disabled={!start} onClick={start}><SquarePen size={15}/></IconButton>
-      </header>
-      {search && <Field autoFocus value={query} onChange={setQuery} label="搜索项目和会话记录"/>}
+      </>}
+      account={<button className="account-link" aria-label="我的账号" onClick={account}>
+        <AccountIdentity detail/><ChevronRight size={12} aria-hidden="true"/>
+      </button>}
+      primary={<>
+        <NotificationButton/>
+        <IconButton className="create-session" label="新建会话" disabled={!start} onClick={start}><Plus size={19}/></IconButton>
+      </>}/>
+    <aside className="session-sidebar" id="sidebar-console" aria-label="会话导航" hidden={folded}
+      onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) searching(false) }}>
       <DeviceNotice/>
       {archive && <button className="archive-return" onClick={() => setArchive(false)}>返回活动会话</button>}
       {results && <Find key={query.trim()} query={query.trim()} pick={pick}/>}
@@ -291,16 +356,12 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
         {!!active.length && <SessionOutline bots={bots.items} projects={projects.items} rows={visible.items} current={archive ? summary : current}
           mode={mode} order={order}
           archived={archive} pins={pins} menu={menu} choose={archive ? inspect : choose} reveal={archive ? undefined : reveal}
+          createProject={projectHosts.length && !archive ? openProject : undefined}
           createChat={canCreateChat ? beginChat : undefined} createTask={canCreateTask ? beginTask : undefined}/>}
         {target && !sessions.busy && !sessions.error && <p role="status">找不到对应会话
           <IconButton label="关闭提示" onClick={() => setTarget(undefined)}><X size={13}/></IconButton></p>}
       </div>
     </aside>
-    {folded && <div className="compact-tools">
-      <IconButton label="搜索项目和会话记录" onClick={() => { restore(); searching(true) }}><Search size={16}/></IconButton>
-      <IconButton className="create-session" label="新建会话" disabled={!start} onClick={start}><SquarePen size={15}/></IconButton>
-    </div>}
-    <Boundary name="会话栏宽"/>
     <main className="thread-area">
       {archive ? <div className="empty archive-preview">
         <h2>{summary?.title || '归档会话'}</h2><p>{summary?.device?.name}</p>
@@ -309,27 +370,41 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           summary.projectId && summary.sessionKind !== 'projectChat' && summary.sessionPurpose !== 'coordinationShadow' &&
           <button disabled={creating} onClick={() => prompt({ session: summary, action: 'restore' })}>恢复会话</button>
           : <p>选择归档会话查看摘要</p>}
+        {summary && !summary.summaryOnly && summary.logicalSessionId && summary.logicalSessionId===summary.workerSessionId &&
+          summary.sessionPurpose!=='coordinationShadow' && !summary.shadowOwnerSessionId && owner(summary.id)?.sessionCleanup &&
+          manageable.some(p=>p.id===summary.projectId) &&
+          <button disabled={creating} onClick={()=>manage({initial:summary.projectId!,archive:summary})}>删除预检</button>}
       </div> : current?.summaryOnly ? <div className="empty archive-preview">
         <h2>{current.title}</h2><span>{current.device?.name} · 只读</span><p>{current.deletionStatus === 'delete_failed' ? '上次删除未完成，请在主机的会话列表中重新检查。' : current.summary || current.updatedAt}</p>
       </div> : current && device && device.messages !== false && !device.readOnly ? <Conversation key={current.id + '/' + reload}
-          item={current} updateRow={sessions.patch} openFloating={openFloating === current.id} floatingDone={floatingDone}
+          chooseContext={device.kind === 'direct' && device.inspectorWrite ? choose : undefined}
+          item={current} menu={menu} claimFirst={claimFirst} updateRow={sessions.patch} openFloating={openFloating === current.id} floatingDone={floatingDone}
           project={currentProject} {...onDevice} anchor={anchor?.session === current.id ? anchor : undefined}
-          demo={device.demo} scope={device.scope}/> :
+          demo={device.demo} nativeNotifications={!!host.local} localWorkspaceRecovery={!!device.local && !!device.localWorkspaceRecovery}
+          localCollaboration={!!device.local && !!device.localCollaboration} scope={device.scope}/> :
         <div className="empty"><h2>会话</h2>
-          {host.local && !projects.busy && !projects.items.length && <>
-            <p className="caption">在「设置 → 执行引擎」登录 Codex，然后新建项目和任务会话。</p>
-            <button onClick={() => showProject(true)}><FolderPlus size={15}/>新建本机项目</button>
+          {host.local && routes.has(host.scope) && !projects.busy && !projects.items.length && <>
+            <div className="settings-body first-use"><h3>准备本机工作区</h3>
+              <p className="caption">本机后端已连接。可在这里配置 Codex，或在设置中选择其他可用引擎。</p>
+              <CodexAccounts changed={refresh}/>
+            </div>
           </>}
+          {!!projectHosts.length && !projects.busy && !projects.items.length && <button onClick={openProject}><FolderPlus size={15}/>新建项目</button>}
           {sessions.busy || (!directory && discovering) ? <Status/> :
-          start ? <button className="primary" onClick={start}><SquarePen size={15}/>新建会话</button> :
+          start ? <button className="primary" onClick={start}><Plus size={16}/>新建会话</button> :
           <span>{!active.length ? '未连接所选设备' : '设备没有开放创建权限'}</span>}</div>}
     </main>
     {point && menuDevice && !menuDevice.readOnly && <SessionMenu point={point} close={hideMenu} busy={creating} archived={archive}
-      pinned={pins.has(point.session.id)} manage={menuDevice.tasks} run={menuAction}/>}
+      pinned={pins.has(point.session.id)} manage={menuDevice.tasks} sharedPin={!menuDevice.demo && !!point.session.logicalSessionId && point.session.sessionPurpose !== 'coordinationShadow'} run={menuAction}/>}
     {change && owner(change.session.id) && !owner(change.session.id)?.readOnly && <ChangeDialog {...change} close={() => prompt(undefined)} submit={applyChange}/>}
-    {newProject && host.local && <NewProject close={() => showProject(false)} created={p => {
+    {center && localCollaboration && <Suspense fallback={<Status/>}><CollaborationCenter key={localCollaboration.scope}
+      scope={localCollaboration.scope} sessions={sessions.items} close={()=>showCenter(false)}
+      open={row=>{showCenter(false);setArchive(false);searching(false);choose(row)}}/></Suspense>}
+    {management && <ProjectSettings {...management} projects={manageable} devices={active} refresh={refresh} close={()=>manage(undefined)}/>}
+    {newProject && <NewProject devices={projectHosts} pending={pendingProject} remember={rememberProject}
+      close={() => showProject(false)} created={(device,p) => {
       showProject(false)
-      const item = { ...p, id: scoped(host.scope, p.id), canCreate: host.tasks }
+      const item = projectRow(device,p)
       if (owner(item.id)) projects.include(item)
       setArchive(false)
       searching(false)
@@ -339,7 +414,8 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     </Modal>}
     {creation && <Create target={creation} changeTarget={setCreation} devices={active} projects={projects.items}
       bots={bots.items} close={() => setCreation(undefined)} submit={create}
-      retry={attempt.current?.scope === creation.scope && (!creation.roleId || creation.roleId === attempt.current.draft.agentId) && attempt.current.draft.projectId ===
+      retry={attempt.current?.scope === creation.scope && attempt.current.draft.parentLogicalSessionId ===
+        (creation.parent ? rawID(creation.parent.id) : undefined) && (!creation.roleId || creation.roleId === attempt.current.draft.agentId) && attempt.current.draft.projectId ===
         (creation.project ? rawID(creation.project.id) : null) ? attempt.current : undefined}/>}
     {notice && createPortal(<div className={cn('notification', notice.phase)} role={notice.phase === 'error' ? 'alert' : 'status'}>
       <span>{notice.text}</span>

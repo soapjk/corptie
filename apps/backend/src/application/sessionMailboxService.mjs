@@ -33,7 +33,8 @@ export class SessionMailboxService {
     return { paused: Boolean(this.store.records.sessionMailbox.settings(id)?.paused) };
   }
 
-  setPaused(sessionId, paused) {
+  setPaused(sessionId, paused, before) {
+    if (before !== undefined && this.settings(sessionId).paused !== before) fail("MAILBOX_SETTINGS_CHANGED");
     if (typeof paused !== "boolean") fail("MAILBOX_INVALID_SETTINGS", 400);
     const logical = this.logical(sessionId);
     this.store.records.sessionMailbox.setPaused(logical.logicalSessionId, paused ? 1 : 0, this.clock());

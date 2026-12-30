@@ -39,7 +39,7 @@ export function CancelQueued({ id, row, enabled }: { id: string; row: Message; e
   return <div className="queue-action">
     <small>{states.get(state) ?? (row.userMessageStatus === 'paused' ? '排队已暂停'
       : row.queuePosition ? '排队第 ' + row.queuePosition + ' 位' : '排队中')}</small>
-    {enabled && row.queuedMessageTaskId && !state && <button
+    {enabled && row.queuedMessageOperationId && !state && <button
       onClick={() => void send({ op: 'cancelQueued', itemId: row.id })}>取消排队</button>}
     {error && <small role="alert">{error}</small>}
   </div>

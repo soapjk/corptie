@@ -1,3 +1,4 @@
+import { revisionTarget, requestChildRevision } from "./childRevision.mjs";
 import { ordinaryWorker, workerIncludingDeleted } from "./coordinationWorkerSession.mjs";
 import { scheduledRunRejection } from "./scheduledSessionEventDomain.mjs";
 import { recoverRejectedInstruction } from "./coordinationReassignment.mjs";
@@ -428,13 +429,16 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
         row.state==='blocked'?'blocked':row.operationId?'existing_operation':row.requestId?'request_only':'no_reclamation_request'})),
       nextCursor:rows.length>50?rows[49].workerSessionId:null};
   };
+  handlers.requestNativeChildRevision=(childId,input,actor)=>requestChildRevision(store,dispatch,shadow,childId,input,actor);
   handlers.readChildDeliveryWorkerSessionStatus=workerSessionId=>{
     const task=store.getWorkerSession(workerSessionId);if(!task)fail('TASK_NOT_FOUND',404);
     const latest=store.selectOne('SELECT operation_id FROM child_session_delivery_operations WHERE child_worker_session_id=? ORDER BY rowid DESC LIMIT 1',[workerSessionId]);
     const lastDispatch=store.selectOne("SELECT dispatch_id,error_code FROM session_coordination_dispatches WHERE target_worker_session_id=? ORDER BY rowid DESC LIMIT 1",[task.id]);
+    const operation=latest?childDelivery.read(latest.operation_id):null;
+    const offer=(!operation || operation.state==="withdrawn") && revisionTarget(store,dispatch,shadow,task.id)?.offer;
     return {workerSessionId:task.id,title:task.title,parentWorkerSessionId:task.parent_logical_session_id??null,
-      retryReviewId:["CHILD_REVIEW_FAILED","CHILD_REVIEW_NEEDS_ACTION"].includes(lastDispatch?.error_code)?lastDispatch.dispatch_id:null,
-      canPreviewArtifacts:Boolean(task.parent_logical_session_id&&!task.deletion_status),operation:latest?childDelivery.read(latest.operation_id):null};
+      ...(offer && {revisionOffer:offer}),retryReviewId:["CHILD_REVIEW_FAILED","CHILD_REVIEW_NEEDS_ACTION"].includes(lastDispatch?.error_code)?lastDispatch.dispatch_id:null,
+      canPreviewArtifacts:Boolean(task.parent_logical_session_id&&!task.deletion_status),operation};
   };
   handlers.childDeliveryNotifyShadowBlocked=(id,updatedAt)=>{const operation=childDelivery.getOperation(id);if(operation?.state==='blocked'&&operation.updatedAt===updatedAt)return childDelivery.onShadowBlocked(operation);return null;};
   handlers.readExecutionChecklistTool=input=>{if(input.arguments?.action!=='get')fail('CHECKLIST_READ_ONLY');return executeChecklistTool(checklists,input);};

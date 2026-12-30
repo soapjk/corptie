@@ -119,7 +119,7 @@ function singleScope(store, projectId, row) {
   }
   // Bind the decision to retain a shared checkout, the exact set of delegates
   // and any new user input. A batch reduced to one row never gets this scope.
-  const stamp = createHash("sha256").update(JSON.stringify(["single",projectId,shared,...(resume ? [resume] : []),...sessions.map(s=>
+  const stamp = createHash("sha256").update(JSON.stringify(["single",projectId,shared,...(row.archived ? ["archived"] : []),...(resume ? [resume] : []),...sessions.map(s=>
     [s.logicalSessionId,s.sessionId,s.thread,s.route,s.workspace,s.deliveryTree,s.latestUserMessage])])).digest("hex");
   return {shared, reason, stamp, resume, shadows:shadows.map(s=>({sessionId:s.sessionId,providers:JSON.parse(s.providers)}))};
 }
@@ -138,7 +138,7 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", pu
       COALESCE(w.worktree_id,t.active_workspace_id) IS NOT NULL
         AND (g.dedicated IS NOT 1 OR g.is_main OR g.availability!='available' OR g.detached OR g.locked OR g.prunable
           OR w.repository_id IS NOT NULL AND w.repository_id!=g.repository_id) AS treeUnavailable,
-      ${single ? "reclaim.operation_id AS reclamationId," : ""}
+      ${single ? "reclaim.operation_id AS reclamationId, (t.archived AND s.archived) AS archived," : ""}
       CASE ${activityChecks(single)}
         ${single ? `WHEN EXISTS (SELECT 1 FROM coordination_requests WHERE main_session_id=t.logical_session_id
                       AND status NOT IN ('completed','cancelled','failed')) THEN 'SESSION_BUSY'` : batchChecks}
@@ -161,7 +161,7 @@ function candidates(store, projectId, targets, cursor = "", intent = "batch", pu
     const item = { workerSessionId:logicalSessionId, logicalSessionId, sessionId, title, providers:JSON.parse(row.providers),
       pinned:row.pinned, workspace:deliveryTree ?? workspace, intent };
     if (workspace && deliveryTree && workspace !== deliveryTree) row.reason ??= "WORKSPACE_CHANGED";
-    if (single) return {...item, ...singleScope(store,projectId,row)};
+    if (single) return {...item, archived:!!row.archived, ...singleScope(store,projectId,row)};
     const finished = lastState ? lastState === "completed" : row.lifecycle === "done";
     const reason = row.reason ?? (row.treeUnavailable ? "WORKTREE_UNAVAILABLE" : finished ? null : "TASK_NOT_FINISHED");
     if (!completed) return {...item,reason,stamp:automationKey([sessionId,item.workspace,row.latestUserMessage])};

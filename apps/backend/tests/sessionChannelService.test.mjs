@@ -941,7 +941,8 @@ test("paused mailbox allows one explicitly selected later message without claimi
   try {
     const project = f.enqueue();
     const later = f.send("later request");
-    f.unified.setPaused("session:b", true);
+    f.unified.setPaused("session:b", true, false);
+    assert.throws(() => f.unified.setPaused("session:b", false, false), { code:"MAILBOX_SETTINGS_CHANGED" });
     assert.equal(f.unified.canDispatchOperation(project), false);
     f.activeTurn();
     assert.throws(() => f.unified.adopt("session:b", [f.mailboxId]), { code: "MAILBOX_PAUSED" });
@@ -1328,6 +1329,17 @@ test("a third Session reads Channel history and cannot write as a participant", 
   f.service.requestChannel(f.input);
   const [channel] = f.service.listChannels("session:b");
   assert.ok(channel);
+  assert.deepEqual(f.service.listChannels("session:b",{memberOnly:true}),{channels:[],next:null});
+  const own = f.service.listChannels("session:a",{memberOnly:true});
+  assert.equal(own.channels[0].channelId,channel.channelId);
+  assert.equal(f.service.listChannels("session:a",{memberOnly:true,after:channel.channelId}).channels.length,0);
+  const other = f.store.createProject({id:"work:separate",name:"Separate"});
+  f.store.createWorkerSession({id:"session:separate",projectId:other.id,title:"Separate",mainAgentId:"agent:b"},{originType:"direct_user"});
+  f.store.createSession({id:"session:separate",title:"Separate",provider:"test-provider",agentId:"agent:b",
+    sessionKind:"worker",projectId:other.id,logicalSessionId:"session:separate",workerSessionId:"session:separate",cwd:f.directory});
+  f.store.createLogicalSessionRoute({logicalSessionId:"session:separate",legacySessionId:"session:separate",
+    providerThreadId:"provider:separate",providerSessionId:"provider:separate",providerId:"test-provider",boundCwd:f.directory,sessionName:"Separate"});
+  assert.throws(() => f.service.listMessages(channel.channelId,"session:separate"),{code:"CHANNEL_PARTICIPANT_REQUIRED"});
   const messages = f.service.listMessages(channel.channelId,"session:b");
   assert.ok(messages.some(message => message.body === f.input.body));
   assert.throws(() => f.service.sendMessage({channelId:channel.channelId,senderSessionId:"session:b",

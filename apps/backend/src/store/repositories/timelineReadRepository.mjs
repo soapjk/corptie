@@ -306,7 +306,7 @@ export class TimelineReadRepository {
     }, provider, sessionId)).filter(Boolean);
   }
 
-  getFileChangeItemsForTurn(sessionId, turnId, provider = "", limit = 500) {
+  getFileChangeItemsForTurn(sessionId, turnId, provider = "", limit = 500, bindingId = null) {
     const pageLimit = Math.max(1, Math.min(500, Number(limit) || 500));
     const rows = this.selectAll(
       `SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
@@ -314,8 +314,9 @@ export class TimelineReadRepository {
               status, created_at
        FROM session_items
        WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND turn_id = ? AND type = 'fileChange'
+         ${bindingId ? "AND binding_id = ?" : ""}
        ORDER BY created_at ASC, id ASC LIMIT ?`,
-      [sessionId, turnId, pageLimit + 1]
+      [sessionId, turnId, ...(bindingId ? [bindingId] : []), pageLimit + 1]
     );
     if (rows.length > pageLimit) {
       const error = new Error("The Turn contains too many file-change records for one safe operation.");
@@ -691,18 +692,29 @@ export class TimelineReadRepository {
     }, provider, sessionId, operations, turns)).filter(Boolean);
   }
 
-  getItemsForBinding(sessionId, bindingId, limit = 20_000) {
+  getItemsForBinding(sessionId, bindingId, limit = 20_000, history = null) {
     const pageLimit = Math.max(1, Math.min(20_000, Number(limit) || 20_000));
-    const provider = this.getSession(sessionId)?.external?.provider ?? "";
-    return this.selectAll(
+    const provider = history?.providerId ?? this.getSession(sessionId)?.external?.provider ?? "";
+    const args = [sessionId, bindingId];
+    let cursor = "";
+    if (history?.before) {
+      const anchor = this.selectOne(`SELECT created_at FROM session_items
+        WHERE session_id = ? AND binding_id = ? AND id = ? ${historyVisibility(this.getDatabase())}`, [...args,history.before]);
+      if (!anchor) throw Object.assign(new Error("ANCHOR_NOT_FOUND"), {code:"ANCHOR_NOT_FOUND",statusCode:409});
+      cursor = "AND (created_at,id) < (?,?)";
+      args.push(anchor.created_at,history.before);
+    }
+    const rows = this.selectAll(
       `SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM session_items
-       WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND binding_id = ?
-       ORDER BY created_at ASC, id ASC LIMIT ?`,
-      [sessionId, bindingId, pageLimit]
-    ).map((row) => this.normalizeItem({
+       WHERE session_id = ? ${historyVisibility(this.getDatabase())} AND binding_id = ? ${cursor}
+       ORDER BY ${history ? "created_at DESC, id DESC" : "created_at ASC, id ASC"} LIMIT ?`,
+      [...args, pageLimit]
+    );
+    if (history) rows.reverse();
+    return rows.map((row) => this.normalizeItem({
       id: row.id,
       turnId: row.turn_id,
       turnStatus: row.turn_status,

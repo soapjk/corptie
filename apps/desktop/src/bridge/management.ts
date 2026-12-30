@@ -4,10 +4,13 @@ export type Run = { runId: string; status: string; triggerKind?: string; schedul
 export type AutomationAction = 'run' | 'resume' | 'cancel'
 export type Automation = Control & {
   resourceVersion: number; logicalSessionId: string; actions: AutomationAction[]
+  nextRunCursor?: string; timezone?: string; missedPolicy?: string; canEdit?: boolean; canTakeover?: boolean
   runAt?: string; intervalSeconds?: number; runCount: number; runs: Run[]
 }
+export type TimingChange = { name:string; timezone:string; runAt:string; intervalSeconds?:number; expiresAt:string | null; misfirePolicy:'fireOnce'|'skip'|'catchUp' }
 export type AutomationRequest = {
-  id: string; logicalSessionId: string; expectedResourceVersion: number; action: AutomationAction; confirmed: true
+  edit?: TimingChange
+  id: string; logicalSessionId: string; expectedResourceVersion: number; action: AutomationAction | 'edit' | 'takeover'; confirmed: true
 }
 export type Tree = {
   id: string; branchName?: string; headOid?: string; isMain: boolean; maintenance?: boolean; managed?: boolean
@@ -23,16 +26,33 @@ export type Resource = {
 export type Version = {
   version: number; contentHash?: string; byteLength: number; mimeType: string; approvalStatus?: string; createdAt?: string; isKept: boolean
 }
-export type ResourceDetail = { resource: Resource; versions: Version[]; versionsTruncated: boolean }
-export type Pin = { id: string; version: number; hash?: string }
+export type ResourceDetail = { resource: Resource; versions: Version[]; versionsTruncated: boolean; nextBeforeVersion?:number }
+export type Pin = { id: string; version: number; hash?: string; referenceId?: string }
+export type ResourceQuery = { projectId?: string; sort?: 'updated' | 'created' | 'name' }
+export function artifactPin(href: string): Pin | undefined {
+  const parts = /^(artifact:[A-Za-z0-9:_-]{1,503})\?([^#\s]+)$/.exec(href)
+  if (!parts) return
+  const params = new URLSearchParams(parts[2])
+  for (const key of params.keys()) {
+    if (!['version','hash','referenceId'].includes(key) || params.getAll(key).length !== 1) return
+  }
+  const value = params.get('version') ?? ''
+  const version = Number(value)
+  const hash = params.get('hash')
+  const referenceId = params.get('referenceId')
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(version) ||
+    (hash !== null && !/^[a-f0-9]{64}$/.test(hash)) ||
+    (referenceId !== null && !/^[A-Za-z0-9:_-]{1,512}$/.test(referenceId))) return
+  return { id: parts[1], version, ...(hash && { hash }), ...(referenceId && { referenceId }) }
+}
 export type ResourceEdit = { id: string; expectedRevision: number } & (
   { action: 'metadata'; title: string; summary: string } |
   { action: 'keep' | 'unkeep'; version: number; hash?: string } |
   { action: 'publish'; version: number; hash?: string; content: string }
 )
 export type ResourceDraft = { projectId: string; title: string; summary: string; content: string; requestId: string }
-export type Schedule = { sessionId: string; text: string; requestId: string; runAt: string; intervalSeconds?: number; expiresAt?: string }
-export type Health = { automationCreation: boolean; controls: boolean; automationDetails: boolean; worktrees: boolean; resources: boolean; chat: boolean; tasks: boolean }
+export type Schedule = { name?:string; timezone?:string; missedPolicy?:'skip'|'coalesce_once'; sessionId: string; text: string; requestId: string; runAt: string; intervalSeconds?: number; expiresAt?: string }
+export type Health = { localCollaboration?:boolean; localWorkspaceRecovery?:boolean; automationOptions?:boolean; resourceNameSort?:boolean; projectDiscussion?: boolean; projectCreation?: boolean; projectManagement?: boolean; projectDeletion?: boolean; sessionCleanup?: boolean; controlWrite?: boolean; operationNotifications?: boolean;  automationCreation: boolean; controls: boolean; automationDetails: boolean; worktrees: boolean; resources: boolean; chat: boolean; tasks: boolean }
 export type Engine = { id: string; name: string; enabled: boolean; current: boolean; effective: boolean; controlled: boolean }
 export type UsagePeriod = 1 | 7 | 30
 export type UsageReading = {
@@ -47,12 +67,12 @@ export interface Management {
   tokenUsage(days: UsagePeriod, scope: string): Promise<UsageReport>
   engines(scope: string): Promise<Engine[]>
   schedule(scope: string, input: Schedule): Promise<void>
-  automation(id: string): Promise<Automation>
+  automation(id: string, beforeRun?:string): Promise<Automation>
   automationAction(scope: string, input: AutomationRequest): Promise<string>
   inventory(id: string): Promise<Inventory>
   syncTree(scope: string, input: SyncRequest): Promise<'synced' | 'current'>
-  resources(query: string, status: ResourceFilter, cursor: string | null): Promise<Listing<Resource> & { canCreate: boolean }>
-  resource(id: string): Promise<ResourceDetail>
+  resources(query: string, status: ResourceFilter, cursor: string | null, filters?: ResourceQuery): Promise<Listing<Resource> & { canCreate: boolean }>
+  resource(id: string, pin?: Pin, beforeVersion?:number): Promise<ResourceDetail>
   readVersion(pin: Pin, offset: number, readId: string): Promise<{ text: string; next?: number }>
   editResource(scope: string, change: ResourceEdit): Promise<ResourceDetail>
   addResource(scope: string, draft: ResourceDraft): Promise<ResourceDetail>
@@ -80,6 +100,10 @@ export function syncRestriction(tree: Tree, writable: boolean) {
   if (tree.dirty !== false) return tree.dirty ? '请先提交本地改动' : '工作区状态未知'
   if (tree.behindMain === 0) return '已是最新'
   return ''
+}
+export function previewImage(v: Version) {
+  return ['image/png','image/jpeg','image/webp','image/gif'].includes(v.mimeType) &&
+    v.byteLength > 0 && v.byteLength <= 8 * 1024 * 1024 && !!v.contentHash && /^[0-9a-f]{64}$/.test(v.contentHash)
 }
 export function isText(mime: string) {
   return /^(text\/|application\/(json|xml|yaml|toml|javascript)\b)/i.test(mime)

@@ -1,3 +1,4 @@
+import { windowsDataRoot } from "./runtime/windowsDataRoot.mjs";
 import { lstat, readFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -52,7 +53,14 @@ configureWorkspaceHost({
     try { listener = await startWindowsWorkspaceHost({ ...ports, directory }); }
     catch { console.error("DESKTOP_SSH_UNAVAILABLE"); }
 
+    const migration=windowsDataRoot({
+      coordinator:ports.dataRootMigrationCoordinator,maintenance:gateway.maintenance,
+      inspect:()=>gateway.inspectUpgradeBlockers(false),
+      blocked:()=>Boolean(listener || cloudPolicy || gateway.windowsCloudPeers.size)
+    });
     async function manage(input) {
+      if (input.scope==="dataRoot") return migration.command(input);
+      if (migration.busy()) throw Error("DATA_ROOT_MIGRATION_IN_PROGRESS");
       if (input.scope === "cloud") return manageCloud(input);
       if (input.scope === "provider") return provider(input);
       const { action, path } = input;
@@ -73,6 +81,10 @@ configureWorkspaceHost({
     let serial = Promise.resolve();
     process.on("message", ({ id, input }) => {
       if (stopped) return;
+      if (input?.scope==="dataRoot" && input.action==="status") {
+        if(process.connected) process.send({id,value:migration.status()});
+        return;
+      }
       serial = serial.then(async () => {
         if (stopped) return;
         let reply;

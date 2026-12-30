@@ -62,7 +62,8 @@ export class ArtifactRepository {
     // A reserved worker has no projection. Dropping that selector would return
     // the entire project and could expose unrelated private attachments.
     if ((sourceOwner || workerSessionId) && !sourceSessionId) return [];
-    const column = sort === "created" ? "created_at" : "updated_at";
+    const column = sort === "name" ? "substr(a.title,1,128) COLLATE NOCASE" : sort === "created" ? "a.created_at" : "a.updated_at";
+    const direction = sort === "name" ? "ASC" : "DESC";
     const clauses = ["a.status <> 'revoked'"];
     if (catalog || !sourceSessionId) clauses.push(catalogArtifact);
     const params = [];
@@ -92,7 +93,7 @@ export class ArtifactRepository {
     if (match) params.unshift(match);
     if (status === "draft") clauses.push("v.approval_status = 'draft'");
     if (status === "approved") clauses.push("v.approval_status = 'approved'");
-    if (after) { clauses.push(`(a.${column} < ? OR (a.${column} = ? AND a.artifact_id > ?))`); params.push(after.time, after.time, after.id); }
+    if (after) { clauses.push(`(${column} ${direction === "ASC" ? ">" : "<"} ? OR (${column} = ? AND a.artifact_id > ?))`); params.push(after.time, after.time, after.id); }
     return this.selectAll(`SELECT a.*, w.name AS project_name, s.title AS source_title, s.deleted_at AS source_deleted, l.logical_session_id AS source_logical_id,
         ${match ? "selected.version AS matched_version," : ""}
         ${match ? "selected" : "v"}.mime_type AS preview_mime,
@@ -104,7 +105,7 @@ export class ArtifactRepository {
       LEFT JOIN sessions s ON s.id = a.source_session_id
       LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id AND l.project_id IS a.project_id AND l.deleted_at IS NULL
       LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = a.current_version
-      WHERE ${clauses.join(" AND ")} ORDER BY a.${column} DESC, a.artifact_id LIMIT ? OFFSET ?`, [...params, limit, offset])
+      WHERE ${clauses.join(" AND ")} ORDER BY ${column} ${direction}, a.artifact_id LIMIT ? OFFSET ?`, [...params, limit, offset])
       .map(row => ({ ...artifactFromRow(row), projectName: row.project_name, sourceTitle: row.source_title, sourceDeleted: row.source_deleted, sourceLogicalSessionId: row.source_logical_id,
         ...(match ? { matchedVersion: row.matched_version } : {}),
         previewMime: row.preview_mime, previewByteLength: row.preview_byte_length,
@@ -344,10 +345,13 @@ export class ArtifactRepository {
     this.scheduleSave();
   }
 
-  listArtifactVersions(artifactId, { limit = null } = {}) {
+  listArtifactVersions(artifactId, { limit = null, beforeVersion = null } = {}) {
+    const params = [artifactId];
+    if (beforeVersion != null) params.push(beforeVersion);
+    if (limit != null) params.push(limit);
     return this.selectAll(
-      `SELECT * FROM artifact_versions WHERE artifact_id = ? ORDER BY version DESC ${limit == null ? "" : "LIMIT ?"}`,
-      limit == null ? [artifactId] : [artifactId, limit]
+      `SELECT * FROM artifact_versions WHERE artifact_id = ? ${beforeVersion == null ? "" : "AND version < ?"}
+        ORDER BY version DESC ${limit == null ? "" : "LIMIT ?"}`, params
     ).map(artifactVersionFromRow);
   }
 

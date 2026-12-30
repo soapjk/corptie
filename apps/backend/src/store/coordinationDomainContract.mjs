@@ -93,6 +93,7 @@ export const coordinationDomainContract = Object.freeze({
   recoverCoordinationShadowReviews:{method:"recoverCoordinationShadowReviews",kind:"write"},
   withdrawNativeChildReclamation:{method:"withdrawNativeChildReclamation",kind:"write"},
   requestNativeChildReclamation:{method:"requestNativeChildReclamation",kind:"write"},
+  requestNativeChildRevision:{method:"requestNativeChildRevision",kind:"write"},
   retryChildModelReview:{method:"retryChildModelReview",kind:"write"},
   resolvePendingChildRequest:{method:"resolvePendingChildRequest",kind:"write"},
   reconcileChildReclamationHistory:{method:"reconcileChildReclamationHistory",kind:"write"},

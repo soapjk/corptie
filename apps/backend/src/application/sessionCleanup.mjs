@@ -145,6 +145,7 @@ export class SessionCleanup {
           reason=(await this.inspectPreview(row,selected(actor,row,projectId))).reason;
         }
         items.push({workerSessionId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
+          ...(intent==="single" && { archived:row.archived===true }),
           ...(includeManual && {recommendCleanup:row.recommendCleanup===true}),
           ...(row.reviewReason && {reviewReason:row.reviewReason}),
           reason,stamp:reason ? null : stamp,state:reason ? "retained" : "eligible"});

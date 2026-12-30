@@ -1,3 +1,4 @@
+import { messageResourcePath } from "../src/application/messageResourcePath.mjs";
 import {messageResourceTestStore} from "./helpers/messageResourceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -64,4 +65,18 @@ test('legacy file bytes are withheld if their message reference changes before t
   return f.store.readMessageFileAuthority(...args);
  }};
  await assert.rejects(readMessageResource({store,environmentRoot:f.directory,reference:{sessionId:f.sessionId},itemId:'message',path}),{code:'MESSAGE_RESOURCE_UNAVAILABLE'});
+});
+
+test("Windows message paths require explicit local drives and reject shares, streams and device names", () => {
+  const parse = value => messageResourcePath(value,"C:\\work",true);
+  const destination = "D:/项目/数据%20目录/"+"long/".repeat(70)+"a.txt";
+  const expected = decodeURIComponent(destination).replaceAll("/","\\");
+  assert.equal(parse(destination),expected);
+  assert.equal(parse("file:///"+destination),expected);
+  assert.equal(parse("日志%20草稿.md"),"C:\\work\\日志 草稿.md");
+  assert.equal(parse("D:\\资料\\note.txt"),"D:\\资料\\note.txt");
+  for (const invalid of ["C:foo","/temp/foo","//server/share/file","file://host/share/a.md","\\\\?\\C:\\a.md",
+    "file:///C:/AUX.md","C:/CON .txt","C:/dir%3astream/a.md","C:/bad%00/a.md","C:/../a.md","C:/bad./a.md",
+    "C:/LPT1.txt","C:/file.txt:s","https://host/file","C:/bad%XX","C:/"+"x".repeat(4096)]) assert.equal(parse(invalid),null,invalid);
+  assert.equal(messageResourcePath("C:/file.md","/tmp",false),null);
 });

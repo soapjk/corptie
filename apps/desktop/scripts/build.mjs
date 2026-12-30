@@ -1,6 +1,6 @@
 import { build as bundle } from 'esbuild'
 import { build } from 'vite'
-import { mkdir, rm, writeFile, copyFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile, copyFile, readdir } from 'node:fs/promises'
 
 await rm('dist', { recursive: true, force: true })
 await mkdir('dist')
@@ -22,6 +22,11 @@ await build({
   }
 })
 await copyFile('../macos/Sources/CopetsMac/Resources/AppIcon.png', 'dist/ui/icon.png')
+const roles = '../macos/Sources/CopetsMac/Resources/BuiltinRoleAvatars'
+await mkdir('dist/ui/roles')
+for (const file of await readdir(roles)) {
+  if (/^[a-z-]+\.png$/.test(file)) await copyFile(roles+'/'+file,'dist/ui/roles/'+file)
+}
 await copyFile('node_modules/@noble/ciphers/LICENSE', 'dist/noble-ciphers-LICENSE')
 await copyFile('../../packages/CorptieConversation/Sources/CorptieConversation/Resources/AppleDeviceImages-LICENSE',
   'dist/AppleDeviceImages-LICENSE')

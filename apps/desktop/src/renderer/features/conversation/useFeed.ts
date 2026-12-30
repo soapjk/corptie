@@ -1,9 +1,10 @@
+import { baseline } from '../../app/baseline'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Update } from '../../../bridge/api'
 import { explain } from '../../ui/common'
 import { around, first, prepend, update, type View } from './timeline'
 
-export function useFeed(id: string, scope: string, anchor?: { id: string; nonce: number }) {
+export function useFeed(id: string, scope: string, anchor?: { id: string; nonce: number }, floating = false) {
   const [data, set] = useState<View>()
   const [error, fail] = useState('')
   const [attempt, change] = useState(0)
@@ -16,14 +17,22 @@ export function useFeed(id: string, scope: string, anchor?: { id: string; nonce:
   useEffect(() => {
     let alive = true, ready = false, frame = 0
     const events: Update[] = []
+    const started = baseline?.accepts(scope) ? performance.now() : undefined
+    let updateStart: number | undefined
     const flush = () => {
       frame = 0
       const batch = events.splice(0)
       if (alive && batch.length) set(current => current && batch.reduce(update, current))
+      if (updateStart !== undefined) {
+        baseline?.afterFrame('stream', updateStart, () => alive)
+        updateStart = undefined
+      }
     }
     const off = api.onEvent(e => {
       if (e.kind !== 'feed' || e.value.interactionState || e.scope !== scope || e.value.sessionId !== id) return
       if (e.value.reset) { ++version.current; pending.current = false }
+      if (baseline?.accepts(scope) && ready && updateStart === undefined && e.value.live
+          && e.value.active && !e.value.reset && e.value.items.length) updateStart = performance.now()
       events.push(e.value)
       if (ready && !frame) frame = requestAnimationFrame(flush)
     })
@@ -31,13 +40,15 @@ export function useFeed(id: string, scope: string, anchor?: { id: string; nonce:
     api.subscribe(id).then(feed => {
       if (!alive) return
       set(first(feed)); ready = true; flush()
-      void api.quick(id).then(v => { if (alive) recommend(v) }).catch(() => {})
+      if (started !== undefined && feed.live && !feed.error && baseline?.accepts(scope))
+        baseline.afterFrame('subscription', started, () => alive)
+      if (!floating) void api.quick(id).then(v => { if (alive) recommend(v) }).catch(() => {})
     }).catch(e => { if (alive) fail(explain(e)) })
     return () => {
       alive = false; ++version.current; pending.current = false
       cancelAnimationFrame(frame); off(); void api.unsubscribe(id).catch(() => {})
     }
-  }, [api, id, scope, attempt])
+  }, [api, id, scope, attempt, floating])
   const loaded = !!data
   useEffect(() => {
     if (!anchor || !loaded || dismissed.current === anchor.nonce) return

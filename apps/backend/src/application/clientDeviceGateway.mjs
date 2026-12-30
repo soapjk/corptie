@@ -1,3 +1,4 @@
+import { desktopCollaboration, localCollaboration } from "./clientCollaborationAPI.mjs";
 import { workspaceFiles } from "./clientWorkspaceFiles.mjs";
 import { sessionOwnerRoute, workspacePath } from "./hostWorkspaceRelay.mjs";
 import { localDeviceIcon } from "./deviceIcon.mjs";
@@ -302,7 +303,7 @@ export class ClientDeviceGateway {
       const worktreeRepositoryJobs = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/integration-jobs$/.exec(path);
       const worktreeJob = /^\/client\/v1\/worktrees\/jobs\/([^/]+)$/.exec(path);
       const worktreeJobAction = /^\/client\/v1\/worktrees\/jobs\/([^/]+)\/actions\/([^/]+)$/.exec(path);
-      const conversation = /^\/client\/v1\/sessions\/([^/]+)\/(fork|messages|message-deliveries|quick-messages|stop|capabilities|composer|conversation-commands|worker-sessions|session-startup|read-receipt|images|audio|resources|workspace-files|usage|approval|user-input|collaboration-confirmation)$/.exec(path);
+      const conversation = /^\/client\/v1\/sessions\/([^/]+)\/(fork|messages|workspace-history|message-deliveries|quick-messages|stop|capabilities|composer|conversation-commands|worker-sessions|session-startup|read-receipt|images|audio|resources|workspace-files|usage|approval|user-input|collaboration-confirmation)$/.exec(path);
       const commandReceipt = /^\/client\/v1\/commands\/([A-Za-z0-9_-]{8,128})$/.exec(path);
       const checklistRead=/^\/client\/v1\/worker-sessions\/[^/]+\/execution-checklist$/.test(path)&&request.method==='GET';
       if(checklistRead&&[...url.searchParams.keys()].some(key=>key!=='planId'))throw deviceError('REQUEST_NOT_ALLOWED',403);
@@ -315,14 +316,18 @@ export class ClientDeviceGateway {
       const composerCatalog = conversation?.[2] === "composer" && request.method === "GET"
         && url.searchParams.size === 1 && url.searchParams.has("providerId");
       const syncReceipt = commandReceipt && request.method === "GET" && url.search === "?protocol=session-sync-v1";
-      if (url.search && !composerCatalog && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
+      const collaborationOverview = path === "/client/v1/local-collaboration" && request.method === "GET";
+      const localSession = /^\/client\/v1\/sessions\/([^/]+)\/(local-collaboration|workspace-recovery)$/.exec(path);
+      const historyQuery = request.method === "GET" && /^\/client\/v1\/control\/automations\/[^/]+$/.test(path)
+        && url.searchParams.size === 1 && /^[A-Za-z0-9:_-]{1,512}$/.test(url.searchParams.get("beforeRun") ?? "");
+      if (url.search && !collaborationOverview && !(localSession && request.method === "GET") && !historyQuery && !composerCatalog && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
           && !(worktreeDiff && request.method === "GET" && url.searchParams.size === 1 && url.searchParams.has("path"))
           && !(worktreeBranches && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("comparisonTarget"))
           && !/^\/client\/v1\/worker-sessions\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(projectWorkerSessions && request.method === "GET")
           && !(path === "/client/v1/settings/memory" && request.method === "GET")
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
-          && !(["fork", "messages", "worker-sessions", "session-startup", "images", "audio", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
+          && !(["fork", "messages", "workspace-history", "worker-sessions", "session-startup", "images", "audio", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
       if (request.method === "POST" && path === "/client/v1/pairing/claim") {
@@ -345,6 +350,25 @@ export class ClientDeviceGateway {
         return reply(response, 200, result);
       }
       const identity = this.authenticateRequest(request);
+      if (collaborationOverview) {
+        if (!identity.desktopOwner || !this.sessionAPI?.inspector || request.headers["x-corptie-host-key"] !== undefined)
+          throw deviceError("LOCAL_USER_REQUIRED",403);
+        if (url.searchParams.size !== new Set(url.searchParams.keys()).size) throw deviceError("INVALID_QUERY",400);
+        return reply(response,200,await desktopCollaboration({api:this.sessionAPI,authenticate:()=>this.authenticateRequest(request),
+          input:Object.fromEntries(url.searchParams)}));
+      }
+      if (localSession) {
+        if (!identity.desktopOwner || !this.sessionAPI?.inspector) throw deviceError("LOCAL_USER_REQUIRED",403);
+        if (!["GET","POST"].includes(request.method)) throw deviceError("REQUEST_NOT_ALLOWED",405);
+        const write = request.method === "POST";
+        if (url.searchParams.size !== new Set(url.searchParams.keys()).size) throw deviceError("INVALID_QUERY",400);
+        const input = write ? await body(request,4096) : Object.fromEntries(url.searchParams);
+        const operation = localSession[2]==="workspace-recovery" ? this.desktopWorkspaceRecovery : localCollaboration;
+        if (!operation || (localSession[2]==="workspace-recovery" && request.headers["x-corptie-host-key"] !== undefined))
+          throw deviceError("CAPABILITY_UNAVAILABLE",403);
+        return reply(response,200,await operation({api:this.sessionAPI, authenticate:() => this.authenticateRequest(request),
+          runtimeId:decode(localSession[1],"INVALID_SESSION_ID"), write, input, writable:this.resourceWritesAllowed === true}));
+      }
       if (path === "/client/v1/device-identity" && request.method === "POST") {
         const { pairedDeviceId, ...proof } = await body(request);
         const deviceId = this.authenticateRequest(request).deviceId;
@@ -361,22 +385,28 @@ export class ClientDeviceGateway {
         }));
         return reply(response, 200, { schemaVersion: 1, gatewayId: identity.serverId, deviceIcon: await localDeviceIcon, hosts });
       }
-      const settings = /^\/client\/v1\/settings\/((?:roles|proxy|gateway|mcps|memory|memory-jobs)(?:\/[^/]+){0,3})$/.exec(path);
+      const settings = /^\/client\/v1\/settings\/((?:roles|proxy|gateway|mcps|memory|memory-jobs|local)(?:\/[^/]+){0,3})$/.exec(path);
       if (settings && this.sessionAPI?.managementSettings) {
         const service = this.sessionAPI.managementSettings;
         if (!isTrustedClient(identity)) throw deviceError("HOST_ACCESS_DENIED", 403);
         const revalidate = () => {
-          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
+          const fresh = this.authenticateRequest(request);
+          if (fresh.deviceId !== identity.deviceId || fresh.desktopOwner !== identity.desktopOwner ||
+              fresh.pairedDevice !== identity.pairedDevice || fresh.cloudWorkspace !== identity.cloudWorkspace ||
+              fresh.sshWorkspace !== identity.sshWorkspace || fresh.serverId !== identity.serverId)
+            throw deviceError("DEVICE_AUTH_CHANGED", 403);
         };
         const route = settings[1].split("/").map(part => decode(part, "INVALID_SETTINGS_INPUT"));
+        const localMemory = identity.desktopOwner === true && !identity.pairedDevice && !identity.cloudWorkspace &&
+          !identity.sshWorkspace && request.headers["x-corptie-host-key"] === undefined;
         let value;
         if (request.method === "GET") {
-          value = await service.read(route, url.searchParams);
+          value = await service.read(route, url.searchParams, localMemory);
         } else if (request.method === "POST") {
           if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           const input = await body(request, 256 * 1024);
           revalidate();
-          value = await service.write(route, input, identity.deviceId, revalidate);
+          value = await service.write(route, input, identity.deviceId, revalidate, localMemory);
         } else throw deviceError("REQUEST_NOT_ALLOWED", 405);
         revalidate();
         return reply(response, 200, { schemaVersion: 1, value });
@@ -681,17 +711,25 @@ export class ClientDeviceGateway {
           return reply(response, 200, result);
         }
       }
-      const operation = sessionOwnerRoute(request.method, path);
+      // External tools are local UI side effects. This route is deliberately
+      // absent from the workspace and Cloud relay allowlists.
+      const localComparison=request.method==="POST" &&
+        /^\/client\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/changes\/(compare-reviewed)$/.exec(path);
+      if (localComparison && (!identity.desktopOwner || identity.sshWorkspace || identity.pairedDevice ||
+          identity.cloudWorkspace || request.headers["x-corptie-host-key"]!==undefined))
+        throw deviceError("LOCAL_USER_REQUIRED",403);
+      const operation = localComparison || sessionOwnerRoute(request.method, path);
       if (operation && this.sessionAPI) {
         const [, session, resource, action] = operation;
         if (request.method === "POST" && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
-        const input = action === "review" || action === "undo" ? await body(request) : null;
+        const input = action === "withdraw" || action === "withdrawn" ? null : await body(request);
         const result = await this.sessionAPI.ownerOperation(identity, decode(session, "INVALID_SESSION_ID"),
           decode(resource, "INVALID_RESOURCE_ID"), action, input, () => this.authenticateRequest(request));
         return reply(response, 200, result);
       }
       const deleteMessage = /^\/client\/v1\/sessions\/([^/]+)\/messages\/([^/]+)$/.exec(path);
       if (deleteMessage && request.method === "DELETE" && this.sessionAPI) {
+        if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
         return reply(response, 200, await this.sessionAPI.deleteMessage(identity,
           decode(deleteMessage[1], "INVALID_SESSION_ID"), decode(deleteMessage[2], "INVALID_MESSAGE_ID")));
       }
@@ -866,7 +904,7 @@ export class ClientDeviceGateway {
         const writable = this.detailWritesAllowed && this.resourceWritesAllowed;
         const authenticate = () => this.authenticateRequest(request);
         if (request.method === "GET") {
-          const result = await clientAutomationDetail(this.sessionAPI, identity, id, writable);
+          const result = await clientAutomationDetail(this.sessionAPI, identity, id, writable, url.searchParams.get("beforeRun"));
           authenticate();
           return reply(response, 200, result);
         }
@@ -1093,6 +1131,11 @@ export class ClientDeviceGateway {
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }
+        if (conversation[2] === "workspace-history") {
+          if (request.method !== "GET") throw deviceError("ROUTE_NOT_AVAILABLE",404);
+          const result = await this.sessionAPI.workspaceHistory(identity,sessionId,url.searchParams,()=>this.authenticateRequest(request));
+          return reply(response,200,result);
+        }
         if (request.method === "GET" && conversation[2] === "messages") {
           const result = await this.sessionAPI.messages(identity, sessionId, url.searchParams);
           this.authenticateRequest(request);
@@ -1145,6 +1188,7 @@ export class ClientDeviceGateway {
         }
         if (request.method === "GET" && conversation[2] === "capabilities") {
           const result = await this.sessionAPI.capabilities(identity, sessionId, {
+            ownerWrites: this.resourceWritesAllowed === true,
             workspace: request.headers.accept === "application/json; profile=corptie-workspace-session"
           });
           this.authenticateRequest(request);
@@ -1206,6 +1250,10 @@ export class ClientDeviceGateway {
         return reply(response, 200, { schemaVersion: 1, service: "corptie", deviceAuthentication: true,
           deviceIcon: await localDeviceIcon,
           businessAPI: Boolean(this.readAPI), readOnly: !this.sessionAPI && !this.worktreeAPI,
+          inspectorWrite: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.inspector),
+          localCollaboration: Boolean(identity.desktopOwner && this.sessionAPI?.inspector),
+          localWorkspaceRecovery: Boolean(identity.desktopOwner && this.sessionAPI?.inspector &&
+            this.resourceWritesAllowed && this.desktopWorkspaceRecovery),
           projectDiscussion: Boolean(this.sessionAPI?.projectDiscussion),
           workerSessionManagement: Boolean(this.sessionAPI?.entityCommands),
           projectManagement: Boolean(this.sessionAPI?.entityCommands),
@@ -1217,7 +1265,9 @@ export class ClientDeviceGateway {
           sessionCleanup: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.entityCommands?.sessionCleanup),
           controlRead: Boolean(management && this.controlAPI), controlWrite: Boolean(management && this.worktreeAPI && this.resourceWritesAllowed),
           automationDetails: Boolean(management && this.controlAPI && this.sessionAPI?.inspector?.schedules),
+          automationOptions: Boolean(management && this.controlAPI && this.sessionAPI?.schedule && this.resourceWritesAllowed),
           automationCreation: Boolean(management && this.controlAPI && this.sessionAPI?.schedule && this.resourceWritesAllowed),
+          resourceNameSort: Boolean(management && this.resourceAPI),
           resourceLibrary: Boolean(management && this.resourceAPI),
           worktreeSync: Boolean(management && this.worktreeAPI && this.resourceWritesAllowed),
           eventStream: true, eventRecovery: "snapshot-on-connect",

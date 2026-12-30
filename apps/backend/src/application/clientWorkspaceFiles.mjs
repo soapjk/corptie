@@ -1,3 +1,4 @@
+import { windowsResourceName } from "./messageResourcePath.mjs";
 import { constants } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -19,7 +20,7 @@ const types = new Map(Object.entries({
 }));
 
 function visible(name) {
-  return name && !name.startsWith(".") && !/[\/\\:\x00-\x1f\x7f\ufffd\u202a-\u202e\u2066-\u2069]|[ .]$/u.test(name)
+  return name && (process.platform !== "win32" || windowsResourceName(name)) && !name.startsWith(".") && !/[\/\\:\x00-\x1f\x7f\ufffd\u202a-\u202e\u2066-\u2069]|[ .]$/u.test(name)
     && !/^(?:id_(?:rsa|ed25519|dsa|ecdsa)|credentials|secrets?)(?:\.|$)|\.(?:pem|key|pfx|p12|keychain|kdbx|sqlite|db)$/i.test(name);
 }
 

@@ -1,48 +1,31 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Popover } from '@base-ui/react/popover'
-import { ChevronDown, CircleCheck, CircleAlert, RefreshCw, X } from 'lucide-react'
+import { CircleCheck, CircleAlert, X } from 'lucide-react'
 import type { Listing } from '../../../bridge/api'
 import { cn, explain, IconButton, Modal, Status, useLoad } from '../../ui/common'
-import { Boundary, useSidebar } from '../../app/Sidebar'
+import { useOperationResult } from '../../app/Notifications'
+import { SidebarSource, useSidebar, type Search, type ViewMode, type Tab, pages } from '../../app/Sidebar'
 import { scoped, type Device } from '../../../bridge/devices'
 
-const labels: Record<string,string> = { active: '启用中', ready: '就绪', available: '可用', disabled: '未启用',
-  unavailable: '不可用', failed: '执行失败', running: '执行中', completed: '已完成', error: '异常', cancelled: '已取消',
-  expired: '已过期', claimed: '准备执行', queued: '排队中', succeeded: '成功', pending: '等待中', skipped: '已跳过',
-  delivered: '已交付', approved: '已批准', draft: '草稿', kept: '已保留', archived: '已归档', missing: '不可用',
-  integrated: '已合并', blocked: '已阻止', conflicted: '存在冲突', needs_review: '待检查', succeeded_with_warnings: '完成，有警告' }
-export function label(status?: string) { return status ? labels[status] ?? status : '' }
+export { label } from '../../ui/status'
 export function date(value?: string) {
   return value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
 }
-export function Panel({ name, refresh, tools, navigation, children }: {
-  name: string; refresh?: () => void; tools?: ReactNode; navigation: ReactNode; children: ReactNode
+export function Panel({ tab, refresh, tools, search, view, navigation, children }: {
+  tab: Exclude<Tab, 'console'>; view?: ViewMode; refresh?: () => void; tools?: ReactNode; search?: Search; navigation: ReactNode; children: ReactNode
 }) {
   const { folded } = useSidebar()
-  const [open, show] = useState(false)
-  const category = name === '设置' ? '分类' : name === 'Worktree' ? '仓库' : name === '自动化' ? '计划' : '资源'
-  const label = name === '设置' ? '设置分类' : '选择' + category
-  const header = <header className={folded ? 'compact-tools' : 'panel-tools'}>
-    {folded ? <Popover.Root open={open} onOpenChange={show}>
-      <Popover.Trigger className="category-trigger" aria-label={label}>{category}<ChevronDown size={13}/></Popover.Trigger>
-      <Popover.Portal><Popover.Positioner sideOffset={6} align="start" className="toolbar-layer">
-        <Popover.Popup className="toolbar-popup panel-picker" aria-label={label}
-          onClick={e => { if ((e.target as Element).closest('.nav-row')) show(false) }}>
-          {navigation}
-        </Popover.Popup>
-      </Popover.Positioner></Popover.Portal>
-    </Popover.Root> : <h2>{name}</h2>}
-    <div className="manage-actions">{tools}
-      {refresh && <IconButton label="刷新" onClick={refresh}><RefreshCw size={15}/></IconButton>}
-    </div>
-  </header>
+  const name = pages.find(([id]) => id === tab)![1]
   return <div className="manage">
-    {folded ? header : <aside>{header}{navigation}</aside>}
-    <Boundary name={name + '侧栏'}/>
+    <SidebarSource view={view} search={search} primary={tools} refresh={refresh} navigation={folded ? navigation : undefined}/>
+    <aside id={'sidebar-' + tab} aria-label={name} hidden={folded}>{!folded && navigation}</aside>
     <main>{children}</main>
   </div>
 }
+export function PageHeading({ title, icon, children }: { title: string; icon?: ReactNode; children?: ReactNode }) {
+  return <header className="page-heading">{icon}<h1 className="clip" title={title}>{title}</h1>{children}</header>
+}
+
 export function Confirm({ title, confirm, close, children }: { title: string; confirm: () => void; close: () => void; children: ReactNode }) {
   return <Modal label={title} close={close}>
     <p className="confirm-summary">{children}</p>
@@ -51,6 +34,7 @@ export function Confirm({ title, confirm, close, children }: { title: string; co
 }
 export function useOperation() {
   const [notice, set] = useState<{ status: 'busy' | 'success' | 'error'; text: string }>()
+  useOperationResult(notice?.text, notice?.status)
   const lock = useRef(false)
   useEffect(() => {
     if (notice?.status !== 'success') return

@@ -8,6 +8,7 @@ import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
+import { ClientManagementSettings } from "../src/application/clientManagementSettings.mjs";
 import { ClientResourceAPI } from "../src/application/clientResourceAPI.mjs";
 import { createHash } from "node:crypto";
 import { AsyncSceneApplicationService } from "../src/scenes/asyncSceneApplicationService.mjs";
@@ -621,4 +622,105 @@ test("pausing Knowledge effects drains the active callback and prevents new data
     await dispatcher.drain(); assert.equal(reads, 1);
     dispatcher.resume(); await dispatcher.drain(); assert.equal(reads, 2);
   } finally { release?.(); await dispatcher.close(); }
+});
+
+test("local memory history binds rollback to its current owner, audit record and version", async () => {
+  const f = await fixture();
+  try {
+    const api = new ClientManagementSettings({store:f.store});
+    const create = {ownerType:"project",ownerId:"work:one",kind:"fact",content:"first version",
+      requestId:"51be86ac-198a-4988-a886-e5ee87c458d6"};
+    const write = (path,body) => api.write(path,body,"desktop",()=>{},true);
+    await assert.rejects(api.write(["memory"],create,"paired",()=>{}),{code:"LOCAL_USER_REQUIRED"});
+    const {id} = await write(["memory"],create);
+    assert.deepEqual(await write(["memory"],create),{id});
+    const list = () => api.read(["memory"],new URLSearchParams({ownerType:"project",ownerId:"work:one",kind:"fact",trustLevel:"trusted"}),true);
+    const start = await list();
+    assert.equal(start.items.length,1);
+    assert.equal(start.items[0].id,id);
+    await write(["memory",id],{action:"edit",content:"changed",expectedVersion:start.items[0].version});
+    await assert.rejects(api.read(["memory",id],new URLSearchParams()),{code:"LOCAL_USER_REQUIRED"});
+    const history = await api.read(["memory",id],new URLSearchParams(),true);
+    const entry = history.history.find(a=>a.action==="update");
+    assert.equal(entry.previousContent,"first version");
+    assert.doesNotMatch(JSON.stringify(history),/actorId|source_json|before_json|user:device/);
+    const rollback = {auditId:entry.id,confirmed:true,expectedVersion:history.version};
+    const path = ["memory",id,"rollback"];
+    await assert.rejects(write(path,{...rollback,confirmed:false}),{code:"INVALID_SETTINGS_INPUT"});
+    await assert.rejects(write(path,{...rollback,expectedVersion:start.items[0].version}),{code:"MEMORY_VERSION_CONFLICT"});
+    const other = await write(["memory"],{...create,content:"another record",requestId:"ece8adea-dc5a-4077-b2b6-482a70f7b241"});
+    await assert.rejects(write(["memory",other.id,"rollback"],{...rollback,expectedVersion:1}),{code:"MEMORY_AUDIT_NOT_ROLLBACKABLE"});
+    await write(path,rollback);
+    const restored = (await list()).items.find(row=>row.id===id);
+    assert.equal(restored.content,"first version");
+    assert.ok(restored.version > history.version);
+    await assert.rejects(write(path,rollback),{code:"MEMORY_VERSION_CONFLICT"});
+  } finally { await f.close(); }
+});
+
+test("archived cleanup stamp changes on restore and archived targets never enter batch cleanup", async () => {
+  const f = await fixture();
+  try {
+    const owner = "session:knowledge";
+    const targets = [{logicalSessionId:owner,workerSessionId:owner}];
+    const read = intent => f.store.readSessionCleanupCandidates("work:one", targets, "", intent);
+    await f.archiveWorker();
+    const [preview] = await read("single");
+    assert.equal(preview.archived,true);
+    assert.deepEqual(await read("batch"),[]);
+    await f.withWriter(store=>store.setWorkerSessionArchived(owner,false));
+    const [restored] = await read("single");
+    assert.equal(restored.archived,false);
+    assert.notEqual(preview.stamp,restored.stamp);
+  } finally { await f.close(); }
+});
+
+test("local memory merge, undo and recall guards run inside the worker transaction", async () => {
+  const f = await fixture();
+  try {
+    const api = new ClientManagementSettings({store:f.store});
+    const write = (path,body) => api.write(path,body,"desktop",()=>{},true);
+    const scope = {ownerType:"project",ownerId:"work:one"};
+    const list = async (status="active") => (await api.read(["memory"],new URLSearchParams({...scope,status}),true)).items;
+    const first = await write(["memory"],{...scope,kind:"fact",content:"one",requestId:"54a11dc1-358b-482e-88b7-aad6a16620d4"});
+    const second = await write(["memory"],{...scope,kind:"fact",content:"two",requestId:"0b4106ee-b92d-4967-8957-b6885fa868ef"});
+    const disabled = ["memory",first.id,"restore"];
+    const start = (await list()).find(item=>item.id===first.id);
+    await write(["memory",first.id],{action:"revoke",expectedVersion:start.version});
+    const [paused] = await list("revoked");
+    assert.equal(paused.id,first.id);
+    assert.equal(paused.revoked,true);
+    assert.equal((await list()).length,1);
+    const restore = {confirmed:true,expectedVersion:paused.version};
+    await assert.rejects(api.read(["memory"],new URLSearchParams({status:"revoked"})),{code:"INVALID_SETTINGS_INPUT"});
+    await assert.rejects(api.write(disabled,restore,"paired",()=>{}),{code:"LOCAL_USER_REQUIRED"});
+    await assert.rejects(write(disabled,{...restore,expectedVersion:start.version}),{code:"MEMORY_VERSION_CONFLICT"});
+    await write(disabled,restore);
+    await assert.rejects(write(disabled,restore),{code:"MEMORY_VERSION_CONFLICT"});
+    assert.equal((await list("revoked")).length,0);
+    const rows = await list();
+    const sources = [first.id,second.id].map(id=>({id,expectedVersion:rows.find(row=>row.id===id).version}));
+    const path = ["memory",first.id,"merge"];
+    const merge = {sources,content:"one and two",confirmed:true,requestId:"f11d4491-340b-4038-b3a3-315bfecc2ed2"};
+    await assert.rejects(api.write(path,merge,"paired",()=>{}),{code:"LOCAL_USER_REQUIRED"});
+    await assert.rejects(write(path,{...merge,sources:[sources[0],sources[0]]}),{code:"INVALID_SETTINGS_INPUT"});
+    await assert.rejects(write(path,{...merge,sources:[sources[0],{...sources[1],expectedVersion:999}]}),{code:"MEMORY_VERSION_CONFLICT"});
+    assert.equal((await list()).length,2);
+    const result = await write(path,merge);
+    assert.deepEqual(await write(path,merge),result);
+    const all = await list();
+    assert.equal(all.length,1);
+    assert.equal(all[0].id,result.id);
+    assert.equal(all[0].sourceType,"consolidated");
+    const history = await api.read(["memory",result.id],new URLSearchParams(),true);
+    const auditId = history.history.find(row=>row.canUndoMerge).id;
+    const undo = {auditId,expectedVersion:history.version,confirmed:true};
+    const target = ["memory",result.id,"undo-merge"];
+    await assert.rejects(write(["memory",second.id,"undo-merge"],undo),{code:"MEMORY_VERSION_CONFLICT"});
+    await assert.rejects(write(target,{...undo,expectedVersion:999}),{code:"MEMORY_VERSION_CONFLICT"});
+    await write(target,undo);
+    await assert.rejects(write(target,undo),{code:"MEMORY_VERSION_CONFLICT"});
+    assert.deepEqual((await list()).map(item=>item.content).sort(),["one","two"]);
+    assert.equal((await list("revoked")).length,0);
+  } finally { await f.close(); }
 });

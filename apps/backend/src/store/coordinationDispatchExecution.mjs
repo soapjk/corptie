@@ -11,6 +11,16 @@ export function createCoordinationDispatchExecution(store, dispatch) {
     if (dispatchPaused(dispatch,row)) return null;
     const { metadata, scope } = dispatch.sourceContext(row), request = effectiveRequest(readDispatchRequest(row));
     const runtime = JSON.parse(row.runtime_json);
+    const review = runtime.nativeRevision;
+    if (review) {
+      const child = store.getLogicalSession(review.childId);
+      const agent = store.getLogicalSession(review.metadata.sessionId);
+      if (request.action !== "send" || request.workerSessionId !== review.childId || row.target_worker_session_id !== review.childId ||
+          scope.logical.activeBinding.bindingId !== review.parentBindingId || child?.activeBinding?.bindingId !== review.bindingId ||
+          child.activeBinding.state !== "active" || child.archived || child.transitionState ||
+          agent?.activeBinding?.bindingId !== review.metadata.providerBindingId || row.executor_session_id !== review.metadata.sessionId ||
+          dispatch.dispatchScope(review.metadata).scope.logicalSessionId !== scope.logicalSessionId) fail("CHILD_REVIEW_CHANGED");
+    }
     const canonical = !row.target_worker_session_id && dispatch.pendingCreation(row.parent_worker_session_id, row.source_role_id, request, runtime);
     if (canonical && canonical.dispatch_id !== id) { dispatch.retireDuplicateCreation(row, canonical, request); return null; }
     if (request.action === "request_reclamation") {

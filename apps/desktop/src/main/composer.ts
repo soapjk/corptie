@@ -7,6 +7,7 @@ const optional = key.nullish()
 const capability = z.object({ available: z.boolean(), reason: z.string().nullish() }).nullish()
 const choice = z.object({ id: key, name: z.string().max(512) })
 const configuration = z.object({
+  providerId: optional, routingVersion: z.int().nonnegative().nullish(),
   schemaVersion: z.literal(1), sessionId: z.string(), modelCatalogScope: z.string().nullish(),
   defaultModel: optional, defaultReasoningLevel: optional,
   currentModel: optional, currentReasoningLevel: optional, currentServiceTier: optional,
@@ -23,6 +24,28 @@ function restriction(action: z.infer<typeof capability>) {
     case 'SESSION_BUSY': case 'ACCESS_DENIED': case 'SESSION_NOT_READY': return action.reason
     default: return 'CAPABILITY_UNSUPPORTED'
   }
+}
+
+const target = z.object({ sessionId: key, logicalSessionId: key.nullish(), routingVersion: z.int().nonnegative().nullish(), providerId: optional })
+
+export function composerRoute(id: string, capabilities: unknown) {
+  const route = target.partial().parse(capabilities)
+  if (route.sessionId && route.sessionId !== id && route.logicalSessionId !== id) throw Error('TARGET_CHANGED')
+  return { runtime: route.sessionId ?? id, owner: route.logicalSessionId ?? id,
+    version: route.routingVersion, provider: route.providerId }
+}
+
+// Authenticated desktop and SSH owners must write to the logical Session.
+// A paired catalog deliberately omits the routing version.
+export function modelRequest(route: ReturnType<typeof composerRoute>, raw: unknown, change: ModelChange) {
+  const catalog = target.parse(raw)
+  const settings = settingsFor(route.runtime, raw)
+  checkChange(settings, change)
+  const body = { [change.field]: change.value }
+  if (catalog.routingVersion === undefined && catalog.providerId == null) return body
+  if (route.version == null || route.version !== catalog.routingVersion || !route.provider || route.provider !== catalog.providerId)
+    throw Error('STALE_SESSION_ROUTE')
+  return { ...body, expectedRoutingVersion: route.version }
 }
 
 // Only the selected model's options cross the bridge. The paired-device
@@ -49,7 +72,7 @@ export function settingsFor(id: string, raw: unknown): ModelSettings {
       serviceTier: restriction(c.switchServiceTier) }
   }
   // Detect stale choices from another window without exposing the server scope.
-  const revision = createHash('sha256').update(JSON.stringify([id, c.modelCatalogScope, current])).digest('hex')
+  const revision = createHash('sha256').update(JSON.stringify([id, c.modelCatalogScope, c.providerId, c.routingVersion, current])).digest('hex')
   return { ...settings, revision }
 }
 

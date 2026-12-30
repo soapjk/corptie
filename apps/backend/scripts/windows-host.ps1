@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet("Install", "PrepareDesktop", "PrepareRemote", "Register", "RemoveDesktop", "StartWorkspace", "Enable", "Disable", "Health", "Grants", "Invite", "Revoke")]
+    [ValidateSet("Install", "PrepareDesktop", "PrepareDataRoot", "PrepareRemote", "Register", "RemoveDesktop", "StartWorkspace", "Enable", "Disable", "Health", "Grants", "Invite", "Revoke")]
     [string]$Action,
     [string[]]$Roots,
     [string]$GatewayId,
@@ -70,18 +70,36 @@ function Install-CorptieHost {
     & $runtime (Join-Path $source "scripts\check-windows-host.mjs")
     if ($LASTEXITCODE -ne 0) { throw "Incomplete Windows backend package." }
     New-ProtectedHostDirectory $base $true
+    if ($Desktop) {
+        if (Get-Process -Name "Corptie Desktop" -ErrorAction SilentlyContinue) { throw "Close Corptie first." }
+        foreach ($file in @("src\windows-desktop.mjs","tools\python\python.exe","tools\git\cmd\git.exe")) {
+            if (-not [IO.File]::Exists((Join-Path $source $file))) { throw "Incomplete desktop runtime." }
+        }
+        $mutex = [Threading.Mutex]::new($false, "Global\CorptieDesktopInstallation")
+        $owns = $false
+        try {
+            try { $owns = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owns = $true }
+            if (-not $owns) { throw "Another installation is running." }
+            & $runtime (Join-Path $source "scripts\install-windows-desktop.mjs") --install-desktop
+            if ($LASTEXITCODE -ne 0) { throw "Desktop installation failed." }
+            $installed = [IO.File]::ReadAllText((Join-Path $base "desktop-build"))
+            if ($installed -cne [IO.File]::ReadAllText((Join-Path $source "desktop-build")) -or
+                $installed -cne [IO.File]::ReadAllText((Join-Path $env:ProgramFiles "Corptie\resources\desktop-build"))) {
+                throw "Installed desktop and service versions differ."
+            }
+        } finally {
+            if ($owns) { $mutex.ReleaseMutex() }
+            $mutex.Dispose()
+        }
+        return
+    }
     # Keep all account data in the login profile. Never merge two installed
     # source or dependency trees. Preserve the previous payload for inspection.
     $stage = Join-Path $base ([Guid]::NewGuid().ToString("N"))
     $backupDir = Join-Path $base ("previous-" + [Guid]::NewGuid().ToString("N"))
     [void][IO.Directory]::CreateDirectory($stage)
     $files = $hostFiles
-    if ($Desktop) {
-        if (-not (Test-Path -LiteralPath "$source\src\windows-desktop.mjs") -or
-            -not (Test-Path -LiteralPath "$source\tools\python\python.exe") -or
-            -not (Test-Path -LiteralPath "$source\tools\git\cmd\git.exe")) { throw "Incomplete desktop runtime." }
-        $files += @("desktop-build","tools")
-    } elseif (Test-Path -LiteralPath "$base\desktop-build") {
+    if (Test-Path -LiteralPath "$base\desktop-build") {
         throw "Update a desktop installation with the full installer."
     }
     foreach ($file in $files) {
@@ -164,6 +182,22 @@ if ($Action -eq "PrepareRemote") {
         $operation = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $parameters -Verb RunAs -PassThru -Wait
         if ($operation.ExitCode -ne 0) { throw "OpenSSH registration failed." }
     }
+    return
+}
+if ($Action -eq "PrepareDataRoot") {
+    if ($admin -or $env:SSH_CONNECTION -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
+        $Roots.Count -ne 1 -or $Roots[0] -notmatch '^[A-Za-z]:\\' -or
+        [IO.Path]::GetFileName($Roots[0]) -cne "CorptieData") { throw "Invalid local data destination." }
+    $drive = [IO.DriveInfo]::new($Roots[0].Substring(0,1))
+    if ($drive.DriveType -ne "Fixed" -or $drive.DriveFormat -ne "NTFS") { throw "Use local NTFS." }
+    $parent = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($Roots[0]))
+    while ($null -ne $parent) {
+        if (-not $parent.Exists -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Choose a local folder without links."
+        }
+        $parent = $parent.Parent
+    }
+    New-ProtectedHostDirectory $Roots[0] $false
     return
 }
 if ($Action -eq "PrepareDesktop") {

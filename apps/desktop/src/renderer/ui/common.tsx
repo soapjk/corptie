@@ -1,4 +1,4 @@
-import { memo, useMemo, useEffect, useRef, useState, type ReactNode, type ButtonHTMLAttributes } from 'react'
+import { type Ref, memo, useMemo, useEffect, useRef, useState, type ReactNode, type ButtonHTMLAttributes } from 'react'
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 import { Dialog } from '@base-ui/react/dialog'
@@ -8,7 +8,7 @@ import { rawID } from '../../bridge/devices'
 import { initials, avatarBackground } from './avatar'
 
 export const cn = (...values: ClassValue[]) => twMerge(clsx(values))
-export function IconButton({ label, children, className, ...attrs }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+export function IconButton({ label, children, className, ...attrs }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
   return <button type="button" className={cn('icon', className)} aria-label={label} title={label} {...attrs}>{children}</button>
 }
 export function Lights() {
@@ -28,9 +28,9 @@ export const Badge = memo(function Badge({ project, small = false }: { project: 
     {project.id ? <Avatar seed={rawID(project.id)} name={project.name} url={project.icon}/> : <MessageCircle size={small ? 12 : 16}/>}
   </span>
 })
-export function Field({ value, onChange, label = '搜索', autoFocus = false }:
-  { value: string; onChange: (next: string) => void; label?: string; autoFocus?: boolean }) {
-  return <label className="filter"><Search size={14}/><input type="search" maxLength={200}
+export function Field({ value, onChange, label = '搜索', autoFocus = false, ref }:
+  { value: string; onChange: (next: string) => void; label?: string; autoFocus?: boolean; ref?: Ref<HTMLInputElement> }) {
+  return <label className="filter"><Search size={14}/><input ref={ref} type="search" maxLength={200}
     autoFocus={autoFocus} placeholder={label} aria-label={label} value={value} onChange={e => onChange(e.target.value)}/></label>
 }
 export function Modal({ label, close, children }: { label: string; close: () => void; children: ReactNode }) {
@@ -54,17 +54,40 @@ export function useLoad<T>(load: (isCurrent: () => boolean) => Promise<T>, key: 
 }
 export function explain(error: unknown) {
   const messages: Record<string, string> = {
+    REFERENCE_NOT_FOUND: '指定版本或引用已失效，请向来源会话核实。', RESOURCE_VERSION_NOT_FOUND: '该交付版本不存在。',
+    INVALID_WEB_URL:'请填写不含账号和密码的有效网页地址。', REFERENCE_NOT_AVAILABLE:'来源不可用，请检查主机上的引用。',
+    DETAIL_SCOPE_CHANGED:'会话绑定已改变，请重新打开详情。', CONTEXT_REFERENCE_CYCLE:'不能引用当前会话自身。',
+    MEMORY_VERSION_CONFLICT:'记忆已更改，请刷新后重新核对。', MEMORY_NOT_ACTIVE:'记忆已被替代或停用，请刷新后重新选择。',
+    MEMORY_AUDIT_NOT_ROLLBACKABLE:'这条记忆历史已不能回滚。', MEMORY_SCOPE_MISMATCH:'请选择相同范围和类型的记忆。',
+    SESSION_REVISION_CONFLICT_OR_ROLE_BUSY:'会话已更改或角色正在使用中，请刷新会话。', LOCAL_USER_REQUIRED:'只能在本机管理这项设置。',
     SETTINGS_CHANGED: '设备上的设置已更改，请放弃修改并重新读取。', SETTINGS_TARGET_CHANGED: '所选设备已变化，请重新选择。',
     INVALID_FOUNDATION_SETTINGS: '请检查模型和 API 地址。', PERMISSIONS_UNAVAILABLE: '当前引擎不支持权限设置。',
+    FEISHU_CLI_MISSING: '本机未找到 lark-cli，请配置后再添加机器人。',
+    FEISHU_PROFILE_UNAVAILABLE: '无法读取本机 lark-cli 配置，请检查程序和权限。',
+    FEISHU_PROFILE_EXISTS: '此应用已有配置，请从现有 CLI 配置中选择。',
+    FEISHU_UPDATE_UNCONFIRMED: '未能确认凭据更换结果。请核对机器人及本机 CLI 配置，再决定是否重试。',
+    FEISHU_SETUP_UNCONFIRMED: '添加结果未确认，请先刷新机器人和本机配置列表，再决定是否重试。',
+    WORKSPACE_RECOVERY_BUSY: '主机正在恢复此会话的工作区，请稍后刷新。',
+    WORKSPACE_RECOVERY_UNCERTAIN: '工作区恢复结果尚未确认，请先刷新查看当前绑定。',
     WORKSPACE_FILES_DENIED: '当前连接无法读取工作区文件，请检查连接和主机状态。',
     WORKSPACE_FILE_UNAVAILABLE: '工作区或文件不可用。', WORKSPACE_FILE_CHANGED: '工作区或文件已变化，请重新打开。',
     WORKSPACE_FILE_TOO_LARGE: '文件超过 4 MiB 查看上限。', RESOURCE_NOT_AVAILABLE: '附件不存在或当前会话无权读取。',
     MODEL_CATALOG_UNAVAILABLE: '设备上的模型目录暂不可用。',
+    ACCOUNT_FILE_INVALID:'请选择本机上的普通 JSON 文件。',
+    ACCOUNT_OUTCOME_UNCERTAIN:'主机未确认账号变更，请刷新核对。',
+    CODEX_ACCOUNT_IN_USE:'此账号仍在使用中，请检查默认账号和已有会话绑定。',
+    CODEX_ACCOUNT_MISMATCH:'凭据对应的账号与原账号不一致，未覆盖原凭据。',
+    CODEX_ACCOUNT_SOURCE_INVALID:'请选择受支持的官方登录文件。',
+    CODEX_ACCOUNT_SOURCE_UNAVAILABLE:'无法读取所选文件，请检查格式和访问权限。',
+    ENGINE_PROGRAM_MISSING:'请先选择并保存可用的本机执行程序。',
+    RUNTIME_UNAVAILABLE:'独立运行目录尚未就绪或无法打开。',
     CODEX_LOGIN_FAILED: 'Codex 登录未完成，请确认浏览器授权结果。', CODEX_LOGIN_PENDING: '已有登录在进行中。',
     CODEX_ACCOUNT_BUSY: '请先结束此账号正在执行的任务。', INVALID_LOGIN_URL: '登录地址未通过验证。',
     CLOUD_SIGN_IN: '请先登录 Corptie Cloud 账号。', CLOUD_STORAGE: '无法使用 Windows 凭据保护，请检查系统账号。',
     CLOUD_NO_PEERS: '请先在 Mac、iPhone 或 iPad 登录同一 Corptie 账号，再授权访问。',
     SSH_SETUP_FAILED: '请确认 Windows OpenSSH Server 已运行，选择本地 NTFS 目录，并允许首次注册。',
+    PROJECT_ROOT_REQUIRED:'请选择主工作树根目录。', DIRECTORY_UNAVAILABLE:'所选目录已不可用，请刷新列表。',
+    DIRECTORY_OUTSIDE_ROOT:'目录超出设备的共享范围，请重新选择。',
     INVALID_DIRECTORY: '请选择有效的本机目录。', DIRECTORY_ACCESS_DENIED: '无法访问该目录，请检查权限和链接。',
     SETUP_FAILED: '本机配置未能完成，请检查程序或目录权限。', PROJECT_INCOMPLETE: '项目创建结果尚未确认，请查看项目列表。',
     UPDATE_CLIENT: '请更新本机 Corptie 后重试。', UPDATE_CLOUD: '请联系管理员更新 Corptie Cloud 后重试。',
@@ -81,7 +104,17 @@ export function explain(error: unknown) {
     PAIRING_INVALID: '配对信息无效或已使用，请重新生成。', INVALID_INVITATION: '请使用 Corptie 提供的有效配对二维码。',
     INVALID_SCHEDULE: '请选择未来的有效时间。', SCHEDULE_UNAVAILABLE: '该会话目前无法定时发送，请检查会话状态和执行引擎。',
     AUTOMATION_CHANGED: '自动化已变更，请刷新后核对。', RUN_FAILED: '运行失败，请查看运行记录。', AUTOMATION_NOT_FOUND: '自动化或关联会话已不可用。',
+    PROJECT_IMPACT_CHANGED: '项目或关联会话已变化，请重新查看删除影响。', PROJECT_BINDING_CHANGED: '项目分支已变化，请重新预览。',
+    PROJECT_CHAT_BUSY: '项目讨论正在执行或目录已变化，请先检查讨论会话。', BRANCH_CHANGED: '分支提交已变化，请重新读取。',
+    COLLISION_TEXT_UNAVAILABLE: '此文件无法直接编辑。请核对后选择文件版本或在工作区合并。',
+    COLLISION_DRAFT_CHANGED: '其他设备已修改选择，请重新读取作业。', COLLISION_DECISION_STALE: '冲突文件已变化，请重新读取作业。',
+    NO_TURN_CHANGES: '这一轮没有可查看的文件变更。',
+    COMPARISON_NOT_INSTALLED:'未在标准安装目录找到所选程序。请在外观设置中选择已安装的比较工具。',
+    COMPARISON_START_FAILED:'未能启动比较工具。仍可在当前窗口审阅变更。',
+    TURN_CHANGES_CHANGED: '本轮变更已更新，请关闭后重新审阅。', STALE_SESSION_ROUTE: '会话工作区已变化，请重新打开会话。',
+    MESSAGE_MAY_HAVE_BEEN_RECEIVED: '消息已开始处理，不能再撤回或删除。', MESSAGE_DELIVERY_UNPROVEN: '尚不能确认消息是否送达，请刷新后再检查。',
     RESOURCE_VERSION_CONFLICT: '会话能力已变化，请重新读取后再选择。', INSPECTOR_OUTCOME_UNCERTAIN: '操作结果尚未确认，请先核对会话详情。',
+    PROGRAM_NOT_EXECUTABLE:'所选程序无法执行，请检查文件及权限。', ENGINE_SELECTION_INVALID:'主机无法使用此选项，请重新选择。',
     ENGINE_NOT_APPLIED: '引擎配置未生效，请检查当前运行状态。', ENGINE_CHANGED: '引擎配置已变化，请重新读取。',
     INVALID_SETTINGS_INPUT: '请检查设置内容。', PROXY_CHANGED: '代理设置已变化，请重新读取。', PROXY_INVALID: '请检查代理地址，不要填写凭据。',
     MCP_CREDENTIALS_MANAGED_ON_HOST: '此绑定包含单独的凭据，需要在主机上管理。',
@@ -96,6 +129,18 @@ export function explain(error: unknown) {
     INVALID_MESSAGE: '当前消息内容不受支持，请检查文字或附件。', CAPABILITY_UNSUPPORTED: '当前设备不支持此操作。',
     PROVIDER_TURN_STATE_UNKNOWN: '暂时无法确认当前轮次是否仍在执行。', COMMAND_OUTCOME_UNCERTAIN: '暂未确认操作结果，请先核对会话状态。',
     SESSION_BUSY: '等待当前轮次结束后再更改设置。', SESSION_NOT_READY: '会话尚未就绪，请稍后再试。',
+    MCP_SAVE_UNCONFIRMED:'无法确认 MCP 登记结果，请先刷新服务列表核对。',
+    MCP_AUTHENTICATION_REQUIRED:'服务拒绝了凭据，请核对后重新填写。',
+    MCP_CREDENTIALS_INVALID:'请核对凭据名称、内容和长度。',
+    MCP_COMMAND_INVALID:'无法运行选定的 MCP 程序，请检查文件和访问权限。',
+    MCP_URL_INVALID:'请输入 HTTPS 地址或本机回环地址，移除账号、查询参数和片段。',
+    MCP_REMOTE_ADDRESS_DENIED:'主机不允许连接此服务地址。',
+    MCP_TOOLS_EMPTY:'此服务没有返回可用工具。',
+    MCP_CONFIG_STALE: '服务配置已变化，请重新打开安装详情。', SKILL_HAS_ACTIVE_SESSIONS: '活跃会话正在使用此技能，请结束相关操作后重试。',
+    PACKAGE_SELECTION_REQUIRED: '请在系统选择器中选择更具体的包目录。', SKILL_PACKAGE_CHANGED: '安装内容已更改，请重新扫描。',
+    MCP_PACKAGE_CHANGED: '包内容已更改或同名服务的来源不同，请重新核对。', INVALID_GENERATED_DRAFT: '助手返回的字段不符合表单要求，原内容已保留。',
+    CHILD_REVIEW_CHANGED: '子任务结果或执行授权已变化，请核对最新交付。',
+    SESSION_PERMISSIONS_CHANGED: '其他窗口或设备已修改权限，请核对最新设置。',
     CONFIGURATION_BUSY: '另一处正在更改模型设置，请稍候。', CONFIGURATION_CHANGED: '模型设置已变化，请重新读取后选择。',
     INVALID_CONFIGURATION: '当前配置不再可用，请重新读取。', PROVIDER_CAPABILITY_UNAVAILABLE: '此 Provider 暂不支持这项设置。', CAPABILITY_UNAVAILABLE: '当前主机未开放此操作。',
     MODEL_AUDIO_UNAVAILABLE: '当前模型不支持语音，请选择支持语音的模型。', VOICE_UPLOAD_FAILED: '语音上传未完成，尚未提交消息。',

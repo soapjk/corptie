@@ -190,7 +190,11 @@ export class SkillPackageStorage {
     return { packageHash: hash.digest("hex"), fileCount: files, byteCount: bytes };
   }
 
-  async stagePackage({ packageRoot, skillRoot }) {
+  async inspectSourcePackage({ packageRoot }) {
+    return this.#walk(await realpath(packageRoot));
+  }
+
+  async stagePackage({ packageRoot, skillRoot }, expectedPackageHash) {
     const canonical = await realpath(packageRoot);
     const selected = await realpath(skillRoot);
     const skillSubpath = relative(canonical, selected);
@@ -207,6 +211,8 @@ export class SkillPackageStorage {
     await mkdir(temporary, { recursive: true, mode: 0o700 });
     try {
       const copied = await this.#walk(canonical, temporary);
+      if (expectedPackageHash && copied.packageHash !== expectedPackageHash)
+        throw fail("SKILL_PACKAGE_CHANGED", "Skill package changed since preview.");
       await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
       await rename(temporary, destination);
       return { managedPackagePath: destination, managedSkillSubpath: skillSubpath,

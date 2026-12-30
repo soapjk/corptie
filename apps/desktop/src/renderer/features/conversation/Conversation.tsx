@@ -1,9 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { sounds, type SoundChoice, type CompletionSound } from '../../../bridge/sounds'
+import { baseline } from '../../app/baseline'
+import { SessionActions } from './SessionActions'
+import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { ArrowDown, ArrowUpRight, ChevronDown, GitBranch, Pin, SquareArrowOutUpRight, WifiOff } from 'lucide-react'
+import { ArrowDown, ArrowUpRight, CircleDot, Check, ChevronDown, GitBranch, PanelRight, PanelRightClose, Pin, X, SquareArrowOutUpRight, WifiOff } from 'lucide-react'
 import { rawID } from '../../../bridge/devices'
 import type { Project, Session } from '../../../bridge/api'
 import { Badge, cn, explain, IconButton, Lights, Status } from '../../ui/common'
+import { menuTrigger, type MenuPoint } from '../console/SessionMenu'
 import { ProjectMarkers } from '../console/ProjectMarkers'
 import { docked } from '../console/layout'
 import { Inspector } from './Inspector'
@@ -15,12 +19,14 @@ import type { View } from './timeline'
 import { activityRows, type ActivityRow } from './activity'
 import { ActivityLine } from './ActivityLine'
 
+const ContextPanel = lazy(() => import('./ContextPanel'))
 const reading = new Map<string, string>()
 const rowKey = (_: number, row: ActivityRow) => row.key
 const Footer = () => <div style={{ height: 16 }}/>
 const components = { Footer }
-const Timeline = memo(function Timeline({ data, load, jump, atEnd, handle, location, insert }: {
-  data: View; load: () => void; jump?: string; atEnd: (v: boolean) => void;
+const floatingComponents = { Footer, Header: () => <div className="floating-inset" aria-hidden="true"/> }
+const Timeline = memo(function Timeline({ floating,canManage, data, load, jump, atEnd, handle, location, insert }: {
+  floating:boolean; canManage:boolean; data: View; load: () => void; jump?: string; atEnd: (v: boolean) => void;
   handle: React.RefObject<VirtuosoHandle | null>; location: string; insert: Insert
 }) {
   const bottom = useRef(true)
@@ -46,12 +52,12 @@ const Timeline = memo(function Timeline({ data, load, jump, atEnd, handle, locat
     : data.first > previous.first ? data.first : previous.index
   useLayoutEffect(() => { anchor.current = { first: data.first, index: first, head: rows[0]?.key } }, [data.first, first, rows])
   const live = data.live && !data.isolated
-  const { collaboration, cancelQueued } = data.actions
+  const { collaboration, cancelQueued, withdraw, deleteUnreceived, changeRoute } = data.actions
   const render = useCallback((_: number, entry: ActivityRow) => entry.kind === 'message'
-    ? <MessageRow id={data.sessionId} row={entry.row} focused={entry.source === jump} insert={insert} live={live}
+    ? <MessageRow withdraw={withdraw} deleteUnreceived={deleteUnreceived} changeRoute={changeRoute} canManage={canManage} id={data.sessionId} row={entry.row} focused={entry.source === jump} insert={insert} live={live}
         collaboration={!!collaboration} cancelQueued={!!cancelQueued}/>
     : <ActivityLine item={entry} live={live} toggle={toggle} focused={entry.kind === 'action' && entry.source === jump}/>,
-    [data.sessionId, jump, insert, live, collaboration, cancelQueued, toggle])
+    [canManage, data.sessionId, jump, insert, live, collaboration, cancelQueued, toggle, withdraw, deleteUnreceived, changeRoute])
   const updateBottom = useCallback((v: boolean) => {
     bottom.current = v
     atEnd(v)
@@ -59,7 +65,7 @@ const Timeline = memo(function Timeline({ data, load, jump, atEnd, handle, locat
   }, [atEnd, data.isolated, location])
   return <Virtuoso ref={handle} data={rows} firstItemIndex={first} computeItemKey={rowKey}
     initialTopMostItemIndex={start < 0 ? { index: 'LAST', align: 'end' } : { index: start, align: jump ? 'center' : 'start' }}
-    startReached={() => { if (!data.isolated) load() }} components={components} itemContent={render}
+    startReached={() => { if (!data.isolated) load() }} components={floating ? floatingComponents : components} itemContent={render}
     atBottomThreshold={36} atBottomStateChange={updateBottom} followOutput={v => v && bottom.current && !data.isolated ? 'auto' : false}
     rangeChanged={range => {
       const m = rows[range.startIndex - first]
@@ -71,15 +77,69 @@ const Timeline = memo(function Timeline({ data, load, jump, atEnd, handle, locat
     className="timeline" increaseViewportBy={180} defaultItemHeight={80}/>
 })
 
-export const Conversation = memo(function Conversation({ item, project, projects, sessions, demo, scope, floating = false, anchor, openFloating, floatingDone, updateRow }: {
+function SessionTitle({ item,menu }: { item:Session; menu?:(point:MenuPoint)=>void }) {
+  const {title} = item
+  const [result, set] = useState('')
+  const timer = useRef<number>(0)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  async function copy() {
+    try { await window.desktop.copy(title); set('已复制') }
+    catch { set('复制失败') }
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => set(''), 1400)
+  }
+  return <h2 className="clip"><button className="copy-title" aria-label="复制会话标题" {...menuTrigger(item,menu)} title={title} onClick={copy}>
+    <span className="clip">{title}</span>
+    {result && <small role="status">{result === '已复制' && <Check size={12}/>}{result}</small>}
+  </button></h2>
+}
+
+export const Conversation = memo(function Conversation({ menu,initiallyPinned,chooseContext, nativeNotifications, localCollaboration, localWorkspaceRecovery, claimFirst, item, project, projects, sessions, demo, scope, floating = false, anchor, openFloating, floatingDone, updateRow }: {
+  menu?:(point:MenuPoint)=>void
+  initiallyPinned?:boolean
+  chooseContext?:(row:Session)=>void
+  nativeNotifications?:boolean
+  localCollaboration?:boolean
+  localWorkspaceRecovery?:boolean
+  claimFirst?: (key: string, text: string, files:File[]) => boolean
   item: Session; project: Project; projects?: Project[]; sessions?: Session[]; demo: boolean; scope: string; floating?: boolean
   openFloating?: boolean; floatingDone?: (error?: string) => void
   updateRow?: (id: string, transform: (row: Session) => Session) => void
   anchor?: { session: string; id: string; nonce: number }
 }) {
-  const { data, earlier, error, jump, resume, retry, quick } = useFeed(item.id, scope, anchor)
+  const [context,configure] = useState(false)
+  const { data, earlier, error, jump, resume, retry, quick } = useFeed(item.id, scope, anchor, floating)
   const ref = useRef<HTMLDivElement>(null)
   const [atEnd, setEnd] = useState(true)
+  const loaded = data?.items.length ?? 0
+  useEffect(() => {
+    if (!baseline || floating || !data?.live || data.isolated) return
+    baseline.count(scope, loaded)
+    const scroller = ref.current?.querySelector('.timeline')
+    if (!scroller || loaded < 10000) return
+    let frame = 0, previous: number | undefined, scrolling = false
+    const tick = (now:number) => {
+      frame = 0
+      if (!scrolling || !baseline?.accepts(scope)) { previous = undefined; return }
+      scrolling = false
+      if (previous !== undefined) baseline.scroll(scope, loaded, now - previous)
+      previous = now
+      frame = requestAnimationFrame(tick)
+    }
+    const sample = () => {
+      if (!baseline?.accepts(scope)) return
+      scrolling = true
+      if (!frame) frame = requestAnimationFrame(tick)
+    }
+    const reset = () => { previous = undefined; scrolling = false }
+    document.addEventListener('visibilitychange', reset)
+    scroller.addEventListener('scroll', sample, { passive: true })
+    return () => {
+      cancelAnimationFrame(frame)
+      scroller.removeEventListener('scroll', sample)
+      document.removeEventListener('visibilitychange',reset)
+    }
+  }, [loaded, data?.live, data?.isolated, floating, scope, jump])
   // Only reflect actual turn transitions in the outline. Streaming deltas
   // keep updating the virtualized timeline without rebuilding the sidebar.
   const active = data?.live && !data.isolated ? !!data.active : undefined
@@ -120,13 +180,13 @@ export const Conversation = memo(function Conversation({ item, project, projects
     if (data) { started.current = true; void detach() }
     else if (error) floatingDone?.(error)
   }, [openFloating, !!data, error, detach, floatingDone])
-  const [pinned, pin] = useState(false)
+  const [pinned, pin] = useState(!!initiallyPinned)
   const [detail, expand] = useState(false)
   const [dock, setDock] = useState<boolean>()
-  const drag = useRef<{ x: number; open: boolean } | null>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
   const handle = useRef<VirtuosoHandle>(null)
   const composer = useRef<Insert>(null)
-  const insert = useCallback<Insert>((text, quote) => composer.current?.(text, quote), [])
+  const insert = useCallback<Insert>((text, quote, files) => composer.current?.(text, quote, files), [])
   const location = item.id
   useLayoutEffect(() => {
     if (!ref.current) return
@@ -145,17 +205,26 @@ export const Conversation = memo(function Conversation({ item, project, projects
   return <div className={cn('thread', detail && 'details-open', detail && dock && 'docked')} ref={ref}>
     <div className="lane">
       <header className="thread-top">
-        {floating && document.documentElement.dataset.platform !== 'win32' && <Lights/>}
+        {floating && <Lights/>}
         <div className="title-block">
-          <h2 className="clip">{item.title}</h2>
-          <div className="crumb"><Badge project={project} small/><span className="clip">{project.name}</span>
-            <ProjectMarkers project={project} device={item.device}/></div>
+          <SessionTitle item={item} menu={menu}/>
+          <div className="crumb">
+            {!floating && data && <span className={cn('feed-state',data.active && 'active')}>{data.isolated ? '历史' :
+              !data.live ? '离线' : data.active ? '执行中' : '空闲'}</span>}
+            <Badge project={project} small/><span className="clip">{project.name}</span>
+            {!floating && <ProjectMarkers project={project} device={item.device}/>}</div>
         </div>
         <div className="thread-actions">
           {demo && !floating && <span className="demo">本地演示</span>}
+          {floating && document.documentElement.dataset.platform === 'win32' && <>
+            <IconButton label="收起为悬浮球" onClick={()=>void window.desktop.windowAction('compact')}><CircleDot size={15}/></IconButton>
+            <IconButton label="吸附到最近的屏幕边缘" onClick={() => void window.desktop.windowAction('dock')}><PanelRightClose size={15}/></IconButton>
+          </>}
           {floating ? <IconButton label="窗口置顶" aria-pressed={pinned} onClick={async () => pin(await window.desktop.windowAction('pin'))}><Pin size={15}/></IconButton> :
             <IconButton disabled={!data || isDetached == null} label={isDetached ? '关闭悬浮窗' : '开启悬浮窗'}
               onClick={() => isDetached ? void window.desktop.floatingState(item.id, 'close').catch(e => floatingDone?.(explain(e))) : void detach()}><SquareArrowOutUpRight size={16}/></IconButton>}
+          {!floating && <IconButton ref={toggle} label={detail ? '隐藏会话详情' : '显示会话详情'}
+            aria-expanded={detail} aria-controls="session-details" onClick={() => expand(v => !v)}><PanelRight size={16}/></IconButton>}
         </div>
       </header>
       {!data ? <Status error={error} retry={retry}/> : <>
@@ -163,35 +232,80 @@ export const Conversation = memo(function Conversation({ item, project, projects
           {!data.live || error ? <button onClick={retry}>重新加载</button> : null}</div>}
         <div className="history">
           {!data.items.length ? <div className="empty"><Badge project={project}/><h2>开始对话</h2><span>在下方输入第一条消息</span></div> :
-            <Timeline key={data.sessionId + (data.isolated ? '/result-' + jump : '/latest')} data={data} load={earlier} jump={jump} location={location} insert={insert} atEnd={setEnd} handle={handle}/>}
+            <Timeline floating={floating} canManage={!floating && !demo && item.sessionPurpose !== 'coordinationShadow'} key={data.sessionId + (data.isolated ? '/result-' + jump : '/latest')} data={data} load={earlier} jump={jump} location={location} insert={insert} atEnd={setEnd} handle={handle}/>}
           {data.isolated ? <button className="jump" onClick={latest}><ArrowDown size={14}/>返回最新会话</button> :
             !atEnd && <IconButton className="jump jump-icon" label="回到底部" onClick={latest}><ArrowDown size={14}/></IconButton>}
         </div>
-        <Composer ref={composer} projects={projects ?? [project]} sessions={sessions ?? []} feed={data} quick={quick} demo={demo} sent={latest}/>
+        <Composer floating={floating} claimFirst={claimFirst} ref={composer} projects={projects ?? [project]} sessions={sessions ?? []} feed={data} quick={quick} demo={demo} sent={latest}/>
       </>}
     </div>
-    {!floating && <>
-      <div className="detail-edge" role="separator" tabIndex={0} aria-label="会话详情分隔线" title="向左拖动查看会话详情"
-        aria-orientation="vertical" aria-valuenow={detail ? 1 : 0} aria-valuemin={0} aria-valuemax={1}
-        onPointerDown={e => { drag.current = { x: e.clientX, open: detail }; e.currentTarget.setPointerCapture(e.pointerId) }}
-        onPointerMove={e => { if (drag.current) {
-          const dx = e.clientX - drag.current.x
-          expand(Math.abs(dx) < 24 ? drag.current.open : dx < 0)
-        } }}
-        onPointerUp={() => { drag.current = null }}
-        onPointerCancel={() => { if (drag.current) expand(drag.current.open); drag.current = null }}
-        onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') expand(e.key === 'ArrowLeft') }}/>
-      <aside className="details" inert={!detail}>
-        <h2>会话详情</h2>
+    {!floating && <aside className="details" id="session-details" aria-label="会话详情" inert={!detail}
+      onKeyDown={e => {
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+          expand(false)
+          toggle.current?.focus()
+        }
+      }}>
+        <div className="details-heading"><h2>会话详情</h2>
+          <IconButton label="关闭会话详情" onClick={() => { expand(false); toggle.current?.focus() }}><X size={15}/></IconButton>
+        </div>
         <section><Badge project={project}/><h3>{project.name}</h3><span>{item.title}</span>{item.device && <span>{item.device.name}</span>}</section>
-        <section><h3>当前状态</h3><span>{!data?.live ? '连接中' : data.active ? '运行中' : '空闲'}</span>
+        <section><h3>当前状态</h3><span>{!data ? error ? '连接失败' : '连接中' :
+          data.isolated ? '历史' : !data.live ? '离线' : data.active ? '运行中' : '空闲'}</span>
           <span>{data?.actions.provider}</span><span>{data?.actions.model}</span>
+          {detail && nativeNotifications && data && <Mute key={item.id} id={item.id}/>}
           {project.maintenanceBranch && <span><GitBranch size={13}/> 目标分支 · {project.maintenanceBranch}</span>}</section>
         <section><h3>已加载消息</h3><span>{data?.items.length ?? 0} 条</span>
           {data?.before && <button onClick={earlier}><ChevronDown size={14}/>加载更早的消息</button>}
           <button onClick={latest}><ArrowUpRight size={14}/>回到最新消息</button></section>
+        {detail && data?.live && !demo && item.sessionPurpose !== 'coordinationShadow' && <SessionActions recovery={!!localWorkspaceRecovery && !!item.logicalSessionId && item.sessionPurpose!=='temporaryProcessing'} permissions={!!data.actions.permissions && !!item.logicalSessionId} history={!!data.actions.workspaceHistory} local={!!localCollaboration && !!item.logicalSessionId} id={item.id} worker={!!item.workerSessionId}>
+          {chooseContext && !floating && !data.isolated && <>
+            <button onClick={()=>configure(true)}>上下文与引擎</button>
+            {context && <Suspense fallback={<span role="status">正在打开…</span>}>
+              <ContextPanel item={item} sessions={sessions ?? []} projects={projects ?? []} choose={chooseContext} close={()=>configure(false)}/>
+            </Suspense>}
+          </>}
+        </SessionActions>}
         {detail && data && <Inspector id={item.id}/>}
-      </aside>
-    </>}
+    </aside>}
   </div>
 })
+
+function Mute({id}:{id:string}) {
+  const [muted,show] = useState<boolean>()
+  const [tone,selected] = useState<SoundChoice>()
+  async function change(sound:CompletionSound,preview=false) {
+    setBusy(true);fail('')
+    try {selected(await window.desktop.completionSound(id,{sound,preview}))}
+    catch(e){fail(explain(e))}
+    finally{setBusy(false)}
+  }
+  const [busy,setBusy] = useState(false)
+  const [error,fail] = useState('')
+  useEffect(() => {
+    let alive = true
+    void window.desktop.mute(id).then(value => { if (alive) show(value) }, e => { if (alive) fail(explain(e)) })
+    void window.desktop.completionSound(id).then(value=>{if(alive)selected(value)},e=>{if(alive)fail(explain(e))})
+    return () => { alive = false }
+  },[id])
+  return <>
+    {muted != null && <button aria-pressed={muted} disabled={busy} onClick={async () => {
+      setBusy(true)
+      fail('')
+      try {
+        show(await window.desktop.mute(id,!muted))
+        selected(await window.desktop.completionSound(id))
+      } catch (e) { fail(explain(e)) } finally { setBusy(false) }
+    }}>{muted ? '恢复此会话通知' : '本次运行静音此会话'}</button>}
+    {tone && <>
+      <label>完成提示音 <select disabled={busy} value={tone.selected}
+        onChange={event=>void change(event.target.value as CompletionSound)}>
+        {Object.entries(sounds).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select></label>
+      <button disabled={busy || !tone.enabled || tone.selected==='off'}
+        onClick={()=>void change(tone.selected,true)}>试听系统通知</button>
+      {!tone.enabled && <small>要试听，请开启后台完成通知和声音，并取消当前会话静音。</small>}
+    </>}
+    {error && <small role="alert">{error}</small>}
+  </>
+}

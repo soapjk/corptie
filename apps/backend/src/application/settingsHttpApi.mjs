@@ -49,6 +49,13 @@ export function handleSettingsUpdateHttpRequest({
         const activeDataRoot = store.settings().dataRoot;
         const dataRootChangeRequested = requestedDataRoot
           && resolve(requestedDataRoot) !== resolve(activeDataRoot);
+        if (dataRootChangeRequested && dataRootMigrationCoordinator.requiresNativeSelection) {
+          // The desktop IPC also verifies the native selection and private NTFS
+          // directory. A settings request cannot supply those proofs.
+          throw Object.assign(new Error("Choose the data folder in the Windows desktop app."), {
+            code: "DATA_ROOT_LOCAL_REQUIRED", statusCode: 403
+          });
+        }
         if (dataRootChangeRequested && expectedSourceDataRoot
           && resolve(expectedSourceDataRoot) !== resolve(activeDataRoot)) {
           const error = new Error("The active Data Root changed after the settings form was loaded. Reload settings before migrating.");

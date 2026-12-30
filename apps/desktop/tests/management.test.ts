@@ -129,6 +129,8 @@ test('resource pages are version-bound, paged and never expose private fields', 
   assert.ok(list.canCreate)
   assert.equal(list.nextCursor, 'next')
   assert.ok(!JSON.stringify([list, await client.resource(pin.id)]).includes('private'))
+  await assert.rejects(client.resource(pin.id,{...pin,referenceId:'ref:one'}))
+  assert.ok(!JSON.stringify(await client.resource(pin.id,pin)).includes('private'))
   assert.deepEqual(await client.readVersion(pin, 0, 'request-01'), { text: '你好', next: 6 })
   mismatch = true
   await assert.rejects(client.readVersion(pin, 0, 'request-01'), /TARGET_CHANGED/)

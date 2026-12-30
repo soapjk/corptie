@@ -121,7 +121,9 @@ export async function resolveIdentityLarkCli(primaryPath) {
 
 export function runWithInput(command, args, input) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env: larkCliEnvironment(command) });
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env: larkCliEnvironment(command),
+      windowsHide: true, timeout: 30000 });
+    child.stdin.once("error", reject);
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += String(chunk); });

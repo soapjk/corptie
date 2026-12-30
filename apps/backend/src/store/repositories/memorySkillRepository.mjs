@@ -469,7 +469,8 @@ export class MemorySkillRepository {
       clauses.push("owner_type = ?", "owner_id = ?");
       params.push(ownerType, ownerId);
     }
-    if (options.includeRevoked !== true) clauses.push("revoked_at IS NULL");
+    if (options.revokedOnly === true) clauses.push("revoked_at IS NOT NULL");
+    else if (options.includeRevoked !== true) clauses.push("revoked_at IS NULL");
     if (options.status === "current") clauses.push("promotion_status IN ('active', 'candidate')");
     for (const [column, value] of [
       ["kind", options.kind],

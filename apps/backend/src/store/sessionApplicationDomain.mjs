@@ -1,3 +1,4 @@
+import { sessionPermissionRevision } from "../contracts/sessionPermissions.mjs";
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { cleanupPrimarySessionId } from "../domain/taskDeletionUser.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
@@ -394,11 +395,13 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       });
     },
     persistSessionModelConfiguration(input) { currentRoute(input.reference); return persistSessionModelSelection(store, input); },
-    persistSessionPermissions({ reference, permissions }) {
+    persistSessionPermissions({ reference, permissions, expectedPermissionRevision }) {
       const route = currentRoute(reference);
       if (route.transitionState || route.activeBinding?.state !== "active") fail("STALE_SESSION_ROUTE");
       const stored = store.getSession(reference.sessionId);
       if (!stored || stored.archived || stored.deleting || route.deleting || route.archived || route.deletedAt) fail("SESSION_NOT_AVAILABLE");
+      if (expectedPermissionRevision !== undefined && sessionPermissionRevision(stored) !== expectedPermissionRevision)
+        fail("SESSION_PERMISSIONS_CHANGED");
       // Only patch the next turn's settings. A provider snapshot can predate a
       // new turn, an approval, or another device's unrelated configuration edit.
       const { sandbox, approvalPolicy, permissionMode } = permissions;

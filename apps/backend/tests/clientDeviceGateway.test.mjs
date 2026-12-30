@@ -607,6 +607,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const botUpdate = { ...paired, method: "POST", value: { enabled: true } };
     gateway.resourceWritesAllowed = false;
     assert.equal((await call("/client/v1/settings/gateway/bot1", botUpdate)).status, 403);
+    assert.equal((await call("/client/v1/capabilities", paired)).body.inspectorWrite, false);
     gateway.resourceWritesAllowed = true;
     const bot = await call("/client/v1/settings/gateway/bot1", botUpdate);
     assert.equal(bot.body.value.deviceId, creds.deviceId);
@@ -972,6 +973,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const capabilities = (await call("/client/v1/capabilities", { token: creds.accessToken })).body;
     assert.equal(capabilities.workerSessionManagement, true);
     assert.equal(capabilities.projectManagement, true);
+    assert.equal(capabilities.inspectorWrite, true);
     assert.equal((await call(`${workerSessionPath}/management`, { token: creds.accessToken })).body.workerSession.id, "session:one");
     assert.equal((await call(`${workerSessionPath}/deletion`, { token: creds.accessToken })).body.status, "safe");
     assert.equal((await call(`${workerSessionPath}/management?x=1`, { token: creds.accessToken })).status, 403);
