@@ -14,6 +14,7 @@ private enum TaskRunningRingClock {
 
 public struct TaskActivityIndicator: View {
     public static let size: CGFloat = 12
+    private static let waitingForInputSymbol = "questionmark.circle"
 
     let activity: TaskSessionActivity
     private let runningColor: Color?
@@ -45,7 +46,7 @@ public struct TaskActivityIndicator: View {
         case .failed:
             Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
         case .waitingForInput:
-            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+            Image(systemName: waitingForInputSymbol).foregroundStyle(.orange)
         default:
             TaskActivityIndicator(activity: activity, lifecycleState: lifecycleState,
                                   isActive: isActive, runningColor: .green)
@@ -92,7 +93,8 @@ public struct TaskActivityIndicator: View {
     private var symbol: String {
         switch activity {
         case .processing: "circle"
-        case .waitingForInput, .paused: "pause.circle.fill"
+        case .waitingForInput: Self.waitingForInputSymbol
+        case .paused: "pause.circle.fill"
         case .failed: "exclamationmark.circle.fill"
         case .interrupted: "stop.circle"
         case .idle: "checkmark.circle"

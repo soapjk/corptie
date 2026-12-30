@@ -7,6 +7,27 @@ import CorptieClientCore
 
 @MainActor
 struct TaskActivityIndicatorTests {
+    @Test func waitingForInputShowsACircledQuestionInListsAndCards() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            func render(_ view: some View) throws -> Data {
+                let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
+                renderer.scale = 2
+                return try #require(renderer.nsImage?.tiffRepresentation)
+            }
+            func listIcon(_ activity: TaskSessionActivity) throws -> Data {
+                try render(TaskActivityIndicator.sessionList(activity: activity, lifecycleState: "", isActive: true))
+            }
+            let question = Image(systemName: "questionmark.circle").foregroundStyle(.orange)
+            #expect(try listIcon(.waitingForInput) == render(question))
+            #expect(try listIcon(.failed) == render(Image(systemName: "exclamationmark.circle").foregroundStyle(.red)))
+
+            let size = TaskActivityIndicator.size
+            let card = try render(TaskActivityIndicator(activity: .waitingForInput))
+            #expect(try card == render(question.font(.system(size: 10, weight: .semibold)).frame(width: size, height: size)))
+            #expect(try card != render(TaskActivityIndicator(activity: .paused)))
+        }
+    }
+
     // A background test process can have every window occluded. Drive the
     // window notifications without forcing the ring to start or stop.
     private final class RingWindow: NSWindow {
