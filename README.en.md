@@ -5,19 +5,10 @@
 <h1 align="center">Corptie</h1>
 
 <p align="center">
-  A self-improving, efficient way to work with agents.
-</p>
-
-<p align="center">
-  <img src="apps/ipad/Sources/Assets.xcassets/ProviderCodex.imageset/icon.png" width="25" height="25" align="middle" alt="Codex" title="Codex">&nbsp;
-  <img src="apps/ipad/Sources/Assets.xcassets/ProviderClaudeCode.imageset/icon.png" width="21" height="21" align="middle" alt="Claude Code" title="Claude Code">&nbsp;
-  <img src="apps/ipad/Sources/Assets.xcassets/ProviderOpenClacky.imageset/icon.png" width="25" height="25" align="middle" alt="OpenClacky" title="OpenClacky">&nbsp;
-  <img src="apps/ipad/Sources/Assets.xcassets/ProviderAntigravity.imageset/icon.png" width="27" height="27" align="middle" alt="Google Antigravity" title="Google Antigravity">
-  &ensp;·&ensp;
-  <img src="packages/CorptieConversation/Sources/CorptieConversation/Resources/DeviceIcons.xcassets/device-imac.imageset/device-imac.png" width="25" height="25" align="middle" alt="macOS" title="macOS">&nbsp;
-  <img src="packages/CorptieConversation/Sources/CorptieConversation/Resources/DeviceIcons.xcassets/device-windows.imageset/device-windows.svg" width="18" height="18" align="middle" alt="Windows" title="Windows">&nbsp;
-  <img src="packages/CorptieConversation/Sources/CorptieConversation/Resources/DeviceIcons.xcassets/device-ipad.imageset/device-ipad.png" width="26" height="26" align="middle" alt="iPadOS" title="iPadOS">
-  <img src="packages/CorptieConversation/Sources/CorptieConversation/Resources/DeviceIcons.xcassets/device-iphone.imageset/device-iphone.png" width="26" height="26" align="middle" alt="iOS" title="iOS">
+  <a href="https://github.com/soapjk/corptie/stargazers"><img src="https://img.shields.io/github/stars/soapjk/corptie?style=flat&amp;label=%E2%98%85&amp;color=08C" alt="GitHub Stars" /></a>
+  <a href="https://github.com/soapjk/corptie/releases"><img src="https://img.shields.io/github/downloads/soapjk/corptie/total?style=flat&amp;color=4c1" alt="Download" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-08C?style=flat" alt="Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20iPadOS%20%7C%20iOS-4493F8?style=flat-square" alt="macOS · Windows · iPadOS · iOS" />
 </p>
 
 <p align="center">
@@ -25,6 +16,8 @@
   ·
   <a href="README.md">简体中文</a>
 </p>
+
+<h2 align="center">A self-improving, efficient way to work with agents.</h2>
 
 Corptie lets coding agents build on what your project has learned. Split work into tasks on your Mac, then check progress or reply from your iPhone or iPad.
 
@@ -38,6 +31,11 @@ Corptie lets coding agents build on what your project has learned. Split work in
 - **Token usage.** In Settings → Token usage, select a device and compare providers for today or the last 7 or 30 days. Recording starts when that device upgrades. Totals use its time zone and include only visible, finished turns. Turns without reported usage count toward coverage only.
 
 ## Get started
+
+<p>
+  <kbd><sub><img src="https://raw.githubusercontent.com/steipete/CodexBar/4fe80b9893462a85ea3a472f76afdcba2d913a27/Sources/CodexBar/Resources/Brand-ProviderIcon-codex.png" alt="" width="16" height="16" /></sub> Codex</kbd>&nbsp;<kbd><sub><img src="https://raw.githubusercontent.com/lobehub/lobe-icons/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/claude-color.svg" alt="" width="16" height="16" /></sub> Claude Code</kbd>
+  <kbd><sub><img src="https://raw.githubusercontent.com/clacky-ai/openclacky/fe77922f2ccdb60aaa7ef2b72e130bbe2fa542b9/lib/clacky/web/favicon.svg" alt="" width="16" height="16" /></sub> OpenClacky</kbd>&nbsp;<kbd><sub><img src="https://raw.githubusercontent.com/lobehub/lobe-icons/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/antigravity-color.svg" alt="" width="16" height="16" /></sub> Google Antigravity</kbd>
+</p>
 
 The desktop app requires an **Apple Silicon Mac running macOS 14 or later** and at least one authenticated Codex, Claude Code, or OpenClacky runtime.
 
