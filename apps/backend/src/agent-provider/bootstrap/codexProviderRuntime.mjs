@@ -87,7 +87,7 @@ export class CodexProviderRuntime {
     const env = await resolveOption(this.options.env);
     const storage = await resolveOption(this.options.storageEnvironment);
     const { mcp_servers, ...config } = input.config ?? {};
-    const separateAccount = storage?.CODEX_HOME && storage.CODEX_HOME !== env.CODEX_HOME;
+    const separateAccount = this.options.externalAuthentication || (storage?.CODEX_HOME && storage.CODEX_HOME !== env.CODEX_HOME);
     if (separateAccount && !this.options.executionAuthentication) throw new Error("缺少所选 Codex 账号的认证入口。");
     return { onUpdate() {}, executionAuthentication: separateAccount ? this.options.executionAuthentication : undefined, providerId: "codex-app-server", cwd: input.cwd ?? tmpdir(),
       executable: await resolveOption(this.options.command), signal: input.signal,

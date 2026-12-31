@@ -484,6 +484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 window.setContentSize(MainWindowInitialLayout.contentSize(for: screen, firstRun: true))
                 window.center()
             }) { MainWindowContentView() }
+                #if !CORPTIE_STUDIO
                 .overlay(alignment: .bottomTrailing) {
                     if CorptieAppEnvironment.isDevelopment {
                         Text("DEV · \(CorptieAppEnvironment.developmentSourceBranch)")
@@ -497,6 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                             .accessibilityHidden(true)
                     }
                 }
+                #endif
                 .background { WindowDragArea() }
                 .environmentObject(resizeState),
             resizeState: resizeState

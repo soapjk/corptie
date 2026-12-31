@@ -6,7 +6,7 @@ import { importCorptieCodexAuthentication } from "../runtime/corptieCodexRuntime
 import { logError, safeErrorMessage } from "../utils/errorDiagnostics.mjs";
 import { PROVIDER_PROBE_PROMPT, replyIsValid } from "../agent-provider/providers/providerReplyProbe.mjs";
 
-export function createCodexEnvironmentSetup({ registry, environment, prepare, runtimeOptions,
+export function createCodexEnvironmentSetup({ registry, environment, prepare, runtimeOptions, externalAuthentication,
   canImport = () => true, createRuntime = options => new CodexProviderRuntime(options),
   prepareSelection = () => {},
   afterAuthentication = async () => {},
@@ -26,6 +26,8 @@ export function createCodexEnvironmentSetup({ registry, environment, prepare, ru
     await prepare(profile);
     const fingerprint = await registry.fingerprint(profile);
     const client = createRuntime({ command: () => path, env: () => environment(profile, path),
+      ...(externalAuthentication && { externalAuthentication: true,
+        executionAuthentication: refresh => externalAuthentication(profile, refresh) }),
       storageEnvironment: () => ({ CODEX_HOME: profile.home }) });
     const abort = () => { void client.close().catch(() => {}); };
     const cwd = await mkdtemp(join(tmpdir(), "corptie-codex-check-"));
