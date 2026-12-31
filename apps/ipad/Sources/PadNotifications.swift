@@ -525,6 +525,11 @@ final class PadNotificationManager {
     var visibleOperationRepositoryID: String?
     var visibleOperationJobID: String?
 
+    func isViewingOperation(repositoryID: String?, jobID: String?) -> Bool {
+        visibleTab == .worktrees && repositoryID != nil && repositoryID == visibleOperationRepositoryID &&
+            (jobID == nil || jobID == visibleOperationJobID)
+    }
+
     func presentationOptions(for notification: UNNotification) -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
         if info["destination"] as? String == "operation" {
@@ -638,10 +643,9 @@ final class PadNotificationManager {
         let operations = PadOperationNotifications.shared
         let inApp = sceneIsActive
         if inApp {
-            if operations.preferences.suppressWhenVisible, visibleTab == .worktrees,
-               let repository = event.repositoryID, repository == visibleOperationRepositoryID,
-               event.jobID == nil || event.jobID == visibleOperationJobID { return }
-            operations.banner = event
+            if operations.preferences.suppressWhenVisible,
+               isViewingOperation(repositoryID: event.repositoryID, jobID: event.jobID) { return }
+            operations.present(event)
         }
         Task { [weak self] in
             guard let self, self.scope == eventScope, await self.ensureAuthorization(), self.scope == eventScope,
@@ -723,6 +727,48 @@ extension PadConnection {
     }
 }
 
+extension OperationNotificationEvent {
+    var needsReview: Bool { outcome == .attention || outcome == .unconfirmed }
+    // Decisions with a live owner disappear on reconciliation. One-off notices
+    // without such an owner can still be dismissed from the notification center.
+    var awaitsResolution: Bool { needsReview && (jobID != nil || decisionMessageID != nil) }
+    var showsAction: Bool { outcome != .succeeded && outcome != .cancelled }
+    var displayDuration: Duration { .seconds(showsAction ? 6 : 2) }
+
+    func feedbackText(hidingDetails: Bool) -> String {
+        let operation = operationNotificationLabel(hidingDetails ? category.title : name)
+        if hidingDetails { return operationNotificationLabel(outcome.title) + " · " + operation }
+        if name == "Worktree synchronization" {
+            if outcome == .succeeded { return PadL10n("已与主分支同步") }
+            if outcome == .unconfirmed { return PadL10n("同步结果待核对") }
+        }
+        if outcome == .succeeded {
+            switch name {
+            case "Worktree integration": return PadL10n("Worktree 整合完成")
+            case "Worktree cleanup": return PadL10n("Worktree 清理完成")
+            case "Worktree operation": return PadL10n("Worktree 操作已完成")
+            case "Git push": return PadL10n("Git 推送完成")
+            case "Development service operation": return PadL10n("开发服务操作已完成")
+            default: return operation
+            }
+        }
+        return operationNotificationLabel(outcome.title) + " · " + operation
+    }
+}
+
+struct PadOperationActivity: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let category: OperationNotificationCategory
+    let repositoryID: String?
+    let jobID: String?
+    let started = ContinuousClock.now
+
+    func text(hidingDetails: Bool) -> String {
+        operationNotificationLabel(hidingDetails ? category.title : name)
+    }
+}
+
 /// Reuse the bounded operation ledger. Only the IDs and read state of notices
 /// delivered to this principal are indexed, never another copy of their contents.
 @MainActor @Observable
@@ -738,7 +784,46 @@ final class PadOperationNotifications {
     @ObservationIgnored private var recovery: Task<Void, Never>?
     @ObservationIgnored var deliver: ((OperationNotificationEvent) -> Void)?
     var history: [OperationNotificationEvent] { inbox?.history ?? [] }
-    var banner: OperationNotificationEvent?
+    var banner: OperationNotificationEvent? {
+        didSet {
+            expiration?.cancel()
+            guard let banner else { expiration = nil; return }
+            // The lifetime belongs to the result, even if a tab, sheet or undo takes its place.
+            expiration = Task { [weak self] in
+                do { try await Task.sleep(for: banner.displayDuration) } catch { return }
+                if self?.banner?.id == banner.id { self?.banner = nil }
+            }
+        }
+    }
+    @ObservationIgnored private var expiration: Task<Void, Never>?
+    private(set) var activities: [PadOperationActivity] = []
+
+    // A progress update is transient. Only the existing operation ledger writes final results.
+    func beginActivity(_ name: String, category: OperationNotificationCategory, repositoryID: String? = nil,
+                       jobID: String? = nil) -> String {
+        let id = jobID ?? UUID().uuidString
+        if !activities.contains(where: { $0.id == id }) {
+            activities.append(.init(id: id, name: name, category: category, repositoryID: repositoryID, jobID: jobID))
+        }
+        return id
+    }
+
+    func endActivity(_ id: String) {
+        if let index = activities.firstIndex(where: { $0.id == id }) { activities.remove(at: index) }
+    }
+
+    var visibleActivities: [PadOperationActivity] {
+        guard preferences.enabled else { return [] }
+        return activities.filter { preferences.categoryEnabled($0.category) }
+    }
+
+    func present(_ event: OperationNotificationEvent) {
+        guard preferences.allows(event), result(event.id) == event else { return }
+        // A successful background operation must not replace a decision the user is reading.
+        if let banner, banner.showsAction, preferences.allows(banner), !event.showsAction,
+           banner.jobID == nil || banner.jobID != event.jobID { return }
+        banner = event
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -760,6 +845,7 @@ final class PadOperationNotifications {
         recovery?.cancel(); recovery = nil
         scope = value
         isSecondary = connection.additionalHost
+        activities.removeAll()
         banner = nil
         inbox = OperationNotificationInbox(defaults: defaults, scope: connection.operationLedgerKey, inboxKey: inboxKey)
     }
@@ -769,11 +855,12 @@ final class PadOperationNotifications {
 
     func clearHistory(_ displayed: [OperationNotificationEvent], expectedScope: String) {
         guard scope == expectedScope, let inbox, !displayed.isEmpty else { return }
-        inbox.clearHistory(displayed)
-        if let banner, displayed.contains(banner) { self.banner = nil }
+        let dismissible = displayed.filter { !$0.awaitsResolution }
+        inbox.clearHistory(dismissible)
+        if let banner, dismissible.contains(banner) { self.banner = nil }
         #if canImport(UIKit)
         if !isSecondary {
-            PadNotificationManager.shared.removeSystemNotifications(displayed.map(\.id), scope: scope)
+            PadNotificationManager.shared.removeSystemNotifications(dismissible.map(\.id), scope: scope)
         }
         #endif
     }
@@ -786,15 +873,40 @@ final class PadOperationNotifications {
     func result(_ id: String) -> OperationNotificationEvent? { history.first { $0.id == id } }
     func track(_ jobID: String, resourceName: String? = nil, kind: String? = nil) { ledger?.track(jobID: jobID, resourceName: resourceName, kind: kind) }
     func observe(_ job: OperationJobSnapshot) {
-        if let event = ledger?.observe(job) { complete(event) }
+        guard let ledger, job.schemaVersion == nil || job.schemaVersion == 1 else { return }
+        let event = ledger.observe(job)
+        if let event {
+            endActivity(job.id)
+            complete(event)
+        } else if job.outcome == nil,
+                  ["queued", "running", "replanning", "cancellation_requested"].contains(job.status),
+                  !activities.contains(where: { $0.id == job.id }),
+                  ledger.isCurrentProgress(job) {
+            resolveJobReview(job.id)
+            let title = job.plan.operationType == "sync" ? "正在同步 Worktree" : "正在整合 Worktree"
+            _ = beginActivity(title, category: .worktree, repositoryID: job.repositoryId, jobID: job.id)
+        }
     }
+    private func resolveJobReview(_ job: String, excluding current: String? = nil) {
+        for prior in history where prior.needsReview && prior.jobID == job && prior.id != current && prior.id.hasPrefix("job:") {
+            resolve(prior.id)
+        }
+    }
+
     func complete(_ event: OperationNotificationEvent, expectedScope: String? = nil) {
         if let expectedScope, expectedScope != scope { return }
-        guard inbox?.record(event, preferences: preferences) == .included else { return }
+        guard let inbox else { return }
+        let receipt = inbox.record(event, preferences: preferences)
+        guard receipt != .duplicate else { return }
+        if let job = event.jobID, event.id.hasPrefix("job:") {
+            resolveJobReview(job, excluding: event.id)
+        }
+        if let banner, result(banner.id) == nil { self.banner = nil }
+        guard receipt == .included else { return }
         if isSecondary {
             // A remote result can be opened locally but must never deep-link
             // a repository or Session ID into the primary host.
-            banner = event
+            present(event)
         } else {
             deliver?(event)
         }

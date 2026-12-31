@@ -225,6 +225,13 @@ public final class OperationNotificationLedger {
             repositoryID: job.repositoryId.isEmpty ? nil : job.repositoryId, worktreeID: job.currentWorktreeId, jobID: job.id, counts: job.counts, occurredAt: occurredAt)
     }
 
+    /// A delayed snapshot must not reopen progress after a pause or a terminal receipt.
+    public func isCurrentProgress(_ job: OperationJobSnapshot) -> Bool {
+        guard let current = tracked.first(where: { $0.id == job.id }) else { return false }
+        return !current.settled && current.result == nil && current.kind != "task_delete" &&
+            current.revision == (job.revision ?? job.audit.count) && current.updatedAt == job.updatedAt
+    }
+
     /// Consume disabled events too: enabling a switch must not replay old results.
     public func consume(_ event: OperationNotificationEvent) -> Bool {
         guard !consumed.contains(event.id) else { return false }

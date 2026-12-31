@@ -121,6 +121,95 @@ struct PadNotificationTests {
         #expect(inbox.history.isEmpty)
     }
 
+    @Test @MainActor func feedbackHonorsPreferencePriorityLifetimeAndReviewOwnership() async throws {
+        let suite = "mobile.feedback.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = PadConnection(defaults: defaults)
+        host.serverID = "one"
+        host.connected = true
+        let operations = PadOperationNotifications(defaults: defaults)
+        operations.setScope(host)
+        operations.deliver = { [weak operations] event in operations?.present(event) }
+        let decision = OperationNotificationEvent(category: .worktree, outcome: .attention,
+                                                  name: "Private branch", jobID: "merge")
+        let success = OperationNotificationEvent(category: .worktree, outcome: .succeeded,
+                                                 name: "已清理 3 个任务会话")
+        let failed = OperationNotificationEvent(category: .worktree, outcome: .unconfirmed,
+                                                name: "Worktree synchronization")
+        #expect(decision.displayDuration == .seconds(6) && failed.needsReview)
+        #expect(success.displayDuration == .seconds(2) && !success.showsAction)
+        #expect(success.feedbackText(hidingDetails: false) == success.name)
+        #expect(failed.feedbackText(hidingDetails: false) == PadL10n("同步结果待核对"))
+        #expect(!decision.feedbackText(hidingDetails: true).contains(decision.name))
+        operations.complete(decision)
+        operations.complete(success)
+        #expect(operations.banner == decision && operations.history.count == 2)
+        operations.clearHistory(operations.history, expectedScope: host.operationScope)
+        #expect(operations.history == [decision] && operations.banner == decision)
+        operations.resolve(decision.id)
+        #expect(operations.banner == nil)
+        operations.preferences.success = false
+        let disabled = OperationNotificationEvent(category: .worktree, outcome: .succeeded, name: "Disabled")
+        operations.complete(disabled)
+        operations.preferences.success = true
+        operations.complete(disabled)
+        #expect(operations.banner == nil && operations.history.isEmpty)
+        let transient = OperationNotificationEvent(category: .worktree, outcome: .succeeded, name: "Done")
+        operations.complete(transient)
+        #expect(operations.banner == transient)
+        try await Task.sleep(for: .milliseconds(2250))
+        #expect(operations.banner == nil && operations.history == [transient])
+    }
+
+    @Test @MainActor func liveProgressUsesTrackedCurrentReceiptsAndStaysOnOneDevice() throws {
+        let suite = "mobile.progress.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = PadConnection(defaults: defaults)
+        host.serverID = "first"
+        let operations = PadOperationNotifications(defaults: defaults)
+        operations.setScope(host)
+        func snapshot(_ status: String, _ revision: Int) throws -> OperationJobSnapshot {
+            try JSONDecoder().decode(OperationJobSnapshot.self, from: Data("""
+            {"id":"job","repositoryId":"repo","status":"\(status)","phase":"merge","revision":\(revision),
+             "updatedAt":"\(ISO8601DateFormatter().string(from: Date()))","audit":[],"plan":{"operationType":"sync"}}
+            """.utf8))
+        }
+        let early = try snapshot("running", 1)
+        operations.observe(early)
+        #expect(operations.activities.isEmpty)
+        operations.track("job")
+        operations.observe(early)
+        let first = try #require(operations.visibleActivities.first)
+        #expect(first.jobID == "job" && first.repositoryID == "repo")
+        #expect(first.text(hidingDetails: true) == PadL10n(first.category.title))
+        operations.observe(try snapshot("running", 2))
+        #expect(operations.visibleActivities == [first] && operations.history.isEmpty)
+        operations.preferences.setCategory(.worktree, enabled: false)
+        #expect(operations.visibleActivities.isEmpty)
+        operations.preferences.setCategory(.worktree, enabled: true)
+        operations.observe(try snapshot("paused", 3))
+        let review = try #require(operations.history.first)
+        #expect(review.needsReview && operations.activities.isEmpty)
+        operations.observe(early)
+        #expect(operations.activities.isEmpty && operations.history == [review])
+        operations.observe(try snapshot("running", 4))
+        #expect(operations.activities.count == 1 && operations.history.isEmpty)
+        operations.observe(try snapshot("completed", 5))
+        operations.observe(early)
+        #expect(operations.visibleActivities.isEmpty && operations.history.map(\.outcome) == [.succeeded])
+        let local = operations.beginActivity("Private", category: .developmentService)
+        #expect(operations.activities.count == 1)
+        host.serverID = "second"
+        operations.setScope(host)
+        let next = operations.beginActivity("Sync", category: .worktree)
+        operations.endActivity(local)
+        #expect(operations.history.isEmpty && operations.activities.map(\.id) == [next])
+        operations.endActivity(next)
+        #expect(operations.activities.isEmpty)
+    }
+
     @Test func startupAndHistoricalPaginationNeverNotify() throws {
         var reducer = PadAutomationNotificationReducer()
         #expect(reducer.events(for: []).isEmpty)

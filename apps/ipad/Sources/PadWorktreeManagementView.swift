@@ -200,6 +200,7 @@ struct PadWorktreeManagementView: View {
         .sheet(isPresented: $showService) {
             NavigationStack {
                 ScrollView {
+                    operationDetails
                     if let service = manager.service {
                         serviceCard(service).padding().disabled(!canWrite || manager.serviceBusy)
                         if manager.serviceBusy { ProgressView() }
@@ -208,9 +209,6 @@ struct PadWorktreeManagementView: View {
                 }
                 .worktreeTitleBar(PadL10n("开发服务"))
                 .toolbar { closeButton { showService = false } }
-                .alert("操作完成", isPresented: Binding(
-                    get: { manager.notice != nil }, set: { if !$0 { manager.notice = nil } }
-                )) { Button("好", role: .cancel) {} } message: { Text(manager.notice ?? "") }
             }
         }
         .sheet(isPresented: $showInfo) {
@@ -432,9 +430,20 @@ struct PadWorktreeManagementView: View {
                 .toolbar { closeButton { showIssue = false } }
             }
         }
-        .alert("操作完成", isPresented: Binding(
-            get: { !showService && manager.notice != nil }, set: { if !$0 { manager.notice = nil } }
-        )) { Button("好", role: .cancel) {} } message: { Text(manager.notice ?? "") }
+    }
+
+    @ViewBuilder private var operationDetails: some View {
+        if let message = manager.notice {
+            HStack(alignment: .top) {
+                Text(message).font(.footnote).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { manager.notice = nil } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.corptieInline)
+                .accessibilityLabel("关闭")
+            }.padding(.horizontal)
+        }
     }
 
     private func columns(width: CGFloat) -> PadWorkspaceLayoutPolicy.Columns? {
@@ -532,6 +541,7 @@ struct PadWorktreeManagementView: View {
             PadWorktreeIndex(inventory: detail.inventory, selectedID: wide ? manager.selectedWorktreeID : nil,
                              busyIDs: manager.busyWorktreeIDs, searching: $searching, select: chooseTree)
                 .refreshable { await manager.load(repository.id, connection: connection, force: true) }
+                .safeAreaInset(edge: .top, spacing: 0) { operationDetails }
                 .safeAreaInset(edge: .bottom, spacing: 0) { integrationActions(detail.inventory) }
         } else if manager.loading {
             ProgressView("正在读取 Worktree…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -752,6 +762,7 @@ struct PadWorktreeManagementView: View {
            let tree = manager.selectedWorktree, tree.availability != "missing" {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
+                    if !wide { operationDetails }
                     detailHeader(tree, wide: wide)
                     comparison(tree, inventory: detail.inventory)
                     if let summary = tree.statusSummary, !summary.isEmpty {

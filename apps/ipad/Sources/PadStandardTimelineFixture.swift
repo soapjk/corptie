@@ -83,6 +83,7 @@ private enum WorktreeFixture {
 
 private struct OutlineFixture: View {
     private static let restoring = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_RESTORE"] == "1"
+    private static let feedbackMode = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_FEEDBACK"]
     private static var emptyBots: Bool { ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_EMPTY_BOTS"] == "1" }
     private static let server = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_SERVER_ID"] ?? UUID().uuidString
     @State private var navigation = PadMobileNavigation()
@@ -187,6 +188,13 @@ private struct OutlineFixture: View {
              "providerId":"claude-code","roleId":"role","replyPreview":"已经完成移动端工作台布局检查。",
              "executionStatus":"idle","updatedAt":"now","routingVersion":1}
             """.utf8)))
+        if OutlineFixture.feedbackMode == "recent" {
+            workspace.tasks = [try! JSONDecoder().decode(ClientWorkerSession.self, from: Data("""
+                {"id":"logical:fixture","logicalSessionId":"logical:fixture","title":"已有任务会话",
+                 "projectId":"project:fixture","currentSessionId":"fixture-row","lifecycleState":"active",
+                 "executionStatus":"idle","updatedAt":"now"}
+                """.utf8))]
+        }
         workspace.rebuildGroups()
         return workspace
     }()
@@ -219,6 +227,12 @@ private struct OutlineFixture: View {
             outline
                 .defaultAppStorage(defaults)
                 .onAppear {
+                    if Self.feedbackMode != nil {
+                        workspace.rememberOpenedMobileTask(connection, sessionID: "fixture-row")
+                        let operations = connection.operationNotifications
+                        operations.setScope(connection)
+                        operations.deliver = { [weak operations] event in operations?.present(event) }
+                    }
                     guard ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_NOTICES"] == "1" else { return }
                     workspace.realtimeReconnectFailed = true
                     let operations = connection.operationNotifications
@@ -229,11 +243,39 @@ private struct OutlineFixture: View {
         }
     }
 
+    private var feedbackControls: some View {
+        VStack(spacing: 16) {
+            Button("Success") {
+                connection.operationNotifications.complete(.init(category: .worktree, outcome: .succeeded,
+                    name: "已清理 3 个任务会话"))
+            }.accessibilityIdentifier("fixture-success")
+            Button("Review") {
+                connection.operationNotifications.complete(.init(category: .worktree, outcome: .unconfirmed,
+                    name: "Worktree synchronization"))
+            }.accessibilityIdentifier("fixture-review")
+            Button("Cleanup") {
+                let item = try! JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+                    {"workerSessionId":"fixture-pending","logicalSessionId":"fixture-pending",
+                     "sessionId":"fixture-pending","state":"eligible","stamp":"local"}
+                    """.utf8))
+                // Exercise the real window and undo clock without opening a transport.
+                workspace.cleanup.begin(projectId: "project:fixture", selected: [item], completedOnly: true, open: {
+                    try await Task.sleep(for: .seconds(8))
+                    throw CancellationError()
+                }, protected: { _ in [] }, completed: { _ in })
+            }.accessibilityIdentifier("fixture-cleanup")
+            Button("Connection") { workspace.realtimeReconnectFailed.toggle() }
+                .accessibilityIdentifier("fixture-connection")
+        }
+        .buttonStyle(.corptieInline)
+    }
+
     @ViewBuilder private var outline: some View {
         if !connection.additionalHost {
             PadMobileTabs(connection: connection, workspace: workspace, controls: controls,
                           navigation: navigation, preferences: tabPreferences)
                 .overlay(alignment: .trailing) {
+                    if Self.feedbackMode != nil { feedbackControls }
                     // Drive the same workspace through each state without a timer or a network.
                     if Self.restoring && !connection.connected {
                         Button("Next") {

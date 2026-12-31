@@ -52,6 +52,7 @@
 		9053FA67E36D454C69C67F49 /* StandardTimelineLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFC8B0D135AFE387173FC661 /* StandardTimelineLayoutTests.swift */; };
 		90C0C61A791513BD0EC2D16B /* PadNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5333D1F6F75684697E73C0A /* PadNotifications.swift */; };
 		975B53902DC662C45D54A2A9 /* PadAppShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D62B49ED9E16E6F8382410B /* PadAppShell.swift */; };
+		65CC37572EF648D3B6AF8B14 /* PadMobileFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E8247F4A39F45A1BE1307F8 /* PadMobileFeedback.swift */; };
 		9D20D88162C5F519B401949A /* PadNativeTimelineGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A08EBA86C8A5FDD59CEF2EEA /* PadNativeTimelineGeometry.swift */; };
 		B780406A8F2CAA30F9CEFCF4 /* NativeTimelineLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B193871C58ABD6230A57F7A7 /* NativeTimelineLayoutTests.swift */; };
 		BDDCF61CFDF90AE3DD652697 /* CorptieMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0146C8406CC84803BF91ADAF /* CorptieMobileApp.swift */; };
@@ -119,6 +120,7 @@
 		3C062FC034BEA6052B09D09B /* PadStandardTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadStandardTimeline.swift; sourceTree = "<group>"; };
 		3CEDA1E4E6BD9CCE07DCC3E4 /* PadEntityCommandState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadEntityCommandState.swift; sourceTree = "<group>"; };
 		3D62B49ED9E16E6F8382410B /* PadAppShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadAppShell.swift; sourceTree = "<group>"; };
+		3E8247F4A39F45A1BE1307F8 /* PadMobileFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadMobileFeedback.swift; sourceTree = "<group>"; };
 		41341EEF7E91BE71F58B4B28 /* PadControlStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadControlStore.swift; sourceTree = "<group>"; };
 		F520F1F259D54A39B7436210 /* PadWorktreeBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadWorktreeBrowser.swift; sourceTree = "<group>"; };
 		42AD03735DA3F5793C72C028 /* PadWorktreeManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadWorktreeManagementView.swift; sourceTree = "<group>"; };
@@ -230,6 +232,7 @@
 				632493EE476C34E4C1426464 /* CloudSignInSession.swift */,
 				0146C8406CC84803BF91ADAF /* CorptieMobileApp.swift */,
 				3D62B49ED9E16E6F8382410B /* PadAppShell.swift */,
+				3E8247F4A39F45A1BE1307F8 /* PadMobileFeedback.swift */,
 				31A26A434B5210116AAC3252 /* PadComposer.swift */,
 				332CF251A065450EBE269987 /* PadComposerAttachmentImporter.swift */,
 				33DAE3CD9E233FA606EE9F24 /* PadComposerAttachmentPicker.swift */,
@@ -465,6 +468,7 @@
 				32CA6C507DF6D5B1CA23DBB9 /* CloudSignInSession.swift in Sources */,
 				BDDCF61CFDF90AE3DD652697 /* CorptieMobileApp.swift in Sources */,
 				975B53902DC662C45D54A2A9 /* PadAppShell.swift in Sources */,
+				65CC37572EF648D3B6AF8B14 /* PadMobileFeedback.swift in Sources */,
 				1FA71C8AF1C024C052BBD737 /* PadComposer.swift in Sources */,
 				20B68EB4BD6E7C6F15EE101A /* PadComposerAttachmentImporter.swift in Sources */,
 				218A123CF7DFE285C6812FB4 /* PadComposerAttachmentPicker.swift in Sources */,
