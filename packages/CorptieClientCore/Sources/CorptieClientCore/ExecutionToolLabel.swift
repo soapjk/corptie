@@ -227,7 +227,7 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         if multiple {
             let count = steps.lazy.filter(\.isToolCall).count
             if count > 1 && !running && failure == nil && step.state == .completed
-                && steps.contains(where: { $0.isToolCall && $0.phaseCategory != category }) {
+                && (compact || steps.contains(where: { $0.isToolCall && $0.phaseCategory != category })) {
                 action = zh ? (compact ? "\(count) 次工具调用" : "已调用工具 \(count) 次") : "\(count) tool calls"
                 icon = compact ? "square.3.layers.3d" : "wrench.and.screwdriver"
                 sample = nil

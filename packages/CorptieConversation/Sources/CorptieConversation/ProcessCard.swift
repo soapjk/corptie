@@ -115,6 +115,51 @@ struct ConversationDisclosureButton<Label: View>: View {
     }
 }
 
+/// Shared by the execution and automation disclosures in the mobile timeline.
+struct CompactDisclosureHeader: View {
+    let icon: String
+    let title: String
+    let detail: String
+    let expanded: Bool
+    var status: String? = nil
+    @ScaledMetric(relativeTo: .subheadline) var titleSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .footnote) var detailSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .caption) var chevronSize: CGFloat = 10
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 16)).frame(width: 18)
+                .accessibilityHidden(true)
+            let name = Text(verbatim: title).font(.system(size: titleSize, weight: .semibold)).foregroundStyle(Color.primary)
+            let info = Text(verbatim: detail).font(.system(size: detailSize).monospacedDigit())
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    name.fixedSize()
+                    Spacer(minLength: 0)
+                    info.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    name
+                    if !detail.isEmpty { info }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ProcessDisclosureChevron(expanded: expanded)
+                .font(.system(size: chevronSize, weight: .medium))
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.leading)
+        .frame(minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: [title, status, detail].compactMap { $0 }.joined(separator: " ")))
+    }
+}
+
 public struct ProcessCard<Details: View>: View {
     @Environment(\.conversationStrings) private var strings
     @Environment(\.colorScheme) private var colorScheme
@@ -183,33 +228,18 @@ public struct ProcessCard<Details: View>: View {
         return presentation.historyLabel(phases: phases, languageCode: languageCode).map { ($0, nil) }
     }
 
-    private func header(_ summary: String, metrics: String? = nil) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: presentation.state == .completed ? "checkmark.circle" : symbol)
-                .foregroundStyle(presentation.state == .failed ? Color.red : .secondary)
-                .font(.system(size: compact ? 16 : summarySize))
-                .frame(width: compact ? 18 : nil)
-                .accessibilityHidden(true)
-            if let metrics {
-                let title = Text(verbatim: summary).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
-                let detail = [metrics, progressLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                let info = Text(verbatim: detail).font(.footnote.monospacedDigit())
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        title.fixedSize()
-                        Spacer(minLength: 0)
-                        info.fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        title
-                        if !detail.isEmpty { info }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(Text(verbatim: [summary, strings("已完成"), detail].joined(separator: " ")))
-            } else {
+    @ViewBuilder private func header(_ summary: String, metrics: String? = nil) -> some View {
+        if let metrics {
+            let detail = [metrics, progressLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            CompactDisclosureHeader(icon: "checkmark.circle", title: summary, detail: detail,
+                                    expanded: expanded, status: strings("已完成"))
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: presentation.state == .completed ? "checkmark.circle" : symbol)
+                    .foregroundStyle(presentation.state == .failed ? Color.red : .secondary)
+                    .font(.system(size: compact ? 16 : summarySize))
+                    .frame(width: compact ? 18 : nil)
+                    .accessibilityHidden(true)
                 Text(verbatim: summary)
                     .lineLimit(nil)
                     .lineSpacing(3)
@@ -221,18 +251,43 @@ public struct ProcessCard<Details: View>: View {
                 #if os(iOS)
                 if toggle != nil { Spacer(minLength: 0) }
                 #endif
+                if toggle != nil {
+                    ProcessDisclosureChevron(expanded: expanded)
+                        .font(.system(size: summarySize - 2, weight: .medium))
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
             }
-            if toggle != nil {
-                ProcessDisclosureChevron(expanded: expanded)
-                    .font(.system(size: summarySize - 2, weight: .medium))
-                    .fixedSize()
-                    .accessibilityHidden(true)
-            }
+            .font(.system(size: summarySize)).monospacedDigit()
+            .foregroundStyle(.secondary)
+            .frame(minHeight: disclosureHeight, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .font(.system(size: summarySize)).monospacedDigit()
-        .foregroundStyle(.secondary)
-        .frame(minHeight: disclosureHeight, alignment: .leading)
-        .contentShape(Rectangle())
+    }
+
+    private var liveHeader: some View {
+        HStack(spacing: 6) {
+            TaskActivityIndicator(activity: .processing, isActive: elapsedOverride?.isActive ?? isActive,
+                                  runningColor: colorScheme == .dark ? .white : .black)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            Text(verbatim: strings("执行过程")).font(.subheadline.weight(.semibold))
+            Spacer(minLength: 0)
+            Group {
+                if presentation.duration != nil || liveElapsed != nil || elapsedOverride?.text != nil {
+                    ProcessElapsedLabel(duration: presentation.duration, languageCode: languageCode,
+                                        override: elapsedOverride, liveElapsed: liveElapsed,
+                                        prefix: languageCode.hasPrefix("zh") ? "已工作 " : "Working for ")
+                } else {
+                    Text(verbatim: presentation.activityLabel(phases: phases, languageCode: languageCode))
+                }
+            }
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private var activity: some View {
@@ -259,7 +314,7 @@ public struct ProcessCard<Details: View>: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: compact && layout == .tools ? 0 : 4) {
             if let toolLabel, toolLabel.isStatusOnly {
                 ExecutionPhaseButton(toolLabel, expanded: false, indicatorActive: elapsedOverride?.isActive ?? isActive)
             } else if let toolLabel, let toggle {
@@ -268,7 +323,9 @@ public struct ProcessCard<Details: View>: View {
                     .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
                     .accessibilityIdentifier("chat.timeline.process-disclosure")
             } else if layout == .elapsed && presentation.state == .running {
-                if presentation.duration != nil || liveElapsed != nil || elapsedOverride?.text != nil {
+                if compact {
+                    liveHeader
+                } else if presentation.duration != nil || liveElapsed != nil || elapsedOverride?.text != nil {
                     ProcessElapsedLabel(duration: presentation.duration, languageCode: languageCode,
                                         override: elapsedOverride, liveElapsed: liveElapsed,
                                         prefix: languageCode.hasPrefix("zh") ? "已工作 " : "Working for ")
@@ -314,7 +371,7 @@ public struct ProcessCard<Details: View>: View {
                 Divider().padding(.top, 4).accessibilityHidden(true)
             }
         }
-        .padding(.vertical, layout == .elapsed || (layout == .turn && !compact) ? 3 : 0)
+        .padding(.vertical, !compact && layout != .tools ? 3 : 0)
     }
 }
 
@@ -592,9 +649,39 @@ private struct CompactExecutionRun: View {
     }
 }
 
+/// The same leading axis is used by individual live cells and by the archived
+/// disclosure. The guide is decorative and never participates in sizing.
+public struct ProcessTimelineGuide: View {
+    public nonisolated static let indent: CGFloat = 24
+    public enum Segment: Sendable { case header, through, throughNote, lastNote, note, archive }
+    private let segment: Segment
+    @ScaledMetric(relativeTo: .body) private var markerCenter: CGFloat = 10
+
+    public init(_ segment: Segment) { self.segment = segment }
+
+    public var body: some View {
+        let wire = Rectangle().fill(Color.secondary.opacity(0.28)).frame(width: 1)
+        ZStack(alignment: .top) {
+            switch segment {
+            case .header: wire.frame(height: 12).frame(maxHeight: .infinity, alignment: .bottom)
+            case .through, .throughNote: wire
+            case .lastNote: wire.frame(height: markerCenter)
+            case .archive: wire.padding(.top, -12).padding(.bottom, -markerCenter)
+            case .note: EmptyView()
+            }
+            if segment == .note || segment == .lastNote || segment == .throughNote {
+                Circle().fill(Color.secondary).frame(width: 6, height: 6)
+                    .offset(y: markerCenter - 3)
+            }
+        }
+        .frame(width: 18, alignment: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// The conversation owns expansion state so recycling a cell preserves user choices.
 public struct ExecutionPhaseList<StepContent: View>: View {
-    @ScaledMetric(relativeTo: .body) private var markerCenter: CGFloat = 10
     private let steps: [ConversationExecutionStep]
     private let phases: [ExecutionPhase]
     private let layout: ConversationProcessLayout
@@ -647,12 +734,7 @@ public struct ExecutionPhaseList<StepContent: View>: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(alignment: .leading) {
-                    Rectangle().fill(Color.secondary.opacity(0.28))
-                        .frame(width: 1)
-                        .padding(.top, -12).padding(.bottom, -markerCenter)
-                        .frame(width: 18)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    ProcessTimelineGuide(.archive)
                 }
                 rows(sections[last...], state: state)
             } else {
@@ -689,15 +771,13 @@ public struct ExecutionPhaseList<StepContent: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, next < steps.count && steps[next].isCommentary ? 12 : 0)
                         .overlay(alignment: .topLeading) {
-                            Circle().fill(Color.secondary).frame(width: 6, height: 6)
-                                .offset(x: -18, y: markerCenter - 3)
-                                .accessibilityHidden(true)
+                            ProcessTimelineGuide(.note).offset(x: -ProcessTimelineGuide.indent)
                         }
                 } else {
                     stepContent(step)
                 }
             }
         }
-        .padding(.leading, inspect != nil && layout == .turn ? 24 : 0)
+        .padding(.leading, inspect != nil && layout == .turn ? ProcessTimelineGuide.indent : 0)
     }
 }

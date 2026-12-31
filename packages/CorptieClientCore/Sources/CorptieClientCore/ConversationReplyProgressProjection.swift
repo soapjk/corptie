@@ -3,6 +3,13 @@ import Foundation
 /// Preserve the source order and streaming message identities while running.
 /// At completion, keep the same order in a single disclosure above the answer.
 public enum ConversationReplyProgressProjection {
+    /// Only these paragraphs join the execution log when the reply finishes.
+    public static func isProgressNote<Item: ConversationTimelineItem>(_ item: Item) -> Bool {
+        item.timelineMessageOrigin != "scheduled_task" && !item.timelineHasImages
+            && !item.timelineTurnID.isEmpty
+            && ConversationPresentationKind.isCommentary(type: item.type, presentationRole: item.presentationRole)
+    }
+
     // Only the host's :failure envelope is a background diagnostic.
     // Preserve actionable requests, approvals and ordinary system events.
     public static func isCoordinationFailure<Item: ConversationTimelineItem>(_ item: Item) -> Bool {
@@ -38,10 +45,7 @@ public enum ConversationReplyProgressProjection {
         func isIntermediate(_ index: Int) -> Bool {
             switch entries[index].kind {
             case .process: return true
-            case .message(let item):
-                return item.timelineMessageOrigin != "scheduled_task" && !item.timelineHasImages
-                    && !item.timelineTurnID.isEmpty
-                    && ConversationPresentationKind.isCommentary(type: item.type, presentationRole: item.presentationRole)
+            case .message(let item): return Self.isProgressNote(item)
             }
         }
         func replyStatus(_ index: Int) -> String? {

@@ -102,12 +102,17 @@ public struct ConversationAutomationRow: Equatable, Hashable, Sendable, Identifi
     }
 
     public func label(_ words: ConversationEventText) -> String {
+        let (title, detail) = heading(words)
+        return detail.isEmpty ? title : title + " · " + detail
+    }
+
+    public func heading(_ words: ConversationEventText) -> (title: String, detail: String) {
         switch content {
         case .group(let count, let records, let runs, let unidentified, let states, _, _):
             let title = words.text("自动化", "Automations")
             let recordLabel = words.text("\(records) 条记录", "\(records) records")
             let itemLabel = words.text("\(count) 项", count == 1 ? "1 item" : "\(count) items")
-            var parts = [title]
+            var parts: [String] = []
             if unidentified {
                 parts.append(recordLabel)
             } else if expanded {
@@ -120,12 +125,12 @@ public struct ConversationAutomationRow: Equatable, Hashable, Sendable, Identifi
                 }
                 if runs > count { parts.append(words.text("\(runs) 次运行", "\(runs) runs")) }
             }
-            return parts.joined(separator: " · ")
+            return (title, parts.joined(separator: " · "))
         case .section(let title, _, _, _):
-            return title ?? words.automationTitle
+            return (title ?? words.automationTitle, "")
         case .more(let remaining):
-            return words.text("显示更多（剩余 \(remaining)）", "Show more (\(remaining) remaining)")
-        case .record: return ""
+            return (words.text("显示更多（剩余 \(remaining)）", "Show more (\(remaining) remaining)"), "")
+        case .record: return ("", "")
         }
     }
 }

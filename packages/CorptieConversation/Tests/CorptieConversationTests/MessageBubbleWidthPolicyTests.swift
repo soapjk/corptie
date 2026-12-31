@@ -103,6 +103,88 @@ struct MessageBubbleWidthPolicyTests {
     }
 
     #if os(macOS)
+    @Test @MainActor func compactAutomationPlacesTheFirstItemDirectlyUnderItsHeader() throws {
+        _ = NSApplication.shared
+        let items = try JSONDecoder().decode([ClientMessage].self, from: Data("""
+            [{"id":"created","turnId":"c","type":"automationEvent","text":"","automationId":"upgrade",
+              "automationName":"Windows 构建结束后继续原位升级","automationEventType":"ScheduledSessionTaskCreated"},
+             {"id":"done","turnId":"d","type":"automationEvent","text":"","automationId":"upgrade",
+              "automationName":"Windows 构建结束后继续原位升级","automationEventType":"ScheduledSessionRunCompleted",
+              "automationEventOccurredAt":"2026-12-31T15:33:00+08:00"}]
+            """.utf8))
+        let entries = ConversationAutomationGroup<ClientMessage>.grouping(items.map { .init(kind: .message($0)) })
+        let group = try #require(entries.first?.automationGroup)
+        let rows = group.rows(expanded: [group.key])
+        try #require(rows.count == 2)
+        let heading = rows[0].heading(ConversationEventText(languageCode: "zh"))
+        #expect(heading.title == "自动化")
+        #expect(heading.detail == "1 项 · 2 条记录")
+        func content(_ width: CGFloat, size: DynamicTypeSize = .large) -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(rows) { row in
+                    ConversationAutomationDisclosure(row: row, laneWidth: width, compact: true, toggle: {})
+                        .overlay(alignment: .topLeading) {
+                            ProcessTimelineGuide(row.id == rows[0].id ? .header : .lastNote)
+                        }
+                }
+            }
+            .frame(width: width)
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+            .environment(\.dynamicTypeSize, size)
+        }
+        let actual = NSHostingView(rootView: content(345)).fittingSize
+        #expect(actual.width == 345)
+        #expect(actual.height == 88, "header and section measured \(actual)")
+        let narrow = NSHostingView(rootView: content(178)).fittingSize
+        #expect(narrow.height > actual.height)
+        #expect(narrow.width == 178)
+        guard let path = ProcessInfo.processInfo.environment["CORPTIE_AUTOMATION_SPACING_PREVIEW"] else { return }
+        let host = NSHostingView(rootView: content(345).padding(.horizontal, 24).padding(.vertical, 12)
+            .background(Color.white).environment(\.colorScheme, .light))
+        host.setFrameSize(host.fittingSize)
+        try writePreview(host, to: path)
+    }
+
+    @Test @MainActor func liveNotesAndToolGroupsHaveTheSameHeightAsTheirArchivedRows() {
+        _ = NSApplication.shared
+        let note = ConversationExecutionStep(id: "n", kind: .context, state: .completed,
+            title: "核对赛事", detail: nil, isCommentary: true)
+        let calls = (0..<16).map { ConversationExecutionStep(id: "call\($0)", kind: .action,
+            state: .completed, title: "搜索", detail: nil, sourceType: "webSearch") }
+        let steps = [note] + calls
+        for width: CGFloat in [264, 345, 480] {
+            let text = Text(verbatim: note.title).frame(height: 20)
+            let noteWidth = width - ProcessTimelineGuide.indent
+            let paragraph = ConversationOrdinaryMessageCard(id: "n", fromUser: false, commentary: true,
+                width: noteWidth + MessageBubbleWidthPolicy.horizontalPadding, status: nil, surface: nil,
+                topInset: 0, bottomInset: 0, source: nil, copy: {}, reply: { EmptyView() }, images: { EmptyView() },
+                prose: { _ in text }, handlers: { EmptyView() }, resources: { EmptyView() }, actions: { EmptyView() })
+            let group = ProcessCard(presentation: .init(state: .running, count: calls.count),
+                phases: ExecutionPhase.project(calls), languageCode: "zh", layout: .tools, steps: calls,
+                compact: true, expanded: false, toggle: {}) { EmptyView() }
+                .frame(width: noteWidth, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            let live = VStack(alignment: .leading, spacing: 0) {
+                paragraph
+                group.padding(.leading, ProcessTimelineGuide.indent)
+            }
+            .frame(width: width)
+            .overlay(alignment: .topLeading) { ProcessTimelineGuide(.lastNote) }
+            let replay = ExecutionPhaseList(steps: steps, phases: ExecutionPhase.project(steps), layout: .turn,
+                live: false, phaseState: nil, languageCode: "zh", failureDetail: nil, changePhases: { _ in },
+                inspect: { _ in }) { _ in text }.frame(width: width)
+            let noteHeight = NSHostingView(rootView: paragraph).fittingSize.height
+            let toolHeight = NSHostingView(rootView: group).fittingSize.height
+            let liveHeight = NSHostingView(rootView: live).fittingSize.height
+            let replayHeight = NSHostingView(rootView: replay).fittingSize.height
+            let metrics = "width=\(width) note=\(noteHeight) tools=\(toolHeight) live=\(liveHeight) replay=\(replayHeight)"
+            #expect(noteHeight == 20, "\(metrics)")
+            #expect(toolHeight == 44, "\(metrics)")
+            #expect(liveHeight == 64, "\(metrics)")
+            #expect(replayHeight == liveHeight, "\(metrics)")
+        }
+    }
+
     @Test @MainActor func compactProcessKeepsTheHeaderAndOnlyOpensTheSelectedRun() throws {
         _ = NSApplication.shared
         let notes = ["我会分开看职业赛事、围棋培训和大众参与，核对不同地区的变化。",

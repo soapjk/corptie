@@ -554,6 +554,13 @@ final class PadTimelineVisibilityAudit {
 
 enum PadTimelineLayoutMetrics {
     static let rowSpacing: CGFloat = 12
+    static let processInset: CGFloat = 8
+    static func processWidth(lane: CGFloat) -> CGFloat {
+        min(MessageBubbleWidthPolicy.maximumProcessWidth, max(0, lane - 2 * processInset))
+    }
+    static func noteWidth(lane: CGFloat) -> CGFloat {
+        max(1, processWidth(lane: lane) - ProcessTimelineGuide.indent)
+    }
     static let bottomMessageGap: CGFloat = 8
     static let verticalPadding: CGFloat = 12
     static let tailClearance: CGFloat = rowSpacing + 1 + verticalPadding
@@ -1199,12 +1206,62 @@ struct PadProcessRows {
     let phases: [ExecutionPhase]
 }
 
+/// Live paragraphs and tool groups keep their own collection items and scroll
+/// anchors. Only adjoining parts of the same execution share vertical space.
+struct PadProgressRow: Equatable, Sendable {
+    enum Part: Sendable { case clock, note, tools }
+    let part: Part
+    let next: Part?
+    let hasLaterNote: Bool
+
+    var spacingAfter: CGFloat? { next == nil ? nil : 0 }
+    var guide: ProcessTimelineGuide.Segment? {
+        switch part {
+        case .clock: hasLaterNote ? .header : nil
+        case .note: hasLaterNote ? .throughNote : .lastNote
+        case .tools: hasLaterNote ? .through : nil
+        }
+    }
+
+    func bottomInset(expanded: Bool) -> CGFloat {
+        guard let next else { return 0 }
+        if part == .clock { return 4 }
+        if part == .tools && expanded { return 12 }
+        return part == .note && next == .note ? 12 : 0
+    }
+
+    static func layout(_ entries: [ConversationEntry<ClientMessage>]) -> [String: Self] {
+        var rows: [String: Self] = [:]
+        var next: Part?
+        var hasLaterNote = false
+        for entry in entries.reversed() {
+            let part: Part
+            switch entry.kind {
+            case .process where entry.processLayout == .elapsed: part = .clock
+            case .process where entry.processLayout == .tools: part = .tools
+            case .message(let message) where ConversationReplyProgressProjection.isProgressNote(message):
+                part = .note
+            default:
+                next = nil
+                hasLaterNote = false
+                continue
+            }
+            rows[entry.id] = Self(part: part, next: next, hasLaterNote: hasLaterNote)
+            next = part == .clock ? nil : part
+            hasLaterNote = part != .clock && (part == .note || hasLaterNote)
+        }
+        return rows
+    }
+}
+
 /// The history window counts a group once. Its visible children use the same
 /// native scrolling, reuse and measurement paths as independent messages.
 struct PadAutomationRows {
     struct Child {
         let parentID: String
         let row: ConversationAutomationRow
+        let spacingAfter: CGFloat?
+        let guide: ProcessTimelineGuide.Segment?
     }
     var byID: [String: Child] = [:]
     var ids: [String: [String]] = [:]
@@ -1213,7 +1270,31 @@ struct PadAutomationRows {
         for id in ids[parent] ?? [] { byID[id] = nil }
         let rows = group.rows(expanded: expanded)
         ids[parent] = rows.map(\.id)
-        for row in rows { byID[row.id] = Child(parentID: parent, row: row) }
+        // The list adds its ordinary message gap only after the last visible
+        // row. Keep a small gap between adjacent, separately painted receipts.
+        var connects = false
+        for (index, row) in rows.enumerated() {
+            let next = index + 1 < rows.count ? rows[index + 1].content : nil
+            let guide: ProcessTimelineGuide.Segment?
+            var gap: CGFloat? = next == nil ? nil : 0
+            switch row.content {
+            case .group:
+                connects = row.expanded && row.alerts.isEmpty
+                guide = connects ? .header : nil
+            case .section:
+                if case .section = next, connects {
+                    guide = .throughNote
+                } else {
+                    guide = connects ? .lastNote : .note
+                    connects = false
+                }
+            case .record, .more:
+                if case .record = next { gap = 6 }
+                guide = nil
+                connects = false
+            }
+            byID[row.id] = Child(parentID: parent, row: row, spacingAfter: gap, guide: guide)
+        }
     }
 }
 
@@ -1489,6 +1570,7 @@ final class PadWorkspace {
     private(set) var processPresentations: [String: ConversationProcessPresentation] = [:]
     private(set) var activeProcessEntryID: String?
     private(set) var processRows: [String: PadProcessRows] = [:]
+    private(set) var progressRows: [String: PadProgressRow] = [:]
     private(set) var processReplyBounds: [String: ConversationReplyProgressProjection.ReplyBounds] = [:]
     private(set) var replyQuestions: [String: String] = [:]
     private(set) var timelineRowAliases: [String: String] = [:]
@@ -1876,6 +1958,8 @@ final class PadWorkspace {
         if replyQuestions != questions { replyQuestions = questions }
         let previousEntryByID = previousEntries.isEmpty ? [:] : displayEntryByID
         displayEntries = nextEntries
+        let progress = PadProgressRow.layout(nextEntries)
+        if progressRows != progress { progressRows = progress }
         displayEntryByID = Dictionary(nextEntries.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         // Keep only current source aliases plus one previous visible generation.
         // Never accumulate aliases across Sessions or historical projections.

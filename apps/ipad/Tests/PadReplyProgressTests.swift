@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CorptieClientCore
+import CorptieConversation
 @testable import CorptieMobileState
 
 @MainActor struct PadReplyProgressTests {
@@ -44,6 +45,48 @@ import CorptieClientCore
             "text": String(repeating: id + "\n", count: 100), "turnStatus": status, "createdAt": date]
         value["presentationRole"] = role
         return try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    @Test func liveProcessUsesTheSameColumnAndVerticalRhythmAsTheArchive() throws {
+        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: "reply:\(UUID())")!)
+        workspace.selection = "session:a"
+        workspace.messages = try [message("user", type: "userMessage", role: nil), message("first"),
+                                  message("a", type: "webSearch", role: nil),
+                                  message("b", type: "commandExecution", role: nil)]
+        let first = "message:first", tools = "process:run:a"
+        #expect(workspace.progressRows["message:user"] == nil)
+        #expect(workspace.progressRows["process:turn"]?.bottomInset(expanded: false) == 4)
+        #expect(workspace.progressRows[first]?.guide == .lastNote)
+        #expect(workspace.progressRows[first]?.spacingAfter == 0)
+        #expect(workspace.progressRows[tools]?.spacingAfter == nil)
+        #expect(workspace.progressRows[tools]?.guide == nil)
+
+        workspace.messages.append(try message("second"))
+        let group = try #require(workspace.progressRows[tools])
+        #expect(workspace.progressRows[first]?.guide == .throughNote)
+        #expect(group.guide == .through)
+        #expect(group.spacingAfter == 0)
+        #expect(group.bottomInset(expanded: false) == 0)
+        #expect(group.bottomInset(expanded: true) == 12)
+        #expect(workspace.progressRows["message:second"]?.guide == .lastNote)
+        workspace.messages.append(try message("third"))
+        #expect(workspace.progressRows["message:second"]?.bottomInset(expanded: false) == 12)
+        #expect(workspace.progressRows["message:third"]?.guide == .lastNote)
+
+        workspace.messages.append(try message("answer", role: "final_answer", status: "completed"))
+        #expect(workspace.progressRows.isEmpty)
+        #expect(workspace.processRows["process:turn"]?.steps.map(\.id) == ["first", "a", "b", "second", "third"])
+        #expect(PadTimelineLayoutMetrics.noteWidth(lane: PadTimelineLayoutMetrics.laneWidth(viewportWidth: 393)) == 321)
+        #expect(PadTimelineLayoutMetrics.noteWidth(lane: 900) == MessageBubbleWidthPolicy.maximumProcessWidth - 24)
+    }
+
+    @Test func ordinaryMessagesBreakLiveSpacingAndAreNeverDecorated() throws {
+        let items = try [message("one"), message("answer", role: "final_answer"), message("two")]
+        let rows = PadProgressRow.layout(items.map { ConversationEntry(kind: .message($0)) })
+        #expect(rows["message:one"]?.spacingAfter == nil)
+        #expect(rows["message:one"]?.guide == .lastNote)
+        #expect(rows["message:answer"] == nil)
+        #expect(rows["message:two"]?.spacingAfter == nil)
     }
 
     @Test func finishingAnExpandedRunPreservesTheAnchorWithoutReopeningHistory() throws {

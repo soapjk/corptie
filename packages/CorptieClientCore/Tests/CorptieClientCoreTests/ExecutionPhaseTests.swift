@@ -328,6 +328,10 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertEqual(ExecutionToolLabel.summary(steps[2...], live: true, language: "zh", compact: true)?.title,
                        sections()[2].label?.title)
         XCTAssertEqual(ExecutionToolLabel.summary(steps[2...], live: false, language: "zh")?.title, "已调用工具 10 次")
+        let repeated = (0..<16).map { tool("read-\($0)", name: "Read") }
+        let readGroup = try XCTUnwrap(ExecutionToolLabel.summary(repeated[...], live: false, language: "zh", compact: true))
+        XCTAssertEqual(readGroup.title, "16 次工具调用")
+        XCTAssertEqual(readGroup.symbol, sections()[2].label?.symbol)
         let failed = [steps[2], tool("failure", name: "Read", state: .failed, result: "Missing file")]
         let failure = try XCTUnwrap(ExecutionToolLabel.summary(failed[...], live: false, language: "en", compact: true))
         XCTAssertTrue(failure.failed)
