@@ -344,7 +344,9 @@ test("Store refuses direct hot rebinding and rejects unknown path fields", async
 
 test("Windows migration binds one native choice, closes admission and resumes at the committed selector after a journal failure", async t => {
   const maintenance = new BackendRuntimeMaintenance();
-  let busy = true, sharing = true;
+  let busy = false, connectDuringInspection = false;
+  const workspace = { busy: true };
+  const cloudPeers = new Set();
   let bridge;
   const f = await fixture({windows:true, quiesce:async()=>{
     assert.equal(bridge.status().moving, true);
@@ -360,8 +362,11 @@ test("Windows migration binds one native choice, closes admission and resumes at
   });
   f.coordinator.requiresNativeSelection = true;
   await assert.rejects(f.coordinator.migrate(join(f.directory,"forged")),{code:"DATA_ROOT_LOCAL_REQUIRED"});
-  bridge = windowsDataRoot({coordinator:f.coordinator,maintenance,
-    blocked:()=>sharing,inspect:async()=>busy ? [{kind:"running",count:1}] : []});
+  bridge = windowsDataRoot({coordinator:f.coordinator,maintenance,workspace,cloudPeers,
+    inspect:async()=>{
+      if (connectDuringInspection) cloudPeers.add("phone");
+      return busy ? [{kind:"running",count:1}] : [];
+    }});
   assert.equal((await selectedWorkspaceLayout(f.directory)).dataRoot, f.sourceRoot);
   assert.equal((await bridge.command({action:"status"})).phase,"idle");
   await assert.rejects(bridge.command({action:"preview",path:f.sourceRoot}),{code:"DATA_ROOT_NESTED"});
@@ -373,8 +378,17 @@ test("Windows migration binds one native choice, closes admission and resumes at
   await assert.rejects(move(first.token),{code:"TARGET_CHANGED"});
   await assert.rejects(bridge.command({action:"move",token:second.token}),{code:"TARGET_CHANGED"});
   await assert.rejects(move(second.token),{code:"DATA_ROOT_MIGRATION_BUSY"});
-  sharing = false;
+  workspace.busy = false;
   await assert.rejects(move(second.token),{code:"TARGET_CHANGED"});
+  cloudPeers.add("phone");
+  await assert.rejects(move((await preview()).token),{code:"DATA_ROOT_MIGRATION_BUSY"});
+  cloudPeers.clear();
+  connectDuringInspection = true;
+  await assert.rejects(move((await preview()).token),{code:"DATA_ROOT_MIGRATION_BUSY"});
+  assert.equal(maintenance.active,false);
+  connectDuringInspection = false;
+  cloudPeers.clear();
+  busy = true;
   await assert.rejects(move((await preview()).token),{code:"DATA_ROOT_MIGRATION_BUSY"});
   assert.equal(maintenance.active,false);
   busy = false;

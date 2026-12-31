@@ -17,7 +17,7 @@ export interface Source extends Pick<Desktop, 'history' | 'quick' | 'receipt' | 
   sessions(cursor: string | null, archived?: boolean): Promise<Listing<Session>>
   search(q: string, cursor: string | null): Promise<Listing<Hit>>
   catalog(project: string | null, provider?: string): Promise<Catalog>
-  create(input: Draft): Promise<string>
+  create(input: Draft): ReturnType<Desktop['create']>
   management: Management
   host: Host
   open(id: string, emit: (value: Update) => void): Channel

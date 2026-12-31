@@ -1,39 +1,13 @@
 import { uiText } from '../../../bridge/locale'
 import { memo, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from 'react'
 import { ArrowUp, AtSign, CalendarClock, Check, CircleStop, ImagePlus, Scissors, Square, X } from 'lucide-react'
-import type { Feed, ImageDraft, Mention, Project, Session } from '../../../bridge/api'
+import type { Feed, ImageDraft, Project, Session } from '../../../bridge/api'
 import { cn, explain, IconButton, Modal, useLoad, Status } from '../../ui/common'
 import { ModelPicker } from './ModelPicker'
 import { kindNames, Mentions, UsageButton } from './ComposerOptions'
-import { VoiceRecorder, type Recording } from './VoiceRecorder'
+import { VoiceRecorder } from './VoiceRecorder'
+import { finishDraft, readDraft, save, subscribe, switchDraft, type Draft } from './composerDrafts'
 import type { Insert } from './MessageRow'
-
-type Draft = { text: string; files: File[]; mentions: Mention[]; voice?: Recording; runAt?: string; request?: string }
-const empty: Draft = { text: '', files: [], mentions: [] }
-const drafts = new Map<string, Draft>()
-const listeners = new Set<() => void>()
-function subscribe(fn: () => void) {
-  listeners.add(fn)
-  return () => { listeners.delete(fn) }
-}
-export function clearDrafts(scope?: string) {
-  if (!scope) drafts.clear()
-  else for (const key of drafts.keys()) if (key.startsWith(scope + '/')) drafts.delete(key)
-  for (const fn of listeners) fn()
-}
-// Seed only a newly acknowledged, device-scoped session in this renderer.
-// Only an explicit create-and-send intent can claim this exact, unchanged draft.
-export function seedDraft(key: string, text: string, files:File[]) {
-  if ((!text.trim() && !files.length) || drafts.has(key)) return false
-  save(key, { ...empty, text, files })
-  return true
-}
-function save(key: string, value: Draft) {
-  if (value.text || value.files.length || value.request || value.mentions.length || value.voice || value.runAt != null)
-    drafts.set(key, value)
-  else drafts.delete(key)
-  for (const fn of listeners) fn()
-}
 
 function readImage(file: File) {
   return new Promise<ImageDraft>((resolve, reject) => {
@@ -97,7 +71,7 @@ export function Composer({ floating, claimFirst, ref, feed, quick, demo, sent, p
 }) {
   const key = feed.sessionId
   const input = useRef<HTMLTextAreaElement>(null)
-  const draft = useSyncExternalStore(subscribe, () => drafts.get(key) ?? empty)
+  const draft = useSyncExternalStore(subscribe, () => readDraft(key))
   const { text, files, mentions, voice, request, runAt } = draft
   const [error, fail] = useState('')
   const [busy, setBusy] = useState(false)
@@ -112,11 +86,11 @@ export function Composer({ floating, claimFirst, ref, feed, quick, demo, sent, p
   const scheduled = runAt !== undefined
   const canMention = !floating && !locked && !scheduled && actions.mentions && mentions.length < 8
   function edit(patch: Partial<Draft>) {
-    const current = drafts.get(key) ?? empty
+    const current = readDraft(key)
     if (!current.request && !busy) save(key, { ...current, ...patch })
   }
   useImperativeHandle(ref, () => (value: string, quote: boolean, restored?: File[]) => {
-    const current = drafts.get(key) ?? empty
+    const current = readDraft(key)
     if (current.request || busy || recording || composing.current) { fail(uiText('请先结束当前输入或确认上一条消息的发送结果。', "Finish composing or confirm the previous delivery first.")); return }
     if (restored?.length) {
       if (!actions.images || current.runAt != null) { fail(uiText('当前发送方式不支持图片，原草稿已保留。', "This sending mode does not support images. Draft saved.")); return }
@@ -140,9 +114,7 @@ export function Composer({ floating, claimFirst, ref, feed, quick, demo, sent, p
     edit({ files: files.concat(incoming) })
   }
   function complete(id: string, accepted: boolean) {
-    const current = drafts.get(key)
-    if (current?.request !== id) return
-    save(key, accepted ? empty : { ...current, request: undefined })
+    if (!finishDraft(key, id, accepted)) return
     if (accepted && input.current) {
       fail(''); sent(); setSent(true)
       setTimeout(() => setSent(false), 1000)
@@ -150,7 +122,7 @@ export function Composer({ floating, claimFirst, ref, feed, quick, demo, sent, p
     }
   }
   async function send(value = text, confirmed = false) {
-    if (locked || composing.current || (!value.trim() && !files.length && !voice) || drafts.get(key)?.request) return
+    if (locked || composing.current || (!value.trim() && !files.length && !voice) || readDraft(key) !== draft) return
     const command = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(value.trim())
     if (command && !demo) {
       if (floating) { fail(uiText('请在主窗口确认斜杠命令。', "Confirm slash commands in the main window.")); return }
@@ -169,7 +141,7 @@ export function Composer({ floating, claimFirst, ref, feed, quick, demo, sent, p
     setBusy(true); fail('')
     try {
       const images = await Promise.all(files.map(readImage))
-      if (drafts.get(key)?.request !== requestId) return
+      if (readDraft(key).request !== requestId) return
       if (command && confirmed && !demo) {
         await window.desktop.sessionAction(sessionId, { op: 'slash', name: command[1].toLowerCase(), arguments: command[2] ?? '', confirmed: true, requestId })
       } else await window.desktop.command(sessionId, { op: 'send', requestId, text: value, images,
@@ -211,6 +183,14 @@ export function Composer({ floating, claimFirst, ref, feed, quick, demo, sent, p
       run={() => { confirmSlash(undefined); void send(slash.text, true) }}/>}
     {(error || (request && !busy)) && <div className="warning" role="alert">{error || uiText('发送结果待确认。', "Delivery unconfirmed.")}
       {request && <button disabled={busy} onClick={lookup}>{uiText("查询回执", "Check receipt")}</button>}</div>}
+    {!!draft.waiting?.length && <div className="warning" role="status">
+      {uiText('另有 ' + draft.waiting.length + ' 份草稿未发送。', draft.waiting.length === 1 ?
+        'You have another unsent draft.' : 'You have ' + draft.waiting.length + ' other unsent drafts.')}
+      <button type="button" disabled={busy || !!request || recording || !!slash} onClick={() => {
+        if (composing.current) return
+        show(undefined); fail(''); switchDraft(key); input.current?.focus()
+      }}>{uiText('切换草稿', 'Switch draft')}</button>
+    </div>}
     {!actions.send && !active && live && <div className="muted">{uiText("此设备当前不允许发送消息", "Messaging is disabled on this device")}</div>}
     {!floating && quick.length > 0 && <div className="quick">{quick.map((s, i) => <button key={i}
       disabled={locked || !!text || !!files.length || !!voice || scheduled || !!mentions.length}

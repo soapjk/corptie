@@ -9,9 +9,11 @@ export type AccountDevice = {
   lastSeenAt: string
 }
 export type ProfileEdit = { name: string; picture: string }
+export type LogoutImpact = { affected: number; draftRevision: string }
 export type AccountAction =
   | { op: 'restore' | 'login' }
-  | { op: 'logout' | 'recover'; revision: string }
+  | { op: 'recover'; revision: string }
+  | { op: 'logout'; revision: string; draftRevision: string }
   | { op: 'edit'; revision: string; edit: ProfileEdit }
   | { op: 'revoke'; revision: string; id: string }
 export type Account = {

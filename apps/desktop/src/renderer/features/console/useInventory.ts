@@ -30,7 +30,7 @@ type Row = { id: string }
 export function useInventory<T extends Row>(devices: Device[], revision: number,
   read: (d: Device, cursor: string | null) => Promise<Listing<T>>, enabled = true, live: boolean | 'roles' = true) {
   const [pages, set] = useState<Map<string, Page<T>>>(new Map())
-  const requests = useRef(new Map<string, symbol>())
+  const requests = useRef(new Map<string, Pick<Device, 'name' | 'deviceIcon'>>())
   const pending = useRef(new Set<string>())
   const dirty = useRef(new Set<string>())
   const write = useCallback((scope: string, transform: (prev: Page<T>) => Page<T>) => {
@@ -38,7 +38,7 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
   }, [])
   const fetch = useCallback(async (device: Device) => {
     const { scope } = device
-    const token = Symbol()
+    const token = { name: device.name, deviceIcon: device.deviceIcon }
     requests.current.set(scope, token)
     pending.current.add(scope)
     write(scope, prev => ({ ...prev, busy: true, error: undefined }))
@@ -82,8 +82,11 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
       dirty.current.delete(scope)
     }
     set(prev => [...prev.keys()].some(k => !keep.has(k)) ? new Map([...prev].filter(([k]) => keep.has(k))) : prev)
-    if (enabled) for (const d of devices)
-      if (last.current !== revision || !requests.current.has(d.scope)) void fetch(d)
+    if (enabled) for (const d of devices) {
+      const previous = requests.current.get(d.scope)
+      if (last.current !== revision || !previous || previous.name !== d.name || previous.deviceIcon !== d.deviceIcon)
+        void fetch(d)
+    }
     last.current = revision
   }, [devices, revision, enabled, fetch])
   useEffect(() => {

@@ -48,15 +48,30 @@ export async function startWindowsWorkspaceHost({ directory, gateway, shutdown, 
   const httpServer = workspaceHttp(gateway);
   const clients = new Set();
   let stopped = false;
+  // Only authenticated workspace channels and operations block a data move.
+  // Health checks and the resident listener remain available during maintenance.
+  let active = 0;
+  function enter() {
+    if (stopped) throw denied();
+    if (gateway.maintenance?.active) throw deviceError("BACKEND_MAINTENANCE", 503);
+    active++;
+  }
+  async function run(operation) {
+    enter();
+    try { return await operation(); }
+    finally { active--; }
+  }
   // Serialize control operations only. No request/stream/heartbeat queues here.
   let controls = Promise.resolve();
   function control(operation) {
-    const current = controls.then(() => {
-      if (stopped) throw denied();
-      return operation();
+    return run(() => {
+      const current = controls.then(() => {
+        if (stopped) throw denied();
+        return operation();
+      });
+      controls = current.catch(() => {});
+      return current;
     });
-    controls = current.catch(() => {});
-    return current;
   }
   const server = net.createServer(socket => {
     clients.add(socket);
@@ -75,7 +90,9 @@ export async function startWindowsWorkspaceHost({ directory, gateway, shutdown, 
     const { action, input, local } = request;
     const target = request.protocol === windowsHostSubsystem && request.serverId === serverId;
     if (action === "workspace") {
-      if (!target) return socket.destroy();
+      if (!target || socket.destroyed) return socket.destroy();
+      enter();
+      socket.once("close", () => { active--; });
       httpServer.emit("connection", socket);
       socket.resume();
       return;
@@ -100,7 +117,7 @@ export async function startWindowsWorkspaceHost({ directory, gateway, shutdown, 
         if (!target || !windowsControlActions.has(action) || input?.action !== action) throw denied();
         if (action === "enroll") body = await control(() => hostRelay.enroll(input));
         else if (action === "redeem") body = await control(() => hostRelay.redeem(input));
-        else body = await hostRelay.target(action, input);
+        else body = await run(() => hostRelay.target(action, input));
       }
       socket.end(JSON.stringify(action === "health" && !local ? body : { status: 200, body }) + "\n");
     } catch (error) {
@@ -127,6 +144,7 @@ export async function startWindowsWorkspaceHost({ directory, gateway, shutdown, 
     throw error;
   }
   return {
+    get busy() { return active > 0; },
     manage: request => control(() => workspaceControl(authority, hostRelay, request)),
     close() {
       if (!server.listening) return;

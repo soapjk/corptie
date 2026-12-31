@@ -37,7 +37,7 @@ import { ballRegion, ballSize, compactBounds, dockBounds, expandBounds, fitBound
 import { Hub } from './hub'
 import { DeviceDirectory } from './directory'
 import { rawID, scoped, scopeOf } from '../bridge/devices'
-import { accountAction, cloudUpdateIssue } from './account'
+import { accountAction, cloudDraftImpact, cloudUpdateIssue } from './account'
 import { cloudAccount } from './cloud'
 import { profileImage } from './profileImage'
 import type { Source } from './host'
@@ -48,6 +48,7 @@ const local: WindowsHost | undefined = process.platform === 'win32' && app.isPac
   broadcast({kind:'cloudSharingChanged'})
   if (directory && local?.cloud) {
     directory.setCloud(local.cloud.hosts)
+    updateFloating()
     broadcast({kind:'directoryChanged'})
   }
 }) : undefined
@@ -69,7 +70,7 @@ const previewFrame = `<!doctype html><meta charset="utf-8"><script>
 </script>`
 let windowsShell:WindowsShell | undefined
 const windowIcon = join(__dirname, 'ui', 'icon.png')
-const windows = new Map<number, { win: BrowserWindow; key: string | null; paused?: boolean; label?: Boot['label'] }>()
+const windows = new Map<number, { win: BrowserWindow; key: string | null; drafts:Set<string>; paused?: boolean; label?: Boot['label'] }>()
 const compactWindows = new Map<BrowserWindow,{bounds:Electron.Rectangle; pinned:boolean; maximized:boolean}>()
 function expandWindow(win:BrowserWindow) {
   const state = compactWindows.get(win)
@@ -131,7 +132,10 @@ function makeDirectory(source: Source) {
   }, scope => {
     windowsShell?.forget(scope)
     broadcast({ kind:'authorizationRemoved', scope })
-    for (const { key, win } of windows.values()) if (key && scopeOf(key) === scope) win.destroy()
+    for (const { key, win, drafts } of windows.values()) {
+      for (const id of drafts) if (scopeOf(id) === scope) drafts.delete(id)
+      if (key && scopeOf(key) === scope) win.destroy()
+    }
   }, (scope, denied, changes) => {
     for (const [reader, window] of windows) {
       if (!window.key) post(reader, denied ? { kind: 'directoryChanged' } : { kind: 'inventoryChanged', scope, changes })
@@ -189,7 +193,8 @@ function openWindow(key: string | null, label?: Boot['label']) {
   })
   const contents = win.webContents
   const reader = contents.id
-  windows.set(reader, { win, key, label })
+  const drafts = new Set<string>()
+  windows.set(reader, { win, key, label, drafts })
   if (key && !isAssistant(key)) floatingChanged(key, true)
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', e => e.preventDefault())
@@ -197,10 +202,10 @@ function openWindow(key: string | null, label?: Boot['label']) {
     if (!e.isMainFrame && e.url !== previewURL) e.preventDefault()
   })
   contents.on('will-attach-webview', e => e.preventDefault())
-  contents.on('render-process-gone', () => directory.release(reader))
+  contents.on('render-process-gone', () => { drafts.clear(); directory.release(reader) })
   // Loading an embedded document must leave the window's session subscriptions intact.
   contents.on('did-start-navigation', e => {
-    if (e.isMainFrame && !e.isSameDocument) directory.release(reader)
+    if (e.isMainFrame && !e.isSameDocument) { drafts.clear(); directory.release(reader) }
   })
   win.on('close', event => {
     placement.remember(key, compactWindows.get(win)?.bounds ?? win.getNormalBounds())
@@ -241,7 +246,7 @@ const create = z.strictObject({ parentLogicalSessionId:id.optional(), discussion
   requestId: request })
 type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
 type Operation = Exclude<keyof Desktop, 'onEvent'>
-const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command','recordInteraction',
+const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','draftState','history','quick','composer','command','recordInteraction',
   'messageAction','contextAction','sessionAction','changeSession','changeAbility','inspect','folder','sessionFile','files','usage','abilities','prepareVoice','media','receipt','float','floatingState','mute','completionSound'])
 const targeted = new Set<Operation>(['collaboration','localProject','projectDirectory','projectAction','projects','sessions','search','catalog','discussionCatalog','create','engines','tokenUsage'])
 const management = new Set<Operation>(['ssh','preferences','health','control','schedule','automation','automationAction','inventory','syncTree','repository',
@@ -257,13 +262,15 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
       if (!['boot','windowAction','copy'].includes(op) &&
           !(op==='preferences' && raw[0]===scopeOf(target.key!) && raw[1]?.op==='localAssistant')) throw Error('DENIED')
       if (op==='windowAction' && !['minimize','maximize','close'].includes(raw[0])) throw Error('DENIED')
-    } else if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'command', 'recordInteraction', 'media', 'sessionFile', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
+    } else if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'draftState', 'command', 'recordInteraction', 'media', 'sessionFile', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
       throw new Error('DENIED')
     if (target.key && threads.has(op) && raw[0] !== target.key) throw new Error('DENIED')
     const original = directory
     let hub = original.primary
     const first = raw[0]
-    if (threads.has(op)) {
+    // Draft presence is window-local even if its scope is offline or filtered out.
+    const routedThread = threads.has(op) && op !== 'draftState'
+    if (routedThread) {
       if (typeof first !== 'string') throw new Error('INVALID_INPUT')
       if (first.includes('/')) {
         if (!z.uuid().safeParse(scopeOf(first)).success) throw new Error('INVALID_INPUT')
@@ -273,7 +280,7 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     }
     const args = schema.safeParse(raw)
     if (!args.success) throw new Error('INVALID_INPUT')
-    const bound = targeted.has(op) || management.has(op) || threads.has(op)
+    const bound = targeted.has(op) || management.has(op) || routedThread
     if (targeted.has(op) || management.has(op)) {
       const requested = targeted.has(op) ? raw.at(-1) : first
       hub = original.resolve(requested ?? original.primary.source.host.scope)
@@ -301,7 +308,7 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
         const offline = ['HOST_UNREACHABLE','HOST_UNAVAILABLE'].includes(code) ||
           ['ECONNREFUSED','ENETUNREACH','EHOSTUNREACH','ENOTFOUND'].includes((e as NodeJS.ErrnoException)?.code ?? '')
         if (denied || offline) {
-          original.unavailable(host.scope, denied ? 'authorization' : 'discovery')
+          original.unavailable(host.scope, denied ? 'authorization' : 'discovery', hub)
           updateFloating()
           broadcast({ kind: 'directoryChanged' })
         }
@@ -411,8 +418,11 @@ register('boot', z.tuple([]), ({ key, label, hub, win }) => ({
   compact:compactWindows.has(win), pinned:compactWindows.get(win)?.pinned ?? win.isAlwaysOnTop(), host: key && !isAssistant(key) ? directory.resolve(scopeOf(key), true).source.host : hub.source.host,
   assistant:isAssistant(key), floating: key, label, platform: process.platform, runtime: { version: app.getVersion(), buildId:local?.buildId, baseline: baseline && !key && !!local,
     mode: local ? 'windows-host' : hub.source.host.demo ? 'preview' : 'paired' } }))
+const logoutImpact = () => cloudDraftImpact(windows, scope => directory.isCloud(scope))
+register('logoutImpact', z.tuple([]), logoutImpact)
 register('account', z.tuple([accountAction]), async ({ win }, action) => {
-  account ??= cloudAccount(win, testing, { home, partition: uiPartition, overlay: windowOverlay })
+  account ??= cloudAccount(win, testing, { home, partition: uiPartition, overlay: windowOverlay },
+    logoutImpact, () => local?.cloud?.close())
   const state = await account.perform(action)
   if (local?.cloud && state.issue !== 'offline' && state.issue !== 'updateClient' && state.issue !== 'updateCloud') {
     await local.cloud.account(account.cloudSession, account.accountID,
@@ -457,9 +467,22 @@ register('collaboration',z.tuple([collaborationOperation,z.uuid()]),({hub},input
     throw Error('LOCAL_USER_REQUIRED')
   return readCollaboration(local.connection,input)
 })
+const draftKey = z.string().max(549).refine(key => key.includes('/') &&
+  z.uuid().safeParse(scopeOf(key)).success && id.safeParse(rawID(key)).success)
+register('draftState', z.tuple([draftKey,z.boolean()]), ({reader}, key, present) => {
+  if (!directory.hasScope(scopeOf(key))) return
+  const drafts = windows.get(reader)!.drafts
+  if (present) drafts.add(key)
+  else drafts.delete(key)
+})
 register('projectAction',z.tuple([id,projectOperation,z.uuid()]),async ({hub,win},project,input,scope)=>{
   if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
-  const result = await hub.source.projectAction(project,input,()=>!win.isDestroyed() && directory.resolve(scope) === hub)
+  const result = await hub.source.projectAction(project,input,()=>!win.isDestroyed() && directory.resolve(scope) === hub,
+    session => {
+      const key = scoped(scope, session)
+      for (const window of windows.values()) if (window.drafts.has(key)) return true
+      return false
+    })
   if (result.kind === 'saved' || result.kind === 'deleted' || result.kind === 'progress' && result.receipt.finished)
     broadcast({kind:'inventoryChanged',scope})
   return result

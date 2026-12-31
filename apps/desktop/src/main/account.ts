@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import type { Account, AccountAction, ProfileEdit } from '../bridge/account'
+import type { Account, AccountAction, LogoutImpact, ProfileEdit } from '../bridge/account'
+import { scopeOf } from '../bridge/devices'
 
 export const cloudOrigin = 'https://corptie.llmay.cn'
 
@@ -30,7 +31,8 @@ export function thumbnail(value: string) {
 const revision = z.uuid()
 export const accountAction = z.discriminatedUnion('op', [
   z.strictObject({ op: z.enum(['restore','login']) }),
-  z.strictObject({ op: z.enum(['logout','recover']), revision }),
+  z.strictObject({ op: z.literal('recover'), revision }),
+  z.strictObject({ op: z.literal('logout'), revision, draftRevision: z.hash('sha256') }),
   z.strictObject({ op: z.literal('revoke'), revision, id: z.uuid() }),
   z.strictObject({ op: z.literal('edit'), revision, edit: z.strictObject({
     name: z.string().trim().min(1).refine(v => [...v].length <= 100 && !/[\p{Cc}\u2028\u2029]/u.test(v)),
@@ -51,13 +53,24 @@ function profile(value: User) {
     picture: value.image && (publicPicture(value.image) || thumbnail(value.image)) ? value.image : '' }
 }
 
-export function onlineAccountHosts<T extends {
-  id:string; accountId:string; revokedAt:string | null; hostOnline?:boolean; relay?:z.infer<typeof relayAccess>
+// Presence may change while the same account grant remains valid.
+export function authorizedAccountHosts<T extends {
+  id:string; accountId:string; revokedAt:string | null; relay?:z.infer<typeof relayAccess>
 }>(devices: T[], owner: string, id: string) {
   const current = devices.find(d => d.id === id && d.accountId === owner && !d.revokedAt)
   if (!current?.relay?.host) throw Error('ACCOUNT_EXPIRED')
   return devices.filter(d => d.accountId === owner && d.id !== id && !d.revokedAt &&
-    d.hostOnline !== false && d.relay?.host && current.relay?.client?.includes(d.relay.host))
+    d.relay?.host && current.relay?.client?.includes(d.relay.host))
+}
+
+// The same session can have unsent content in multiple windows. Include
+// suspended and filtered-out Cloud scopes, but never local or LAN drafts.
+export function cloudDraftImpact(windows: ReadonlyMap<number, { drafts: ReadonlySet<string> }>,
+  isCloud: (scope: string) => boolean): LogoutImpact {
+  const keys: string[] = []
+  for (const [reader, {drafts}] of windows)
+    for (const key of drafts) if (isCloud(scopeOf(key))) keys.push(reader + '/' + key)
+  return { affected: keys.length, draftRevision: createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex') }
 }
 
 // Only the trusted main process supplies this transport. The device login is
@@ -71,6 +84,7 @@ export interface AccountTransport {
   recover?(): Promise<void>
   edit(subject: string, edit: ProfileEdit, changed: boolean): Promise<ProfileEdit | void>
   revoke(id: string): Promise<unknown>
+  logoutImpact(): LogoutImpact
   signOut(): Promise<void>
 }
 
@@ -115,6 +129,8 @@ export class AccountStore {
   async perform(input: AccountAction): Promise<Account> {
     if (this.busy) throw new Error('ACCOUNT_BUSY')
     if ('revision' in input && input.revision !== this.state.revision) throw new Error('ACCOUNT_CHANGED')
+    if (input.op === 'logout' && this.transport.logoutImpact().draftRevision !== input.draftRevision)
+      throw new Error('CLOUD_DRAFTS_CHANGED')
     this.busy = true
     try {
       let confirmed: ProfileEdit | undefined

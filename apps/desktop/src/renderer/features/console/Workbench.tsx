@@ -6,7 +6,7 @@ import { ChevronRight, Plus, Search, X, FolderPlus } from 'lucide-react'
 import type { Draft, Hit, Host, Project, Session, SessionChange } from '../../../bridge/api'
 import { cn, explain, IconButton, Modal, Status } from '../../ui/common'
 import { Conversation } from '../conversation/Conversation'
-import { seedDraft } from '../conversation/Composer'
+import { seedDraft } from '../conversation/composerDrafts'
 import type { Creation } from '../../../client/creation'
 import { Create, Find, NewProject, type PendingProject } from './Dialogs'
 import { NotificationButton, useOperationResult } from '../../app/Notifications'
@@ -27,7 +27,7 @@ const api = window.desktop
 const chat: Project = { id: '', name: uiText('聊天', "Chat") }
 export type Navigation = { collaboration?:boolean; id?: string; query?: boolean; archive?: boolean; token: number }
 export function Workbench({ host, navigation, account }: { host: Host; navigation?: Navigation; account: () => void }) {
-  const { active, revision, directory, busy: discovering } = useDevices()
+  const { active, selected: selectedDevices, revision, directory, busy: discovering } = useDevices()
   const { folded, restore } = useSidebar()
   const [archive, setArchive] = useState(false)
   const projects = useInventory<Project>(active, revision, readProjects)
@@ -65,7 +65,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const [management,manage] = useState<{initial?:string;archive?:Session}>()
   const [newProject, showProject] = useState(false)
   const [pendingProject, rememberProject] = useState<PendingProject>()
-  const projectHosts = active.filter(d => d.kind === 'direct' && d.online && !d.demo && !d.readOnly && (d.local || d.projectCreation))
+  const projectHosts = active.filter(d => !d.demo && !d.readOnly && (d.local || d.projectCreation))
   const openProject = useCallback(() => showProject(true), [])
   const [chatPicker, pickDevice] = useState(false)
   const [anchor, setAnchor] = useState<{ session: string; id: string; nonce: number }>()
@@ -76,10 +76,11 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const owner = (id: string) => routes.get(scopeOf(id))
   const manageable = useMemo(()=>projects.items.filter(p=>{
     const d = routes.get(scopeOf(p.id))
-    return d?.kind === 'direct' && d.online && d.projectManagement && !d.readOnly
+    return d?.projectManagement && !d.demo && !d.readOnly
   }),[projects.items,routes])
   const selected = selection && owner(selection.id) ? selection : undefined
-  const current = selected ? sessions.items.find(s => s.id === selected.id) ?? selected :
+  const offline = selection && !selected && selectedDevices.find(d => d.scope === scopeOf(selection.id) && !d.online)
+  const current = offline ? undefined : selected ? sessions.items.find(s => s.id === selected.id) ?? selected :
     sessions.items.find(row => !row.summaryOnly)
   const device = current && owner(current.id)
   const project = current?.projectId ? projects.items.find(p => p.id === current.projectId) : undefined
@@ -231,22 +232,37 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     setCreation(undefined)
     notify({ phase: 'busy', text: uiText('正在创建「', "Creating 「") + input.title + '」' })
     try {
-      const raw = await api.create(draft, scope)
+      const { sessionId: raw, created } = await api.create(draft, scope)
       if (attempt.current !== pending) return
       const id = scoped(scope, raw)
-      const seeded = seedDraft(id, message, files)
+      const follow = version === navVersion.current
+      const result = seedDraft(id, message, files, { created, sendFirst, follow })
       attempt.current = null
       const createdAt = new Date().toISOString()
-      const item = sessionRow(creatingOn, { id: raw, parentLogicalSessionId:input.parentLogicalSessionId, title: input.title, projectId: input.projectId, roleId: input.agentId,
-        sessionKind: input.discussion ? 'projectChat' : input.projectId ? 'worker' : 'assistantChat', updatedAt: createdAt, sortAt: createdAt })
+      const existing = !created ? sessions.items.find(s => s.id === id) : undefined
+      const item = existing ?? sessionRow(creatingOn, { id: raw, parentLogicalSessionId:input.parentLogicalSessionId, title: input.title, projectId: input.projectId,
+        roleId: created ? input.agentId : undefined, sessionKind: input.discussion ? 'projectChat' : input.projectId ? 'worker' : 'assistantChat',
+        updatedAt: created ? createdAt : undefined, sortAt: created ? createdAt : undefined })
       sessions.include(item)
       sessions.reload(creatingOn)
-      if (version === navVersion.current) {
+      firstMessage.current = null
+      if (follow) {
         setArchive(false)
         choose(item)
-        if (seeded && sendFirst) firstMessage.current = { id, text: message, files:new WeakRef(files), navigation: navVersion.current, expires: Date.now() + 30000 }
+        if (result === 'send') firstMessage.current = { id, text: message, files:new WeakRef(files), navigation: navVersion.current, expires: Date.now() + 30000 }
       }
-      notify({ phase: 'success', text: uiText('已创建「', "Created 「") + input.title + '」' })
+      if (result === 'conflict') {
+        notify({ phase: 'error', text: uiText('已有草稿，新内容未发送。可在该会话输入框上方切换草稿。',
+          'An existing draft was kept. Your new message was not sent. Switch drafts above the message box.') })
+      } else if (!created) {
+        notify({ phase: 'success', text: result === 'empty' ? uiText('项目已有讨论。', 'This project already has a discussion.') :
+          uiText('项目已有讨论。新内容已存为草稿，请核对原角色和引擎后发送。',
+            'This discussion already exists. Review its role and provider before sending the saved draft.') })
+      } else {
+        const held = sendFirst && result === 'draft'
+        notify({ phase: 'success', text: uiText('已创建「', "Created 「") + input.title + '」' +
+          (held ? uiText('。已切换目标，消息留在新会话草稿中，尚未发送。', ' You switched away. The message is saved as an unsent draft.') : '') })
+      }
     } catch (e) {
       notify({ phase: 'error', text: '「' + input.title + '」' + explain(e) })
     }
@@ -375,10 +391,13 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           summary.sessionPurpose!=='coordinationShadow' && !summary.shadowOwnerSessionId && owner(summary.id)?.sessionCleanup &&
           manageable.some(p=>p.id===summary.projectId) &&
           <button disabled={creating} onClick={()=>manage({initial:summary.projectId!,archive:summary})}>{uiText("删除预检", "Review deletion")}</button>}
+      </div> : offline ? <div className="empty" role="status">
+        <h2>{offline.name} · {uiText('设备已离线', 'Device offline')}</h2>
+        <p>{uiText('连接恢复后将返回此会话。', 'This conversation will reopen when the device reconnects.')}</p>
       </div> : current?.summaryOnly ? <div className="empty archive-preview">
         <h2>{current.title}</h2><span>{current.device?.name} {uiText("· 只读", "· Read only")}</span><p>{current.deletionStatus === 'delete_failed' ? uiText('上次删除未完成，请在主机的会话列表中重新检查。', 'Deletion did not finish. Check the session list on the host.') : current.summary || current.updatedAt}</p>
       </div> : current && device && device.messages !== false && !device.readOnly ? <Conversation key={current.id + '/' + reload}
-          chooseContext={device.kind === 'direct' && device.inspectorWrite ? choose : undefined}
+          chooseContext={device.inspectorWrite ? choose : undefined}
           item={current} menu={menu} claimFirst={claimFirst} updateRow={sessions.patch} openFloating={openFloating === current.id} floatingDone={floatingDone}
           project={currentProject} {...onDevice} anchor={anchor?.session === current.id ? anchor : undefined}
           demo={device.demo} nativeNotifications={!!host.local} localWorkspaceRecovery={!!device.local && !!device.localWorkspaceRecovery}

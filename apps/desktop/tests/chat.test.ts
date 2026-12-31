@@ -167,6 +167,30 @@ test('paired decisions, schedule, mentions, media and voice stay scoped to the a
   assert.ok(!JSON.stringify(writes.at(-1)).includes('dataBase64'))
 })
 
+test('opening a project discussion preserves the created flag and never submits a message', async () => {
+  const draft = { discussion:true as const,requestId:'discuss',projectId:'work:p',agentId:'role',providerId:'p',title:'Discuss' }
+  let created: boolean | undefined = false
+  let writes = 0
+  const connection = {
+    origin:'https://192.168.0.1',
+    async call(path:string,body?:Record<string,unknown>) {
+      if (path==='capabilities') return {service:'corptie',inventoryLists:true,workerSessionManagement:true,projectDiscussion:true}
+      assert.equal(path,'projects/work%3Ap/discussion')
+      assert.deepEqual(body,{requestId:'discuss',agentId:'role',providerId:'p'})
+      writes++
+      return {requestId:'discuss',kind:'open_project_discussion',status:'completed',
+        discussionResult:{projectId:'work:p',sessionId:'session:discussion',created}}
+    }
+  } as unknown as Connection
+  const source = await Remote.create(connection)
+  assert.deepEqual(await source.create(draft),{sessionId:'session:discussion',created:false})
+  created = true
+  assert.deepEqual(await source.create(draft),{sessionId:'session:discussion',created:true})
+  created = undefined
+  await assert.rejects(source.create(draft),/CREATION_UNCERTAIN/)
+  assert.equal(writes,3)
+})
+
 test('worker creation keeps the original runtime key and rejects a conflicting logical owner', async () => {
   const draft = { requestId: 'request-1', agentId: 'role', providerId: 'p', title: 'Demo', projectId: 'work:p', sandbox: 'danger-full-access' as const }
   const workerSessionId = 'session:worker'
@@ -194,7 +218,7 @@ test('worker creation keeps the original runtime key and rejects a conflicting l
   } as unknown as Connection
   const source = await Remote.create(connection)
   assert.equal((await source.catalog(draft.projectId)).agents[0].id, draft.agentId)
-  assert.equal(await source.create(draft), sessionId)
+  assert.deepEqual(await source.create(draft), { sessionId, created: true })
   const { items } = await source.sessions(null)
   assert.deepEqual(items.map(row => row.id), [sessionId, 'session:shadow', 'session:delegated'])
   assert.equal(items[1].logicalSessionId, 'logical:shadow')
@@ -257,7 +281,7 @@ test('session changes verify advertised ownership and receipt, inspector and quo
   assert.equal(quota.windows[0].usedPercent, 0)
   assert.ok(!JSON.stringify([details, quota]).includes('hidden-scope'))
   const id = await source.create({ projectId:null, title:'New', agentId:'a', providerId:'p', requestId:'new-chat', sandbox:'read-only' })
-  assert.equal(id, 'new')
+  assert.deepEqual(id, { sessionId: 'new', created: true })
 })
 
 test('window restore keeps windows visible after a monitor disappears', () => {

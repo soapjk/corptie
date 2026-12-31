@@ -26,6 +26,7 @@ export function ProjectSettings({projects,devices,initial,archive,close,refresh}
         <button onClick={()=>ask(false)}>{uiText("继续编辑", "Keep editing")}</button><button onClick={close}>{uiText("放弃修改", "Discard changes")}</button>
       </footer></section>}
       {!archive && <label>{uiText("项目与设备", "Project and device")}<select value={id} disabled={busy || dirty} onChange={e=>select(e.target.value)}>
+        {!current && <option value={id} disabled>{uiText('原项目已不可用', 'Original project unavailable')}</option>}
         {projects.map(p=><option key={p.id} value={p.id}>{p.name} · {p.device?.name || devices.find(d=>d.scope===scopeOf(p.id))?.name}</option>)}
       </select></label>}
       {current && device ? <ProjectDetail key={current.id} device={device} project={current} archive={archive}
@@ -165,7 +166,9 @@ function Cleanup({archive,label,call,run}:{archive?:Session;label:string;call:(o
         onClick={()=>{const next=new Set(ids);if(!next.delete(row.logicalSessionId)) next.add(row.logicalSessionId);choose(next)}}>
         {ids.has(row.logicalSessionId)?uiText('已选 · ', "Selected · "):''}{row.title || row.logicalSessionId}
       </button>
-      <small>{row.logicalSessionId} · {row.pinned?uiText('已置顶，保留', "Pinned, retained"):row.reason || uiText('可选，主机将在执行前复核', "Eligible, subject to a final host check")}</small>
+      <small>{row.logicalSessionId} · {row.pinned?uiText('已置顶，保留', "Pinned, retained"):
+        row.reason==='SESSION_HAS_LOCAL_DRAFT' ? uiText('有未发送的草稿，保留', "Unsent draft, retained") :
+        row.reason || uiText('可选，主机将在执行前复核', "Eligible, subject to a final host check")}</small>
     </section>)}
     {review ? <>
       <p className="warning">{uiText("将永久删除选中的", "Permanently delete ")} {selected.length} {uiText("个会话及其执行记录，并按主机策略处理关联文件和专用工作树。无法撤销。", " sessions and their execution records. The host will handle related files and dedicated worktrees. This cannot be undone.")}</p>

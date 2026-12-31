@@ -6,9 +6,10 @@ import { z } from 'zod'
 import { includes, normalize, type Device, type Directory, type Selection } from '../bridge/devices'
 import type { Source } from './host'
 import type { Hub } from './hub'
+import type { CloudHost } from './cloudRoutes'
 import { Remote } from './remote'
 
-type Route = { cloud?: boolean; id: string; hub: Hub; kind: Device['kind']; deferred?: boolean; events?: AbortController }
+type Route = { cloud?: boolean; suspended?: boolean; id: string; hub: Hub; kind: Device['kind']; deferred?: boolean; events?: AbortController }
 
 export class DeviceDirectory {
   readonly primary: Hub
@@ -77,9 +78,12 @@ export class DeviceDirectory {
     route.hub.releaseAll()
     if (revoked) this.removed(host.scope)
   }
-  unavailable(scope: string, cause: 'authorization' | 'discovery') {
+  hasScope(scope: string) { return this.routes.has(scope) }
+  isCloud(scope: string) { return this.routes.get(scope)?.cloud === true }
+  unavailable(scope: string, cause: 'authorization' | 'discovery', origin?: Hub) {
     const route = this.routes.get(scope)
-    if (!route) return
+    // A late failure from a retired transport must not revoke its replacement.
+    if (!route || (origin && (route.hub !== origin || route.suspended))) return
     if (route.hub === this.primary) {
       this.complete = false
       this.error = cause
@@ -90,25 +94,35 @@ export class DeviceDirectory {
     else this.offline(route, cause === 'authorization')
   }
 
-  private drop(scope: string) {
+  private drop(scope: string, retainScope = false) {
     const route = this.routes.get(scope)
     if (!route) return
+    route.hub.source.host.online = false
     route.events?.abort()
     this.routes.delete(scope)
-    this.removed(scope)
+    if (!retainScope) this.removed(scope)
     route.hub.close()
   }
 
-  setCloud(hosts: Remote[]) {
+  setCloud(hosts: CloudHost[]) {
     if (this.closed || !this.primary.source.host.local) return
-    const next = new Map(hosts.map(source => [source.serverID, source]))
+    const next = new Map(hosts.map(host => [host.source.serverID, host]))
     for (const [scope, route] of this.routes) {
       if (route.hub === this.primary) continue
-      if (route.cloud ? next.get(route.id) !== route.hub.source : next.has(route.id)) this.drop(scope)
+      const replacement = next.get(route.id)
+      if (!route.cloud) {
+        if (replacement) this.drop(scope)
+      } else if (replacement?.source !== route.hub.source) {
+        this.drop(scope, !!route.suspended && replacement?.source.host.scope === scope)
+      } else if (replacement.suspended && !route.suspended) {
+        route.suspended = true
+        this.offline(route)
+        route.hub.source.close()
+      }
     }
-    for (const source of hosts) {
+    for (const {source, suspended} of hosts) {
       const id = source.serverID
-      if (!id || (this.primary.source instanceof Remote && id === this.primary.source.serverID) || this.routes.has(source.host.scope)) continue
+      if (suspended || !id || (this.primary.source instanceof Remote && id === this.primary.source.serverID) || this.routes.has(source.host.scope)) continue
       this.routes.set(source.host.scope, {cloud:true, id, kind:'workspace', hub:this.make(source)})
     }
     this.syncSubscriptions()
@@ -159,17 +173,18 @@ export class DeviceDirectory {
 
   private ids() { return [...this.routes.values()].map(row => row.id) }
   private async probe(refresh: boolean) {
-    const routes = [...this.routes.values()].filter(({ id, hub, kind }) =>
-      kind !== 'projects' && kind !== 'demo' && (this.complete || hub === this.primary || kind === 'direct') &&
+    const routes = [...this.routes.values()].filter(({ id, hub, kind, suspended }) =>
+      !suspended && kind !== 'projects' && kind !== 'demo' && (this.complete || hub === this.primary || kind === 'direct') &&
       includes(this.selection, id) && (refresh || !hub.source.host.online))
     const worker = async () => {
       while (!this.closed && routes.length) {
         const route = routes.shift()!
         const { hub } = route
-        if (!(hub.source instanceof Remote)) continue
+        if (route.suspended || !(hub.source instanceof Remote)) continue
         try {
           await hub.source.refreshHealth()
           if (this.routes.get(hub.source.host.scope) !== route) continue
+          if (route.suspended) { hub.source.host.online = false; continue }
           route.deferred = false
           if (hub.source.host.readOnly || !hub.source.host.messages) {
             hub.releaseAll()
@@ -177,7 +192,7 @@ export class DeviceDirectory {
           }
         } catch (e) {
           const denied = e instanceof Error && ['AUTH_REQUIRED','DEVICE_REVOKED','HOST_ACCESS_DENIED'].includes(e.message)
-          if (this.routes.get(hub.source.host.scope) !== route) continue
+          if (route.suspended || this.routes.get(hub.source.host.scope) !== route) continue
           if (denied && route.kind === 'direct' && hub !== this.primary) {
             this.detach(hub.source.host.scope)
             continue
@@ -195,13 +210,13 @@ export class DeviceDirectory {
     if (!this.inventory || this.closed) return
     for (const [scope, route] of this.routes) {
       const source = route.hub.source
-      if (!(source instanceof Remote) || !source.host.online || !includes(this.selection, route.id) || route.kind === 'projects') {
+      if (route.suspended || !(source instanceof Remote) || !source.host.online || !includes(this.selection, route.id) || route.kind === 'projects') {
         route.events?.abort()
         route.events = undefined
       } else if (!route.events) {
         route.events = new AbortController()
         void source.watchInventory(route.events.signal, changes => this.inventory?.(scope, false, changes), () => {
-          this.unavailable(scope, 'authorization')
+          this.unavailable(scope, 'authorization', route.hub)
           this.inventory?.(scope, true)
         })
       }
@@ -244,7 +259,7 @@ export class DeviceDirectory {
   resolve(scope: string, floating = false) {
     const route = this.routes.get(scope)
     if (!route || (!floating && !includes(this.selection, route.id))) throw new Error('TARGET_CHANGED')
-    if (!route.hub.source.host.online) throw new Error('OFFLINE')
+    if (route.suspended || !route.hub.source.host.online) throw new Error('OFFLINE')
     return route.hub
   }
   releaseHidden(reader: number) {

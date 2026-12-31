@@ -387,6 +387,38 @@ test('single cleanup rejects a restored task, changed stamp, pinned item, revoke
   assert.equal(submitted,1)
 })
 
+test('cleanup protects unsent drafts in any window at preview and again immediately before submission',async()=>{
+  const entry = {logicalSessionId:owner,sessionId:target.id,stamp:'a'.repeat(64),title:'One'}
+  const main = new Set([entry.sessionId]), floating = new Set<string>()
+  const protectedSession = (id:string) => main.has(id) || floating.has(id)
+  for (const intent of ['single','batch'] as const) {
+    let writes = 0, editing = false
+    const transport = {async call(path:string) {
+      if (path.endsWith('/management')) return projectResponse
+      if (path.endsWith('/preview')) {
+        if (editing) floating.add(entry.sessionId)
+        return {schemaVersion:1,items:[{...entry,workerSessionId:owner,state:'eligible',archived:intent==='single'}]}
+      }
+      writes++
+      throw Error('unexpected write')
+    }}
+    const preview = () => projectAction(transport,editable,'work:a',{op:'cleanup',
+      target:intent==='single'?entry:undefined},()=>true,protectedSession)
+    main.add(entry.sessionId)
+    const first = await preview()
+    assert.ok(first.kind==='preview' && first.page.items[0].state==='retained' &&
+      first.page.items[0].reason==='SESSION_HAS_LOCAL_DRAFT')
+    main.clear()
+    const ready = await preview()
+    assert.ok(ready.kind==='preview' && ready.page.items[0].state==='eligible')
+    editing = true
+    await assert.rejects(projectAction(transport,editable,'work:a',{op:'submit',intent,selected:[entry],
+      name:'A',requestId,confirmed:true},()=>true,protectedSession),/SESSION_HAS_LOCAL_DRAFT/)
+    assert.equal(writes,0)
+    floating.clear()
+  }
+})
+
 test('batch cleanup never broadens a single selected row and never includes reviewed-but-unselected rows',async()=>{
   const selected = [{logicalSessionId:owner,sessionId:target.id,stamp:'a'.repeat(64),title:'One'}]
   const pair = {logicalSessionId:owner,workerSessionId:owner}

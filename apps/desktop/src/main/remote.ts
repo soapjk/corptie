@@ -88,9 +88,9 @@ export class Remote implements Source {
     if (this.grant) throw Error('CAPABILITY_UNSUPPORTED')
     return projectDirectory(this.connection,this.host,input,current)
   }
-  projectAction(projectId:string,input:ProjectOperation,current:()=>boolean) {
+  projectAction(projectId:string,input:ProjectOperation,current:()=>boolean,hasDraft:(session:string)=>boolean) {
     if (this.grant || !this.host.projectManagement) throw Error('CAPABILITY_UNSUPPORTED')
-    return projectAction(this.connection,this.host,projectId,input,current)
+    return projectAction(this.connection,this.host,projectId,input,current,hasDraft)
   }
   preferences(scope: string, action: PreferenceAction, pick?:()=>Promise<string|undefined>) {
     return preferences(this.connection, this.host, scope, !!this.grant, action, this.grant?.principalId ? this.grant.hostId : undefined, pick)
@@ -117,7 +117,7 @@ export class Remote implements Source {
   }
   async refreshHealth() {
     if (this.grant && !this.grant.principalId) return
-    const health = await readHealth(this.connection)
+    const health = await readHealth(this.connection, !!this.grant)
     Object.assign(this.host, health, { online: true })
   }
   private async list<T>(schema: z.ZodType<T>, path: string, cursor: string | null, q?: string, archived = false) {
@@ -228,11 +228,13 @@ export class Remote implements Source {
       if (!projectId || model || sandbox || !this.host.projectDiscussion || this.host.readOnly) throw Error('CAPABILITY_UNSUPPORTED')
       const reply = await this.createWithReceipt('projects/' + encodeURIComponent(projectId) + '/discussion', { requestId, agentId, providerId })
       const result = z.object({ requestId: z.literal(requestId), kind: z.literal('open_project_discussion'),
-        status: z.literal('completed'), discussionResult: z.object({ projectId: z.literal(projectId), sessionId: id }) }).safeParse(reply)
+        status: z.literal('completed'), discussionResult: z.object({ projectId: z.literal(projectId), sessionId: id, created: z.boolean() }) }).safeParse(reply)
       if (!result.success) throw Error('CREATION_UNCERTAIN')
-      const key = result.data.discussionResult.sessionId
-      this.advertised.set(key, { id: key, title, projectId, sessionKind: 'projectChat', archived: false })
-      return key
+      const { sessionId, created } = result.data.discussionResult
+      // Reopening an existing discussion must not replace its role or logical owner.
+      if (created || !this.advertised.has(sessionId))
+        this.advertised.set(sessionId, { id: sessionId, title, projectId, sessionKind: 'projectChat', archived: false })
+      return { sessionId, created }
     }
     if (!(projectId ? this.host.tasks : this.host.chat)) throw new Error('CAPABILITY_UNSUPPORTED')
     const input = { title, providerId, model, requestId,
@@ -250,7 +252,7 @@ export class Remote implements Source {
       (entity.logicalSessionId && entity.logicalSessionId !== workerSessionId))) throw new Error('CREATION_UNCERTAIN')
     this.advertised.set(key, { id: key, title, projectId, workerSessionId, roleId: agentId, parentLogicalSessionId:parent,
       logicalSessionId: entity.logicalSessionId ?? workerSessionId, sessionKind: projectId ? 'worker' : 'assistantChat', archived: false })
-    return key
+    return { sessionId: key, created: true }
   }
   messageAction(key:string,input:MessageOperation,current:()=>boolean) {
     const row = this.advertised.get(key)

@@ -11,6 +11,75 @@ import { Hub } from '../src/main/hub'
 import { actions } from '../src/client/session'
 import type { Update } from '../src/bridge/api'
 
+test('draft presence is scoped to one device and sends no text or attachments to the main process', async t => {
+  const {seedDraft, clearDrafts, readDraft, switchDraft} = await import('../src/renderer/features/conversation/composerDrafts')
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const reports: unknown[][] = []
+  Object.defineProperty(globalThis, 'window', {configurable:true, value:{
+    desktop:{draftState:async (...args:unknown[]) => { reports.push(args) }}
+  }})
+  t.after(() => {
+    clearDrafts()
+    if (previous) Object.defineProperty(globalThis,'window',previous)
+    else Reflect.deleteProperty(globalThis,'window')
+  })
+  const a = crypto.randomUUID(), b = crypto.randomUUID()
+  const first = a + '/same', second = b + '/same'
+  const send = {created:true,sendFirst:true,follow:true}
+  assert.equal(seedDraft(first,'',[],send),'empty')
+  assert.equal(seedDraft(first,'private text',[],send),'send')
+  const image = new File(['private bytes'],'private.png')
+  assert.equal(seedDraft(first,'replacement',[image],send),'conflict')
+  assert.equal(readDraft(first).text,'private text')
+  switchDraft(first)
+  assert.equal(readDraft(first).text,'replacement')
+  assert.equal(readDraft(first).files[0],image)
+  switchDraft(first)
+  assert.equal(readDraft(first).text,'private text')
+  assert.equal(readDraft(first).files.length,0)
+  assert.equal(seedDraft(second,'',[image],{...send,created:false}),'draft')
+  clearDrafts(a)
+  switchDraft(first)
+  assert.equal(readDraft(first).text,'')
+  assert.equal(readDraft(first).waiting,undefined)
+  assert.equal(seedDraft(second,'replacement',[],{...send,created:false}),'conflict')
+  assert.equal(seedDraft(first,'new draft',[],{...send,sendFirst:false}),'draft')
+  const third = b + '/elsewhere'
+  assert.equal(seedDraft(third,'held',[],{...send,follow:false}),'draft')
+  assert.deepEqual(reports,[[first,true],[second,true],[first,true],[third,true]])
+})
+
+test('a second discussion draft survives a pending receipt and is never queued for automatic delivery', async t => {
+  const {seedDraft, clearDrafts, readDraft, switchDraft, finishDraft, save} = await import('../src/renderer/features/conversation/composerDrafts')
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const states: boolean[] = []
+  Object.defineProperty(globalThis, 'window', {configurable:true, value:{
+    desktop:{draftState:async (_:string, present:boolean) => { states.push(present) }}
+  }})
+  t.after(() => {
+    clearDrafts()
+    if (previous) Object.defineProperty(globalThis,'window',previous)
+    else Reflect.deleteProperty(globalThis,'window')
+  })
+  const key = crypto.randomUUID() + '/discussion'
+  save(key,{text:'first',files:[],mentions:[],request:'sending'})
+  assert.equal(seedDraft(key,'second',[],{created:false,sendFirst:true,follow:true}),'conflict')
+  switchDraft(key)
+  assert.equal(readDraft(key).text,'first')
+  assert.equal(finishDraft(key,'different',true),false)
+  assert.equal(finishDraft(key,'sending',false),true)
+  assert.equal(readDraft(key).text,'first')
+  save(key,{...readDraft(key),request:'explicit'})
+  assert.equal(finishDraft(key,'explicit',true),true)
+  assert.equal(readDraft(key).text,'')
+  assert.deepEqual(states,[true])
+  switchDraft(key)
+  assert.equal(readDraft(key).text,'second')
+  assert.equal(readDraft(key).request,undefined)
+  save(key,{...readDraft(key),text:''})
+  assert.deepEqual(states,[true,false])
+})
+
 const allowed = { available: true }
 const catalog = {
   sessionId: 's', schemaVersion: 1, modelCatalogScope: 'private-scope', privateDiagnostics: 'private-diagnostic',
@@ -47,6 +116,26 @@ test('unsupported controls are read-only and Fast can be disabled after a catalo
   assert.throws(() => checkChange(s,{field:'model', value:'provider/alpha', revision}), /SESSION_BUSY/)
   assert.throws(() => checkChange(s,{field:'reasoningLevel', value:'extra', revision}), /CAPABILITY_UNSUPPORTED/)
   assert.deepEqual(s.tiers.map(t => t.id), ['default'])
+})
+
+test('an old subscription cannot deliver late events after two windows reconnect to the same session', async () => {
+  const source = new Preview()
+  const open = source.open.bind(source)
+  const callbacks: ((update: Update) => void)[] = []
+  source.open = (key, emit) => { callbacks.push(emit); return open(key,emit) }
+  const readers: number[] = []
+  const hub = new Hub(source, reader => readers.push(reader))
+  const id = 'corptie-0'
+  const watch = () => Promise.all([hub.watch(1,id),hub.watch(2,id)])
+  const [feed] = await watch()
+  hub.releaseAll()
+  await watch()
+  const event = {...feed,removed:[]}
+  callbacks[0](event)
+  assert.deepEqual(readers,[])
+  callbacks[1](event)
+  assert.deepEqual(readers,[1,2])
+  hub.close()
 })
 
 test('two windows share a setting, preserve it on reopen and cannot write from a stale selection', async () => {

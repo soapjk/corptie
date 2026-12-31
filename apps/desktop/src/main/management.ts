@@ -25,7 +25,7 @@ const resourcePath = (key: string) => 'resources/' + segment(key)
 const automationPath = (key: string) => 'control/automations/' + segment(key)
 const repositoryPath = (key: string) => 'worktrees/repositories/' + segment(key)
 
-export async function readHealth(connection: Transport) {
+export async function readHealth(connection: Transport, delegated = false) {
   const caps = z.object({ service: z.literal('corptie'), inventoryLists: z.literal(true), messages: flag, readOnly: flag,
     deviceIcon: z.string().max(24).optional().catch(undefined),
     search: z.object({ schemaVersion: z.literal(1) }).nullish().catch(null), workerSessionManagement: flag, chatCreation: flag,
@@ -33,11 +33,15 @@ export async function readHealth(connection: Transport) {
     projectDiscussion: flag, projectManagement: flag, projectCreation: flag, projectDeletion: flag, sessionCleanup: flag, inspectorWrite:flag,
     realtime: z.object({ operationNotifications: z.object({ schemaVersion: z.literal(1) }).optional() }).optional().catch(undefined),
     desktopSsh: flag, localDelivery: flag, worktreeSync: flag, resourceNameSort:flag, resourceLibrary: flag }).parse(await connection.call('capabilities'))
+  // A delegated workspace may report its upstream host's capabilities. Only
+  // expose operations accepted by this route's Remote handlers.
+  const writableHost = !delegated && !caps.readOnly
+  const projectManagement = writableHost && !!caps.projectManagement
   return { desktopSsh: !!caps.desktopSsh && !caps.readOnly, localDelivery: !!caps.localDelivery && !!caps.worktreeSync && !caps.readOnly, localWorkspaceRecovery: !!caps.localWorkspaceRecovery && !!caps.messages && !caps.readOnly,
-    localCollaboration: !!caps.localCollaboration && !caps.readOnly, projectDiscussion: !!caps.projectDiscussion && !caps.readOnly, projectManagement: !!caps.projectManagement,
-    projectCreation: !!caps.projectCreation && !caps.readOnly, projectDeletion: !!caps.projectDeletion && !caps.readOnly,
-    inspectorWrite: !!caps.inspectorWrite && !caps.readOnly && !!caps.messages,
-    sessionCleanup: !!caps.sessionCleanup && !caps.readOnly, controlWrite: !!caps.controlWrite && !caps.readOnly,
+    localCollaboration: !!caps.localCollaboration && !caps.readOnly, projectDiscussion: !!caps.projectDiscussion && !caps.readOnly, projectManagement,
+    projectCreation: writableHost && !!caps.projectCreation, projectDeletion: projectManagement && !!caps.projectDeletion,
+    inspectorWrite: writableHost && !!caps.inspectorWrite && !!caps.messages,
+    sessionCleanup: projectManagement && !!caps.sessionCleanup, controlWrite: !!caps.controlWrite && !caps.readOnly,
     operationNotifications: !!caps.realtime?.operationNotifications, readOnly: !!caps.readOnly, search: !!caps.search, messages: !!caps.messages && !caps.readOnly,
     ...(caps.deviceIcon && { deviceIcon: caps.deviceIcon }),
     automationOptions: !!caps.automationOptions && !caps.readOnly, automationCreation: !!caps.automationCreation && !caps.readOnly, controls: !!caps.controlRead, automationDetails: !!caps.automationDetails,

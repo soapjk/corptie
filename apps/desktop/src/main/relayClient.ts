@@ -70,7 +70,7 @@ export class RelayClient {
   private sync = new Map<string, SyncSocket>()
   private constructor(private ws: WebSocket, private cipher: ReturnType<Exchange['complete']>, private onUse: () => void) {}
 
-  static connect(ws: WebSocket, id: string, key: KeyObject, target: Target, onUse: () => void) {
+  static connect(ws: WebSocket, id: string, key: KeyObject, target: Target, onUse: () => void, revoked?: () => void) {
     return new Promise<RelayClient>((resolve, reject) => {
       const requestId = randomUUID()
       let ready = false, exchange: Exchange | undefined, client: RelayClient | undefined
@@ -92,7 +92,11 @@ export class RelayClient {
             return
           }
           const m = JSON.parse(frame.toString())
-          if (m.type === 'device_revoked' && m.deviceId !== target.id && m.deviceId !== id) return
+          if (m.type === 'account_revoked' || m.type === 'device_revoked') {
+            if (m.type === 'device_revoked' && m.deviceId !== target.id && m.deviceId !== id) return
+            revoked?.()
+            return ws.terminate()
+          }
           if (!ready && m.type === 'ready' && m.deviceId === id && target.id !== id) {
             if (m.protocolVersion !== routingVersion) throw Error('INVALID_RELAY')
             ready = true

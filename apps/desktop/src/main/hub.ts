@@ -48,7 +48,10 @@ export class Hub {
     return entry.channel
   }
   releaseAll() {
-    for (const slot of this.slots.values()) slot.channel.close()
+    for (const slot of this.slots.values()) {
+      slot.readers.clear()
+      slot.channel.close()
+    }
     this.slots.clear()
   }
   close() {
