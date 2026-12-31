@@ -28,7 +28,7 @@ function desiredTools({ binding, desiredDomains }) {
   };
 }
 
-async function fixture(t) {
+async function fixture(t, { queued = true, source = providerId } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-first-send-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json"),
     dataRoot: directory, manageProcessEnvironment: false });
@@ -39,15 +39,15 @@ async function fixture(t) {
   const projectId = "project:first";
   store.createProject({ id: projectId, name: "Project" });
   store.upsertSession({ id: sessionId, title: "First", agentId, agent: "Agent", projectId, sessionKind: "projectChat",
-    provider: providerId, status: "complete", external: { provider: providerId, source: "corptie", sessionId: "old",
+    provider: source, status: "complete", external: { provider: source, source: "corptie", sessionId: "old",
       threadId: "old", currentModel: "model", currentReasoningLevel: "high", sandbox: "read-only", approvalPolicy: "never" } });
   const { activeBinding: binding } = store.createLogicalSessionRoute({ logicalSessionId, legacySessionId: sessionId,
-    providerId, providerThreadId: "old", providerSessionId: "old", bindingId: missingBindingId, boundCwd: directory,
+    providerId: source, providerThreadId: "old", providerSessionId: "old", bindingId: missingBindingId, boundCwd: directory,
     permissionSnapshot: { sandboxPolicy: { type: "read-only" }, approvalPolicy: "never", runtimeWorkspaceRoots: [directory] } });
   store.appendSessionEvent({ sessionId, eventId: "start", type: "SessionStarted", payload: {} });
   const enqueue = key => store.createUserMessageDelivery({ deliveryId: "delivery:" + key, messageId: "message:" + key,
     agentId, sessionId, binding, text: "Synthetic message", source: { type: "desktop" } });
-  enqueue("first");
+  if (queued) enqueue("first");
   const calls = [], changes = [], deleted = [];
   const resolveReference = () => {
     const route = store.getLogicalSession(logicalSessionId);
@@ -82,6 +82,47 @@ async function fixture(t) {
   });
   return { store, creation, probe, coordinator, resolveReference, directory, enqueue, calls, changes, deleted };
 }
+
+test("explicit preparation restores a switched empty chat without replay, a delivery or an initial turn", async t => {
+  const source = "claude-sdk";
+  const f = await fixture(t, { queued: false, source });
+  const { store, probe } = f;
+  const transitionId = "switch:empty";
+  store.beginWorkspaceTransition({ transitionId, logicalSessionId, transitionKind: "provider",
+    targetProviderId: providerId, sourceRoutingVersion: 1, phase: "preflighting" });
+  store.appendSessionEvent({ sessionId, eventId: "switch", type: "ProviderSwitchPending", payload: {} });
+  store.commitWorkspaceTransition(transitionId, { providerId, providerThreadId: "switched", providerSessionId: "switched",
+    boundCwd: f.directory, providerMetadata: { switchedFromProviderId: source, toolDelivery: "restricted_gateway" },
+    sessionProjection: { status: "complete", external: { source: "corptie", cwd: f.directory } } });
+  store.appendSessionEvent({ sessionId, eventId: "done", type: "ProviderSwitched", payload: {} });
+  probe.probe = async (_id, _context, ref) => {
+    if (ref.providerSessionId === "switched") throw missing();
+    return { ready: true };
+  };
+  assert.equal((await probe.warmForOpen(sessionId)).ready, false);
+  assert.equal((await probe.verify(sessionId)).needsRecovery, true);
+  assert.equal(f.calls.length, 0);
+  const result = await probe.preparations.verify(sessionId);
+  assert.equal(result.ready, true, JSON.stringify(result));
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].input.recoveryContext, undefined);
+  assert.equal(f.calls[0].input.metadata.recoveryAttemptId, undefined);
+  assert.equal(f.resolveReference().providerSessionId, "new");
+  assert.equal(f.resolveReference().routingVersion, 3);
+  for (const table of ["session_formal_messages", "message_deliveries", "session_turns", "session_recovery_attempts"]) {
+    assert.equal(store.selectOne(`SELECT COUNT(*) n FROM ${table}`).n, 0);
+  }
+});
+
+test("empty preparation stops without replay when a delivery or history already exists", async t => {
+  for (const queued of [true, false]) {
+    const f = await fixture(t, { queued });
+    if (!queued) f.store.appendSessionEvent({ sessionId, eventId: "prior", type: "assistant.message.completed", payload: {} });
+    assert.equal((await f.probe.preparations.verify(sessionId)).ready, false);
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.resolveReference().bindingId, missingBindingId);
+  }
+});
 
 test("first queued message replaces an unprompted thread once, without replay or intermediate writes", async t => {
   const f = await fixture(t);

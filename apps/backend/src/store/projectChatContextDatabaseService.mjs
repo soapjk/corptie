@@ -7,6 +7,20 @@ import { sessionResponsibilityInstructions } from "../application/sessionRespons
 const MAX_TASKS = 80;
 const encoder = new TextEncoder();
 
+// Only the pending Provider switch may prepare a target while its source route is locked.
+function canReadDuringTransition(store, route, providerSwitch) {
+  if (!providerSwitch) return !route.transitionState;
+  const pending = store.getPendingWorkspaceTransition(route.logicalSessionId);
+  return pending?.transitionKind === "provider"
+    && pending.transitionId === providerSwitch.transitionId
+    && pending.targetProviderId === providerSwitch.targetProviderId
+    && pending.phase === route.transitionState
+    && pending.sourceThreadId === route.activeThreadId
+    && pending.sourceRoutingVersion === route.routingVersion
+    && pending.sourceRoutingVersion === route.activeBinding.routingVersion
+    && pending.targetCwd === route.activeBinding.boundCwd
+    && route.agentId === providerSwitch.agentId;
+}
 
 export class ProjectChatContextService {
   constructor(options = {}) {
@@ -16,15 +30,17 @@ export class ProjectChatContextService {
     if (!this.store) throw new TypeError("ProjectChatContextService requires a store.");
   }
 
-  build(projectId, session = null, readerKind = session?.sessionKind ?? "projectChat") {
+  build(projectId, session = null, readerKind = session?.sessionKind ?? "projectChat", providerSwitch = null) {
     const project = this.store.getProject(requiredText(projectId, "projectId"));
     if(session&&(session.deletedAt||session.archived||session.sessionKind!=="projectChat"||session.projectId!==projectId))throw serviceError("PROJECT_CHAT_SCOPE_CHANGED","The Project Chat scope changed.");
     if (!project) throw serviceError("PROJECT_NOT_FOUND", `Project not found: ${projectId}`);
     if (session) {
       const route = this.store.getLogicalSessionByLegacySessionId(session.id);
       if (!route || (route.agentId ?? null) !== (session.agentId ?? null) || route.archived || route.deletedAt
-          || route.transitionState || route.legacySessionId !== session.id || route.projectId !== projectId
-          || route.activeBinding?.state !== "active") throw serviceError("PROJECT_CHAT_SCOPE_CHANGED", "The Project Chat authorization changed.");
+          || route.deleting || route.legacySessionId !== session.id || route.projectId !== projectId
+          || route.activeBinding?.state !== "active" || !canReadDuringTransition(this.store, route, providerSwitch)) {
+        throw serviceError("PROJECT_CHAT_SCOPE_CHANGED", "The Project Chat authorization changed.");
+      }
     }
     const allTaskCount = this.store.selectOne(`SELECT COUNT(*) n FROM logical_sessions t WHERE ${projectWorkers}`,[project.id]).n;
     const tasks = this.store.selectAll(`SELECT t.logical_session_id AS id,t.title,t.lifecycle_state,t.role_id,t.legacy_session_id

@@ -46,9 +46,10 @@ export function createSessionProviderAttachments({
   }
 
   async function projectChatInstructions(metadata) {
-    return metadata?.sessionKind === "projectChat" && metadata?.projectId
-      ? (await projectChatContextService.build(metadata.projectId,metadata.sessionId?{id:metadata.sessionId}:null)).prompt
-      : "";
+    if (metadata?.sessionKind !== "projectChat" || !metadata.projectId) return "";
+    const session = metadata.sessionId ? { id: metadata.sessionId } : null;
+    const providerSwitch = metadata.purpose === "provider-switch" ? metadata.providerSwitch : null;
+    return (await projectChatContextService.build(metadata.projectId, session, providerSwitch)).prompt;
   }
 
   async function withProjectChatCodexContext(options, metadata) {
