@@ -281,10 +281,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       };
     },
     readSessionDispatchContext,
-    readProjectChatContext(projectId, sessionId) {
+    readProjectChatContext(projectId, sessionId, providerSwitch = null) {
       const session = sessionId != null ? store.getSession(sessionId) : null;
-      if (sessionId != null && !session) fail("PROJECT_CHAT_SCOPE_CHANGED");
-      return projectChat.build(projectId, session);
+      if ((sessionId != null || providerSwitch) && !session) fail("PROJECT_CHAT_SCOPE_CHANGED");
+      return projectChat.build(projectId, session, "projectChat", providerSwitch);
     },
     assertSessionMessageDispatchAllowed(reference, operation, policy) {
       sessionForkDomainHandlers.assertSessionForkDispatchReady(store, reference.sessionId);

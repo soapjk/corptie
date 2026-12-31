@@ -31,7 +31,7 @@ export class SessionBindingReadinessProbe {
     }
     this.preparations = new SessionPreparationCoordinator({
       resolveReference: this.resolveReference,
-      verify: sessionId => this.verify(sessionId),
+      verify: sessionId => this.verify(sessionId, { prepareUnprompted: true }),
       reconcile: sessionId => this.verify(sessionId, { reconcileOnly: true }),
       invalidate: reference => this.invalidateBinding(reference, { preservePreparation: true }),
       onChanged: this.onChanged,
@@ -318,8 +318,10 @@ export class SessionBindingReadinessProbe {
       if (attempt.cancelled) return supersededVerification();
       if (options.warming && isMissingProviderSession(error))
         return { ready: false, needsRecovery: true };
-      if (!options.triggerDeliveryId && error?.canRecreateUnprompted && !reference.metadata?.session?.executionTurn &&
-          isMissingProviderSession(error)) {
+      const unprompted = !options.triggerDeliveryId && error?.canRecreateUnprompted === true
+        && !reference.metadata?.session?.executionTurn && isMissingProviderSession(error);
+      if (unprompted && (!options.prepareUnprompted || error.dispatchState !== "not_sent"
+          || !["assistantChat", "projectChat"].includes(reference.metadata?.session?.sessionKind))) {
         const readiness = unavailable(error.code, "首次发送时将重新检查会话。");
         this.#set(reference, bindingId, readiness);
         return { ready: false, needsRecovery: true, readiness };
@@ -327,7 +329,10 @@ export class SessionBindingReadinessProbe {
       if (!options.recoveryAttempted && this.recoverMissing && isMissingProviderSession(error)) {
         this.#set(reference, bindingId, unavailable("BINDING_RECOVERING", "正在准备会话。"), notify);
         try {
-          const recovered = await this.recoverMissing({ reference, error, triggerDeliveryId: options.triggerDeliveryId ?? null });
+          const recovered = await this.recoverMissing({
+            reference, error, triggerDeliveryId: options.triggerDeliveryId ?? null,
+            ...(unprompted && { prepareUnprompted: true })
+          });
           const current = recovered ?? await this.resolveReference(reference.sessionId);
           const nextBindingId = current.bindingId ?? current.providerBindingId ?? current.providerSessionId;
           if (nextBindingId === bindingId) throw Object.assign(new Error("恢复未产生新的会话绑定。"), { code: "SESSION_RECOVERY_INCOMPLETE" });

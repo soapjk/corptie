@@ -495,12 +495,14 @@ export class SessionRecoveryCoordinator {
   }
 
   async #recoverWithFailureHandling(input) {
-    if (input.missingBindingId && input.triggerDeliveryId) {
+    if (input.missingBindingId) {
       const empty = await this.store.readUnpromptedBinding(input);
       if (empty) {
         if (empty.providerId !== input.providerId) throw recoveryError("RECOVERY_PROVIDER_IDENTITY_MISMATCH", "Provider changed.");
         return this.#replaceUnprompted(empty);
       }
+      // Explicit preparation must never fall through to a replay or a model checkpoint.
+      if (!input.triggerDeliveryId) throw recoveryError("SESSION_NOT_READY", "Cannot establish that the conversation is empty.");
     }
     try {
       return await this.#recover(input);

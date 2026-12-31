@@ -8,18 +8,20 @@ export function isMissingProviderSession(error) {
 
 export function createAutomaticSessionRecovery({ recover, resolveReference, clock = Date.now }) {
   const failures = new Map();
-  return async ({ reference, error, triggerDeliveryId = null }) => {
+  return async ({ reference, error, triggerDeliveryId = null, prepareUnprompted = false }) => {
     if (!isMissingProviderSession(error) || !reference.logicalSessionId || !reference.bindingId) throw error;
     const current = await resolveReference(reference.sessionId);
     if (current.bindingId !== reference.bindingId) return current;
-    const key = `missing-thread-recovery:${reference.bindingId}`;
+    const canReplaceEmpty = error.canRecreateUnprompted === true && error.dispatchState === "not_sent"
+      && !current.metadata?.session?.executionTurn;
+    if (prepareUnprompted && (!canReplaceEmpty || triggerDeliveryId)) throw error;
+    const key = prepareUnprompted ? `prepare-empty:${reference.bindingId}` : `missing-thread-recovery:${reference.bindingId}`;
     const previous = failures.get(key);
     if (previous && clock() < previous.retryAt) throw previous.error;
     try {
       const result = await recover({ logicalSessionId: reference.logicalSessionId,
         providerId: reference.providerId, idempotencyKey: key, triggerDeliveryId,
-        ...(triggerDeliveryId && error.canRecreateUnprompted === true && error.dispatchState === "not_sent"
-          && !current.metadata?.session?.executionTurn
+        ...((triggerDeliveryId || prepareUnprompted) && canReplaceEmpty
           ? { missingBindingId: reference.bindingId } : {}),
         reason: error.code });
       if (result.state !== "committed") throw Object.assign(new Error("会话恢复尚未完成；历史记录已保留。"), {

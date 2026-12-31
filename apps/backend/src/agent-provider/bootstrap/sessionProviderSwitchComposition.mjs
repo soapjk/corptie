@@ -15,7 +15,7 @@ export function createSessionProviderSwitchComposition({
     registry: agentProviderRegistry,
     resolveSessionReference: (sessionId) => sessionBindingRepository.resolve(sessionId),
     hasActiveRun: (session) => sessionHasActiveRun(session),
-    resolveTargetContext: async ({ reference, logical, providerId, candidateBindingId }) => {
+    resolveTargetContext: async ({ reference, logical, providerId, candidateBindingId, transitionId }) => {
       const fixedGateway = toolHostService.usesFixedGateway?.(providerId) === true;
       const session = reference.metadata?.session ?? await store.getSession(reference.sessionId);
       const agent = await collaborationCore.getAgentForSession(reference.sessionId)
@@ -32,6 +32,9 @@ export function createSessionProviderSwitchComposition({
         : session?.sessionKind === "worker" ? ["artifacts"] : [];
       const toolHostContext = {
         purpose: "provider-switch",
+        ...(session?.sessionKind === "projectChat" && {
+          providerSwitch: { transitionId, targetProviderId: providerId, agentId: agent?.agentId }
+        }),
         actorId: agent?.agentId ?? null,
         sessionId: reference.sessionId,
         logicalSessionId: logical.logicalSessionId,

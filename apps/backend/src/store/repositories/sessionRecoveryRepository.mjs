@@ -494,16 +494,33 @@ export class SessionRecoveryRepository {
     return result;
   }
 
-  // Called only after the adapter proved the exact thread absent. A local
-  // unsent echo is not conversation history. A fork or a prior binding can
-  // carry history even when the current binding has no Turn rows.
-  readUnpromptedBinding({ logicalSessionId, missingBindingId, triggerDeliveryId }) {
+  // A Provider switch before the first message records a parent even though
+  // the original thread has no history. A fork or an arbitrary parent is not proof.
+  #switchedFromEmpty(binding) {
+    if (!binding.providerMetadata?.switchedFromProviderId) return false;
+    return !!this.selectOne(
+      `SELECT 1 FROM workspace_transitions t JOIN provider_thread_bindings b
+         ON b.logical_session_id=t.logical_session_id AND b.provider_thread_id=t.source_thread_id
+       WHERE t.logical_session_id=? AND t.phase='committed' AND t.transition_kind='provider'
+         AND t.new_thread_id=? AND t.source_routing_version=? AND t.target_provider_id=?
+         AND b.provider_thread_id=? AND b.binding_id=? AND b.provider_id=? AND b.state='superseded'
+         AND b.parent_binding_id IS NULL AND b.parent_thread_id IS NULL AND b.forked_at_turn_id IS NULL
+         AND json_extract(b.provider_metadata_json,'$.historySeenThrough')=0
+         AND json_extract(b.provider_metadata_json,'$.historyHandoff') IS NULL`,
+      [binding.logicalSessionId, binding.providerThreadId, binding.routingVersion - 1, binding.providerId,
+        binding.parentThreadId, binding.parentBindingId, binding.providerMetadata.switchedFromProviderId]);
+  }
+
+  // Only after the adapter proved the exact thread absent. Preparation has
+  // no delivery at all. The first-send path requires its own unsent receipt.
+  readUnpromptedBinding({ logicalSessionId, missingBindingId, triggerDeliveryId = null }) {
     const logical = this.getLogicalSession(logicalSessionId);
     const binding = logical?.activeBinding;
-    if (!binding || binding.bindingId !== missingBindingId || logical.archived || logical.transitionState) {
+    if (!binding || binding.bindingId !== missingBindingId || logical.archived || logical.deleting || logical.transitionState) {
       throw Object.assign(new Error("Session route changed before first send."), { code: "SESSION_BINDING_CHANGED" });
     }
-    if (binding.parentThreadId || binding.parentBindingId || binding.forkedAtTurnId ||
+    if ((binding.parentThreadId || binding.parentBindingId) && !this.#switchedFromEmpty(binding)) return null;
+    if (binding.forkedAtTurnId ||
         binding.providerMetadata?.historyHandoff || binding.providerMetadata?.historySeenThrough ||
         logical.parentLogicalSessionId) return null;
     const id = logical.legacySessionId;
@@ -520,7 +537,14 @@ export class SessionRecoveryRepository {
 
     // Stronger than the replay boundary: no dispatch may have started, even
     // for this Delivery. The queue can already be preparing it.
-    const unsent = this.selectOne(
+    const unsent = triggerDeliveryId === null ? this.selectOne(
+      `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM message_deliveries WHERE session_id=?)
+       AND NOT EXISTS (SELECT 1 FROM agent_operations WHERE session_id=?)
+       AND NOT EXISTS (SELECT 1 FROM session_turns WHERE session_id=?)
+       AND NOT EXISTS (SELECT 1 FROM session_formal_messages WHERE session_id=?)
+       AND NOT EXISTS (SELECT 1 FROM session_recovery_attempts WHERE logical_session_id=?)`,
+      [id, id, id, id, logicalSessionId]
+    ) : this.selectOne(
       `SELECT 1 FROM message_deliveries d
        WHERE d.delivery_id=? AND d.session_id=? AND d.binding_id=? AND d.routing_version=? AND d.status='queued'
        AND d.provider_id=? AND d.provider_session_id=?
@@ -538,6 +562,7 @@ export class SessionRecoveryRepository {
       [triggerDeliveryId, id, missingBindingId, logical.routingVersion,
         binding.providerId, binding.providerSessionId, logicalSessionId]
     );
+    if (!unsent && triggerDeliveryId === null) return null;
     if (!unsent) throw Object.assign(new Error("无法确认投递状态，未重新发送。"), { code: "PROVIDER_RESUME_OUTCOME_UNKNOWN" });
     const clean = this.selectOne(
       `SELECT 1 FROM sessions d WHERE d.id=?
@@ -546,7 +571,7 @@ export class SessionRecoveryRepository {
          (i.type<>'userMessage' OR NOT EXISTS (SELECT 1 FROM message_deliveries m
            WHERE m.message_id=i.id AND m.session_id=i.session_id)))
        AND NOT EXISTS (SELECT 1 FROM session_events e WHERE e.session_id=d.id AND
-         e.type NOT IN ('SessionStarted','ToolHostMaterializationObserved','AgentWorkQueued','AgentWorkPreparing',
+         e.type NOT IN ('SessionStarted','ProviderSwitchPending','ProviderSwitched','ToolHostMaterializationObserved','AgentWorkQueued','AgentWorkPreparing',
                         'AgentWorkDispatchReady','AgentWorkFailed','AgentWorkCancelled')
          AND (e.type<>'SessionUserMessageCreated' OR NOT EXISTS (SELECT 1 FROM message_deliveries m
            WHERE m.message_id=substr(e.event_id, length('user-message:')+1)

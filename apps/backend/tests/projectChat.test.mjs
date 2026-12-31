@@ -6,6 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
+import { createSessionProviderAttachments } from "../src/application/sessionProviderAttachments.mjs";
+import { createSessionProviderSwitchComposition } from "../src/agent-provider/bootstrap/sessionProviderSwitchComposition.mjs";
 import {
   PROJECT_CHAT_REPOSITORY_CHANGE_RULE,
   ProjectChatContextService
@@ -250,6 +252,55 @@ test('Project Chat mutations recheck live scope and reconcile an uncertain commi
   await assert.rejects(service.execute({metadata,tool:'corptie_project_update',arguments:{patch:{description:'Unauthorized'}}}),{code:'PROJECT_CHAT_SCOPE_CHANGED'});
   assert.equal(f.store.getProject(project.id).description,'Committed once');
  }finally{await f.store.close();await rm(f.directory,{recursive:true,force:true});}
+});
+
+test("Project Chat allows only its current Provider switch to prepare context and unlocks on preparation failure", async t => {
+  const f = await fixture();
+  t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
+  const project = await f.projectService.createProject({ name: "Switch_scope" });
+  const id = "project-chat:switch", providerId = "claude-sdk", target = "codex-app-server";
+  const session = f.store.createSession({ id, agentId: f.contributor.agentId, projectId: project.id,
+    sessionKind: "projectChat", provider: providerId, status: "complete" });
+  const route = f.store.createLogicalSessionRoute({ logicalSessionId: "logical:switch", legacySessionId: id,
+    providerId, providerThreadId: "thread:original", providerSessionId: id, boundCwd: f.directory, sessionName: "Switch" });
+  const store = projectWorkspaceTestStore(f.store);
+  const context = new ProjectChatContextService({ store });
+  const attachments = createSessionProviderAttachments({ projectChatContextService: context });
+  const denied = { code: "PROJECT_CHAT_SCOPE_CHANGED" };
+  const transitionId = "transition:chat";
+  let proof;
+  const coordinator = createSessionProviderSwitchComposition({
+    store, agentProviderRegistry: { resolveId: value => value },
+    sessionBindingRepository: { resolve: () => ({ sessionId: id, providerId, providerSessionId: id,
+      logicalSessionId: route.logicalSessionId, metadata: { session } }) },
+    collaborationCore: { getAgentForSession: () => f.contributor },
+    toolHostService: {
+      usesFixedGateway: () => true,
+      async prepareSession(provider, metadata) {
+        assert.equal(provider, target);
+        proof = metadata.providerSwitch;
+        assert.deepEqual(proof, { transitionId, targetProviderId: target, agentId: f.contributor.agentId });
+        const options = await attachments.withProjectChatCodexContext({}, metadata);
+        assert.match(options.developerInstructions, /Switch_scope/);
+        await assert.rejects(context.build(project.id, { id }), denied);
+        await assert.rejects(context.build(project.id, null, proof), denied);
+        for (const wrong of [{ transitionId: "stale" }, { targetProviderId: providerId }, { agentId: "other" }]) {
+          await assert.rejects(context.build(project.id, { id }, { ...proof, ...wrong }), denied);
+        }
+        f.store.db.run("UPDATE workspace_transitions SET source_routing_version=source_routing_version+1 WHERE transition_id=?", [transitionId]);
+        await assert.rejects(context.build(project.id, { id }, proof), denied);
+        throw new Error("injected preparation failure");
+      }
+    },
+    emitEvent() {}
+  });
+  await assert.rejects(coordinator.switchProvider(id, { providerId: target, transitionId }), /injected preparation failure/);
+  assert.equal(f.store.getWorkspaceTransition(transitionId).phase, "failed");
+  const after = f.store.getLogicalSession(route.logicalSessionId);
+  assert.equal(after.transitionState, null);
+  assert.equal(after.activeBinding.bindingId, route.activeBinding.bindingId);
+  await assert.rejects(context.build(project.id, { id }, proof), denied);
+  assert.match((await context.build(project.id, { id })).prompt, /Switch_scope/);
 });
 
 test('Project Chat context reads keep scope checks in the same snapshot and cannot downgrade missing Sessions to bootstrap', async () => {

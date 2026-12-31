@@ -182,23 +182,24 @@ export class SessionProviderSwitchCoordinator {
     }
 
     const newBindingId = `binding:${randomUUID()}`;
-    const context = await this.resolveTargetContext?.({
-      candidateBindingId: newBindingId,
-      reference,
-      logical: sourceLogical,
-      providerId: resolvedTargetProviderId,
-      targetProviderId: resolvedTargetProviderId
-    })
-      ?? {};
-    let reusable = resolvedTargetProviderId !== sourceLogical.activeBinding.providerId
-      ? await this.store.getReusableProviderBinding?.(transition.logicalSessionId, resolvedTargetProviderId,
-          sourceLogical.activeBinding.boundCwd, sourceLogical.activeBinding.worktreeId ?? null)
-      : null;
-    if (transition.newThreadId && transition.newThreadId !== reusable?.providerThreadId) reusable = null;
+    let reusable = null;
     let created = null;
     let committedTransition = null;
     let committedLogical = null;
     try {
+      if (resolvedTargetProviderId !== sourceLogical.activeBinding.providerId) {
+        reusable = await this.store.getReusableProviderBinding?.(transition.logicalSessionId, resolvedTargetProviderId,
+          sourceLogical.activeBinding.boundCwd, sourceLogical.activeBinding.worktreeId ?? null);
+        if (transition.newThreadId && transition.newThreadId !== reusable?.providerThreadId) reusable = null;
+      }
+      const context = await this.resolveTargetContext?.({
+        transitionId,
+        candidateBindingId: newBindingId,
+        reference,
+        logical: sourceLogical,
+        providerId: resolvedTargetProviderId,
+        targetProviderId: resolvedTargetProviderId
+      }) ?? {};
       const recoveringTarget = Boolean(transition.newThreadId);
       if (recoveringTarget || reusable) {
         const nativeId = transition.newThreadId ?? reusable.providerThreadId;

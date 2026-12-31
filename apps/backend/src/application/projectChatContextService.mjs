@@ -5,7 +5,7 @@ export class ProjectChatContextService {
     if(typeof store?.readProjectChatContext!=="function")throw new TypeError("ProjectChatContextService requires the asynchronous database port.");
     this.store=store;
   }
-  build(projectId,session=null) {
-    return this.store.readProjectChatContext(projectId,session?.id??session?.sessionId??null);
+  build(projectId, session = null, providerSwitch = null) {
+    return this.store.readProjectChatContext(projectId, session?.id ?? session?.sessionId ?? null, providerSwitch);
   }
 }
