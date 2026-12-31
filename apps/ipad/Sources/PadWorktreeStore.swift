@@ -195,7 +195,8 @@ final class PadWorktreeStore {
     }
 
     func synchronize(_ worktree: ClientManagedWorktree, connection: PadConnection) async {
-        await action(worktree, connection: connection) { api, repositoryID in
+        await action(worktree, connection: connection, name: "Worktree synchronization",
+                     progress: "正在同步 Worktree") { api, repositoryID in
             try await api.workspaceAction(repositoryId: repositoryID, worktreeId: worktree.worktreeId,
                                           action: "synchronize", expectedBranchName: worktree.branchName)
             return "已与主分支同步"
@@ -203,7 +204,7 @@ final class PadWorktreeStore {
     }
 
     func push(_ worktree: ClientManagedWorktree, connection: PadConnection) async {
-        await action(worktree, connection: connection, category: .gitPush) { api, repositoryID in
+        await action(worktree, connection: connection, category: .gitPush, name: "Git push", progress: "正在推送 Git 分支") { api, repositoryID in
             let result = try await api.push(repositoryId: repositoryID, worktreeId: worktree.worktreeId)
             guard result.pushed else { throw ClientConnectionError.invalidResponse }
             return "已将 \(result.branch) 推送到 \(result.destinationUrl)"
@@ -211,7 +212,8 @@ final class PadWorktreeStore {
     }
 
     func delete(_ worktree: ClientManagedWorktree, connection: PadConnection) async {
-        await action(worktree, connection: connection) { api, repositoryID in
+        await action(worktree, connection: connection, name: "Worktree cleanup",
+                     progress: "正在清理 Worktree") { api, repositoryID in
             try await api.delete(repositoryId: repositoryID, worktreeId: worktree.worktreeId, registrationOnly: worktree.isStaleRegistration)
             return worktree.isStaleRegistration ? "失效登记已清理，本地分支已保留" : "已删除 Worktree 与本地分支"
         }
@@ -222,7 +224,10 @@ final class PadWorktreeStore {
             errorMessage = "请选择有效的操作、提交信息和私密文件处理方式。"
             return
         }
-        await action(draft.worktree, connection: connection) { api, repositoryID in
+        let syncing = draft.operation == .sync
+        await action(draft.worktree, connection: connection,
+                     name: syncing ? "Worktree synchronization" : "Worktree operation",
+                     progress: syncing ? "正在同步 Worktree" : "正在处理 Worktree") { api, repositoryID in
             var completed: [String] = []
             var stage = "提交当前分支"
             do {
@@ -303,7 +308,10 @@ final class PadWorktreeStore {
         var failed: [String] = []
         var finished = false
         let notificationScope = connection.operationScope
+        let activity = notifications.beginActivity("正在清理 Worktree", category: .worktree, repositoryID: repositoryID)
+        notice = nil
         defer {
+            notifications.endActivity(activity)
             notifications.complete(.init(category: .worktree,
                 outcome: !finished || Task.isCancelled ? (removed.isEmpty ? .cancelled : .partial)
                     : (failed.isEmpty ? .succeeded : (removed.isEmpty ? .failed : .partial)),
@@ -344,32 +352,37 @@ final class PadWorktreeStore {
                 + failed.joined(separator: "\n")
             errorMessage = [summary, errorMessage].compactMap { $0 }.joined(separator: "\n")
             notice = nil
-        } else if !removed.isEmpty, errorMessage == nil,
-                  notice?.contains("列表更新失败") != true {
-            notice = "已清理：\(removed.joined(separator: "、"))"
         }
     }
 
     func serviceAction(_ actionName: String, profileID: String? = nil, connection: PadConnection) async {
         guard let repositoryID = detail?.repository.id, !serviceBusy else { return }
-        serviceBusy = true; errorMessage = nil
+        serviceBusy = true; errorMessage = nil; notice = nil
         let scope = operationScope
         let notificationScope = connection.operationScope
-        defer { if scope == operationScope { serviceBusy = false } }
+        let activity = notifications.beginActivity("正在更新开发服务", category: .developmentService, repositoryID: repositoryID)
+        defer {
+            notifications.endActivity(activity)
+            if scope == operationScope { serviceBusy = false }
+        }
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
             try await api.developmentServiceAction(repositoryId: repositoryID, action: actionName, profileId: profileID)
-            if ["start", "restart", "stop"].contains(actionName) {
+            guard scope == operationScope else {
                 notifications.complete(.init(category: .developmentService, outcome: .succeeded,
                     name: "Development service operation", repositoryID: repositoryID), expectedScope: notificationScope)
+                return
             }
-            guard scope == operationScope else { return }
-            notice = "开发服务操作已完成"
             do {
                 let status = try await api.developmentService(repositoryID)
+                notifications.complete(.init(category: .developmentService, outcome: .succeeded,
+                    name: "Development service operation", repositoryID: repositoryID), expectedScope: notificationScope)
                 guard scope == operationScope else { return }
                 service = status
             } catch { ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.serviceAction");
+                notifications.complete(.init(category: .developmentService, outcome: .attention,
+                    name: "开发服务状态读取失败", summary: PadL10n("开发服务操作已提交，请核对状态。"), repositoryID: repositoryID),
+                    expectedScope: notificationScope)
                 guard scope == operationScope else { return }
                 notice = "开发服务操作已提交，但状态读取失败。\n" + PadWorktreeFailure.describe(error, stage: "读取开发服务")
             }
@@ -602,36 +615,42 @@ final class PadWorktreeStore {
 
     func recoverGitOperation(_ worktree: ClientManagedWorktree, action requested: String,
                              connection: PadConnection) async {
-        await action(worktree, connection: connection) { api, repositoryID in
+        await action(worktree, connection: connection, name: "Worktree operation",
+                     progress: "正在处理 Worktree") { api, repositoryID in
             try await api.recoverGitOperation(repositoryId: repositoryID, worktree: worktree, action: requested)
             return requested == "abort" ? "Git 操作已中止，请重新核对合并任务。" : "Git 操作已继续，请重新核对合并任务。"
         }
     }
 
     private func action(_ worktree: ClientManagedWorktree, connection: PadConnection,
-                        category: OperationNotificationCategory = .worktree,
+                        category: OperationNotificationCategory = .worktree, name: String, progress: String,
                         operation: (ClientWorktreeAPI, String) async throws -> String) async {
         guard let repositoryID = detail?.repository.id, !busyWorktreeIDs.contains(worktree.worktreeId) else { return }
         guard detail?.inventory.worktrees.contains(where: { $0.worktreeId == worktree.worktreeId }) == true else { return }
-        busyWorktreeIDs.insert(worktree.worktreeId); errorMessage = nil
+        busyWorktreeIDs.insert(worktree.worktreeId); errorMessage = nil; notice = nil
+        let activity = notifications.beginActivity(progress, category: category, repositoryID: repositoryID)
         let token = operationScope
         let notificationScope = connection.operationScope
         defer { if token == operationScope { busyWorktreeIDs.remove(worktree.worktreeId) } }
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
             let completed = try await operation(api, repositoryID)
+            notifications.endActivity(activity)
+            // Keep the specific cleanup / Git recovery instructions. Push receipts may include a private URL.
+            let details = category == .gitPush ? worktree.branchName ?? ""
+                : [worktree.branchName, completed].compactMap { $0 }.joined(separator: " · ")
             notifications.complete(.init(category: category, outcome: .succeeded,
-                name: category == .gitPush ? "Git push" : "Worktree operation", summary: worktree.branchName ?? "", repositoryID: repositoryID,
+                name: name, summary: details, repositoryID: repositoryID,
                 worktreeID: worktree.worktreeId), expectedScope: notificationScope)
             guard token == operationScope else { return }
-            notice = completed
             await load(repositoryID, connection: connection, force: true, afterOperation: completed)
         } catch { ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.action");
+            notifications.endActivity(activity)
             if !Task.isCancelled {
                 let step = error as? PadWorktreeStepFailure
                 notifications.complete(.init(category: category,
                     outcome: step?.completed.isEmpty == false ? .partial : OperationNotificationOutcome.errorOutcome(error),
-                    name: category == .gitPush ? "Git push" : "Worktree operation", summary: worktree.branchName ?? "", repositoryID: repositoryID,
+                    name: name, summary: worktree.branchName ?? "", repositoryID: repositoryID,
                     worktreeID: worktree.worktreeId), expectedScope: notificationScope)
             }
             guard token == operationScope else { return }

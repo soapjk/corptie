@@ -1301,8 +1301,11 @@ final class PadWorkspace {
             if notice.completedOnly || (review != nil && needsAttention) {
                 let outcome: OperationNotificationOutcome = !needsAttention ? .succeeded
                     : (notice.deleted > 0 ? .partial : .attention)
+                let title = outcome == .succeeded
+                    ? String(format: PadL10n("已清理 %lld 个任务会话"), Int64(notice.deleted))
+                    : PadL10n("清理任务会话")
                 connection.operationNotifications.complete(.init(id: notice.id, category: .worktree,
-                    outcome: outcome, name: PadL10n("清理任务会话"),
+                    outcome: outcome, name: title,
                     summary: notice.completionMessage), expectedScope: operationScope)
             }
             var issues = self.deletionIssues

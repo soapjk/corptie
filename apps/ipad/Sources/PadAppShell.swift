@@ -70,13 +70,6 @@ struct PadAppShell: View {
                         .task(id: connection.inventoryScope) { await workspace.restoreInventory(connection) }
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if connection.connected {
-                    PadOperationBanner(primary: connection, workspace: workspace, workbench: navigation.workbench) { event in
-                        navigateFromNotification(event.navigationInfo(scope: connection.operationScope))
-                    }
-                }
-            }
             .preferredColorScheme(PadAppearance(rawValue: appearance)?.scheme)
     }
 
@@ -420,6 +413,10 @@ struct PadMobileTabs: View {
                         .frame(maxWidth: .infinity)
                         .modifier(PadWorkspaceColumnFrame(layout: layout, width: navigation.workbench.columnWidth))
                 }
+                .overlay {
+                    PadWindowFeedback(primary: connection, workbench: navigation.workbench,
+                                      navigation: navigation, bottomSafeArea: bottom)
+                }
         }
         .onChange(of: hasHost) { _, connected in
             if !connected {
@@ -636,6 +633,11 @@ struct PadWorkspaceDeviceButton: View {
     }
 }
 
+@MainActor func hidesPhoneBar(_ navigation: PadMobileNavigation) -> Bool {
+    navigation.keyboardViewport.isVisible ||
+        (navigation.selection == .workspace && !navigation.workbench.compactPath.isEmpty)
+}
+
 private struct PadMobileBottomBar: View {
     @Bindable var navigation: PadMobileNavigation
     @State private var managingDevices = false
@@ -668,8 +670,7 @@ private struct PadMobileBottomBar: View {
     }
 
     var body: some View {
-        let hidden = isPhone && (navigation.keyboardViewport.isVisible ||
-            (navigation.selection == .workspace && !navigation.workbench.compactPath.isEmpty))
+        let hidden = isPhone && hidesPhoneBar(navigation)
         let tabs = PadBottomTabBar(selection: $navigation.selection, tabs: preferences.visibleTabs,
                                    isPhone: isPhone, showsTabs: connection.connected || navigation.workbench.devices.contains { $0.connection.connected && $0.directoryOnly == nil })
         PadBottomControls(tabs: tabs) {
@@ -1865,80 +1866,6 @@ private struct PadNotificationSettingsView: View {
     private func openSystemSettings() {
         guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else { return }
         UIApplication.shared.open(url)
-    }
-}
-
-private struct PadOperationBanner: View {
-    let primary: PadConnection
-    let workspace: PadWorkspace
-    let workbench: PadWorkbench
-    let open: (OperationNotificationEvent) -> Void
-    @State private var localResult: OperationNotificationEvent?
-
-    private var activeHost: PadConnection? {
-        func canShow(_ host: PadConnection) -> Bool {
-            let operations = host.operationNotifications
-            guard let event = operations.banner else { return false }
-            return operations.matches(host) && operations.preferences.allows(event)
-        }
-        if primary.showsCurrentDevice && canShow(primary) { return primary }
-        return workbench.devices.first {
-            !$0.isPrimary && canShow($0.connection)
-        }?.connection
-    }
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 0) {
-            if primary.showsCurrentDevice { TaskSessionCleanupBatchNotices(workspace.cleanup) }
-            ForEach(workbench.devices) { host in
-                if !host.isPrimary { TaskSessionCleanupBatchNotices(host.workspace.cleanup) }
-            }
-            if let connection = activeHost, let event = connection.operationNotifications.banner {
-                banner(event, on: connection)
-            }
-        }
-        .sheet(item: $localResult) { PadOperationResultView(event: $0, showsDetails: false) }
-    }
-
-    private func banner(_ event: OperationNotificationEvent, on connection: PadConnection) -> some View {
-        let operations = connection.operationNotifications
-        return HStack(spacing: 8) {
-            Button {
-                guard operations.matches(connection), operations.result(event.id) == event else { return }
-                if connection === primary { open(event) }
-                else {
-                    operations.markRead(event.id)
-                    operations.banner = nil
-                    localResult = event
-                }
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(connection.additionalHost && !operations.preferences.hideDetails
-                        ? "\(connection.projectTitleDevice.name) · \(operationNotificationLabel(event.outcome.title))"
-                        : operationNotificationLabel(event.outcome.title))
-                        .font(.subheadline.bold()).lineLimit(2)
-                    Text(operationNotificationLabel(operations.preferences.hideDetails ? event.category.title : event.name))
-                        .font(.footnote).lineLimit(2)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieContainer)
-            Button { operations.banner = nil } label: {
-                Image(systemName: "xmark").frame(width: 44, height: 44)
-            }
-            .buttonStyle(.corptieInline)
-            .accessibilityLabel("关闭")
-        }
-        .padding(.leading, 14).padding(.vertical, 6)
-        .frame(maxWidth: 340)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-        .padding(12)
-        .accessibilityIdentifier("operation-banner")
-        .task(id: [connection.operationScope, event.id]) {
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            if operations.banner?.id == event.id { operations.banner = nil }
-        }
     }
 }
 

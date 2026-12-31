@@ -337,13 +337,14 @@ final class ConversationNavigationTests: XCTestCase {
     private func launchOutline(deviceRows: Bool = false, chatRows: Bool = false,
                                lostDeletion: Bool = false, notices: Bool = false,
                                emptyBots: Bool = false, serverID: String? = nil, workbench: Bool = false,
-                               restoring: Bool = false) -> XCUIApplication {
+                               restoring: Bool = false, feedback: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
         if workbench || restoring { app.launchEnvironment["CORPTIE_OUTLINE_WORKBENCH"] = "1" }
         if restoring { app.launchEnvironment["CORPTIE_OUTLINE_RESTORE"] = "1" }
+        if let feedback { app.launchEnvironment["CORPTIE_OUTLINE_FEEDBACK"] = feedback }
         if deviceRows { app.launchEnvironment["CORPTIE_OUTLINE_DEVICE_ROWS"] = "1" }
         if chatRows { app.launchEnvironment["CORPTIE_OUTLINE_CHAT_ROWS"] = "1" }
         if emptyBots { app.launchEnvironment["CORPTIE_OUTLINE_EMPTY_BOTS"] = "1" }
@@ -453,6 +454,94 @@ final class ConversationNavigationTests: XCTestCase {
             XCTAssertTrue(devices.waitForExistence(timeout: 3))
             XCTAssertEqual(devices.frame, original)
         }
+    }
+
+    @MainActor
+    func testWindowFeedbackDoesNotMoveTheOutlineOrDuplicateAcrossTabs() throws {
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let app = launchOutline(workbench: true, feedback: "empty")
+        let bar = app.tabBars[phone ? "phone-tab-bar" : "tablet-tab-bar"]
+        let selector = app.buttons[phone ? "phone-device-selector" : "project-outline-devices"]
+        let first = app.buttons["outline-chat-header"]
+        let result = app.buttons["operation-banner"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        XCTAssertTrue(first.waitForExistence(timeout: 3))
+        let firstFrame = first.frame, tabFrame = bar.frame, deviceFrame = selector.frame
+        XCTAssertFalse(app.buttons["project-outline-resume"].exists)
+        app.buttons["fixture-success"].tap()
+        XCTAssertTrue(result.waitForExistence(timeout: 2))
+        XCTAssertTrue(result.label.contains("已清理 3 个任务会话"))
+        XCTAssertEqual(first.frame, firstFrame)
+        if phone {
+            XCTAssertLessThanOrEqual(result.frame.maxY, tabFrame.minY)
+            XCTAssertGreaterThan(result.frame.minY, tabFrame.minY - 80)
+        } else {
+            XCTAssertGreaterThanOrEqual(result.frame.minY, app.buttons["project-outline-create"].frame.maxY)
+        }
+        XCTAssertTrue(result.waitForNonExistence(timeout: 4))
+        for tab in ["tab-1", "tab-2", "tab-4", phone ? "tab-5" : "navigation-settings"] {
+            bar.buttons[tab].tap()
+            XCTAssertTrue(bar.buttons[tab].isSelected)
+            app.buttons["fixture-review"].tap()
+            XCTAssertTrue(result.waitForExistence(timeout: 2))
+            XCTAssertEqual(app.buttons.matching(identifier: "operation-banner").count, 1)
+            XCTAssertEqual(bar.frame, tabFrame)
+            XCTAssertEqual(selector.frame, deviceFrame)
+            bar.buttons["tab-0"].tap()
+            XCTAssertTrue(first.waitForExistence(timeout: 3))
+            XCTAssertEqual(first.frame, firstFrame)
+            XCTAssertEqual(bar.frame, tabFrame)
+            XCTAssertEqual(selector.frame, deviceFrame)
+        }
+    }
+
+    @MainActor
+    func testPhoneFeedbackKeepsResumeAndUndoSeparatelyTappable() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = launchOutline(workbench: true, feedback: "recent")
+        let resume = app.buttons["project-outline-resume"]
+        let banner = app.buttons["operation-banner"]
+        let undo = app.buttons["session.cleanup.undoBatch"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 3))
+        let original = resume.frame
+        app.buttons["fixture-success"].tap()
+        XCTAssertTrue(banner.waitForExistence(timeout: 2))
+        XCTAssertEqual(resume.frame.midY, banner.frame.midY, accuracy: 1)
+        XCTAssertLessThanOrEqual(resume.frame.maxX, banner.frame.minX)
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(resume.frame, original)
+        app.buttons["fixture-cleanup"].tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 2))
+        XCTAssertTrue(resume.isHittable)
+        XCTAssertEqual(resume.frame.midY, undo.frame.midY, accuracy: 1)
+        undo.tap()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 2))
+        XCTAssertEqual(resume.frame, original)
+        app.buttons["fixture-review"].tap()
+        XCTAssertTrue(banner.waitForExistence(timeout: 2))
+        resume.tap()
+        XCTAssertTrue(app.buttons["conversation-task-title"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.tabBars["phone-tab-bar"].exists)
+        XCTAssertLessThanOrEqual(app.buttons.matching(identifier: "operation-banner").count, 1)
+    }
+
+    @MainActor
+    func testFailedReconnectStatusStaysOutsideScrollingContent() {
+        let app = launchOutline(deviceRows: true, workbench: true, feedback: "empty")
+        let status = app.descendants(matching: .any)["server-connection-status"].firstMatch
+        let create = app.buttons["project-outline-create"]
+        let original = create.frame
+        XCTAssertFalse(status.exists)
+        app.buttons["fixture-connection"].tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 2))
+        let frame = status.frame
+        XCTAssertLessThanOrEqual(frame.maxY, create.frame.minY)
+        app.scrollViews["project-outline-scroll"].swipeUp()
+        XCTAssertEqual(status.frame, frame)
+        XCTAssertTrue(create.isHittable)
+        app.buttons["fixture-connection"].tap()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 2))
+        XCTAssertEqual(create.frame, original)
     }
 
     @MainActor

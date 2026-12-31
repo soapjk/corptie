@@ -126,6 +126,13 @@ final class PadWorkbench {
     var creationFocus = PadCreationFocus()
     var selected: PadOutlineDevice?
     var last: PadOutlineDevice?
+    struct Resume: Equatable {
+        let device: UUID
+        let sessionID: String
+        let title: String
+    }
+    var resume: Resume?
+    var resumeRequest: Resume?
     var feedback: PadBriefFeedback?
     var order = PadProjectOrder()
     private var orderKey = ""
@@ -159,6 +166,8 @@ final class PadWorkbench {
 
     private func retire(_ source: PadOutlineDevice) {
         feedback = nil
+        if resume?.device == source.id { resume = nil }
+        if resumeRequest?.device == source.id { resumeRequest = nil }
         if creationFocus.expansion?.device == source.id { creationFocus = PadCreationFocus() }
         if selected === source { selected = nil }
         if last === source { last = nil }
@@ -402,22 +411,20 @@ private struct PadPrimaryConnectionNotice: View {
     let workspace: PadWorkspace
     var body: some View {
         if let notice = connection.connectionStatusNotice(reconnectFailed: workspace.realtimeReconnectFailed) {
-            HStack {
-                Label(PadL10n(notice), systemImage: "wifi.slash")
-                Spacer(minLength: 8)
-                if connection.networkAvailable, connection.recoveryBlockedMessage == nil {
-                    Button("重试") { connection.retryRealtimeRecovery() }
-                        .buttonStyle(.corptieInline)
-                        .frame(minHeight: 44)
-                        .accessibilityLabel("重新连接服务器")
+            HStack(spacing: 8) {
+                Image(systemName: "wifi.slash").foregroundStyle(.orange).accessibilityHidden(true)
+                Text(PadL10n(notice)).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if connection.connected, connection.networkAvailable, connection.recoveryBlockedMessage == nil {
+                    Button { connection.retryRealtimeRecovery() } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityLabel("重新连接服务器")
                 }
             }
-            .font(.subheadline)
-            .foregroundStyle(.red)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            .frame(minHeight: 32)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("server-connection-status")
         }
     }
@@ -447,13 +454,14 @@ struct PadRemoteDeviceNotice: View {
     }
 }
 
-@MainActor private struct PadOutlineNotices {
+@MainActor struct PadOutlineNotices {
     let primary: PadConnection
     let workbench: PadWorkbench
 
     var hosts: [PadConnection] {
         let others = workbench.devices.compactMap { source in
-            source.isPrimary || source.directoryOnly != nil ? nil : source.connection
+            source.isPrimary || source.directoryOnly != nil || source.gatewayScope != primary.automationNotificationScope
+                ? nil : source.connection
         }
         return ((primary.showsCurrentDevice ? [primary] : []) + others).filter { $0.connected && $0.recoveryBlockedMessage == nil }
     }
@@ -490,41 +498,36 @@ private struct PadOutlineNotificationCenter: View {
     var body: some View {
         let groups = notices.hosts.map { host in
             let operations = host.operationNotifications
-            return (host: host, scope: host.operationScope, history: operations.matches(host) ? operations.history : [])
-        }.filter { !$0.history.isEmpty || $0.host.projectCommands().reviewNotice != nil }
+            let history = operations.matches(host) ? operations.history : []
+            return (host: host, scope: host.operationScope, pending: history.filter(\.needsReview),
+                    progress: notices.progress(on: host), results: history.filter { !$0.needsReview })
+        }.filter {
+            !$0.results.isEmpty || !$0.progress.isEmpty || !$0.pending.isEmpty || $0.host.projectCommands().reviewNotice != nil
+        }
         NavigationStack {
             List {
                 ForEach(groups, id: \.scope) { group in
                     let host = group.host
-                    Section(host.projectTitleDevice.name) {
-                        commandReview(host)
-                        let operations = host.operationNotifications
-                        if operations.matches(host), host.operationScope == group.scope {
-                            ForEach(group.history) { event in
-                                Button {
-                                    guard operations.matches(host), operations.result(event.id) == event else { return }
-                                    if host === notices.primary, !host.additionalHost {
-                                        open(event)
-                                    } else {
-                                        localResult = event
-                                    }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(operationNotificationLabel(event.outcome.title)).font(.subheadline.bold())
-                                        Text(operationNotificationLabel(operations.preferences.hideDetails
-                                            ? event.category.title : event.name))
-                                        if !operations.preferences.hideDetails, !event.summary.isEmpty {
-                                            Text(event.summary).foregroundStyle(.secondary).lineLimit(3)
-                                        }
-                                        Text(event.occurredAt.formatted(date: .abbreviated, time: .shortened))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                    .contentShape(Rectangle())
+                    let name = host.projectTitleDevice.name
+                    if !group.pending.isEmpty || host.projectCommands().reviewNotice != nil {
+                        Section(name + " · " + PadL10n("待处理")) {
+                            commandReview(host)
+                            rows(group.pending, host: host)
+                        }
+                    }
+                    if !group.progress.isEmpty {
+                        Section(name + " · " + PadL10n("进行中")) {
+                            ForEach(group.progress) { item in
+                                HStack {
+                                    ProgressView().controlSize(.small)
+                                    Text(item.text)
                                 }
-                                .buttonStyle(.corptieRow)
-                                .accessibilityIdentifier("operation-history-\(event.id)")
                             }
+                        }
+                    }
+                    if !group.results.isEmpty {
+                        Section(name + " · " + PadL10n("最近结果")) {
+                            rows(group.results, host: host)
                         }
                     }
                 }
@@ -535,14 +538,14 @@ private struct PadOutlineNotificationCenter: View {
             .navigationTitle("通知")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if groups.contains(where: { !$0.history.isEmpty }) {
+                if groups.contains(where: { !$0.results.isEmpty || $0.pending.contains { !$0.awaitsResolution } }) {
                     ToolbarItem(placement: .topBarLeading) {
                         ClearAllButton {
                             let current = Set(notices.hosts.map(ObjectIdentifier.init))
                             for group in groups where current.contains(ObjectIdentifier(group.host)) {
                                 let operations = group.host.operationNotifications
                                 guard operations.matches(group.host) else { continue }
-                                operations.clearHistory(group.history, expectedScope: group.scope)
+                                operations.clearHistory(group.results + group.pending, expectedScope: group.scope)
                             }
                         }
                         .accessibilityIdentifier("outline-notifications-clear-all")
@@ -567,6 +570,38 @@ private struct PadOutlineNotificationCenter: View {
             .sheet(item: $localResult) { event in
                 PadOperationResultView(event: event, showsDetails: false)
             }
+        }
+    }
+
+    private func rows(_ events: [OperationNotificationEvent], host: PadConnection) -> some View {
+        let operations = host.operationNotifications
+        return ForEach(events) { event in
+            Button {
+                guard notices.hosts.contains(where: { $0 === host }), operations.matches(host),
+                      operations.result(event.id) == event else { return }
+                operations.markRead(event.id)
+                if operations.banner?.id == event.id { operations.banner = nil }
+                if host === notices.primary, !host.additionalHost {
+                    open(event)
+                } else {
+                    localResult = event
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(operationNotificationLabel(event.outcome.title)).font(.subheadline.bold())
+                    Text(operationNotificationLabel(operations.preferences.hideDetails
+                        ? event.category.title : event.name))
+                    if !operations.preferences.hideDetails, !event.summary.isEmpty {
+                        Text(event.summary).foregroundStyle(.secondary).lineLimit(3)
+                    }
+                    Text(event.occurredAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieRow)
+            .accessibilityIdentifier("operation-history-\(event.id)")
         }
     }
 
@@ -902,9 +937,6 @@ struct PadProjectOutline: View {
             // A small, fixed set of blocks. Only the actual row collections
             // virtualize, so no lazy parent can discard a whole list on pop.
             VStack(alignment: .leading, spacing: 8) {
-                if !connection.additionalHost, connection.networkAvailable || sustainedOutage {
-                    PadPrimaryConnectionNotice(connection: connection, workspace: workspace)
-                }
                 ForEach(creationRows) { item in
                     PadCreatingSessionRow(item: item, tablet: !isPhone) { openCreationRow(item) }
                         .phoneSessionCard(isPhone && viewMode != "tasks")
@@ -936,11 +968,8 @@ struct PadProjectOutline: View {
             if phase == .interacting || phase == .animating { activeDeviceBadge = nil }
         }
         .simultaneousGesture(TapGesture().onEnded { activeSwipeID = nil }, isEnabled: isPhone)
-        .overlay(alignment: .bottom) {
-            PadFeedbackToast(feedback: $workbench.feedback).padding(.bottom, 8)
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isPhone && !isSearching { phoneBottomBar }
+            if isPhone { resumeInset }
         }
         .environment(\.layoutDirection, isPhone ? .leftToRight : .rightToLeft)
         .scrollIndicators(.automatic)
@@ -971,7 +1000,8 @@ struct PadProjectOutline: View {
     }
 
     @ViewBuilder private var notificationButton: some View {
-        let bell = PadOutlineNotificationButton(isPhone: isPhone, hasUnread: { [notices] in notices.hasUnread }) {
+        let bell = PadOutlineNotificationButton(isPhone: isPhone, hasUnread: { [notices] in notices.hasUnread },
+            hasProgress: { [notices] in notices.hosts.contains { !notices.progress(on: $0).isEmpty } }) {
             showingNotifications = true
         }
         if isPhone {
@@ -1076,27 +1106,30 @@ struct PadProjectOutline: View {
         .accessibilityIdentifier("project-outline-create")
     }
 
-    @ViewBuilder private var phoneBottomBar: some View {
-        if !showingArchived, let source = workbench.last ?? devices.first(where: \.isPrimary), source.ready,
-           let id = source.workspace.previousMobileTaskSession(source.connection),
-           let session = source.workspace.sessionsByID[id],
-           focusedProject == nil || session.projectId == focusedProject?.id {
-            Button { openSession(source, id) } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "arrow.uturn.backward")
-                    Text("回到").foregroundStyle(.secondary)
-                    Text(session.title).font(phoneFonts.title).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14).frame(minHeight: 44)
-                .padGlassSurface(in: Capsule(), interactive: true)
+    private var resumeTarget: PadWorkbench.Resume? {
+        guard !isSearching, !showingArchived,
+              let source = workbench.last ?? devices.first(where: \.isPrimary), source.ready,
+              let id = source.workspace.previousMobileTaskSession(source.connection),
+              let session = source.workspace.sessionsByID[id],
+              focusedProject == nil || session.projectId == focusedProject?.id else { return nil }
+        return .init(device: source.id, sessionID: id, title: session.title)
+    }
+
+    // Only a resumable Session reserves space. A transient notice never resizes the list.
+    private var resumeInset: some View {
+        let target = resumeTarget
+        return Color.clear.frame(height: target == nil ? 0 : PadFeedbackMetrics.inset)
+            .allowsHitTesting(false).accessibilityHidden(true)
+            .onChange(of: isActive ? target : nil, initial: true) { _, current in
+                workbench.resume = current
             }
-            .accessibilityIdentifier("project-outline-resume")
-            .buttonStyle(.corptieContainer).font(.subheadline)
-            .padding(.horizontal, 16).padding(.vertical, 6)
-            .environment(\.layoutDirection, .leftToRight)
-        }
+            .onChange(of: workbench.resumeRequest) { _, request in
+                guard let request else { return }
+                workbench.resumeRequest = nil
+                guard isActive, request == resumeTarget,
+                      let source = devices.first(where: { $0.id == request.device }) else { return }
+                openSession(source, request.sessionID)
+            }
     }
 
     private var viewTitle: String {
@@ -1168,6 +1201,10 @@ struct PadProjectOutline: View {
 
     private var outlineToolbar: some View {
         VStack(spacing: 0) {
+            if !connection.additionalHost, connection.networkAvailable || sustainedOutage {
+                PadPrimaryConnectionNotice(connection: connection, workspace: workspace)
+                    .padding(.horizontal, isPhone ? 16 : 10)
+            }
             if isPhone {
                 phoneToolbar
                 if isSearching { searchEditor.padding(.horizontal, 16) }
@@ -2016,9 +2053,6 @@ private struct PadOutlineRow: View {
         let isExpanded = expandedProjectIDs.contains(source.key(project.id)) || hasSearch
         return VStack(alignment: .leading, spacing: 0) {
             projectHeader(project, isExpanded: isExpanded)
-            if isExpanded, connection.additionalHost {
-                PadRemoteDeviceNotice(source: source)
-            }
             if let issue = workspace.deletionIssues[.project(project.id)] {
                 Text(issue).font(.caption).foregroundStyle(.secondary).padding(.horizontal, headerPadding)
             }

@@ -181,9 +181,12 @@ struct PadControlTests {
         #expect(source.contains("if isSearching { searchEditor.padding(.leading, 4) }"))
         let toolbar = try #require(source.components(separatedBy: "private var outlineToolbar:").dropFirst().first)
             .components(separatedBy: "private var tabletIdentity:")[0]
+        let statusLine = try #require(toolbar.range(of: "PadPrimaryConnectionNotice("))
         let phone = try #require(toolbar.range(of: "phoneToolbar"))
         let tablet = try #require(toolbar.range(of: "tabletToolbar"))
         let status = try #require(toolbar.range(of: "PadOfflineConnectionRow("))
+        #expect(statusLine.upperBound < phone.lowerBound && statusLine.upperBound < tablet.lowerBound)
+        #expect(source.components(separatedBy: "PadPrimaryConnectionNotice(").count == 2)
         #expect(phone.upperBound < status.lowerBound && tablet.upperBound < status.lowerBound)
         #expect(!source.contains("PadWorkspaceDeviceButton("))
         #expect(!source.contains("PadTabletDeviceButton("))
@@ -193,6 +196,8 @@ struct PadControlTests {
         #expect(shell.components(separatedBy: "PadWorkspaceDeviceButton(").count == 2)
         #expect(shell.components(separatedBy: "PadMobileBottomBar(").count == 2)
         #expect(shell.contains("!navigation.workbench.compactPath.isEmpty"))
+        #expect(shell.components(separatedBy: "PadWindowFeedback(").count == 2)
+        #expect(!shell.contains("PadOperationBanner("))
         #expect(source.contains("style: .workbench"))
         #expect(!source.contains("PadOutlineToolbarControlStyle"))
     }
@@ -216,6 +221,34 @@ struct PadControlTests {
     }
 
     #if os(macOS)
+    @Test func compactFeedbackKeepsTheResumeRowHeightAcrossStatesAndWidths() throws {
+        _ = NSApplication.shared
+        let longTitle = String(repeating: "长会话标题", count: 10)
+        let success = OperationNotificationEvent(category: .worktree, outcome: .succeeded, name: "已清理 3 个任务会话")
+        let review = OperationNotificationEvent(category: .worktree, outcome: .unconfirmed, name: longTitle)
+        let scenarios: [(String?, OperationNotificationEvent?)] = [
+            (longTitle, nil), (longTitle, success), (longTitle, review), (nil, review)
+        ]
+        for (title, event) in scenarios {
+            for width: CGFloat in [288, 361] {
+                for scheme in [ColorScheme.light, .dark] {
+                    let row = PadFeedbackRow(title: title, active: event != nil, resume: {}) {
+                        if let event {
+                            PadOperationFeedback(event: event, title: event.feedbackText(hidingDetails: false), open: {})
+                        }
+                    }
+                    .environment(\.colorScheme, scheme)
+                    let renderer = ImageRenderer(content: row)
+                    renderer.proposedSize = .init(width: width, height: nil)
+                    let image = try #require(renderer.cgImage)
+                    #expect(image.width == Int(width))
+                    #expect(image.height == 44)
+                }
+            }
+        }
+        #expect(PadFeedbackMetrics.inset == 56)
+    }
+
     @Test func notificationBellShowsUnreadDotWithoutResizingInEitherAppearance() throws {
         _ = NSApplication.shared
         for (phone, density) in [(true, PlatformProjectOutlineToolbarDensity.regular),

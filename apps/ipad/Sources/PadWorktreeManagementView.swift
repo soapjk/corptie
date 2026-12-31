@@ -347,9 +347,20 @@ struct PadWorktreeManagementView: View {
                 }.padding().background(.background)
             }
         }
-        .alert("操作完成", isPresented: Binding(
-            get: { manager.notice != nil }, set: { if !$0 { manager.notice = nil } }
-        )) { Button("好", role: .cancel) {} } message: { Text(manager.notice ?? "") }
+    }
+
+    @ViewBuilder private var operationDetails: some View {
+        if let message = manager.notice {
+            HStack(alignment: .top) {
+                Text(message).font(.footnote).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { manager.notice = nil } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.corptieInline)
+                .accessibilityLabel("关闭")
+            }
+        }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -425,6 +436,7 @@ struct PadWorktreeManagementView: View {
         return List {
             Section {
                 phoneRepositoryPicker(path: detail.inventory.mainPath)
+                operationDetails
                 if let error = store.errors[.repositories] { Text(error).font(.caption).foregroundStyle(.red) }
             }
             phoneGroup("主工作树", groups.roots)
@@ -484,6 +496,7 @@ struct PadWorktreeManagementView: View {
            let tree = detail.inventory.worktrees.first(where: { $0.id == id && $0.availability != "missing" }) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
+                    operationDetails
                     worktreeOverview(tree)
                     if !tree.conflictFiles.isEmpty {
                         Label("存在未解决的冲突", systemImage: "exclamationmark.triangle")
@@ -569,6 +582,7 @@ struct PadWorktreeManagementView: View {
     private func detailPane(_ detail: ClientManagedRepositoryDetail) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
+                operationDetails
                 let available = detail.inventory.worktrees.filter { $0.availability != "missing" }
                 if available.count > 1 {
                     CorptiePicker("Worktree", selection: Binding(get: { manager.selectedWorktreeID ?? "" }, set: { id in

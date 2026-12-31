@@ -330,6 +330,12 @@ struct WorkspaceView: View {
             }
         }
         .environment(connection.projectCommands())
+        .overlay {
+            // A separately presented project has its own workbench and no window Tab bar.
+            if !isMainWorkspace {
+                PadWindowFeedback(primary: connection, workbench: workbench)
+            }
+        }
         .toolbar(removing: .sidebarToggle)
         .onChange(of: Directory(scope: connection.automationNotificationScope, devices: visibleDevices),
                   initial: true) { _, directory in

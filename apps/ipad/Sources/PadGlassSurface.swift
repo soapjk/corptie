@@ -143,6 +143,9 @@ struct PadBottomTabBar: View {
     static let phoneTopPadding: CGFloat = 4
     static let tabletHeight: CGFloat = 48
     static let tabletVerticalPadding: CGFloat = 8
+    static func phoneInset(safeArea: CGFloat) -> CGFloat {
+        phoneHeight + phoneTopPadding + phoneBottomPadding(safeArea: safeArea)
+    }
     static func phoneBottomPadding(safeArea: CGFloat) -> CGFloat {
         safeArea == 0 ? 4 : -PadPhoneNavigationLayout.bottomOverlap(safeArea: safeArea)
     }
@@ -208,8 +211,7 @@ struct PadBottomBarInset: View {
     let keyboardVisible: Bool
 
     var body: some View {
-        let phoneHeight = PadBottomTabBar.phoneHeight + PadBottomTabBar.phoneTopPadding
-            + PadBottomTabBar.phoneBottomPadding(safeArea: bottomSafeArea)
+        let phoneHeight = PadBottomTabBar.phoneInset(safeArea: bottomSafeArea)
         let tabletHeight = PadBottomTabBar.tabletHeight + 2 * PadBottomTabBar.tabletVerticalPadding
         Color.clear.frame(height: isPhone ? (keyboardVisible ? 0 : phoneHeight) : tabletHeight)
             .allowsHitTesting(false)
@@ -330,10 +332,12 @@ struct PadBotSectionHeader: View {
 struct PadOutlineNotificationButton: View {
     let isPhone: Bool
     let hasUnread: () -> Bool
+    var hasProgress: () -> Bool = { false }
     let open: () -> Void
 
     var body: some View {
         let unread = hasUnread()
+        let running = !unread && hasProgress()
         Button(action: open) {
             if isPhone {
                 Image(systemName: "bell").frame(width: 44, height: 44).contentShape(Rectangle())
@@ -346,10 +350,13 @@ struct PadOutlineNotificationButton: View {
             if unread {
                 UnreadSessionDot(label: PadL10n("有未读通知"))
                     .padding(3).accessibilityHidden(true).allowsHitTesting(false)
+            } else if running {
+                Image(systemName: "clock.fill").font(.caption2)
+                    .padding(3).accessibilityHidden(true).allowsHitTesting(false)
             }
         }
         .accessibilityLabel("通知")
-        .accessibilityValue(unread ? PadL10n("有未读通知") : "")
+        .accessibilityValue(unread ? PadL10n("有未读通知") : running ? PadL10n("进行中") : "")
         .accessibilityIdentifier("outline-notifications")
     }
 }
