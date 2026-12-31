@@ -124,7 +124,7 @@ export class Preview implements Source {
       title: draft.title, roleId: draft.agentId, sessionKind: draft.projectId ? 'worker' : 'assistantChat', updatedAt: new Date().toISOString(), projectId: draft.projectId })
     if (draft.model) this.selections.set(key, { model: draft.model })
     this.logs.set(key, [])
-    return key
+    return { sessionId: key, created: true }
   }
   async changeSession(id: string, change: SessionChange) {
     const row = this.all.find(s => s.id === id)

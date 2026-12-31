@@ -134,7 +134,7 @@ test('paired HTTPS device: pin, approval, refresh, filtered inventory and revoca
   const relay = source.shared(grant)
   await relay.refreshHealth()
   assert.equal((await relay.projects(null)).items[0].name, 'Shared')
-  assert.equal(await relay.create({ requestId: randomUUID(), projectId: null, agentId: 'agent', providerId: 'provider', title: 'New' }), 'shared')
+  assert.deepEqual(await relay.create({ requestId: randomUUID(), projectId: null, agentId: 'agent', providerId: 'provider', title: 'New' }), { sessionId: 'shared', created: true })
   const reader = client.workspace({ hostId, name: 'Read only' })
   await assert.rejects(reader.call('chats/create', {}), /CAPABILITY_UNSUPPORTED/)
   await assert.rejects(reader.socket(), /CAPABILITY_UNSUPPORTED/)

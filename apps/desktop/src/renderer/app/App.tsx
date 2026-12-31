@@ -9,7 +9,7 @@ import { DeviceProvider } from '../features/console/Devices'
 import { AccountProvider } from '../features/settings/Account'
 import type { Boot, Theme } from '../../bridge/api'
 import { Workbench, type Navigation } from '../features/console/Workbench'
-import { clearDrafts } from '../features/conversation/Composer'
+import { clearDrafts } from '../features/conversation/composerDrafts'
 import { Conversation } from '../features/conversation/Conversation'
 import { Manage } from '../features/management/Manage'
 import { useReadingAppearance } from '../features/settings/Reading'
@@ -90,7 +90,7 @@ export function App({ initial }: { initial: Boot }) {
   </div>
   if (floating && !initial.assistant && !online) return <div className="floating">
     <header className="thread-top"><Lights/></header>
-    <div className="empty" role="status"><h2>{uiText("设备已离线", "Device offline")}</h2><p>{uiText("草稿已保留，请在工作台刷新设备。", "Draft saved. Refresh devices in the workspace.")}</p></div>
+    <div className="empty" role="status"><h2>{uiText("设备已离线", "Device offline")}</h2><p>{uiText("草稿暂存在此窗口，连接恢复后可继续编辑。", "Drafts stay in this window. You can edit them when the device reconnects.")}</p></div>
   </div>
   if (initial.assistant) return <LocalAssistant key={host.scope} scope={host.scope} online={online}/>
   if (floating && label) return <div className="floating">

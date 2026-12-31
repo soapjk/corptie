@@ -54,7 +54,7 @@ const uncertain = (e:unknown) => /TIMEOUT|INVALID_RESPONSE|CONNECTION_FAILED|UNC
 const pair = (logicalSessionId:string) => ({logicalSessionId,workerSessionId:logicalSessionId})
 type Target = z.infer<typeof identity>
 export async function projectAction(api:Pick<Connection,'call'>, host:Host, projectId:string, input:ProjectOperation,
-  authorized:()=>boolean) {
+  authorized:()=>boolean, hasDraft:(session:string)=>boolean = () => false) {
   const current = () => check(host.online && !host.demo && !host.readOnly && authorized())
   current()
   const path = 'projects/' + encodeURIComponent(projectId) + '/'
@@ -146,7 +146,14 @@ export async function projectAction(api:Pick<Connection,'call'>, host:Host, proj
     }
     return result
   }
-  if (input.op === 'cleanup') return {kind:'preview',page:await preview(input.target?'single':'batch',input.target?[input.target]:undefined,input.cursor)} as const
+  if (input.op === 'cleanup') {
+    const page = await preview(input.target?'single':'batch',input.target?[input.target]:undefined,input.cursor)
+    for (const row of page.items) if (row.state === 'eligible' && row.sessionId && hasDraft(row.sessionId)) {
+      row.state = 'retained'
+      row.reason = 'SESSION_HAS_LOCAL_DRAFT'
+    }
+    return {kind:'preview',page} as const
+  }
   const owners = input.op === 'progress' ? input.owners : input.selected.map(t=>t.logicalSessionId)
   check(new Set(owners).size === owners.length)
   const status = () => api.call('session-cleanups/'+input.requestId)
@@ -163,6 +170,7 @@ export async function projectAction(api:Pick<Connection,'call'>, host:Host, proj
       return {...pair(t.logicalSessionId),stamp:t.stamp}
     })
     current()
+    if (input.selected.some(t => hasDraft(t.sessionId))) throw Error('SESSION_HAS_LOCAL_DRAFT')
     result = await api.call('session-cleanups',{intent:input.intent,projectId,targets,requestId:input.requestId}).catch(async e=>{
       if (!uncertain(e)) throw e
       try {return await status()} catch {throw Error('COMMAND_OUTCOME_UNCERTAIN')}

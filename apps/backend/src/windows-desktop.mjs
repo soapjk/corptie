@@ -30,6 +30,11 @@ configureWorkspaceHost({
     // Only the local desktop process can bind a verified relay to this login.
     gateway.windowsCloudPeers = new Set();
     async function manageCloud(input) {
+      if (input.action === "disconnected" && gateway.cloudHostID && input.hostId === gateway.cloudHostID) {
+        // Retire the live relay permission without revoking the registered device.
+        gateway.windowsCloudPeers.delete(input.deviceId);
+        return true;
+      }
       if (input.action === "remove") {
         gateway.windowsCloudPeers.delete(input.deviceId);
         return authority.revokeCloudDevice(input.deviceId);
@@ -56,7 +61,7 @@ configureWorkspaceHost({
     const migration=windowsDataRoot({
       coordinator:ports.dataRootMigrationCoordinator,maintenance:gateway.maintenance,
       inspect:()=>gateway.inspectUpgradeBlockers(false),
-      blocked:()=>Boolean(listener || cloudPolicy || gateway.windowsCloudPeers.size)
+      workspace:listener, cloudPeers:gateway.windowsCloudPeers
     });
     async function manage(input) {
       if (input.scope==="dataRoot") return migration.command(input);

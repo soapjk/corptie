@@ -22,13 +22,17 @@ type PeerChannel = {
 
 export function serveWindows(socket: WebSocket, endpoint: LocalEndpoint, hostId: string,
   key: KeyObject, register: (peer: RelayDevice) => Promise<void>, onReady: () => void, onRevoked: (id?: string) => void,
-  onUse?: () => void, onUpdate?: (target: 'client' | 'cloud') => void) {
+  onUse?: () => void, onUpdate?: (target: 'client' | 'cloud') => void, onPeerIdle?: (id: string) => void) {
   const channels = new Map<string, PeerChannel>()
   let ready = false
   const deadline = setTimeout(() => socket.terminate(), 15000)
   function drop(id: string, notify = false) {
-    channels.get(id)?.backend?.close()
+    const channel = channels.get(id)
     channels.delete(id)
+    channel?.backend?.close()
+    if (channel?.cipher && onPeerIdle &&
+        ![...channels.values()].some(other => other.cipher && other.peer.id === channel.peer.id))
+      onPeerIdle(channel.peer.id)
     if (notify && socket.readyState === WebSocket.OPEN)
       socket.send(JSON.stringify({type:'disconnect', connectionId:id}))
   }

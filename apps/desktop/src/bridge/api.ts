@@ -1,6 +1,6 @@
 import type { RootAction, RootState } from './dataRoot'
 import type { CompletionSound, SoundChoice } from './sounds'
-import type { Account, AccountAction } from './account'
+import type { Account, AccountAction, LogoutImpact } from './account'
 import type { Directory, Selection as DeviceSelection } from './devices'
 import type { AbilityChange, PreferenceAction, PreferenceReply } from '../main/preferences'
 import type { Management } from './management'
@@ -163,6 +163,7 @@ export interface Desktop extends ScopedManagement {
   baseline(): Promise<import('../main/windowsBaseline').BaselineSnapshot>
   accountPicture(revision: string): Promise<string>
   account(action: AccountAction): Promise<Account>
+  logoutImpact(): Promise<LogoutImpact>
   directory(scope: string, refresh: boolean): Promise<Directory>
   selectDevices(scope: string, selection: DeviceSelection): Promise<Directory>
   projectAction(project:string,input:import('../main/projectActions').ProjectOperation,scope:string):Promise<import('../main/projectActions').ProjectResult>
@@ -173,9 +174,10 @@ export interface Desktop extends ScopedManagement {
   cancelPair(): Promise<void>
   discussionCatalog(project: string, scope: string): Promise<Catalog>
   catalog(project: string | null, provider: string | undefined, scope: string): Promise<Catalog>
-  create(input: Draft, scope: string): Promise<string>
+  create(input: Draft, scope: string): Promise<{ sessionId: string; created: boolean }>
   acknowledge(id: string, through: number): Promise<void>
   subscribe(id: string): Promise<Feed>
+  draftState(id: string, present: boolean): Promise<void>
   unsubscribe(id: string): Promise<void>
   history(id: string, anchor: string, around: boolean): Promise<Page>
   composer(id: string, change: ModelChange | null): Promise<ModelSettings>

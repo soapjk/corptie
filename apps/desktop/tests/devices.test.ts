@@ -1,5 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import type WebSocket from 'ws'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +9,7 @@ import test from 'node:test'
 import { includes, normalize, rawID, scoped, scopeOf, toggleDevice, type Device } from '../src/bridge/devices'
 import { Connection, grants, type Grant } from '../src/main/connection'
 import { DeviceDirectory } from '../src/main/directory'
+import { CloudRoutes } from '../src/main/cloudRoutes'
 import { Hub } from '../src/main/hub'
 import { readHealth } from '../src/main/management'
 import { Remote } from '../src/main/remote'
@@ -47,9 +50,11 @@ test('only a matching gateway and explicit workspace principal can produce a wri
   assert.throws(() => grants({ ...data, hosts: [{ hostId: '../other', name: 'A' }] }, gatewayId))
 })
 
+const projectAccess = { projectManagement: true, projectCreation: true, projectDeletion: true, sessionCleanup: true, inspectorWrite: true }
+
 test('read-only and missing capabilities never enable unsupported writes or message streams', async () => {
   const flags = await readHealth({ async call() {
-    return { service: 'corptie', inventoryLists: true, readOnly: true, messages: true, deviceIcon: 'ubuntu',
+    return { service: 'corptie', inventoryLists: true, ...projectAccess, readOnly: true, messages: true, deviceIcon: 'ubuntu',
       workerSessionManagement: true, chatCreation: true, automationCreation: true, worktreeSync: true, controlWrite: true }
   } })
   assert.equal(flags.chat || flags.tasks || flags.messages || flags.worktrees || flags.automationCreation, false)
@@ -59,6 +64,14 @@ test('read-only and missing capabilities never enable unsupported writes or mess
   assert.equal(sessionRow(device, { id: 's', title: 'Read' }).summaryOnly, true)
   const minimal = await readHealth({ async call() { return { service: 'corptie', inventoryLists: true } } })
   assert.equal(minimal.search || minimal.messages || minimal.controls, false)
+  for (const caps of [flags, minimal]) {
+    assert.equal(caps.projectCreation || caps.projectManagement || caps.projectDeletion || caps.sessionCleanup || caps.inspectorWrite, false)
+  }
+  const limited = await readHealth({ async call() {
+    return { service: 'corptie', inventoryLists: true, ...projectAccess, projectManagement: false, messages: false }
+  } })
+  assert.equal(limited.projectCreation, true)
+  assert.equal(limited.projectDeletion || limited.sessionCleanup || limited.inspectorWrite, false)
 })
 
 class Gateway extends Connection {
@@ -78,7 +91,7 @@ class Gateway extends Connection {
       assert.deepEqual(body, { throughSequence: 2 })
       return { schemaVersion: 1, sessionId: 'same', lastReadMessageSequence: 2 }
     }
-    if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, messages: true, search: { schemaVersion: 1 }, chatCreation: true, workerSessionManagement: true, controlRead: true, automationDetails: true, resourceLibrary: true }
+    if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, ...projectAccess, messages: true, search: { schemaVersion: 1 }, chatCreation: true, workerSessionManagement: true, controlRead: true, automationDetails: true, resourceLibrary: true }
     if (path.startsWith('search?')) return { items: [
       { id: 'active-hit', kind: 'message', sessionId: 'not-yet-paged', resourceId: 'msg', title: 'Shared' },
       { id: 'archived-hit', kind: 'session', sessionId: 'archived', resourceId: 'archived', archived: true }
@@ -90,6 +103,150 @@ class Gateway extends Connection {
     throw new Error('unexpected route')
   }
 }
+
+test('an authorized Cloud workspace uses the target directory, management, cleanup and context APIs', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'corptie-cloud-projects-'))
+  class Owner extends Gateway { override get local() { return true } }
+  class Target extends Connection {
+    private key = randomUUID()
+    override get serverID() { return this.key }
+    override async call(path: string, body?: unknown) {
+      if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, messages: true, ...projectAccess }
+      if (path === 'projects/create' && !body) return { schemaVersion: 1, directoryBrowsing: true, directoryRoots: ['D:/Work'] }
+      if (path === 'projects/work%3Aone/management') return { schemaVersion: 1,
+        project: { id: 'work:one', name: 'One', description: '', tags: [] }, actions: { edit: { available: true } } }
+      if (path === 'session-cleanups/preview') {
+        assert.deepEqual(body, { projectId: 'work:one', intent: 'batch' })
+        return { schemaVersion: 1, items: [{ logicalSessionId: 'session:one', workerSessionId: 'session:one',
+          title: 'Task', sessionId: 'one', state: 'eligible', stamp: 'a'.repeat(64) }] }
+      }
+      if (path.startsWith('sessions?')) return { items: [{ id: 'one', title: 'Task', logicalSessionId: 'session:one',
+        workerSessionId: 'session:one', projectId: 'work:one' }] }
+      if (path === 'sessions/one/inspector') return { schemaVersion: 1, sessionId: 'one', resolvedSessionId: 'one',
+        environment: { logicalSessionId: 'session:one', routingVersion: 1 }, sections: {} }
+      throw Error('unexpected route ' + path)
+    }
+  }
+  const directory = new DeviceDirectory(await Remote.create(new Owner(randomUUID())), folder,
+    source => new Hub(source, () => {}), () => {})
+  t.after(async () => { directory.close(); await rm(folder, { recursive: true, force: true }) })
+  const target = await Remote.create(new Target('https://host.test', {}))
+  directory.setCloud([{ source: target, suspended: false }])
+  const [local, cloud] = (await directory.list(true)).devices
+  assert.equal(directory.isCloud(local.scope), false)
+  assert.equal(directory.isCloud(cloud.scope), true)
+  assert.equal(cloud.kind, 'workspace')
+  assert.ok(cloud.projectCreation && cloud.projectManagement && cloud.projectDeletion && cloud.sessionCleanup && cloud.inspectorWrite)
+  const current = () => directory.resolve(cloud.scope).source === target
+  assert.deepEqual(await target.projectDirectory({ op: 'roots' }, current), { kind: 'roots', roots: ['D:/Work'] })
+  const hasDraft = (key: string) => scoped(cloud.scope, key) === scoped(target.host.scope, 'one')
+  assert.equal((await target.projectAction('work:one', { op: 'read' }, current, hasDraft)).kind, 'info')
+  const preview = await target.projectAction('work:one', { op: 'cleanup' }, current, hasDraft)
+  assert.ok(preview.kind === 'preview')
+  assert.equal(preview.page.items[0].reason, 'SESSION_HAS_LOCAL_DRAFT')
+  await target.sessions(null)
+  const context = await target.contextAction('one', { op: 'read' }, current, async () => assert.fail('local picker'))
+  assert.ok(context.kind === 'context' && !context.local)
+  await directory.select([local.id])
+  assert.equal(directory.isCloud(cloud.scope), true)
+  assert.throws(() => directory.resolve(cloud.scope), /TARGET_CHANGED/)
+})
+
+test('a Cloud outage pauses the device without clearing drafts or floating windows, then replaces its transport', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'corptie-cloud-route-'))
+  class Owner extends Gateway { override get local() { return true } }
+  const removed: string[] = []
+  const directory = new DeviceDirectory(await Remote.create(new Owner(randomUUID())),folder,
+    source => new Hub(source, () => {}), scope => removed.push(scope))
+  const routes = new CloudRoutes(() => directory.setCloud(routes.hosts))
+  t.after(async () => { routes.clear(); directory.close(); await rm(folder,{recursive:true,force:true}) })
+  const sockets: WebSocket[] = []
+  const target = { id:randomUUID(), displayName:'Studio', accountId:'owner', authEpoch:1, publicKey:'key', hostOnline:true }
+  let backend = randomUUID()
+  let fail = false
+  const sync = () => routes.sync([target], async () => {
+    const socket = new EventEmitter() as WebSocket
+    socket.terminate = () => {}
+    sockets.push(socket)
+    return socket
+  }, async () => {
+    if (fail) throw Error('OFFLINE')
+    return Remote.create(new Gateway(backend))
+  })
+  await sync()
+  const first = (await directory.list(true)).devices[1]
+  const hub = directory.resolve(first.scope)
+  await directory.select([first.id])
+  await routes.sync([{ ...target, displayName:'Renamed' }], async () => { throw Error('unexpected open') },
+    async () => { throw Error('unexpected identify') })
+  assert.equal(directory.snapshot().devices[1].name, 'Renamed')
+  assert.equal(directory.resolve(first.scope),hub)
+  sockets[0].emit('close',1006)
+  assert.equal((await directory.list(true)).devices[1].online,false)
+  assert.equal(directory.hasScope(first.scope),true)
+  assert.equal(directory.isCloud(first.scope),true)
+  assert.throws(() => directory.resolve(first.scope,true),/OFFLINE/)
+  target.hostOnline = false
+  await sync()
+  assert.equal(sockets.length,1)
+  target.hostOnline = true
+  fail = true
+  await sync()
+  assert.throws(() => directory.resolve(first.scope),/OFFLINE/)
+  fail = false
+  await sync()
+  assert.notEqual(directory.resolve(first.scope),hub)
+  assert.equal(directory.resolve(first.scope,true).source.host.online,true)
+  assert.deepEqual(directory.snapshot().selection,[first.id])
+  assert.deepEqual(removed,[])
+  // A delayed close for an abandoned handshake cannot tear down its successor.
+  sockets[1].emit('close',4003)
+  directory.unavailable(first.scope,'authorization',hub)
+  assert.deepEqual(removed,[])
+  assert.equal(directory.resolve(first.scope).source.host.online,true)
+  await routes.sync([{...target,hostOnline:false}], async () => sockets[2], async () => { throw Error('offline') })
+  assert.throws(() => directory.resolve(first.scope),/OFFLINE/)
+  backend = randomUUID()
+  await sync()
+  assert.deepEqual(removed,[first.scope])
+  assert.equal(directory.hasScope(first.scope),false)
+  assert.equal(directory.isCloud(first.scope),false)
+  assert.throws(() => directory.resolve(first.scope,true),/TARGET_CHANGED/)
+  assert.notEqual(directory.snapshot().devices[1].scope,first.scope)
+})
+
+test('Cloud grant changes and revocation retire even suspended scopes, and late identification cannot restore one', async () => {
+  const target = {id:randomUUID(),accountId:'one',authEpoch:1,publicKey:'pk',displayName:'PC',relay:{host:'account'}}
+  const routes = new CloudRoutes(() => {})
+  const backend = randomUUID()
+  let socket: WebSocket
+  const open = async () => {
+    socket = new EventEmitter() as WebSocket
+    socket.terminate = () => {}
+    return socket
+  }
+  const identify = () => Remote.create(new Gateway(backend))
+  await routes.sync([target],open,identify)
+  for (const change of [{authEpoch:2},{publicKey:'rotated'},{accountId:'two'},{relay:{host:'approval'}}]) {
+    const scope = routes.hosts[0].source.host.scope
+    socket!.emit('close',1006)
+    await routes.sync([{...target,...change}],open,identify)
+    assert.notEqual(routes.hosts[0].source.host.scope,scope)
+    Object.assign(target,change)
+  }
+  socket!.emit('close',4003)
+  assert.equal(routes.hosts.length,0)
+  await routes.sync([target],open,identify)
+  socket!.emit('close',1006)
+  await routes.sync([],open,identify)
+  assert.equal(routes.hosts.length,0)
+  const pending = routes.sync([target],open,async () => {
+    routes.remove(target.id)
+    return identify()
+  })
+  await pending
+  assert.equal(routes.hosts.length,0)
+})
 
 test('one inventory listener per selected authorized device, including reconnection and principal rotation', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'corptie-events-'))
@@ -147,6 +304,11 @@ test('discovery shares in-flight work, isolates same IDs and rotates subscriptio
   assert.equal(JSON.stringify(all).includes(remote.principalId), false)
   const [direct, workspace] = all.devices
   assert.equal(direct.controls, true)
+  assert.ok(direct.projectCreation && direct.projectManagement && direct.inspectorWrite)
+  assert.equal(directory.isCloud(workspace.scope), false)
+  assert.equal(workspace.kind, 'workspace')
+  assert.equal(workspace.projectCreation || workspace.projectManagement || workspace.projectDeletion ||
+    workspace.sessionCleanup || workspace.inspectorWrite, false)
   assert.equal(workspace.search, true)
   assert.equal(workspace.controls, true)
   assert.equal(workspace.resources, true)
@@ -154,6 +316,9 @@ test('discovery shares in-flight work, isolates same IDs and rotates subscriptio
   const primary = directory.resolve(direct.scope)
   const source = directory.resolve(workspace.scope).source
   assert.ok(source instanceof Remote)
+  assert.throws(() => source.projectDirectory({ op: 'roots' }, () => true), /CAPABILITY_UNSUPPORTED/)
+  assert.throws(() => source.projectAction('work:one', { op: 'read' }, () => true, () => false), /CAPABILITY_UNSUPPORTED/)
+  assert.throws(() => source.contextAction('one', { op: 'read' }, () => true, async () => undefined), /CAPABILITY_UNSUPPORTED/)
   // A notification can open a session before its inventory page arrives.
   for (const target of [primary.source, source]) {
     target.open('not-yet-paged', () => {}).close()

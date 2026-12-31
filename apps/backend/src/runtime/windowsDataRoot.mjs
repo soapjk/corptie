@@ -19,8 +19,9 @@ async function missing(path) {
 
 // Only the child process IPC serves this operation. No device, relay or
 // provider route can select a destination or authorize a migration.
-export function windowsDataRoot({coordinator,maintenance,inspect,blocked}) {
+export function windowsDataRoot({coordinator,maintenance,inspect,workspace,cloudPeers}) {
   let pending, moving=false;
+  const blocked = () => workspace?.busy || cloudPeers.size > 0;
   const source=()=>coordinator.store.layout.dataRoot;
   function status() {
     const row=coordinator.status();

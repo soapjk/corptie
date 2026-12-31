@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { CalendarDays, CircleUserRound, Cloud, Lock, RefreshCw } from 'lucide-react'
 import { DeviceBadge } from '../../ui/DeviceBadge'
 import type { Account, AccountAction, AccountDevice, ProfileEdit } from '../../../bridge/account'
-import { Avatar, explain, IconButton, Modal } from '../../ui/common'
+import { Avatar, explain, IconButton, Modal, Status, useLoad } from '../../ui/common'
 import { Confirm } from '../management/Panel'
 
 const feedback = {
@@ -159,12 +159,27 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
         </AccountDeviceRow>)}
       {!available ? <section>{uiText("请刷新账号后核对设备。", "Refresh the account to verify devices.")}</section> : !devices.length && <section>{uiText("暂无已登记设备", "No registered devices")}</section>}
     </div>
-    <p className="caption">{preview && devices.length > 3 && uiText('仅显示前 3 台。', "First 3 devices shown.")}{uiText("在「设备接入」中允许同账号设备访问这台 Windows。撤销登记会断开该设备的云端连接。", "Allow devices on this account to access this PC under Devices. Revocation disconnects cloud access.")}</p>
+    <p className="caption">{preview && devices.length > 3 && uiText('仅显示前 3 台。', "First 3 devices shown.")}{uiText("同账号设备会自动连接，可在「设备接入」查看状态。撤销登记会断开该设备的云端连接。", "Devices on this account connect automatically. Check their status under Device Access. Revocation disconnects cloud access.")}</p>
     {revoke?.revision === revision && <Confirm title={uiText("撤销设备", "Revoke device")} close={() => confirm(undefined)}
       confirm={() => void run({ op: 'revoke', revision, id: revoke.item.id })}>
       {uiText("撤销「", "Revoke 「")}{label(revoke.item)}{uiText("」的 Cloud 授权并中断它的远程连接？", "」 Cloud access and disconnect its remote session?")}
     </Confirm>}
   </>
+}
+
+function LogoutConfirmation({ revision, close }: { revision: string; close: () => void }) {
+  const { run } = useAccount()
+  const { value, error } = useLoad(() => window.desktop.logoutImpact(), revision)
+  if (!value) return <Modal label={uiText('退出登录', 'Sign out')} close={close}><Status error={error}/></Modal>
+  return <Confirm title={value.affected ? uiText('清除草稿并退出', 'Discard drafts and sign out') : uiText('退出登录', 'Sign out')}
+    close={close} confirm={() => void run({ op:'logout', revision, draftRevision:value.draftRevision })}>
+    {value.affected > 0 && <strong className="warning">{uiText(
+      '有 ' + value.affected + ' 个 Cloud 会话输入框还留有草稿。退出会清除这些草稿，请先保存需要的内容。',
+      'Signing out will discard drafts in ' + value.affected + (value.affected === 1 ? ' Cloud message box.' : ' Cloud message boxes.') +
+      ' Save anything you need first.')}<br/></strong>}
+    {uiText('退出会断开 Cloud 连接并关闭对应的会话悬浮窗。本机和局域网直连会话的草稿会保留。',
+      'Signing out disconnects Cloud sessions and closes their floating windows. Local and direct LAN drafts are kept.')}
+  </Confirm>
 }
 
 export function AccountPage({ manage, children }: { manage: () => void; children?: ReactNode }) {
@@ -182,7 +197,7 @@ export function AccountPage({ manage, children }: { manage: () => void; children
       </section>
     </div>
     {error && <p className="warning" role="alert">{error}<button disabled={busy} onClick={refresh}>{uiText("重试", "Retry")}</button></p>}
-    {!profile && <p className="caption">{uiText("登录后可管理账号设备，在「设备接入」中开启这台电脑的云端访问。", "Sign in to manage devices and enable cloud access to this PC under Devices.")}</p>}
+    {!profile && <p className="caption">{uiText("登录后可管理账号设备，这台电脑会自动连接同账号的可用设备。", "Sign in to manage devices. This PC will connect automatically to available devices on your account.")}</p>}
     {profile && state && <>
       {children}
       <h3 className="subheading">{uiText("账号与安全", "Account and security")}</h3>
@@ -204,9 +219,7 @@ export function AccountPage({ manage, children }: { manage: () => void; children
         <p className="caption">{uiText("项目文件、会话、记忆、模型服务密钥和局域网配对不随账号资料同步。", "Project files, sessions, memories, model API keys and local network pairings do not sync with your account profile.")}</p>
       </Modal> : action.op === 'edit' && profile ?
       <Edit initial={profile} revision={action.revision} close={close}/> :
-      <Confirm title={uiText("退出登录", "Sign out")} close={close} confirm={() => void run({ op: 'logout', revision: action.revision })}>
-        {uiText("退出此客户端的 Corptie Cloud 账号？局域网配对和未发送的草稿将保留。", "Sign out of Corptie Cloud on this client? LAN pairings and unsent drafts will be retained.")}
-      </Confirm>)}
+      action.op === 'logout' ? <LogoutConfirmation revision={action.revision} close={close}/> : null)}
   </>
 }
 

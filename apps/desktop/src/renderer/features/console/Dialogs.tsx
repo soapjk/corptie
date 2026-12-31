@@ -193,7 +193,10 @@ export function Create({ target, changeTarget, devices, projects, bots, close, s
         </>}
         {connected && device && eligible.length === 1 && !device.demo && <p className="caption">{uiText("创建到 ·", "Create on ·")} {device.name}</p>}
         {!withDraft && hasDraft && <p className="warning">{uiText("目标设备不支持消息，请先移除草稿或切换设备。", "Messaging is unavailable. Clear the draft or switch devices.")}</p>}
-        <footer>{withDraft && <ImagePicker disabled={!connected || files.length >= 8} attach={attach} editor={messageInput} fail={warn}/>}{withDraft && <span id="draft-hint" className="caption">{uiText("仅创建会保留草稿。", "Creating without sending preserves the draft.")}</span>}
+        <footer>{withDraft && <ImagePicker disabled={!connected || files.length >= 8} attach={attach} editor={messageInput} fail={warn}/>}
+          {withDraft && <span id="draft-hint" className="caption">{discussion ?
+            uiText('若项目已有讨论，消息只存为草稿。', 'If a discussion already exists, your message will stay in drafts.') :
+            uiText("仅创建会保留草稿。", "Creating without sending preserves the draft.")}</span>}
           <button type="button" onClick={close}>{uiText("取消", "Cancel")}</button>
           <button className={hasDraft ? undefined : 'primary'} disabled={!canCreate || (!withDraft && hasDraft)}>{uiText("创建", "Create")}</button>
           {withDraft && hasDraft && <button type="button" className="primary" disabled={!canCreate}

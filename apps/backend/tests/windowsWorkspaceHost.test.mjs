@@ -31,8 +31,42 @@ async function fixture(t) {
   });
   const serverId = authority.state.serverId;
   const exchange = exchangeWith(directory);
-  return { directory, gateway, serverId, exchange };
+  return { directory, gateway, serverId, exchange, host };
 }
+
+test("Windows migration ignores an idle listener, counts active operations and denies new work under maintenance", { timeout: 10000 }, async t => {
+  const { host, gateway, serverId, exchange } = await fixture(t);
+  assert.equal(host.busy, false);
+  const gatewayId = randomUUID();
+  const input = { action: "enroll", gatewayId, deviceId: gatewayId, scope: "workspace", key: secret() };
+  const request = windowsHostHeader(serverId, "enroll", input);
+  let calls = 0;
+  gateway.hostRelay.enroll = async () => {
+    calls++;
+    assert.equal(host.busy, true);
+    return { hostId: serverId };
+  };
+  assert.equal(JSON.parse(await exchange(request)).status, 200);
+  assert.equal(host.busy, false);
+  const header = windowsHostHeader(serverId, "workspace");
+  gateway.handle = async (_request, response) => {
+    assert.equal(host.busy, true);
+    response.end("done");
+  };
+  const http = "GET /client/v1/me HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nx-corptie-host-key: " +
+    input.key + "\r\nx-corptie-target-host: " + serverId + "\r\n\r\n";
+  assert.match(await exchange(header, http), /^HTTP\/1.1 200 /);
+  gateway.maintenance = { active:true };
+  const health = JSON.parse(await exchange(""));
+  assert.equal(health.maintenance, true);
+  assert.equal(host.busy, false);
+  assert.equal(JSON.parse(await exchange(request)).status, 503);
+  assert.equal(calls, 1);
+  gateway.maintenance.active = false;
+  assert.equal(JSON.parse(await exchange(request)).status, 200);
+  assert.equal(calls, 2);
+  assert.equal(host.busy, false);
+});
 
 test("resident SSH control pins host identity, strips local flags and reuses the in-memory authority", { timeout: 10000 }, async t => {
   const { directory, gateway, serverId, exchange } = await fixture(t);

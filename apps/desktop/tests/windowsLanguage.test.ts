@@ -17,6 +17,7 @@ test('English launch localizes the shared navigation, action summaries and manag
   assert.deepEqual(pages.map(([,title])=>title),['Workbench','Automation','Worktree','Resources','Settings'])
   assert.match(explain(Error('SSH_HOST_KEY_CHANGED')),/fingerprint changed/i)
   assert.match(explain(Error('UPDATE_STALE')),/Check again/)
+  assert.match(explain(Error('CLOUD_DRAFTS_CHANGED')),/still signed in/)
   const row:Message={type:'commandExecution',turnId:'t',id:'one',text:'$ rg pattern'}
   assert.equal(actionLabel(row).verb,'Search')
   assert.equal(stepState({...row,status:'failed'},false),'Failed')

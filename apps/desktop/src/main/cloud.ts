@@ -4,7 +4,7 @@ import { BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import type { LoginAction, LoginResult } from '../bridge/account'
 import { submitLogin } from './login'
 import { z } from 'zod'
-import { AccountStore, thumbnail } from './account'
+import { AccountStore, thumbnail, type AccountTransport } from './account'
 import { windowsSession } from './windowsCredentials'
 import type { NativeSession } from './nativeSession'
 
@@ -72,7 +72,8 @@ export function request(ses: NativeSession, path: string, method = 'GET', data?:
   return ses.request(path, method, data)
 }
 
-export function cloudAccount(parent: BrowserWindow, testing: boolean, ui: LoginUI) {
+export function cloudAccount(parent: BrowserWindow, testing: boolean, ui: LoginUI,
+  logoutImpact: AccountTransport['logoutImpact'], disconnectCloud: () => void) {
   const active = windowsSession(testing)
   const store = new AccountStore({
     hasSession: async () => active.hasSession(),
@@ -87,7 +88,10 @@ export function cloudAccount(parent: BrowserWindow, testing: boolean, ui: LoginU
     },
     devices: () => request(active, '/v1/devices'),
     revoke: id => request(active, '/v1/devices/' + id, 'DELETE'),
+    logoutImpact,
     signOut: async () => {
+      // Retire the reviewed scopes before waiting on the network.
+      disconnectCloud()
       const reply = await request(active, '/v1/account/authorization', 'DELETE')
       if (!z.object({success:z.literal(true)}).safeParse(reply).success) throw Error('ACCOUNT_UNCONFIRMED')
     },

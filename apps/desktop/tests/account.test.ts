@@ -1,19 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { AccountStore, accountAction, publicPicture, onlineAccountHosts, type AccountTransport } from '../src/main/account'
+import { AccountStore, accountAction, cloudDraftImpact, publicPicture, authorizedAccountHosts, type AccountTransport } from '../src/main/account'
 import { avatarAddress } from '../src/main/profileImage'
 import { avatarBackground, initials } from '../src/renderer/ui/avatar'
 
-test('all online computers from this login are selected without a second device grant', () => {
+test('authorization survives absence but excludes other accounts, revoked devices and unsupported roles', () => {
   const pc = {id:randomUUID(), accountId:'mine', relay:{host:'approval',client:['approval','account']}, hostOnline:true, revokedAt:null}
   const mac = {...pc, id:randomUUID(), relay:{host:'account',client:['account','approval']}}
   const laptop = {...pc, id:randomUUID()}
   const devices = [pc, mac, laptop, {...mac,id:randomUUID(),accountId:'other'}, {...pc,id:randomUUID(),hostOnline:false},
     {...mac,id:randomUUID(),revokedAt:'2026-12-27'}, {...pc,id:randomUUID(),relay:{client:['approval']}}]
-  assert.deepEqual(onlineAccountHosts(devices,'mine',pc.id), [mac, laptop])
-  assert.throws(() => onlineAccountHosts(devices,'other',pc.id), /ACCOUNT_EXPIRED/)
-  assert.throws(() => onlineAccountHosts(devices.slice(1),'mine',pc.id), /ACCOUNT_EXPIRED/)
+  assert.deepEqual(authorizedAccountHosts(devices,'mine',pc.id), [mac, laptop, devices[4]])
+  assert.throws(() => authorizedAccountHosts(devices,'other',pc.id), /ACCOUNT_EXPIRED/)
+  assert.throws(() => authorizedAccountHosts(devices.slice(1),'mine',pc.id), /ACCOUNT_EXPIRED/)
 })
 
 function fixture() {
@@ -25,7 +25,9 @@ function fixture() {
       revokedAt: null as string | null, lastSeenAt: '2026-01-01T00:00:00Z' },
     writes: 0
   }
+  const windows = new Map<number, { drafts: Set<string> }>()
   const transport: AccountTransport = {
+    logoutImpact: () => cloudDraftImpact(windows, scope => scope === 'cloud'),
     async hasSession() { return state.present },
     async signIn() { state.present = true },
     async read() { return state.present ? { user: state.user, session: { token: 'token-secret' } } : null },
@@ -45,7 +47,7 @@ function fixture() {
       return { device: state.device }
     }
   }
-  return { store: new AccountStore(transport), state, transport }
+  return { store: new AccountStore(transport), state, transport, windows }
 }
 
 test('Cloud projection has no auth session, raw principal or device keys and is independent of LAN pairing', async () => {
@@ -65,9 +67,36 @@ test('Cloud projection has no auth session, raw principal or device keys and is 
   assert.equal(store.picture(result.revision), undefined)
   const revoked = await store.perform({ op: 'revoke', revision: edited.revision, id: result.devices[0].id })
   assert.deepEqual(revoked.devices, [])
-  const logout = await store.perform({ op: 'logout', revision: revoked.revision })
+  const logout = await store.perform({ op: 'logout', revision: revoked.revision, draftRevision: transport.logoutImpact().draftRevision })
   assert.equal(logout.profile, undefined)
   assert.equal(await transport.hasSession(), false)
+})
+
+test('sign-out checks Cloud drafts in each window again and ignores LAN and local inputs', async () => {
+  const { store, state, transport, windows } = fixture()
+  const { revision } = await store.perform({ op: 'login' })
+  const logout = { op: 'logout' as const, revision }
+  assert.equal(accountAction.safeParse(logout).success, false)
+  const initial = transport.logoutImpact()
+  windows.set(1, { drafts: new Set(['local/one', 'lan/one']) })
+  assert.deepEqual(transport.logoutImpact(), { ...initial, affected: 0 })
+  windows.get(1)!.drafts.add('cloud/one')
+  windows.set(2, { drafts: new Set(['cloud/one']) })
+  const two = transport.logoutImpact()
+  assert.equal(two.affected, 2)
+  assert.doesNotMatch(JSON.stringify(two), /cloud|one|local|lan/)
+  await assert.rejects(store.perform({ ...logout, draftRevision: initial.draftRevision }), /CLOUD_DRAFTS_CHANGED/)
+  windows.set(2, { drafts: new Set(['cloud/two']) })
+  await assert.rejects(store.perform({ ...logout, draftRevision: two.draftRevision }), /CLOUD_DRAFTS_CHANGED/)
+  assert.equal(state.present, true)
+  const current = transport.logoutImpact()
+  assert.equal(current.affected, 2)
+  const reordered = new Map([...windows].reverse())
+  assert.deepEqual(cloudDraftImpact(reordered, scope => scope === 'cloud'), current)
+  const confirmed = { ...logout, draftRevision: current.draftRevision }
+  assert.equal(accountAction.safeParse(confirmed).success, true)
+  assert.equal((await store.perform(confirmed)).profile, undefined)
+  assert.equal(state.present, false)
 })
 
 test('active session edits and removes one of three matching names without a second sign-in', async () => {
@@ -85,7 +114,7 @@ test('active session edits and removes one of three matching names without a sec
 })
 
 test('another website subject, revoked list entry or stale profile cannot write', async () => {
-  const { store, state } = fixture()
+  const { store, state, transport } = fixture()
   const first = await store.perform({ op: 'login' })
   const edit = { name: 'First', picture: '' }
   await assert.rejects(store.perform({ op: 'revoke', revision: first.revision, id: randomUUID() }), /DEVICE_CHANGED/)
@@ -98,7 +127,7 @@ test('another website subject, revoked list entry or stale profile cannot write'
   const second = await store.perform({ op: 'login' })
   assert.notEqual(second.revision, first.revision)
   await assert.rejects(store.perform({ op: 'revoke', revision: first.revision, id: state.device.id }), /ACCOUNT_CHANGED/)
-  await assert.rejects(store.perform({ op: 'logout', revision: first.revision }), /ACCOUNT_CHANGED/)
+  await assert.rejects(store.perform({ op: 'logout', revision: first.revision, draftRevision: transport.logoutImpact().draftRevision }), /ACCOUNT_CHANGED/)
   assert.equal(state.writes, 0)
 })
 
@@ -139,7 +168,7 @@ test('transient restore, unavailable directory, stale authorization and incomple
   assert.equal(expired.profile, undefined)
   assert.equal(expired.issue, 'expired')
   transport.signOut = async () => { throw new Error('offline') }
-  assert.equal((await store.perform({ op: 'logout', revision: expired.revision })).issue, 'logout')
+  assert.equal((await store.perform({ op: 'logout', revision: expired.revision, draftRevision: transport.logoutImpact().draftRevision })).issue, 'logout')
   assert.equal(state.present, false)
 })
 

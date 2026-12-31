@@ -93,6 +93,54 @@ test('only a valid ready message identifies the outdated relay endpoint', {timeo
   }
 })
 
+test('an idle Cloud host releases only the last authenticated channel per device', {timeout:5000}, async t => {
+  const hostId = randomUUID(), peerId = randomUUID()
+  const hostKey = deviceKey(), key = deviceKey()
+  const server = new WebSocketServer({host:'127.0.0.1',port:0})
+  await once(server,'listening')
+  t.after(() => { for (const socket of server.clients) socket.terminate(); server.close() })
+  const address = server.address()
+  if (typeof address === 'string' || !address) throw Error('missing relay')
+  const connected = once(server,'connection')
+  const host = new WebSocket('ws://127.0.0.1:' + address.port)
+  const released:string[] = []
+  const enrolled:string[] = []
+  const ready = new Promise<void>(resolve => {
+    serveWindows(host,{port:1,token:'fixture'},hostId,hostKey,async p=>{enrolled.push(p.id)},resolve,
+      () => assert.fail('disconnect must not revoke'),undefined,undefined,id=>released.push(id))
+  })
+  const [relay] = await connected as [WebSocket]
+  relay.send(JSON.stringify({type:'ready',protocolVersion:2,deviceId:hostId}))
+  await ready
+  const attach = async () => {
+    const connectionId = randomUUID()
+    const peer = {id:peerId,displayName:'Desktop',publicKey:publicBytes(key).toString('base64')}
+    const client = handshake(connectionId,key,publicBytes(hostKey),1)
+    const response = once(relay,'message')
+    relay.send(JSON.stringify({type:'incoming',connectionId,peer}))
+    relay.send(client.hello)
+    await response
+    return connectionId
+  }
+  const first = await attach()
+  const second = await attach()
+  const disconnect = async (connectionId:string) => {
+    const message = once(host,'message')
+    relay.send(JSON.stringify({type:'disconnected',connectionId}))
+    await message
+  }
+  await disconnect(first)
+  assert.deepEqual(released,[])
+  await disconnect(second)
+  assert.deepEqual(released,[peerId])
+  await attach()
+  const closed = once(host,'close')
+  host.terminate()
+  await closed
+  assert.deepEqual(enrolled,[peerId,peerId,peerId])
+  assert.deepEqual(released,[peerId,peerId])
+})
+
 test('only a 426 rejection becomes an encrypted sync upgrade notice', {timeout:5000}, async t => {
   const server = createServer().listen(0,'127.0.0.1')
   await once(server, 'listening')
@@ -171,7 +219,8 @@ test('Windows connects directly to another desktop with automatic enrollment, HT
       async peer => { assert.equal(peer.id, id); enrolled = peer.id }, resolve, () => {})
   })
   const socket = new WebSocket(url + '/client')
-  const relay = await RelayClient.connect(socket,id,key,{id:target,publicKey:publicBytes(hostKey).toString('base64'),authEpoch:2},()=>{})
+  let revoked = 0
+  const relay = await RelayClient.connect(socket,id,key,{id:target,publicKey:publicBytes(hostKey).toString('base64'),authEpoch:2},()=>{},()=>revoked++)
   const connection = await Connection.fromCloud(url,relay,target)
   assert.equal(connection.serverID,serverId)
   const body = {message:'test'.repeat(10000)}
@@ -188,6 +237,7 @@ test('Windows connects directly to another desktop with automatic enrollment, HT
   const closed = once(stream,'close')
   peers.get('client')!.send(JSON.stringify({type:'device_revoked',deviceId:target}))
   await closed
+  assert.equal(revoked,1)
   await assert.rejects(connection.call('chats/create',body),/OFFLINE/)
   assert.equal(writes,1)
   connection.close()

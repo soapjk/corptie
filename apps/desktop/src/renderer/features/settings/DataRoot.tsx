@@ -9,7 +9,7 @@ const phases:Record<RootState['phase'],string>={
   reconnecting:uiText('重连本机服务', "Reconnecting to local service"),completed:uiText('迁移完成', "Migration complete"),failed:uiText('迁移中止', "Migration stopped")
 }
 const errors:Record<string,string>={
-  DATA_ROOT_MIGRATION_BUSY:uiText('请先停止对外共享，等待运行中的任务、同步、集成和后台写入全部结束。', "Stop sharing first. Wait for running tasks, syncs, integrations and background writes to finish."),
+  DATA_ROOT_MIGRATION_BUSY:uiText('请先断开正在访问本机的设备，等待任务、同步、集成和后台写入完成。', "Disconnect devices accessing this PC and wait for running tasks, syncs, integrations and background writes to finish."),
   DATA_ROOT_TARGET_NOT_EMPTY:uiText('目标下已有 CorptieData\\Data，原内容保留。请改选其他目录。', "CorptieData\\Data already exists. Data preserved. Choose another folder."),
   DATA_ROOT_ACCESS_DENIED:uiText('请选择有写入权限的本机固定 NTFS 磁盘，避开链接和重定向目录。', "Choose a writable fixed local NTFS drive without links or redirects."),
   DATA_ROOT_ATTACHED_PATHS:uiText('仍有工作树或已安装包引用原目录，暂时无法安全迁移。', "Worktrees or installed packages still reference the old folder. Migration is blocked."),
