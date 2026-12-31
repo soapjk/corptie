@@ -144,6 +144,10 @@ final class PadWorktreeStore {
             if !next.inventory.worktrees.contains(where: { $0.worktreeId == selectedWorktreeID && $0.availability != "missing" }) {
                 selectedWorktreeID = next.inventory.mainWorktreeId
             }
+            if let id = pendingNotificationWorktreeID {
+                if next.inventory.worktrees.contains(where: { $0.worktreeId == id && $0.availability != "missing" }) { selectedWorktreeID = id }
+                pendingNotificationWorktreeID = nil
+            }
             detail = next
             job = next.latestJob
             loading = false
@@ -157,20 +161,18 @@ final class PadWorktreeStore {
             var nextJob = next.latestJob
             let navigatingToJob = pendingNotificationJobID != nil
             if let id = pendingNotificationJobID, let requested = try? await api.job(id), requested.repositoryId == repositoryID {
+                guard token == generation, !Task.isCancelled, pendingNotificationJobID == id else { return }
                 nextJob = requested
                 pendingNotificationJobID = nil
-            }
-            if let id = pendingNotificationWorktreeID {
-                if next.inventory.worktrees.contains(where: { $0.worktreeId == id && $0.availability != "missing" }) { selectedWorktreeID = id }
-                pendingNotificationWorktreeID = nil
             }
             if !navigatingToJob, let savedID = UserDefaults.standard.string(forKey: recoveryKey), savedID != nextJob?.id,
                let saved = try? await api.job(savedID), saved.repositoryId == repositoryID {
                 guard token == generation, !Task.isCancelled else { return }
                 if nextJob == nil || saved.updatedAt > nextJob!.updatedAt { nextJob = saved }
             }
-            guard token == generation, !Task.isCancelled else { return }
-            service = await loadedService
+            let serviceStatus = await loadedService
+            guard token == generation, !Task.isCancelled, connection.automationNotificationScope == owner else { return }
+            service = serviceStatus
             job = nextJob
             if let job { UserDefaults.standard.set(job.id, forKey: recoveryKey) }
             startPollingIfNeeded(repositoryID, connection: connection)
@@ -183,23 +185,17 @@ final class PadWorktreeStore {
         }
     }
 
-    func select(_ id: String, connection: PadConnection) async {
-        selectedWorktreeID = id
-        guard let repositoryID = detail?.repository.id else { return }
+    func refreshPushStatus(_ id: String, connection: PadConnection) async {
+        guard selectedWorktreeID == id, let repositoryID = detail?.repository.id,
+              detail?.inventory.worktrees.contains(where: { $0.id == id && $0.availability != "missing" }) == true else { return }
+        let scope = operationScope
+        guard connection.connected && connection.networkAvailable else { return }
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
             let status = try await api.pushStatus(repositoryId: repositoryID, worktreeId: id)
-            guard selectedWorktreeID == id else { return }
+            guard scope == operationScope, selectedWorktreeID == id else { return }
             pushStatuses[id] = status
         } catch { /* Push availability is supplementary. */ }
-    }
-
-    func synchronize(_ worktree: ClientManagedWorktree, connection: PadConnection) async {
-        await action(worktree, connection: connection) { api, repositoryID in
-            try await api.workspaceAction(repositoryId: repositoryID, worktreeId: worktree.worktreeId,
-                                          action: "synchronize", expectedBranchName: worktree.branchName)
-            return "已与主分支同步"
-        }
     }
 
     func push(_ worktree: ClientManagedWorktree, connection: PadConnection) async {
@@ -297,8 +293,11 @@ final class PadWorktreeStore {
     }
 
     func cleanup(_ worktrees: [ClientManagedWorktree], connection: PadConnection) async {
-        guard let repositoryID = detail?.repository.id, !worktrees.isEmpty else { return }
+        let ids = Set(worktrees.map(\.id))
+        guard let repositoryID = detail?.repository.id, !ids.isEmpty, busyWorktreeIDs.isEmpty else { return }
         let scope = operationScope
+        busyWorktreeIDs.formUnion(ids)
+        defer { if scope == operationScope { busyWorktreeIDs.subtract(ids) } }
         var removed: [String] = []
         var failed: [String] = []
         var finished = false
@@ -320,7 +319,9 @@ final class PadWorktreeStore {
         for worktree in worktrees where !Task.isCancelled {
             guard scope == operationScope else { return }
             guard let current = detail?.inventory.worktrees.first(where: { $0.worktreeId == worktree.worktreeId }),
-                  !current.isMaintenanceRoot, current.isStaleRegistration == worktree.isStaleRegistration,
+                  !current.isMaintenanceRoot, current.hierarchy == nil, current.deletionBlocker == nil,
+                  current.branchName == worktree.branchName, current.path == worktree.path,
+                  current.isStaleRegistration == worktree.isStaleRegistration,
                   current.isStaleRegistration ? current.cleanupAction?.available == true
                     : (current.availability == "available" && !current.isLocked && current.operationState == nil
                        && current.conflictFiles.isEmpty && current.dirty == false && current.mergedIntoMain == true
@@ -647,6 +648,11 @@ final class PadWorktreeStore {
     func acceptStartedIntegration(_ job: ClientWorktreeJob, connection: PadConnection) {
         guard detail?.repository.id == job.repositoryId else { return }
         notifications.track(job.id, resourceName: detail?.repository.name)
+        restoreIntegration(job, connection: connection)
+    }
+
+    func restoreIntegration(_ job: ClientWorktreeJob, connection: PadConnection) {
+        guard detail?.repository.id == job.repositoryId else { return }
         replaceJob(job)
         startPollingIfNeeded(job.repositoryId, connection: connection)
     }

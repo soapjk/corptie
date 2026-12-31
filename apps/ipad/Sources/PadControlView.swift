@@ -14,6 +14,7 @@ struct PadControlView: View {
     @State private var selectedDay: Date?
     @State private var otherSelection: PadControlSelection?
     @State private var repositoryHost: String?
+    @State private var choosingRepository = false
     @State private var openedSession: HostSession?
 
     private struct HostSession: Identifiable {
@@ -45,7 +46,11 @@ struct PadControlView: View {
         if let workbench, let kind = tab.resources.first, tab == .automations || tab == .worktrees {
             let scope = PadPhoneControlScope(devices: workbench.devices)
             Group {
-                if tab == .worktrees && isPhone { phoneRepositories(scope) }
+                if tab == .worktrees && scope.sources.isEmpty { limits(scope) }
+                else if tab == .worktrees {
+                    repositories(scope.sources)
+                        .safeAreaInset(edge: .top, spacing: 0) { limits(scope) }
+                }
                 else { controlPages(scope) }
             }
             .task(id: active ? scope.sources.map { $0.id + String($0.connection.connected) } : []) {
@@ -59,12 +64,24 @@ struct PadControlView: View {
                     repositoryHost = scope.sources.first { $0.hostID == nil }?.id
                 }
             }
+            .onChange(of: store.worktrees.pendingNotificationJobID) { _, id in
+                if id != nil { repositoryHost = scope.sources.first { $0.hostID == nil }?.id }
+            }
             .sheet(item: $openedSession) { target in
                 PadHostProjectWorkspace(connection: target.source.connection, project: nil,
                                         hostName: target.source.device.name, initialSession: target.id)
             }
         } else if !connection.canOperate {
             ContentUnavailableView("此连接仅供浏览目录", systemImage: "folder")
+        } else if tab == .worktrees {
+            // A conversation opened directly on a host stays scoped to that host.
+            let device = PadWorkspaceDevice(id: connection.serverID, name: connection.projectTitleDevice.name, route: .current)
+            let source = PadPhoneControlSource(device: device, connection: connection, store: store,
+                                               principal: connection.resourceDeviceScope)
+            repositories([source])
+                .task(id: source.id) {
+                    if store.items[.repositories] == nil { await source.refresh(.repositories) }
+                }
         } else {
             controlPages(nil)
         }
@@ -87,30 +104,7 @@ struct PadControlView: View {
         return NavigationSplitView(preferredCompactColumn: $preferredCompactColumn) {
             ScrollViewReader { proxy in
             List(selection: selection) {
-                if let scope, tab == .worktrees {
-                    limits(scope)
-                    ForEach(scope.sources) { source in
-                        Section {
-                            let items = source.store.visibleItems(.repositories)
-                            if let error = source.store.errors[.repositories] { Text(error).font(.footnote).foregroundStyle(.secondary) }
-                            ForEach(items) { item in
-                                let route = PadControlSelection(kind: .repositories, id: item.id, hostID: source.hostID)
-                                NavigationLink(value: route) {
-                                    HStack {
-                                        DeviceBadge(id: source.device.id, icon: connection.icon(for: source.device), side: 18)
-                                        Text(item.name).lineLimit(1)
-                                    }
-                                }.id(route)
-                            }
-                            if source.store.loading.contains(.repositories) { ProgressView() }
-                            else if items.isEmpty && source.store.errors[.repositories] == nil { Text("暂无可用仓库") }
-                            if source.store.cursors[.repositories] != nil {
-                                Button("加载更多仓库") { Task { await source.refresh(.repositories, more: true) } }
-                                    .corptieFormRow().disabled(source.store.loading.contains(.repositories))
-                            }
-                        } header: { Text(source.device.name) }
-                    }
-                } else if let scope, tab == .automations {
+                if let scope, tab == .automations {
                     limits(scope)
                     ForEach(scope.sources) { source in
                         if scope.sources.count > 1 || source.hostID != nil {
@@ -200,42 +194,50 @@ struct PadControlView: View {
         }
     }
 
-    @ViewBuilder private func phoneRepositories(_ scope: PadPhoneControlScope) -> some View {
-        let source = repositoryHost == nil ? (scope.sources.count == 1 ? scope.sources.first : nil) :
-            scope.sources.first { $0.id == repositoryHost }
-        let repositories = source?.store.visibleItems(.repositories) ?? []
-        let requested = source?.store.routes[.worktrees]?.id
-        let choices = PadPhoneRepositoryChoices(sources: scope.sources, selectedHost: source?.id) { host, id in
-            repositoryHost = host.id
-            host.store.selections[.repositories] = id
-            host.store.routes[.worktrees] = .init(kind: .repositories, id: id)
+    @ViewBuilder private func repositories(_ sources: [PadPhoneControlSource]) -> some View {
+        let current = sources.first { $0.id == repositoryHost }
+            ?? sources.first { $0.hostID == nil && $0.store.routes[.worktrees] != nil }
+            ?? (sources.count == 1 ? sources.first : nil)
+        let requested = current?.store.routes[.worktrees]?.id
+        let choices = PadRepositoryChoices(sources: sources, selectedHost: current?.id, selectedID: requested,
+                                           gateway: connection) { source, id in
+            repositoryHost = source.id
+            source.store.selections[.repositories] = id
+            source.store.routes[.worktrees] = .init(kind: .repositories, id: id)
+            choosingRepository = false
         }
-        NavigationStack {
-            if let source, let item = requested == nil ? repositories.first : repositories.first(where: { $0.id == requested }) {
-                PadWorktreeManagementView(repository: item, connection: source.connection, manager: source.store.worktrees,
-                                          openSession: { open($0, on: source) }, phoneStore: source.store,
-                                          repositoryChoices: choices)
-                    .id([source.id, item.id])
-                    .onAppear {
-                        if source.store.routes[.worktrees] == nil {
-                            source.store.selections[.repositories] = item.id
-                            source.store.routes[.worktrees] = .init(kind: .repositories, id: item.id)
-                        }
+        if let current, let item = current.store.visibleItems(.repositories).first(where: {
+            requested == nil || $0.id == requested
+        }) {
+            PadWorktreeManagementView(repository: item, connection: current.connection, manager: current.store.worktrees,
+                openSession: { open($0, on: current) }, host: current.device, hostIcon: connection.icon(for: current.device),
+                columnWidth: workbench?.columnWidth, chooseRepository: { choosingRepository = true })
+                .id([current.id, item.id])
+                .onAppear {
+                    if current.store.routes[.worktrees] == nil {
+                        current.store.selections[.repositories] = item.id
+                        current.store.routes[.worktrees] = .init(kind: .repositories, id: item.id)
                     }
-                    .safeAreaInset(edge: .top, spacing: 0) { limits(scope) }
-            } else {
-                List {
-                    limits(scope)
-                    if requested != nil { Text("所选仓库不在当前列表中").foregroundStyle(.secondary) }
-                    choices
                 }
-                .navigationTitle("Worktree")
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("刷新", systemImage: "arrow.clockwise") {
-                            Task { await scope.refresh(.repositories, automatically: false) }
-                        }.buttonStyle(.corptieInline)
+                .sheet(isPresented: $choosingRepository) {
+                    NavigationStack {
+                        choices
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("关闭", systemImage: "xmark") { choosingRepository = false }
+                                        .labelStyle(.iconOnly).buttonStyle(.corptieInline)
+                                }
+                            }
                     }
+                    .presentationDetents([.large])
+                }
+        } else if !sources.isEmpty {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    if requested != nil {
+                        Text("所选仓库不在当前列表中").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    choices
                 }
             }
         }
@@ -348,81 +350,76 @@ struct PadControlView: View {
 
     @ViewBuilder private func detail(_ item: ClientControlItem, kind: ClientControlKind,
                                      source: PadPhoneControlSource?) -> some View {
-        if kind == .repositories {
-            PadWorktreeManagementView(repository: item, connection: source?.connection ?? connection,
-                                      manager: (source?.store ?? store).worktrees, openSession: { open($0, on: source) })
-        } else {
-            Form {
-                if kind == .automations {
-                    if isPhone {
-                        Section {
-                            if item.status == "active", let next = item.nextRunAt,
-                               let date = ConversationTimestampText.date(from: next),
-                               item.scheduleType != "condition", item.scheduleType != "processExit" {
-                                Text(date, format: .dateTime.month().day().weekday()).foregroundStyle(.secondary)
-                                Text(date, style: .time).font(.largeTitle.bold().monospacedDigit())
-                            }
-                            Text(item.name).font(.title3.bold())
-                            if let description = item.description, !description.isEmpty {
-                                Text(description).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
-                            }
+        Form {
+            if kind == .automations {
+                if isPhone {
+                    Section {
+                        if item.status == "active", let next = item.nextRunAt,
+                           let date = ConversationTimestampText.date(from: next),
+                           item.scheduleType != "condition", item.scheduleType != "processExit" {
+                            Text(date, format: .dateTime.month().day().weekday()).foregroundStyle(.secondary)
+                            Text(date, style: .time).font(.largeTitle.bold().monospacedDigit())
                         }
-                    }
-                    Section(isPhone ? PadL10n("执行安排") : PadL10n("计划任务")) {
-                        if let status = item.status { LabeledContent("状态", value: PadControlPresentation.status(status)) }
-                        if let type = item.scheduleType { LabeledContent("触发方式", value: PadControlPresentation.status(type)) }
-                        if let time = item.nextRunAt { LabeledContent("下次触发", value: PadControlPresentation.date(time)) }
-                        LabeledContent("到期", value: item.expiresAt.map { PadControlPresentation.date($0) }
-                            ?? PadL10n(item.scheduleType == "interval" ? "永久循环" : "不过期"))
-                        if let status = item.lastRunStatus {
-                            LabeledContent("最近执行", value: PadControlPresentation.status(status))
-                                .foregroundStyle(isPhone && ["failed", "error"].contains(status) ? Color.red : Color.primary)
-                        }
-                        if !isPhone, let id = item.sessionId { Button("进入目标会话") { open(id, on: source) }.corptieFormRow() }
-                    }
-                    if isPhone, let id = item.sessionId {
-                        Section("目标任务会话") {
-                            Button { open(id, on: source) } label: {
-                                Label("进入目标任务会话", systemImage: "bubble.left")
-                            }.corptieFormRow()
+                        Text(item.name).font(.title3.bold())
+                        if let description = item.description, !description.isEmpty {
+                            Text(description).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
                 }
-                if !isPhone || kind != .automations, let description = item.description, !description.isEmpty {
-                    Section("描述") { Text(description).textSelection(.enabled) }
-                }
-                Section("信息") {
-                    if let type = item.sourceType { LabeledContent("类型", value: type) }
-                    if kind == .skills {
-                        LabeledContent("安装方式", value: PadL10n(item.installationMode == "managed" ? "Corptie 托管安装" : "旧版来源引用"))
+                Section(isPhone ? PadL10n("执行安排") : PadL10n("计划任务")) {
+                    if let status = item.status { LabeledContent("状态", value: PadControlPresentation.status(status)) }
+                    if let type = item.scheduleType { LabeledContent("触发方式", value: PadControlPresentation.status(type)) }
+                    if let time = item.nextRunAt { LabeledContent("下次触发", value: PadControlPresentation.date(time)) }
+                    LabeledContent("到期", value: item.expiresAt.map { PadControlPresentation.date($0) }
+                        ?? PadL10n(item.scheduleType == "interval" ? "永久循环" : "不过期"))
+                    if let status = item.lastRunStatus {
+                        LabeledContent("最近执行", value: PadControlPresentation.status(status))
+                            .foregroundStyle(isPhone && ["failed", "error"].contains(status) ? Color.red : Color.primary)
                     }
-                    LabeledContent("ID", value: item.id).textSelection(.enabled)
-                    if let date = item.updatedAt { LabeledContent("更新时间", value: PadControlPresentation.date(date)) }
+                    if !isPhone, let id = item.sessionId { Button("进入目标会话") { open(id, on: source) }.corptieFormRow() }
                 }
-                if kind == .automations {
-                    let target = source?.connection ?? connection
-                    let scope = target.resourceDeviceScope
-                    Section("执行记录") {
-                        DeviceAutomationActions(item: item, api: {
-                            guard target.connected, target.resourceDeviceScope == scope,
-                                  workbench?.source(for: target) != nil || workbench == nil else {
-                                throw ClientConnectionError.invalidCredential
-                            }
-                            let transport = try await target.transport()
-                            guard target.resourceDeviceScope == scope else { throw ClientConnectionError.invalidCredential }
-                            return ClientControlAPI(transport: transport)
-                        }, changed: {
-                            guard target.resourceDeviceScope == scope else { return }
-                            await (source?.store ?? store).refresh(.automations, connection: target)
-                        }).id(scope)
+                if isPhone, let id = item.sessionId {
+                    Section("目标任务会话") {
+                        Button { open(id, on: source) } label: {
+                            Label("进入目标任务会话", systemImage: "bubble.left")
+                        }.corptieFormRow()
                     }
-                } else {
-                    Section { Text("此页当前支持浏览；编辑与管理操作暂需在 Mac 上完成。")
-                        .font(.footnote).foregroundStyle(.secondary) }
                 }
             }
-            .navigationTitle(isPhone && kind == .automations ? PadL10n("计划详情") : item.name)
-            .navigationBarTitleDisplayMode(.inline)
+            if !isPhone || kind != .automations, let description = item.description, !description.isEmpty {
+                Section("描述") { Text(description).textSelection(.enabled) }
+            }
+            Section("信息") {
+                if let type = item.sourceType { LabeledContent("类型", value: type) }
+                if kind == .skills {
+                    LabeledContent("安装方式", value: PadL10n(item.installationMode == "managed" ? "Corptie 托管安装" : "旧版来源引用"))
+                }
+                LabeledContent("ID", value: item.id).textSelection(.enabled)
+                if let date = item.updatedAt { LabeledContent("更新时间", value: PadControlPresentation.date(date)) }
+            }
+            if kind == .automations {
+                let target = source?.connection ?? connection
+                let scope = target.resourceDeviceScope
+                Section("执行记录") {
+                    DeviceAutomationActions(item: item, api: {
+                        guard target.connected, target.resourceDeviceScope == scope,
+                              workbench?.source(for: target) != nil || workbench == nil else {
+                            throw ClientConnectionError.invalidCredential
+                        }
+                        let transport = try await target.transport()
+                        guard target.resourceDeviceScope == scope else { throw ClientConnectionError.invalidCredential }
+                        return ClientControlAPI(transport: transport)
+                    }, changed: {
+                        guard target.resourceDeviceScope == scope else { return }
+                        await (source?.store ?? store).refresh(.automations, connection: target)
+                    }).id(scope)
+                }
+            } else {
+                Section { Text("此页当前支持浏览；编辑与管理操作暂需在 Mac 上完成。")
+                    .font(.footnote).foregroundStyle(.secondary) }
+            }
         }
+        .navigationTitle(isPhone && kind == .automations ? PadL10n("计划详情") : item.name)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

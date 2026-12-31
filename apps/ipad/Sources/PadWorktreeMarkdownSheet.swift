@@ -17,7 +17,8 @@ struct PadWorktreeMarkdownSheet: View {
         let paths = currentJob?.commitPolicyBlocker?.files.map(\.path) ?? currentJob?.commitPolicyResidue?.paths ?? []
         let files = Dictionary((currentJob?.commitPolicyBlocker?.files ?? []).map { ($0.path, $0) }, uniquingKeysWith: { _, latest in latest })
         let currentReview = PadWorktreeStore.markdownReviewMatches(reviewedJob, current: currentJob)
-        let canSubmit = !manager.jobBusy && !manager.planning && !paths.isEmpty && currentReview
+        let canSubmit = connection.canOperate && connection.connected && connection.networkAvailable
+            && !manager.jobBusy && !manager.planning && !paths.isEmpty && currentReview
             && (currentJob?.supports("resolve_commit_policy") == true || currentJob?.supports("resolve_commit_policy_residue") == true)
             && paths.allSatisfy { path in
                 if let file = files[path] {
@@ -36,7 +37,8 @@ struct PadWorktreeMarkdownSheet: View {
                     ForEach(paths, id: \.self) { path in
                         let file = files[path]
                         let actions = file?.supportedActions ?? currentJob?.commitPolicyResidue?.supportedActions ?? []
-                        Picker(path, selection: Binding(
+                        Text(path).font(.footnote.monospaced()).textSelection(.enabled)
+                        CorptiePicker("处理方式", selection: Binding(
                             get: { file?.appliedAction ?? (currentReview ? decisions[path] : nil) ?? "" },
                             set: {
                                 if !PadWorktreeStore.markdownReviewMatches(reviewedJob, current: job) { decisions.removeAll(keepingCapacity: true) }
@@ -45,9 +47,8 @@ struct PadWorktreeMarkdownSheet: View {
                             }
                         )) {
                             Text("请选择处理方式").tag("")
-                            ForEach(actions, id: \.self) { action in Text(title(action)).tag(action) }
+                            ForEach(actions, id: \.self) { action in Text(PadL10n(title(action))).tag(action) }
                         }
-                        .corptiePickerStyle()
                         .disabled(file?.appliedAction != nil || manager.jobBusy)
                     }
                     if paths.isEmpty { Text("正在读取文件处理要求…") }

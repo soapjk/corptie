@@ -29,6 +29,31 @@ struct ProviderSettingsHostPicker: View {
     }
 }
 
+/// Use the same segment layout and focus handling as the creation and settings panels.
+public struct CorptieSegmentedControl<Choice: Hashable>: View {
+    private let title: String
+    private let options: [Choice]
+    @Binding private var selection: Choice
+    private let label: (Choice) -> String
+
+    public init(_ title: String, options: [Choice], selection: Binding<Choice>, label: @escaping (Choice) -> String) {
+        self.title = title
+        self.options = options
+        _selection = selection
+        self.label = label
+    }
+
+    public var body: some View {
+        ProviderSegments(title: title, expanded: true) {
+            ForEach(options, id: \.self) { option in
+                ProviderSegment(title: label(option), selected: selection == option, expanded: true) {
+                    selection = option
+                }
+            }
+        }
+    }
+}
+
 struct ProviderSegments<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     let title: String
