@@ -47,6 +47,24 @@ public struct ConversationProcessPresentation: Sendable {
             .replacingOccurrences(of: "s", with: " 秒")
     }
 
+    private static func callCountLabel(_ phases: [ExecutionPhase], chinese: Bool) -> String? {
+        let calls = phases.reduce(0) { $0 + $1.calls }
+        guard calls > 0 else { return nil }
+        return chinese ? "\(calls) 次调用" : "\(calls) \(calls == 1 ? "call" : "calls")"
+    }
+
+    /// A completed disclosure has a separate title. Omit zero trailing units
+    /// here while leaving the live clock and its update cadence untouched.
+    public func completionMetrics(phases: [ExecutionPhase], languageCode: String) -> String {
+        let zh = languageCode.hasPrefix("zh")
+        var time = duration ?? ""
+        if time.hasSuffix(" 0s") { time.removeLast(3) }
+        if time.hasSuffix(" 0m") { time.removeLast(3) }
+        let elapsed = Self.elapsedLabel(time, languageCode: languageCode) + (zh && time.hasSuffix("m") ? "钟" : "")
+        return [elapsed.isEmpty ? nil : elapsed, Self.callCountLabel(phases, chinese: zh)]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
     public func historyLabel(phases: [ExecutionPhase], languageCode: String) -> String? {
         let zh = languageCode.hasPrefix("zh")
         switch state {
@@ -60,8 +78,7 @@ public struct ConversationProcessPresentation: Sendable {
             }
             return (zh ? "执行过程 · " : "Activity · ") + stepLabel(chinese: zh)
         case .completed, .failed, .cancelled:
-            let calls = phases.reduce(0) { $0 + $1.calls }
-            let suffix = calls > 0 ? (zh ? " · \(calls) 次调用" : " · \(calls) \(calls == 1 ? "call" : "calls")") : ""
+            let suffix = Self.callCountLabel(phases, chinese: zh).map { " · " + $0 } ?? ""
             if state != .completed {
                 guard count > 0 else { return summary(languageCode: languageCode) }
                 let status = state == .failed ? (zh ? "处理失败" : "Execution failed") : (zh ? "已停止处理" : "Execution stopped")

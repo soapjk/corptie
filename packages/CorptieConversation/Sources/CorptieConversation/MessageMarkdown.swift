@@ -170,7 +170,11 @@ public enum MessageMarkdown {
         case .agent: .systemFont(ofSize: typography.bodySize(for: style), weight: typography.isReading ? .regular : .medium)
         case .process: .systemFont(ofSize: 10.5, weight: .semibold)
         }
-        let color = style == .user ? MessageTextCardPalette.userNativeForeground : secondaryText
+        let color = switch style {
+        case .user: MessageTextCardPalette.userNativeForeground
+        case .agent where typography.isCommentary: secondaryText.withAlphaComponent(0.7)
+        default: secondaryText
+        }
         guard style != .process else {
             return NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: color])
         }

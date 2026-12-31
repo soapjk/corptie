@@ -15,6 +15,7 @@ extension EnvironmentValues {
 struct PadMessageText: UIViewRepresentable {
     let text: String
     let fromUser: Bool
+    let commentarySize: CGFloat?
     var steps: [ConversationExecutionStep]? = nil
     var boundary: MessageTextBoundary = .both
     var openLink: ((URL) -> Void)? = nil
@@ -24,7 +25,7 @@ struct PadMessageText: UIViewRepresentable {
     let completedProse: Bool
     @Binding var isTextSelectionEnabled: Bool
 
-    init(text: String, fromUser: Bool, steps: [ConversationExecutionStep]? = nil,
+    init(text: String, fromUser: Bool, commentarySize: CGFloat? = nil, steps: [ConversationExecutionStep]? = nil,
          isTextSelectionEnabled: Binding<Bool> = .constant(false), openLink: ((URL) -> Void)? = nil,
          boundary: MessageTextBoundary = .both, animatedMessageID: String? = nil,
          completedProse: Bool = false, prepared: ConversationMessageRenderer.Fragment? = nil,
@@ -34,6 +35,7 @@ struct PadMessageText: UIViewRepresentable {
         self.completedProse = completedProse
         self.text = text
         self.fromUser = fromUser
+        self.commentarySize = commentarySize
         self.steps = steps
         self.openLink = openLink
         self.animatedMessageID = animatedMessageID
@@ -48,6 +50,7 @@ struct PadMessageText: UIViewRepresentable {
         var insertionTime: CFTimeInterval?
         var text: String?
         var fromUser: Bool?
+        var commentarySize: CGFloat?
         var preparedText: ConversationMessageRenderer.Text?
         var steps: [ConversationExecutionStep]?
         var boundary: MessageTextBoundary?
@@ -183,7 +186,8 @@ struct PadMessageText: UIViewRepresentable {
         if let value = prepared?.text {
             return PadMessageLayout.Entry(attributed: value.value, naturalWidth: preparedWidth ?? 0)
         }
-        return PadMessageLayout.entry(text: text, style: fromUser ? .user : .agent, boundary: boundary, skin: skin)
+        return PadMessageLayout.entry(text: text, style: fromUser ? .user : .agent, boundary: boundary,
+                                      skin: skin, commentarySize: commentarySize)
     }
 
     func makeUIView(context: Context) -> UIView {
@@ -255,6 +259,7 @@ struct PadMessageText: UIViewRepresentable {
         guard newInsertion || context.coordinator.preparedText !== prepared?.text
             || context.coordinator.animatedMessageID != animatedMessageID || context.coordinator.skin != skin
             || context.coordinator.text != text || context.coordinator.fromUser != fromUser
+            || context.coordinator.commentarySize != commentarySize
             || (steps != nil && context.coordinator.languageCode != context.environment.locale.identifier)
             || context.coordinator.steps != steps || context.coordinator.boundary != boundary else { return }
         context.coordinator.unbind()
@@ -264,6 +269,7 @@ struct PadMessageText: UIViewRepresentable {
         context.coordinator.skin = skin
         context.coordinator.text = text
         context.coordinator.fromUser = fromUser
+        context.coordinator.commentarySize = commentarySize
         context.coordinator.preparedText = prepared?.text
         context.coordinator.steps = steps
         context.coordinator.boundary = boundary

@@ -182,7 +182,7 @@ public struct ExecutionPhaseSections: RandomAccessCollection {
             let open = !first.isStatusOnly && disclosure.expanded.contains(id)
             let label = first.isToolCall && range.count == 1
                 ? ExecutionToolLabel(action: first, live: live, language: language, ordinal: ordinal)
-                : ExecutionToolLabel(steps[range], live: live, language: language)
+                : ExecutionToolLabel(steps[range], live: live, language: language, compact: compact)
             let single = compact && range.count == 1 && first.isToolCall
             result.append(.init(id: id, label: label, expanded: open, nested: nested,
                                 visibleSteps: 0..<0, members: single ? range : nil))
