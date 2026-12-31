@@ -1694,6 +1694,83 @@ enum LongReplySample {
         XCTAssertEqual(probe.missingRows, 0)
         XCTAssertLessThan(probe.maximumDockingError, 8)
     }
+    func testConversationUsesTightLiveRowsAndSeparatesTheFinalAnswer() async throws {
+        let suite = "native-progress-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw CancellationError() }, bytes: { _ in throw CancellationError() })
+        let connection = PadConnection(transportOverride: transport, defaults: defaults)
+        connection.serverID = suite
+        let workspace = PadWorkspace(defaults: defaults)
+        workspace.selection = suite
+        let items = try JSONDecoder().decode([ClientMessage].self, from: Data("""
+            [{"id":"first","turnId":"t","type":"agentMessage","text":"核对赛事","presentationRole":"commentary","turnStatus":"running"},
+             {"id":"a","turnId":"t","type":"webSearch","text":"赛事","turnStatus":"running"},
+             {"id":"b","turnId":"t","type":"webSearch","text":"培训","turnStatus":"running"},
+             {"id":"second","turnId":"t","type":"agentMessage","text":"核对培训","presentationRole":"commentary","turnStatus":"running"},
+             {"id":"answer","turnId":"t","type":"agentMessage","text":"核对完成","presentationRole":"final_answer","turnStatus":"completed"}]
+            """.utf8))
+        workspace.messages = Array(items.prefix(3))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            ConversationView(connection: connection, workspace: workspace, sessionID: suite,
+                messageImages: imageStore, onBack: {}, onOpenDetail: {}, onOpenWorktrees: {})
+        }.environment(\.dynamicTypeSize, .large))
+        window.makeKeyAndVisible()
+        await settle()
+        scroll = try XCTUnwrap(findCollection(in: window))
+        func cell(_ id: String) throws -> UICollectionViewCell {
+            let index = try XCTUnwrap(workspace.displayEntries.firstIndex { $0.id == id })
+            return try XCTUnwrap(scroll.cellForItem(at: IndexPath(item: index + 1, section: 0)))
+        }
+        workspace.messages.append(items[3])
+        await settle()
+        let first = try cell("message:first"), tools = try cell("process:run:a"), second = try cell("message:second")
+        let note = try XCTUnwrap(textView(in: first))
+        let frame = note.convert(note.bounds, to: first)
+        XCTAssertEqual(frame.minX, 32, accuracy: 1)
+        XCTAssertEqual(frame.width, PadTimelineLayoutMetrics.noteWidth(lane: first.bounds.width), accuracy: 1)
+        XCTAssertEqual(frame.minY, 0, accuracy: 1)
+        XCTAssertEqual(first.bounds.height, frame.height, accuracy: 1)
+        XCTAssertEqual(tools.frame.minY - first.frame.maxY, 0, accuracy: 1)
+        XCTAssertEqual(tools.bounds.height, 44, accuracy: 1)
+        XCTAssertEqual(second.frame.minY - tools.frame.maxY, 0, accuracy: 1)
+
+        workspace.messages.append(items[4])
+        await settle()
+        let archive = try cell("process:t"), answer = try cell("message:answer")
+        let prose = try XCTUnwrap(textView(in: answer))
+        XCTAssertEqual(archive.bounds.height, 44, accuracy: 1)
+        XCTAssertEqual(answer.frame.minY - archive.frame.maxY, 0, accuracy: 1)
+        XCTAssertEqual(prose.convert(prose.bounds, to: answer).minY, MessageCardMetrics.contentInset, accuracy: 1)
+
+        let receipts = try JSONDecoder().decode([ClientMessage].self, from: Data("""
+            [{"id":"created","turnId":"c","type":"automationEvent","text":"","automationId":"upgrade",
+              "automationName":"Windows 构建结束后继续原位升级","automationEventType":"ScheduledSessionTaskCreated"},
+             {"id":"done","turnId":"d","type":"automationEvent","text":"","automationId":"upgrade",
+              "automationName":"Windows 构建结束后继续原位升级","automationEventType":"ScheduledSessionRunCompleted"}]
+            """.utf8))
+        workspace.messages.append(contentsOf: receipts)
+        await settle()
+        let groupID = "message:created"
+        let closed = try cell(groupID)
+        XCTAssertEqual(closed.frame.minY - (try cell("message:answer")).frame.maxY, 0, accuracy: 1)
+        workspace.toggleAutomation(groupID)
+        await settle()
+        let header = try cell(groupID)
+        let index = try XCTUnwrap(scroll.indexPath(for: header))
+        let item = try XCTUnwrap(scroll.cellForItem(at: IndexPath(item: index.item + 1, section: 0)))
+        XCTAssertEqual(header.frame.height, 44, accuracy: 1)
+        XCTAssertEqual(item.frame.minY - header.frame.maxY, 0, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(item.frame.height, 44)
+        workspace.toggleAutomation(groupID)
+        await settle()
+        XCTAssertEqual(scroll.numberOfItems(inSection: 0), index.item + 1)
+    }
+
     func testActualConversationWithMarkdownShowsHistoryButtonAndDocksAboveQuickMessages() async throws {
         let suite = "native-conversation-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

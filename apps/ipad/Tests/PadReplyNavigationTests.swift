@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CorptieClientCore
+import CorptieConversation
 @testable import CorptieMobileState
 
 @MainActor
@@ -13,6 +14,35 @@ struct PadReplyNavigationTests {
         let value: [String: Any] = ["schemaVersion": 2, "sessionId": "s", "revision": 1,
                                     "items": items, "hasEarlier": false]
         return try JSONDecoder().decode(ClientMessagePage.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    @Test func automationGapsFollowTheVisibleRowsAndStopAtTheGroupBoundary() throws {
+        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: "group-spacing-\(UUID())")!)
+        workspace.selection = "s"
+        workspace.messages = try receipts(["a", "b"]).items
+        let header = "message:a", item = "automation-item:a"
+        func row(_ id: String) throws -> PadAutomationRows.Child {
+            try #require(workspace.automationRows.byID[id])
+        }
+        #expect(try row(header).spacingAfter == nil)
+        workspace.toggleAutomation(header)
+        #expect(try row(header).spacingAfter == 0)
+        #expect(try row(header).guide == .header)
+        #expect(try row(item).guide == .lastNote)
+        #expect(try row(item).spacingAfter == nil)
+        workspace.toggleAutomation(item)
+        #expect(try row(item).spacingAfter == 0)
+        #expect(try row("automation-record:b").spacingAfter == 6)
+        #expect(try row("automation-record:a").spacingAfter == nil)
+        workspace.toggleAutomation(item)
+        #expect(try row(item).spacingAfter == nil)
+        workspace.messages = try receipts(["a", "b", "c", "d"]).items
+        #expect(try row(item).guide == .throughNote)
+        #expect(try row(item).spacingAfter == 0)
+        #expect(try row("automation-item:c").spacingAfter == nil)
+        workspace.toggleAutomation(header)
+        #expect(try row(header).spacingAfter == nil)
+        #expect(try row(header).guide == nil)
     }
 
     @Test func groupedReceiptsStayBoundToTheSessionAndNavigationRevealsTheOriginal() throws {

@@ -11,7 +11,8 @@ private extension ConversationMessageRenderer {
     // Use the same renderer and cache as the hosted rows. For full-lane
     // replies the exact text width is already known before the first layout.
     func prepareMessages(_ messages: [ClientMessage], session: String, isPhone: Bool,
-                         size: DynamicTypeSize, width: CGFloat) async {
+                         size: DynamicTypeSize, lane: CGFloat, noteSize: CGFloat) async {
+        let width = PadMessageLayout.fullLaneTextWidth(lane)
         for message in messages {
             guard !Task.isCancelled else { return }
             let raw = ConversationMessageDisplayText.resolve(text: message.text,
@@ -21,13 +22,15 @@ private extension ConversationMessageRenderer {
                 ConversationMessageImageReference.removing(ConversationMessageImageReference.parse(raw), from: raw),
                 hasImages: !message.images.isEmpty)
             let user = message.type == "userMessage"
+            let note = ConversationReplyProgressProjection.isProgressNote(message)
             let request = ConversationMessageRenderer.Request(sessionID: session, messageID: message.id,
                 text: body, style: user ? .user : .agent,
-                typography: PadPhoneTypography.message(user ? .user : .assistant, isPhone: isPhone, size: size))
+                typography: note ? .commentary(bodySize: noteSize)
+                    : PadPhoneTypography.message(user ? .user : .assistant, isPhone: isPhone, size: size))
             guard let content = try? await prepare(request), !Task.isCancelled else { continue }
             if !user, message.messageOrigin != "scheduled_task", message.images.isEmpty,
                ConversationSkin.defaultSessionSkin.surface(for: .assistant) == .plain {
-                _ = try? await layout(content, width: width)
+                _ = try? await layout(content, width: note ? PadTimelineLayoutMetrics.noteWidth(lane: lane) : width)
             }
         }
     }
@@ -45,6 +48,10 @@ struct PadNativeTimelineRowVersion: Equatable, Sendable {
     var isReplyTail = false
     var replyStartedAt: Date? = nil
     var replyEndedAt: Date? = nil
+    var progress: PadProgressRow? = nil
+    var noteSize: CGFloat? = nil
+    var automationGuide: ProcessTimelineGuide.Segment? = nil
+    var spacingAfter: CGFloat? = nil
 }
 
 /// Only presentation transitions are observed. Offsets never invalidate SwiftUI.
@@ -116,6 +123,7 @@ struct PadNativeTimeline<Row: View, Composer: View>: UIViewControllerRepresentab
     var rowAliases: [String: String] = [:]
     var renderSessionID: String? = nil
     let dynamicTypeSize: DynamicTypeSize
+    var noteSize: CGFloat = 14
     let row: (String, CGFloat) -> Row
     let composer: Composer
     let onScrollView: (UIScrollView) -> Void
@@ -302,13 +310,16 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         }
         let insertion = liveInsertion.flatMap { $0.id == id ? $0.time : nil }
         let context = rendering
+        // A single-line note is shorter than a control. The adjacent tool
+        // button owns the full touch target in its own cell.
+        let minimumHeight: CGFloat? = input.versions[id]?.progress?.part == .note ? 0 : nil
         if input.resizeMode == .baseline {
             let content = input.row(id, width)
             cell.contentConfiguration = UIHostingConfiguration {
                 content.frame(width: width)
                     .environment(\.padMessageRendering, context)
                     .environment(\.conversationLiveInsertionTime, insertion).id(id)
-            }.margins(.all, 0)
+            }.margins(.all, 0).minSize(height: minimumHeight)
         } else {
             let lane = cell.bindWidth(id: id, width: width, allowsPreview: input.resizeMode == .preview)
             cell.contentConfiguration = UIHostingConfiguration {
@@ -317,11 +328,16 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
                 }
                 .environment(\.padMessageRendering, context)
                 .environment(\.conversationLiveInsertionTime, insertion).id(id)
-            }.margins(.all, 0)
+            }.margins(.all, 0).minSize(height: minimumHeight)
         }
         cell.backgroundColor = .clear
         cell.clipsToBounds = false
         cell.contentView.clipsToBounds = false
+    }
+
+    func interItemSpacing(_ chatLayout: CollectionViewChatLayout, after indexPath: IndexPath) -> CGFloat? {
+        guard let id = dataSource.itemIdentifier(for: indexPath) else { return nil }
+        return versions[id]?.spacingAfter
     }
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
@@ -335,9 +351,10 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         prefetch?.cancel()
         let isPhone = UIDevice.current.userInterfaceIdiom == .phone
         let size = input.dynamicTypeSize
-        let width = PadMessageLayout.fullLaneTextWidth(collectionView.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin)
+        let lane = collectionView.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin
+        let noteSize = input.noteSize
         prefetch = Task(priority: .utility) { [messageRenderer] in
-            await messageRenderer.prepareMessages(messages, session: session, isPhone: isPhone, size: size, width: width)
+            await messageRenderer.prepareMessages(messages, session: session, isPhone: isPhone, size: size, lane: lane, noteSize: noteSize)
         }
     }
 
@@ -551,7 +568,8 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         applying = true
         let isPhone = UIDevice.current.userInterfaceIdiom == .phone
         let size = input.dynamicTypeSize
-        let textWidth = PadMessageLayout.fullLaneTextWidth(width - 2 * PadTimelineLayoutMetrics.horizontalMargin)
+        let lane = width - 2 * PadTimelineLayoutMetrics.horizontalMargin
+        let noteSize = input.noteSize
         preparation = Task { @MainActor [weak self, listPlanner, messageRenderer] in
             var refresh = changes
             if planOffMain {
@@ -561,7 +579,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             }
             if let session, !initial.isEmpty {
                 await messageRenderer.prepareMessages(initial, session: session, isPhone: isPhone, size: size,
-                                                       width: textWidth)
+                                                       lane: lane, noteSize: noteSize)
             }
             guard !Task.isCancelled, let self, !self.detached else { return }
             self.preparation = nil

@@ -153,6 +153,7 @@ public struct MessageTextCard<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     public enum Role: Sendable { case user, agent, commentary }
     private var contentTopInset: CGFloat = MessageCardMetrics.contentInset
+    private var contentBottomInset: CGFloat = MessageCardMetrics.contentInset
     private let role: Role
     private let surfaceRole: ConversationSurfaceRole?
     private let messageID: String
@@ -198,6 +199,7 @@ public struct MessageTextCard<Content: View>: View {
                 actionsAlwaysVisible: Bool, cardWidth: CGFloat? = nil, cardHeight: CGFloat? = nil,
                 status: UserMessageStatusPresentation? = nil, resend: (() -> Void)? = nil, surfaceRole: ConversationSurfaceRole? = nil, scrollsContent: Bool = false,
                 contentTopInset: CGFloat = MessageCardMetrics.contentInset,
+                contentBottomInset: CGFloat = MessageCardMetrics.contentInset,
                 contextMenu: MessageTextCardMenuConfiguration?,
                 copy: @escaping () -> Void,
                 @ViewBuilder content: @escaping (Binding<Bool>) -> Content) {
@@ -206,6 +208,7 @@ public struct MessageTextCard<Content: View>: View {
         self.cardWidth = cardWidth; self.cardHeight = cardHeight
         self.status = status
         self.contentTopInset = max(0, contentTopInset)
+        self.contentBottomInset = max(0, contentBottomInset)
         self.resend = resend
         self.contextMenu = contextMenu
         self.rendersStatusGlow = false
@@ -268,7 +271,7 @@ public struct MessageTextCard<Content: View>: View {
             // Intrinsic hosts measure through their existing text cache; only
             // overflowing cards need the second, scrollable presentation.
             UserMessageContentLayout(maximumHeight: MessageCardMetrics.maximumUserCardHeight
-                - MessageCardMetrics.contentInset - contentTopInset) {
+                - contentBottomInset - contentTopInset) {
                 ViewThatFits(in: .vertical) {
                     content($selectingText).fixedSize(horizontal: false, vertical: true)
                     scrollableContent
@@ -294,7 +297,7 @@ public struct MessageTextCard<Content: View>: View {
         VStack(alignment: role == .user ? .trailing : .leading, spacing: 2) {
             fittedContent
                 .padding(.horizontal, MessageCardMetrics.contentInset)
-                .padding(.bottom, MessageCardMetrics.contentInset)
+                .padding(.bottom, contentBottomInset)
                 .padding(.top, contentTopInset)
                 .frame(width: cardWidth, height: cardHeight, alignment: .leading)
                 .modifier(ConversationContentSurface(cornerRadius: 14,

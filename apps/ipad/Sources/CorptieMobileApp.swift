@@ -706,6 +706,7 @@ struct ConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var composerColorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var progressNoteSize: CGFloat = 14
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let sessionID: String
@@ -878,7 +879,7 @@ struct ConversationView: View {
             tracksVisibleFrames: false,
             rowAliases: workspace.timelineRowAliases,
             renderSessionID: workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID,
-            dynamicTypeSize: dynamicTypeSize,
+            dynamicTypeSize: dynamicTypeSize, noteSize: progressNoteSize,
             row: { id, width in timelineRow(id: id, width: width) },
             composer: EmptyView(),
             onScrollView: { timelineScrollView = $0 },
@@ -1032,7 +1033,8 @@ struct ConversationView: View {
             let presentation = ConversationProcessPresentation(state: state, count: cached.count, duration: duration ?? cached.duration,
                 currentStepTitle: state == .running ? cached.currentStepTitle : nil, subagentCount: cached.subagentCount)
             let disclosureID = entry.processDisclosureID(resolvedTurn: turn)
-            PadProcessCard(layout: entry.processLayout, steps: workspace.processRows[entryID]?.steps ?? [],
+            PadProcessCard(commentarySize: progressNoteSize, layout: entry.processLayout,
+                           steps: workspace.processRows[entryID]?.steps ?? [],
                            phases: workspace.processRows[entryID]?.phases ?? [],
                            failureDetail: entry.processFailureDetail, presentation: presentation,
                            laneWidth: laneWidth,
@@ -1070,14 +1072,21 @@ struct ConversationView: View {
             "__history__": .init(decoration: "\(workspace.isLoadingEarlier):\(workspace.historyRequestCursor ?? "")")
         ]
         let currentTurn = workspace.syncTurn
+        var precedingArchive: String?
+        var precedingAnswer: String?
         for entry in workspace.displayEntries where !dismissedDeliveryNoticeIDs.contains(entry.id) {
             if let group = entry.automationGroup {
+                if let precedingAnswer { result[precedingAnswer]?.spacingAfter = 0 }
+                precedingArchive = nil
+                precedingAnswer = nil
                 for id in workspace.automationRows.ids[entry.id] ?? [] {
-                    guard let row = workspace.automationRows.byID[id]?.row else { continue }
+                    guard let child = workspace.automationRows.byID[id] else { continue }
+                    let row = child.row
                     if case .record(let index) = row.content {
-                        result[id] = .init(messages: [group.items[index]], expanded: row.expanded)
+                        result[id] = .init(messages: [group.items[index]], expanded: row.expanded, spacingAfter: child.spacingAfter)
                     } else {
-                        result[id] = .init(decoration: "automation-\(row.hashValue)", expanded: row.expanded)
+                        result[id] = .init(decoration: "automation-\(row.hashValue)", expanded: row.expanded,
+                                           automationGuide: child.guide, spacingAfter: child.spacingAfter)
                     }
                 }
                 continue
@@ -1086,10 +1095,19 @@ struct ConversationView: View {
             let canFork: Bool
             switch entry.kind {
             case .message(let message):
+                let answer = message.presentationRole == "final_answer" && message.messageOrigin != "scheduled_task"
+                if answer, let precedingArchive, let archive = result[precedingArchive],
+                   archive.messages.first?.timelineTurnID == message.timelineTurnID {
+                    result[precedingArchive]?.spacingAfter = archive.expanded ? 6 : 0
+                }
+                precedingAnswer = answer ? entry.id : nil
+                precedingArchive = nil
                 messages = entry.messageItems
                 canFork = workspace.capabilities?.fork?.available == true &&
                     ClientSessionForkAPI.isForkPoint(type: message.type, role: message.presentationRole, turnStatus: message.turnStatus)
             case .process(_, let items):
+                precedingArchive = entry.processLayout == .turn ? entry.id : nil
+                precedingAnswer = nil
                 messages = items
                 canFork = false
             }
@@ -1099,6 +1117,7 @@ struct ConversationView: View {
             }.joined(separator: "|") + ":\(connection.connected):\(connection.busy):\(scenePhase == .active)"
             let turn = ConversationExecutionTurn.resolve(entry, current: currentTurn)
             let expanded = expandedProcesses[entry.id].map { $0 == entry.processDisclosureID(resolvedTurn: turn) } ?? false
+            let progress = workspace.progressRows[entry.id]
             result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)" +
                 (expanded ? ":limit-\(commandListLimit)" : ""),
                 expanded: expanded || (messages.first.map {
@@ -1108,7 +1127,9 @@ struct ConversationView: View {
                 executionTurn: turn, failureDetail: entry.processFailureDetail, replyState: entry.processReplyState,
                 isReplyTail: entry.isReplyTail,
                 replyStartedAt: workspace.processReplyBounds[entry.id]?.startedAt,
-                replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt)
+                replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt,
+                progress: progress, noteSize: progress?.part == .note || (expanded && entry.processLayout == .turn)
+                    ? progressNoteSize : nil, spacingAfter: progress?.spacingAfter)
         }
         return result
     }
@@ -1159,9 +1180,14 @@ struct ConversationView: View {
                     PadSpecialEventCard(message: group.items[index], receiptExpanded: Binding(
                         get: { child.row.expanded }, set: { _ in workspace.toggleAutomation(id) }))
                 } else {
-                    ConversationAutomationDisclosure(row: child.row, laneWidth: width) {
+                    ConversationAutomationDisclosure(row: child.row, laneWidth: PadTimelineLayoutMetrics.processWidth(lane: width),
+                                                     compact: true) {
                         workspace.toggleAutomation(id)
                     }
+                    .overlay(alignment: .topLeading) {
+                        if let guide = child.guide { ProcessTimelineGuide(guide) }
+                    }
+                    .padding(.leading, PadTimelineLayoutMetrics.processInset)
                 }
             }
             .id(id)
@@ -1169,6 +1195,7 @@ struct ConversationView: View {
             .accessibilityIdentifier(id == (workspace.displayEntries.last.flatMap { workspace.automationRows.ids[$0.id]?.last })
                 ? "conversation-latest-entry" : "conversation-entry-\(id)")
         } else if let entry = workspace.displayEntryByID[id] {
+            let progress = workspace.progressRows[id]
             VStack(spacing: 0) {
                         switch entry.kind {
                         case .message(let message):
@@ -1218,7 +1245,7 @@ struct ConversationView: View {
                                 })
                             } else {
                                 MobileMessageBubble(message: message, openHandlerSession: { workspace.selection = $0 },
-                                    timelineEntryID: id,
+                                    timelineEntryID: id, progressNoteSize: progress?.part == .note ? progressNoteSize : nil,
                                     replyQuestion: message.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] },
                                     locateReply: locateReplyAction(message.replyAssociation), groupedMessages: entry.mediaItems, deliveryState: workspace.outgoingStates[message.id],
                                     resend: connection.canWriteWorkspace && workspace.outgoingStates[message.id] == "发送失败" ? {
@@ -1247,6 +1274,7 @@ struct ConversationView: View {
                         }
 
             }
+            .modifier(PadProgressDecoration(row: progress, expanded: progress?.part == .tools && expandedProcesses[id] != nil))
             .id(entry.id)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(entry.id == workspace.displayEntries.last(where: { !dismissedDeliveryNoticeIDs.contains($0.id) })?.id
@@ -1852,8 +1880,27 @@ private struct PadCommandConfirmationView: View {
     }
 }
 
+private struct PadProgressDecoration: ViewModifier {
+    let row: PadProgressRow?
+    let expanded: Bool
+
+    func body(content: Content) -> some View {
+        if let row {
+            content
+                .padding(.bottom, row.bottomInset(expanded: expanded))
+                .overlay(alignment: .topLeading) {
+                    if let guide = row.guide {
+                        ProcessTimelineGuide(guide).padding(.leading, PadTimelineLayoutMetrics.processInset)
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 private struct PadProcessCard: View {
-    @ScaledMetric(relativeTo: .body) private var commentarySize: CGFloat = 14
+    let commentarySize: CGFloat
     let layout: ConversationProcessLayout
     let steps: [ConversationExecutionStep]
     let phases: [ExecutionPhase]
@@ -1883,26 +1930,25 @@ private struct PadProcessCard: View {
         let single = layout == .tools && steps.count == 1 && steps[0].isToolCall
         let showBody = expanded && hasBody && !single
         let toggle = single ? { inspect(ExecutionSelection(step: steps[0])) } : self.toggle
-        // Keep the title, trailing metrics and disclosure on the same axis in both states.
-        let fillsLane = layout == .tools || (layout == .turn && hasBody)
-        ProcessCardLayout(expanded: fillsLane, laneWidth: laneWidth - MessageCardMetrics.contentInset) {
-            ProcessCard(presentation: clockPresentation(start: clockStart), phases: phases, languageCode: languageCode,
-                        layout: layout, steps: steps, compact: true,
-                        failureDetail: failureDetail, liveElapsed: liveElapsed(start: clockStart), isActive: canAdvance,
-                        expanded: showBody, progressLabel: progressLabel, toggle: hasBody ? toggle : nil) {
-                ExecutionPhaseList(steps: steps, phases: phases, layout: layout,
-                    live: presentation.state == .running, phaseState: phaseState,
-                    languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases,
-                    listHeight: listHeight, positions: positions, inspect: inspect) { step in
-                    if step.isCommentary {
-                        PadMessageText(text: step.detail ?? step.title, fromUser: false, commentarySize: commentarySize)
-                    } else {
-                        PadExecutionStepCard(step: step)
-                    }
+        let indent = layout == .tools ? ProcessTimelineGuide.indent : 0
+        ProcessCard(presentation: clockPresentation(start: clockStart), phases: phases, languageCode: languageCode,
+                    layout: layout, steps: steps, compact: true,
+                    failureDetail: failureDetail, liveElapsed: liveElapsed(start: clockStart), isActive: canAdvance,
+                    expanded: showBody, progressLabel: progressLabel, toggle: hasBody ? toggle : nil) {
+            ExecutionPhaseList(steps: steps, phases: phases, layout: layout,
+                live: presentation.state == .running, phaseState: phaseState,
+                languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases,
+                listHeight: listHeight, positions: positions, inspect: inspect) { step in
+                if step.isCommentary {
+                    PadMessageText(text: step.detail ?? step.title, fromUser: false, commentarySize: commentarySize)
+                } else {
+                    PadExecutionStepCard(step: step)
                 }
             }
         }
-        .padding(.leading, MessageCardMetrics.contentInset)
+        .frame(width: max(1, PadTimelineLayoutMetrics.processWidth(lane: laneWidth) - indent), alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, PadTimelineLayoutMetrics.processInset + indent)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("conversation-process")
         .onChange(of: canAdvance, initial: true) { previous, current in
@@ -2436,6 +2482,8 @@ struct MobileMessageBubble: View {
     let message: ClientMessage
     let openHandlerSession: (String) -> Void
     var timelineEntryID: String? = nil
+    var progressNoteSize: CGFloat? = nil
+    private var progressNote: Bool { progressNoteSize != nil }
     @State private var decisionTarget: ConflictProcessingTarget?
     var replyQuestion: String? = nil
     var locateReply: (() -> Void)? = nil
@@ -2530,6 +2578,9 @@ struct MobileMessageBubble: View {
 
     private func resolvedCardWidth(_ content: ConversationMessageRenderer.Content?,
                                    geometry: [MessageImageGeometry?]) -> CGFloat {
+        if progressNote {
+            return PadTimelineLayoutMetrics.noteWidth(lane: laneWidth) + MessageBubbleWidthPolicy.horizontalPadding
+        }
         let bodyWidth = message.interaction == nil && content?.fullWidth == false ? content?.naturalWidth ?? 0 : MessageBubbleWidthPolicy.fullWidthBody
         let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260
             : message.audio != nil ? ConversationVoicePlayback.minimumWidth : 0
@@ -2552,7 +2603,7 @@ struct MobileMessageBubble: View {
         let displayText = self.displayText
         let request = ConversationMessageRenderer.Request(sessionID: resourceSessionID, messageID: message.id,
             text: displayText, style: fromUser ? .user : .agent,
-            typography: PadPhoneTypography.message(fromUser ? .user : .assistant,
+            typography: progressNoteSize.map { .commentary(bodySize: $0) } ?? PadPhoneTypography.message(fromUser ? .user : .assistant,
                 isPhone: UIDevice.current.userInterfaceIdiom == .phone, size: dynamicTypeSize))
         let ready = messageBody.visible(for: request, worker: rendering.worker)
         let blocks = ready?.fragments ?? []
@@ -2576,6 +2627,8 @@ struct MobileMessageBubble: View {
                     commentary: ConversationPresentationKind.isCommentary(type: message.type, presentationRole: message.presentationRole),
                     width: cardWidth, status: messageStatus, resend: resend,
                     surface: !fromUser && message.messageOrigin == "scheduled_task" ? .interaction : nil,
+                    topInset: progressNote ? 0 : MessageCardMetrics.contentInset,
+                    bottomInset: progressNote ? 0 : MessageCardMetrics.contentInset,
                     menu: MessageTextCardMenuConfiguration(
                         timestampTitle: timestamp.isEmpty ? nil : "时间：\(timestamp)",
                         copyTitle: "复制消息", selectTextTitle: "选择文本",
@@ -2728,7 +2781,9 @@ struct MobileMessageBubble: View {
             if !fromUser { Spacer(minLength: 0) }
             }
         }
-        .frame(maxWidth: .infinity)
+        .padding(.leading, progressNote
+            ? PadTimelineLayoutMetrics.processInset + ProcessTimelineGuide.indent - MessageCardMetrics.contentInset : 0)
+        .frame(minWidth: progressNote ? 0 : nil, maxWidth: .infinity, alignment: progressNote ? .leading : .center)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation-message")
         .task(id: key) {

@@ -117,11 +117,11 @@ enum PadMessageLayout {
 
     static func removeAllCachedEntries() { cache.removeAllObjects() }
 
-    static func fullLaneCardWidth(_ lane: CGFloat) -> CGFloat {
+    nonisolated static func fullLaneCardWidth(_ lane: CGFloat) -> CGFloat {
         min(MessageBubbleWidthPolicy.maximumWidth, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: lane))
     }
 
-    static func fullLaneTextWidth(_ lane: CGFloat) -> CGFloat {
+    nonisolated static func fullLaneTextWidth(_ lane: CGFloat) -> CGFloat {
         fullLaneCardWidth(lane) - MessageBubbleWidthPolicy.horizontalPadding
     }
 
