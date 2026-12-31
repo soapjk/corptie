@@ -183,6 +183,8 @@ public struct ConversationWorktreeCard: View {
     private var detail: ClientSessionWorktreeDetail? { get { displayData.detail } nonmutating set { data.detail = newValue } }
     private var targetBranch: String { detail?.targetBranch ?? "—" }
     private var job: ClientWorktreeJob? { get { displayData.job } nonmutating set { data.job = newValue } }
+    @Environment(\.conversationStrings) private var strings
+    @State private var stopJobID: String?
     @State private var review: ClientWorktreeJob?
     @Environment(\.detailPresentation) private var presentation
     @Environment(\.detailSectionPrefix) private var prefix
@@ -338,6 +340,12 @@ public struct ConversationWorktreeCard: View {
                 await reload()
             }
         }
+        .modifier(WorktreeIntegrationCancellationDialog(jobID: $stopJobID) { id in
+            Task {
+                guard let current = job, current.id == id, current.canStopKeepingMerges else { return }
+                await jobAction(current, action: "cancel")
+            }
+        })
         .sheet(item: $review, onDismiss: cancelDraftIfNeeded) { reviewed in
             reviewSheet(reviewed)
         }
@@ -507,24 +515,32 @@ public struct ConversationWorktreeCard: View {
         Divider()
         Text("\(localize("Worktree 操作")) · \(localize(jobState(value.status))) · \(localize(jobState(value.phase)))").font(.caption)
         if value.shouldPoll { ProgressView(value: value.progress.fraction) }
-        if let failure = value.error { Text(failure).font(.caption).foregroundStyle(.orange) }
-        ForEach(Array(value.plan.items.flatMap(\.conflictFiles).prefix(20).enumerated()), id: \.offset) { _, file in
-            Text(file).font(.caption2.monospaced()).textSelection(.enabled)
+        if let diagnostic = value.diagnosticText ?? value.error {
+            WorktreeErrorDetailsView(diagnostic, summary: value.errorSummary, localize: localize)
+        }
+        if value.hasMergeConflict {
+            DisclosureGroup(strings("冲突文件")) {
+                ForEach(Array(value.plan.items.flatMap(\.conflictFiles).prefix(20).enumerated()), id: \.offset) { _, file in
+                    Text(file).font(.caption2.monospaced()).textSelection(.enabled)
+                }
+            }
         }
         HStack {
             if value.status == "awaiting_confirmation" {
                 Button(localize("查看计划")) { review = value }.buttonStyle(.corptieAction)
             }
-            if ["paused", "failed"].contains(value.status) {
+            if value.supports("retry") {
                 Button(localize("处理后重试")) { Task { await jobAction(value, action: "retry") } }
                     .buttonStyle(.corptieAction)
             }
-            if value.canCancel {
+            if value.canStopKeepingMerges {
+                Button(strings("停止任务，保留已合并结果")) { stopJobID = value.id }
+                    .buttonStyle(.corptieAction)
+            } else if value.canCancel && (value.status == "awaiting_confirmation" || value.plan.operationType == "sync") {
                 Button(localize("取消任务")) { Task { await jobAction(value, action: "cancel") } }
                     .buttonStyle(.corptieAction)
             }
         }.font(.caption).disabled(mutating)
-        if value.status == "paused" { Text(localize("请处理列出的冲突后重试；取消任务不会丢弃冲突现场。" )).font(.caption2).foregroundStyle(.secondary) }
     }
     private func reviewSheet(_ value: ClientWorktreeJob) -> some View {
         let scoped=value.plan.taskScope != nil

@@ -445,6 +445,19 @@ struct PadWorktreeTests {
         #expect(!draft.canExecute)
     }
 
+    @Test func stopKeepsMergesWithoutPreviewAndRejectsAStaleConfirmation() async throws {
+        let (store, connection) = try fixture()
+        let json = Self.job.replacingOccurrences(of: "awaiting_confirmation", with: "paused")
+        let job = try JSONDecoder().decode(ClientWorktreeJob.self, from: Data(json.utf8))
+        store.job = job
+        #expect(job.canStopKeepingMerges)
+        #expect(!(await store.jobAction("cancel", expectedStopID: "job:old", connection: connection)))
+        #expect(WorktreeStateProtocol.calls.isEmpty)
+        #expect(await store.jobAction("cancel", expectedStopID: job.id, connection: connection))
+        #expect(WorktreeStateProtocol.calls == ["POST /client/v1/worktrees/jobs/job:test/actions/cancel"])
+        #expect(store.visibleJob == nil)
+    }
+
     @Test func confirmedCancellationRemovesTheVisibleJob() async throws {
         let (store, connection) = try fixture()
         let job = try JSONDecoder().decode(ClientWorktreeJob.self, from: Data(Self.job.utf8))

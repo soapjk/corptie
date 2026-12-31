@@ -2101,8 +2101,6 @@ private struct WorktreeDeviceDetail: View {
                 }
             } else if let blocker = job.stagedTreeBlocker {
                 stagedTreeBlockerDetails(blocker)
-            } else if let error = job.error, job.errorSummary != error {
-                Text(error).font(.caption).foregroundStyle(.red)
             }
             if let diagnostic = job.diagnosticText ?? job.error {
                 WorktreeErrorDetailsView(diagnostic, summary: job.errorSummary, showSummary: job.conflictAutomation?.status != "blocked", localize: L10n)
@@ -3949,31 +3947,6 @@ private struct WorktreeIntegrationPlanReview: View {
             if await client.confirmPlan(commitProtectionDecisions: decisions) {
                 isPresented = false
             }
-        }
-    }
-}
-
-private struct WorktreeIntegrationCancellationDialog: ViewModifier {
-    @Binding var jobID: String?
-    let confirm: (String) -> Void
-
-    func body(content: Content) -> some View {
-        content.confirmationDialog(
-            L10n("Stop this task and keep completed merges?"),
-            isPresented: Binding(
-                get: { jobID != nil },
-                set: { if !$0 { jobID = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: jobID
-        ) { selectedJobID in
-            Button(L10n("Stop Task"), role: .destructive) {
-                jobID = nil
-                confirm(selectedJobID)
-            }
-            Button(L10n("Cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(L10n("Corptie will stop at a safe boundary and preserve completed commits and unresolved repository state. You can refresh and start a new merge plan afterward."))
         }
     }
 }

@@ -136,6 +136,9 @@ struct PadWorktreeManagementView: View {
     @State private var localStateWorktree: PadWorktreeLocalStateTarget?
     @State private var markdownJob: ClientWorktreeJob?
     @State private var processingTarget: ConflictProcessingTarget?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var stopJobID: String?
+    @State private var stopAfterRollbackDismissal: String?
     @State private var rollbackJob: ClientWorktreeJob?
     @State private var pendingGitOperation: PadPendingGitOperation?
     @State private var pendingSync: ClientManagedWorktree?
@@ -236,7 +239,15 @@ struct PadWorktreeManagementView: View {
         .sheet(item: $markdownJob) { target in
             PadWorktreeMarkdownSheet(jobID: target.id, manager: manager, connection: connection)
         }
-        .sheet(item: $rollbackJob) { selected in
+        .modifier(WorktreeIntegrationCancellationDialog(jobID: $stopJobID) { id in
+            Task { await manager.jobAction("cancel", expectedStopID: id, connection: connection) }
+        })
+        .sheet(item: $rollbackJob, onDismiss: {
+            if let id = stopAfterRollbackDismissal {
+                stopAfterRollbackDismissal = nil
+                stopJobID = id
+            }
+        }) { selected in
             WorktreeRollbackReviewView(phase: manager.visibleJob?.id == selected.id ? manager.visibleJob?.phase : nil, prepare: {
                 try await manager.prepareRollback(jobID: selected.id, connection: connection)
             }, confirm: { reviewID, discardChanges, includeAdditional in
@@ -248,7 +259,9 @@ struct PadWorktreeManagementView: View {
                     throw NSError(domain: "CorptieWorktree", code: 1,
                         userInfo: [NSLocalizedDescriptionKey: manager.errorMessage ?? "任务已变化，请返回当前任务。"])
                 }
-            })
+            }, requestStop: manager.visibleJob?.id == selected.id && manager.visibleJob?.canStopKeepingMerges == true ? {
+                stopAfterRollbackDismissal = selected.id
+            } : nil)
         }
         .confirmationDialog("处理当前 Git 操作", isPresented: Binding(
             get: { pendingGitOperation != nil }, set: { if !$0 { pendingGitOperation = nil } }
@@ -844,19 +857,20 @@ struct PadWorktreeManagementView: View {
                     Text("提交 \(item.commitStatus) · 合并 \(item.mergeStatus)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if let error = item.error, !error.isEmpty {
-                    Text(error).font(.caption).foregroundStyle(.red)
+                if let error = item.error, !error.isEmpty, job.diagnosticText == nil, job.error == nil {
+                    WorktreeErrorDetailsView(error, showSummary: false)
                 }
             }
             if job.hasMergeConflict {
-                Label("存在合并冲突。请先处理冲突，再重新验证；不要重复生成计划。",
-                      systemImage: "exclamationmark.triangle.fill")
+                Label(PadL10n("存在合并冲突"), systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote).foregroundStyle(.orange)
             }
             if let diagnostic = job.diagnosticText ?? job.error {
-                WorktreeErrorDetailsView(diagnostic, summary: job.errorSummary)
+                WorktreeErrorDetailsView(diagnostic, summary: job.errorSummary, showSummary: !job.hasMergeConflict)
             }
-            HStack {
+            let actions = horizontalSizeClass == .compact
+                ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+            actions {
                 if job.status == "awaiting_confirmation" {
                     Button("查看并确认计划", systemImage: "checkmark.seal") { showingJobReview = true }
                         .buttonStyle(.corptieAction)
@@ -893,15 +907,21 @@ struct PadWorktreeManagementView: View {
                     Button("继续合并") { Task { await manager.jobAction("resume", connection: connection) } }
                         .buttonStyle(.corptieAction)
                 }
-                if job.canCancel {
-                    Button(job.supports("rollback") ? PadL10n("查看回滚范围") : PadL10n("取消任务"), role: .destructive) {
-                        if job.plan.operationType == "sync" || job.status == "awaiting_confirmation" {
-                            Task { await manager.jobAction("cancel", connection: connection) }
-                        } else {
-                            rollbackJob = job
+                if job.canStopKeepingMerges {
+                    Button(PadL10n("停止任务，保留已合并结果"), systemImage: "stop.circle") { stopJobID = job.id }
+                        .buttonStyle(.corptieAction)
+                        .accessibilityIdentifier("worktree.integrate.cancel")
+                    Button(PadL10n("查看回滚范围"), role: .destructive) { rollbackJob = job }
+                        .buttonStyle(.corptieAction)
+                        .accessibilityIdentifier("worktree.integrate.review-rollback")
+                } else if job.canCancel && (job.plan.operationType == "sync" || job.status == "awaiting_confirmation") {
+                    Button(PadL10n("取消任务"), role: .destructive) {
+                        Task {
+                            guard manager.job?.id == job.id else { return }
+                            await manager.jobAction("cancel", reviewedJob: job.status == "awaiting_confirmation" ? job : nil,
+                                                    connection: connection)
                         }
-                    }
-                    .buttonStyle(.corptieAction)
+                    }.buttonStyle(.corptieAction)
                 }
             }.disabled(manager.jobBusy || manager.planning)
             if job.status == "completed", let automation = job.conflictAutomation, automation.workerSessionId != nil {

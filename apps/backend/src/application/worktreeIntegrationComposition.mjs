@@ -231,12 +231,7 @@ export function createWorktreeIntegrationServices({
     }),
     reclaimConflictWorkerSession, stopConflictWorkerSession,
     inspectConflictResolution: (input) => gitWorkspaces.inspectIntegrationConflictResolutionForRepository(input),
-    containsMergeHeads: async (target, heads) => {
-      for (const head of heads) {
-        if (!await gitWorkspaces.gitSucceeds(target.path, ["merge-base", "--is-ancestor", head, target.headOid])) return false;
-      }
-      return true;
-    },
+    missingMergeHeads: (target, heads) => gitWorkspaces.missingIntegrationHeads(target.path, target.headOid, heads),
     inspectMainIntegrationCompletion: (input) => gitWorkspaces.inspectMainIntegrationCompletion(input),
     launchConflictResolution: async ({ job, item, workspace, sourceHead, expectedMainHead,
       remainingSources, continuation = false, createOnly = false }) => {
@@ -320,7 +315,7 @@ export function createWorktreeIntegrationServices({
           ...remainingSources.map(source => `- ${source.branchName ?? source.worktreeId} @ ${source.commitHead ?? source.sourceHeadBefore}`),
           "仅合并上述固定提交，不使用分支后续新增的改动。在专用工作树中完成合并，自行解决所有冲突。",
           `本作业已授权你更新本地 ${target}。验证通过后确认目标路径、分支和基线仍匹配且工作树干净，用 git -C <目标工作树> merge --no-autostash --ff-only <解决提交> 一次合入。已包含该提交则无需重复。`,
-          "若目标有本地修改或当前工具不能写入目标，保留干净的解决提交交由原作业合入。目标身份或基线不符时不要强行更新。"
+          "若目标有本地修改或当前工具不能写入目标，保留干净的解决提交交由原作业合入。目标身份不符时不要更新。目标分支新增提交时先检查固定来源，已包含的跳过。在专用工作树合入最新目标，验证受影响的改动后，仅在目标仍匹配且干净时快进。"
         ] : [
           `仅在专用工作树中将 ${branchLabel} 的提交 ${sourceHead} 合入基线，提交解决结果。由原作业更新本步目标，勿改其他工作树。`
         ]),

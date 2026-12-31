@@ -2357,9 +2357,8 @@ test("a pending batch source with a document decision pauses before Session deli
   const candidate = await service.createCandidate("repository:1",options);
   const job = await service.startCandidate("repository:1",{...options, candidateId:candidate.id,
     candidateFingerprint:candidate.planFingerprint, idempotencyKey:"graph:pending-policy"});
-  await waitForJob(service, job.id, "paused");
-  const paused = await service.resolveConflictWithAgent(job.id);
-  assert.equal(paused.phase, "awaiting_commit_policy_resolution");
+  const paused = await waitForJobWhere(service, job.id, value => value.phase === "awaiting_commit_policy_resolution");
+  assert.equal(paused.status, "paused");
   assert.equal(paused.commitPolicyBlocker.worktreeId, "wt:feature-two");
   assert.equal(paused.commitPolicyBlocker.decisionPath, "/repo-feature-two");
   service.inspectConflictResolution = async input => ({resolvedHead:"integration:"+input.sourceHead, mainHead:input.expectedMainHead,
@@ -2687,7 +2686,7 @@ test("dispatch inspection waits for the target merge abort to finish before reco
 test("unmerged porcelain entries prevent release and external completion even if the merge marker is gone", async () => {
   const { service, store, id, target } = await pausedConflictFixture();
   let probes = 0;
-  service.containsMergeHeads = async () => { probes++; return false; };
+  service.missingMergeHeads = async (_, heads) => { probes++; return heads; };
   for (const code of ["DD", "AU", "UD", "UA", "DU", "AA", "UU"]) {
     target.statusSummary = "M  staged.txt\n" + code + " shared.txt\n?? local.txt";
     await service.reconcileDispatchSafety(id);
@@ -2704,7 +2703,7 @@ test("unmerged porcelain entries prevent release and external completion even if
 });
 
 for (const change of ["none", "commit", "edit", "other branch", "unrelated operation"]) {
-  test(`a saved pre-abort conflict index can resume only on the original clean target (change: ${change})`, async () => {
+  test(`a saved pre-abort index allows target advances and preserves branch and operation guards (change: ${change})`, async () => {
     const { service, store, calls, id, target } = await pausedConflictFixture();
     const delegated = await service.resolveConflictWithAgent(id);
     await service.reconcileDispatchSafety(id);
@@ -2718,7 +2717,7 @@ for (const change of ["none", "commit", "edit", "other branch", "unrelated opera
     if (change === "unrelated operation") target.operationState = "rebase";
     await service.reconcileConflictResolutionSession(delegated.conflictResolution.sessionId);
     const result = await waitForJobWhere(service, id, job => ["completed", "paused"].includes(job.status));
-    if (change === "none") {
+    if (["none", "commit", "edit"].includes(change)) {
       assert.equal(result.status, "completed", result.error);
       assert.deepEqual(calls.filter(call => call.startsWith("merge:")), ["merge:integration:feature:1"]);
     } else {
@@ -2749,13 +2748,13 @@ test("dispatch safety uses live Git conflicts after an external resolution", asy
   assert.ok((await service.get(plan.id)).dispatchSafety.safeWorktrees.some(tree => tree.worktreeId === "wt:main"));
 });
 
-test("a clean target only settles its paused conflict after both recorded heads are integrated", async () => {
+test("a paused conflict settles on source containment independent of the recorded target", async () => {
   const { service, store, id, target, calls } = await pausedConflictFixture();
   let integrated = false;
-  service.containsMergeHeads = async (target, heads) => {
+  service.missingMergeHeads = async (target, heads) => {
     assert.equal(target.path,"/repo");
-    assert.deepEqual(heads,["main:1","feature:1"]);
-    return integrated;
+    assert.deepEqual(heads,["feature:1"]);
+    return integrated ? [] : heads;
   };
   target.headOid = "resolved";
   await service.reconcileDispatchSafety(id);
@@ -3435,14 +3434,85 @@ test("cleanup retires only bound inactive deliveries whose source was preserved"
   assert.deepEqual((await service.retry(old.id)).availableActions, []);
 });
 
-test("resume rechecks the released target before any merge writes",async()=>{
+test("resume uses the current target after a released branch advances",async()=>{
   const {service,store,id,worktrees,calls}=await pausedAcceptanceFixture();
   await service.reconcileDispatchSafety(id);
   const target=worktrees.find(tree=>tree.worktreeId==="wt:main");
   target.headOid="changed-while-paused";
   await service.retry(id);
-  const paused=await waitForJob(service,id,"paused");
-  assert.equal(paused.failureDiagnostic.code,"INTEGRATION_BASELINE_CHANGED");
-  assert.equal(calls.some(call=>call.startsWith("merge:")),false);
-  assert.ok(store.getWorktreeIntegrationJob(id).details.dispatchSafety);
+  const completed=await waitForJob(service,id,"completed");
+  assert.equal(completed.status,"completed");
+  assert.deepEqual(calls.filter(call=>call.startsWith("merge:")),["merge:feature:1"]);
+  assert.equal(store.getWorktreeIntegrationJob(id).details.dispatchSafety, null);
+});
+
+for (const recovery of ["get", "recover", "cancel", "repository"]) {
+  test(`delegated batch already in a dirty target completes on ${recovery} without writing Git`, async () => {
+    const { service, store, id, target, calls } = await pausedConflictFixture();
+    const { details } = store.getWorktreeIntegrationJob(id);
+    details.plan.items.push({ ...details.plan.items[1], worktreeId: "wt:second", sourceHeadBefore: "fixed:2",
+      mergeStatus: "pending", conflictFiles: [] });
+    details.failureDiagnostic = { code: "INTEGRATION_BASELINE_CHANGED" };
+    details.conflictResolution = { mergeRemaining: true, status: "failed", worktreeId: "wt:feature" };
+    store.updateWorktreeIntegrationJob(id, { status: "paused", phase: "failed", details });
+    Object.assign(target, { headOid: "advanced", dirty: true, statusSummary: " M keep.txt" });
+    service.missingMergeHeads = async (tree, heads) => {
+      assert.deepEqual(heads, ["feature:1", "fixed:2"]);
+      assert.equal(tree.headOid, "advanced");
+      return [];
+    };
+    if (recovery === "repository") {
+      const readOnly = await service.repository("repository:1", { readOnly: true });
+      assert.equal(readOnly.latestJob.status, "paused");
+      const detail = await service.repository("repository:1");
+      assert.equal(detail.latestJob.id, id);
+      assert.notEqual(detail.latestJob.status, "paused");
+    } else await service[recovery](id);
+    const result = await waitForJob(service, id, "completed");
+    assert.ok(result.plan.items.filter(i => !i.isMain).every(i => i.mergeStatus === "already_integrated"));
+    assert.equal(result.conflictResolution, undefined);
+    assert.equal(result.diagnosticText, null);
+    assert.equal(target.statusSummary, " M keep.txt");
+    assert.deepEqual(calls, []);
+  });
+}
+
+test("partial external integration skips the first source and merges only the frozen remainder", async () => {
+  const { service, store, id, target, calls, worktrees } = await pausedConflictFixture();
+  worktrees.push({ ...worktrees[1], worktreeId: "wt:second", headOid: "fixed:2", path: "/second" });
+  const { details } = store.getWorktreeIntegrationJob(id);
+  details.plan.operationType = "merge";
+  details.plan.items.push({ ...details.plan.items[1], path: "/second", worktreeId: "wt:second", sourceHeadBefore: "fixed:2",
+    mergeStatus: "pending", conflictFiles: [] });
+  store.updateWorktreeIntegrationJob(id, { details });
+  target.headOid = "advanced";
+  service.missingMergeHeads = async () => ["fixed:2"];
+  await service.reconcileDispatchSafety(id);
+  await waitForJob(service, id, "completed");
+  assert.deepEqual(calls.filter(call => call.startsWith("merge:")), ["merge:fixed:2"]);
+});
+
+test("one-click graph recovers an advanced target from the Worktree page without relaunching the BOT", async () => {
+  const { service, store, calls, worktrees } = memoryFixture({ featureDirty:false, conflictAttempts:[1,0], conflictSessionStatus:"running" });
+  service.hierarchy.decorateInspection = async inspection => inspection;
+  const options = { operationType:"integrate", sourceWorktreeIds:["wt:feature","wt:feature-two"], targetWorktreeId:"wt:main" };
+  const candidate = await service.createCandidate("repository:1", options);
+  const job = await service.startCandidate("repository:1", { ...options, candidateId:candidate.id,
+    candidateFingerprint:candidate.planFingerprint, idempotencyKey:"graph:already-in-main" });
+  const paused = await waitForJobWhere(service, job.id, value => value.phase === "conflict_resolution_running");
+  const record = store.getWorktreeIntegrationJob(paused.id);
+  assert.equal(record.details.graphExecution.phase, "steps");
+  Object.assign(worktrees[0], { headOid: "main:external", operationState: null, conflictFiles: [] });
+  service.missingMergeHeads = async (_, heads) => {
+    assert.deepEqual(heads, ["feature:1", "feature:2"]);
+    return [];
+  };
+  const before = calls.slice();
+  store.updateWorktreeIntegrationJob(job.id, { status:"paused", phase:"failed", details:{
+    ...record.details, failureDiagnostic:{code:"INTEGRATION_BASELINE_CHANGED"},
+    conflictResolution:{status:"failed",mergeRemaining:true,worktreeId:"wt:feature"} } });
+  await service.repository("repository:1");
+  const done = await waitForJob(service, job.id, "completed");
+  assert.equal(done.completionEvidence.mainHead, "main:external");
+  assert.deepEqual(calls,before);
 });

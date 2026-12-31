@@ -1962,20 +1962,26 @@ export class GitWorkspaceManager {
     }
     await this.#assertNoUnfinishedGitOperation(main.path);
     const verifiedHeads = [...new Set(input.requiredHeads)];
-    const [missing] = await this.#missingIntegrationHeads(main.path, main.headOid, verifiedHeads);
+    const [missing] = await this.missingIntegrationHeads(main.path, main.headOid, verifiedHeads);
     if (missing) {
       throw integrationGitError("INTEGRATION_RESULT_MISSING", `The integration is not complete.\nTarget: ${main.branchName}\nMain HEAD: ${main.headOid}\nMissing source or resolution commit: ${missing}`);
     }
     return { mainWorktreeId: main.worktreeId, mainHead: main.headOid, verifiedHeads };
   }
 
-  async #missingIntegrationHeads(path, target, heads) {
+  async missingIntegrationHeads(path, target, heads) {
     // The common case needs just one Git process for the whole batch. Identify
     // individual omissions only if a commit is reachable outside the target.
     if (heads.length > 1 && !(await this.gitOutput(path, ["rev-list", "-1", ...heads, "--not", target, "--"])).trim()) return [];
     const missing = [];
     for (const head of heads) {
-      if (head !== target && !await this.gitSucceeds(path, ["merge-base", "--is-ancestor", head, target])) missing.push(head);
+      if (head === target) continue;
+      try {
+        await this.runGit(path, ["merge-base", "--is-ancestor", head, target]);
+      } catch (error) {
+        if (error.code !== 1 && error.exitCode !== 1) throw error;
+        missing.push(head);
+      }
     }
     return missing;
   }
@@ -2574,13 +2580,10 @@ export class GitWorkspaceManager {
       throw integrationGitError("RESOLUTION_BASE_MISSING", "The Agent result is not based on the recorded integration target revision.");
     }
     if (input.remainingHeads) {
-      // A delegated fast-forward may have finished before the Session event or a backend restart.
-      // Never publish over a different target. A later descendant is safe to acknowledge only.
-      if (published && resolvedHead !== mainHead &&
-          !await this.gitSucceeds(main.path, ["merge-base", "--is-ancestor", resolvedHead, mainHead])) {
-        throw integrationGitError("MAIN_HEAD_CHANGED", "目标分支已变化且未包含本次解决提交，已保留现场。");
-      }
-      const missingHeads = await this.#missingIntegrationHeads(main.path, published ? mainHead : resolvedHead, [...new Set(input.remainingHeads)]);
+      const required = [...new Set(input.remainingHeads)];
+      const delivered = published && (resolvedHead === mainHead ||
+        !(await this.missingIntegrationHeads(main.path, mainHead, [resolvedHead])).length);
+      const missingHeads = await this.missingIntegrationHeads(main.path, delivered ? mainHead : resolvedHead, required);
       if (workspaceOperation === "merge") {
         // An unfinished merge is only eligible for continuation, never promotion.
         const file = (await this.gitOutput(workspace.path, ["rev-parse", "--git-path", "MERGE_HEAD"])).trim();
@@ -2588,14 +2591,19 @@ export class GitWorkspaceManager {
           throw integrationGitError("UNRELATED_MERGE_IN_PROGRESS", "专用工作树中正在合并其他提交，已保留现场。");
         }
       }
-      if (published && missingHeads.length && mainHead !== resolvedHead) {
-        throw integrationGitError("MAIN_HEAD_CHANGED", "目标分支在合并期间发生变化，仍有来源未合入。");
+      if (published && !delivered) {
+        if (!(await this.missingIntegrationHeads(main.path, mainHead, required)).length) {
+          throw integrationGitError("MAIN_HEAD_CHANGED", "目标已包含来源提交，专用工作树还有未交付的修改，已保留。");
+        }
+        // A concurrent target advance must be merged and verified in the dedicated workspace first.
+        const needsTargetMerge = (await this.missingIntegrationHeads(main.path, resolvedHead, [mainHead])).length > 0;
+        if (needsTargetMerge) return { resolvedHead, mainHead, published: false, missingHeads, needsTargetMerge };
       }
-      if (published) {
+      if (delivered) {
         await this.assertCommitHasNoMainLinkedAgentConfiguration(workspace.path, main.path, resolvedHead);
         await this.assertIntegrationTreePolicy(main.path, resolvedHead, input.expectedMainHead);
       }
-      return { resolvedHead, mainHead, published, missingHeads };
+      return { resolvedHead, mainHead, published: delivered, missingHeads };
     }
     if (!await this.gitSucceeds(workspace.path, ["merge-base", "--is-ancestor", input.sourceHead, resolvedHead])) {
       throw integrationGitError("RESOLUTION_SOURCE_MISSING", "The Agent result does not contain the conflicted source changes.");

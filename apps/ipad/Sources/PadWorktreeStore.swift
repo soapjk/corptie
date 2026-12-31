@@ -406,7 +406,7 @@ final class PadWorktreeStore {
         }
     }
 
-    @discardableResult func jobAction(_ action: String, decisions: [ClientWorktreeCommitDecision] = [], reviewedJob: ClientWorktreeJob? = nil,
+    @discardableResult func jobAction(_ action: String, decisions: [ClientWorktreeCommitDecision] = [], reviewedJob: ClientWorktreeJob? = nil, expectedStopID: String? = nil,
                    connection: PadConnection) async -> Bool {
         guard let job, !jobBusy, !planning else { return false }
         let capability = action == "resolve-conflict" ? "resolve_conflict_with_agent" : action
@@ -422,6 +422,10 @@ final class PadWorktreeStore {
                 return false
             }
         }
+        if let expectedStopID, job.id != expectedStopID || !job.canStopKeepingMerges {
+            errorMessage = "集成计划或状态已变化，请重新查看任务。"
+            return false
+        }
         if action == "cancel", let reviewedJob,
            (reviewedJob.id != job.id || reviewedJob.repositoryId != job.repositoryId
             || job.status != "awaiting_confirmation") {
@@ -436,6 +440,7 @@ final class PadWorktreeStore {
             guard token == operationScope, let live = self.job, live.id == job.id,
                   live.repositoryId == job.repositoryId, live.supports(capability),
                   action != "confirm" || live.planFingerprint == job.planFingerprint,
+                  expectedStopID == nil || live.canStopKeepingMerges,
                   reviewedJob == nil || action != "cancel" || live.status == "awaiting_confirmation" else { return false }
             let updated: ClientWorktreeJob
             if ["confirm", "retry", "resolve-conflict"].contains(action) { notifications.track(job.id, resourceName: detail?.repository.name) }
@@ -652,6 +657,10 @@ final class PadWorktreeStore {
     }
 
     private func replaceJob(_ job: ClientWorktreeJob) {
+        if self.job?.id == job.id, self.job?.status != "canceled", job.status == "canceled",
+           job.phase == "canceled", job.plan.operationType != "sync", self.job?.status != "awaiting_confirmation" {
+            notice = PadL10n("已停止合并，已合并的提交已保留。")
+        }
         if self.job?.id != job.id || job.phase != "rollback_review" { rollbackReview = nil }
         if let snapshot = job.notification { notifications.observe(snapshot) }
         // A command response supersedes any inventory read started before it.

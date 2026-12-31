@@ -1254,10 +1254,21 @@ test("verified Agent resolution stays isolated until the backend promotes its In
     });
     assert.equal(verified.resolvedHead, (await gitOutput(["rev-parse", "HEAD"], workspace.path)).trim());
 
+    await git(["commit", "--allow-empty", "-m", "Another target commit"], fixture.repository);
+    const advanced = (await gitOutput(["rev-parse", "HEAD"], fixture.repository)).trim();
+    const pending = { repositoryId: fixture.repositoryId, mainPath: fixture.repository, workspace,
+      sourceHead, expectedMainHead, remainingHeads: [sourceHead], targetBranchName };
+    const divergent = await manager.inspectIntegrationConflictResolutionForRepository(pending);
+    assert.equal(divergent.needsTargetMerge, true);
+    assert.equal(divergent.published, false);
+    await git(["merge", "--no-edit", advanced], workspace.path);
+    const ready = await manager.inspectIntegrationConflictResolutionForRepository(pending);
+    assert.equal(ready.published, false);
+    assert.deepEqual(ready.missingHeads, []);
     const promoted = await manager.mergeIntegrationSource({
       mainPath: fixture.repository,
-      sourceHead: verified.resolvedHead,
-      expectedMainHead,
+      sourceHead: ready.resolvedHead,
+      expectedMainHead: advanced,
       jobId: "job:agent-resolution"
     });
     assert.equal(promoted.merged, true);
