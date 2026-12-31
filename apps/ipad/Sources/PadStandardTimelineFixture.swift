@@ -46,6 +46,41 @@ private struct DeviceFilterFixture: View {
     }
 }
 
+/// Read-only Worktree fixture. A candidate preview is allowed, execution and deletion are never routed.
+private enum WorktreeFixture {
+    static func repository(_ id: String) -> String {
+        let trees = (0...24).map { index in
+            let branch = index == 0 ? "main" : String(format: "%@-%02d", id, index)
+            return #"""
+            {"worktreeId":"\#(id)-\#(index)","path":"/repo/\#(branch)","isMain":\#(index == 0),
+             "availability":"available","branchName":"\#(branch)","isDetached":false,"isLocked":false,
+             "state":"active","dirty":\#(index == 1),"changedFiles":[],"conflictFiles":[],
+             "aheadOfMain":2,"behindMain":1,"pendingIntegration":\#(index != 0),
+             "associations":[{"logicalSessionId":"l\#(index)","active":true,"taskTitle":"任务 \#(index) · 调整移动端工作树的分支选择与合并操作"}]}
+            """#
+        }.joined(separator: ",")
+        return #"""
+        {"repository":{"id":"\#(id)","name":"\#(id)","path":"/repo","discoveredAt":"now","lastValidatedAt":"now",
+          "mainPath":"/repo","availability":"available","worktreeCount":25},
+         "inventory":{"repositoryId":"\#(id)","inventoryVersion":"1","mainWorktreeId":"\#(id)-0","mainPath":"/repo",
+          "mainBranch":"main","pendingWorktreeCount":24,"worktrees":[\#(trees)]},"latestJob":null}
+        """#
+    }
+
+    static let candidate = #"""
+    {"candidate":{"id":"review","repositoryId":"alpha","planFingerprint":"first","operationType":"integrate",
+      "sourceWorktreeIds":["alpha-1"],"targetWorktreeId":"alpha-0","noWorkRequired":false,
+      "plan":{"repositoryId":"alpha","operationType":"integrate","mainWorktreeId":"alpha-0","mainPath":"/repo",
+        "targetWorktreeId":"alpha-0","targetBranchName":"main","inventoryVersion":"1","mergeOrder":["alpha-1"],
+        "sourceWorktreeIds":["alpha-1"],"blockingRisks":[],"items":[
+          {"ordinal":1,"worktreeId":"alpha-1","path":"/repo/alpha-01","branchName":"alpha-01","isMain":false,
+           "availability":"available","statusSummary":"1 项修改","changedFiles":["private.txt"],"dirty":true,
+           "associations":[],"risks":[],"commitStatus":"pending","mergeStatus":"pending","conflictFiles":[],
+           "commitProtection":{"repositoryRoot":"/repo","protectedPaths":["private.txt"],"suggestedIgnorePatterns":[],
+             "requiresDecision":true,"warningEnabled":true}}]}}}
+    """#
+}
+
 private struct OutlineFixture: View {
     private static let restoring = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_RESTORE"] == "1"
     private static var emptyBots: Bool { ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_EMPTY_BOTS"] == "1" }
@@ -56,6 +91,16 @@ private struct OutlineFixture: View {
         guard let url = request.url else { throw ClientConnectionError.invalidResponse }
         let body: String
         switch (request.httpMethod, url.path) {
+        case ("GET", "/client/v1/worktrees/repositories/alpha"), ("GET", "/client/v1/worktrees/repositories/beta"):
+            body = WorktreeFixture.repository(url.lastPathComponent)
+        case ("GET", "/client/v1/worktrees/repositories/alpha/branches"):
+            body = url.query?.contains("comparisonTarget") == true
+                ? #"[{"name":"alpha-01","ahead":2,"behind":1},{"name":"alpha-02","ahead":3,"behind":1}]"#
+                : #"{"branches":[]}"#
+        case ("POST", "/client/v1/worktrees/repositories/alpha/integration-candidates"):
+            body = WorktreeFixture.candidate
+        case ("GET", let path) where path.hasPrefix("/client/v1/worktrees/") && path.hasSuffix("/github-push-status"):
+            body = "{}"
         case ("GET", "/client/v1/projects/create"):
             body = #"{"directoryBrowsing":true,"directoryRoots":["F:/projects/sample"]}"#
         case ("POST", "/client/v1/projects/browse-directory"):
@@ -150,6 +195,10 @@ private struct OutlineFixture: View {
         let roles = try! JSONDecoder().decode(ClientControlUpdate.self, from:
             Data(#"{"kind":"agents","items":[{"id":"role","name":"Role"}]}"#.utf8))
         if !OutlineFixture.emptyBots { store.apply([.roles: roles]) }
+        if ProcessInfo.processInfo.environment["CORPTIE_WORKTREE_FIXTURE"] == "1" {
+            let repositories = #"{"kind":"repositories","items":[{"id":"alpha","name":"Alpha Mobile","worktreeCount":25},{"id":"beta","name":"Beta","worktreeCount":25}]}"#
+            store.apply([.repositories: try! JSONDecoder().decode(ClientControlUpdate.self, from: Data(repositories.utf8))])
+        }
         return store
     }()
     @State private var defaults = UserDefaults(suiteName: UUID().uuidString)!

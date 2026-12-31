@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import CorptieClientCore
 import CorptieClientSecurity
@@ -403,6 +404,12 @@ struct PadWorktreeTests {
         #expect(PadWorktreePlanDefaults.targets(in: inventory, operation: .synchronize).map(\.worktreeId) == ["main", "external", "peer"])
         #expect(PadWorktreePlanScope.custom.candidates(in: inventory, targetID: "external").map(\.worktreeId) == ["peer"])
         #expect(PadWorktreePlanScope.custom.candidates(in: inventory, targetID: "gone").isEmpty)
+        let options = PadBranchOptions(inventory: inventory, branches: ["main", "task", "external"])
+        let entries = Data(#"[{"name":"task","ahead":2,"behind":1},{"name":"peer","ahead":2,"behind":0}]"#.utf8)
+        let comparisons = try JSONDecoder().decode([ClientBranchComparison].self, from: entries)
+        #expect(options.targets == ["main", "external"])
+        #expect(options.sources(comparisons, for: "main").map(\.name) == ["task", "peer"])
+        #expect(options.sources(comparisons, for: "external").map(\.name) == ["peer"])
     }
 
     @Test func phoneWorktreesKeepDirtyAndConflictingMergedBranchesVisibleWithTasks() throws {
@@ -416,14 +423,110 @@ struct PadWorktreeTests {
             ]
             return try JSONDecoder().decode(ClientManagedWorktree.self, from: JSONSerialization.data(withJSONObject: fields))
         }
-        let groups = try PhoneWorktreeGroups([
+        let groups = try PadWorktreeGroups([
             tree("main", main: true), tree("clean"), tree("modified", dirty: true),
             tree("conflict", conflict: true), tree("missing", missing: true), tree("pending", pending: true)
         ])
         #expect(groups.roots.map(\.id) == ["main"])
         #expect(groups.tasks.map(\.id) == ["modified", "conflict", "pending"])
         #expect(groups.merged.map(\.id) == ["clean"])
+        #expect(groups.count == 5 && groups.attention == 1 && groups.pending == 1)
+        let attention = PadWorktreeGroups(groups.tasks, filter: .attention)
+        #expect(attention.tasks.map(\.id) == ["conflict"])
+        #expect(attention.pending == 1)
     }
+    @Test func filtersKeepCountsAndRevealMatchingCollapsedDescendants() throws {
+        let actions = ["createChild", "mergeChildren", "syncChildren", "mergeToParent", "syncFromParent", "syncFromMain", "promoteToMain"]
+            .map { #""\#($0)":{"available":false}"# }.joined(separator: ",")
+        func tree(_ id: String, parent: String? = nil) throws -> ClientManagedWorktree {
+            let owner = parent.map { "\"\($0)\"" } ?? "null"
+            let json = #"""
+            {"worktreeId":"\#(id)","path":"/repo/\#(id)","isMain":false,"isLocked":false,"availability":"available",
+             "branchName":"feature/\#(id)","isDetached":false,"dirty":false,"state":"active","changedFiles":[],"mergedIntoMain":true,
+             "conflictFiles":[],"pendingIntegration":\#(parent != nil),
+             "associations":[{"logicalSessionId":"s","taskTitle":"任务 \#(id)","active":true}],
+             "hierarchy":{"version":1,"role":"\#(parent == nil ? "parent" : "child")","workerSessionId":"\#(id)",
+                "rootWorkerSessionId":"root","parentWorktreeId":\#(owner),"bindingRevision":1,"hierarchyRevision":1,
+                "comparison":{"kind":"main","worktreeId":"main"},"childCount":\#(parent == nil ? 1 : 0),"actions":{\#(actions)}}}
+            """#
+            return try JSONDecoder().decode(ClientManagedWorktree.self, from: Data(json.utf8))
+        }
+        let trees = try [tree("leaf", parent: "mid"), tree("root"), tree("mid", parent: "root")]
+        let all = PadWorktreeGroups(trees)
+        #expect(all.tasks.map(\.id) == ["root", "mid", "leaf"])
+        #expect(all.parents == ["root", "mid"])
+        let collapsed = PadWorktreeGroups(trees, collapsed: ["root"])
+        #expect(collapsed.tasks.map(\.id) == ["root"])
+        #expect(collapsed.count == 3 && collapsed.pending == 2)
+        #expect(PadWorktreeGroups(trees, filter: .pending, collapsed: ["root"]).tasks.map(\.id) == ["leaf", "mid"])
+        for query in ["  任务 LEAF ", "feature/lea", "/repo/leaf"] {
+            let match = PadWorktreeGroups(trees, query: query, collapsed: ["root"])
+            #expect(match.tasks.map(\.id) == ["leaf"])
+            #expect(match.pending == 2 && match.attention == 0 && match.count == 3)
+        }
+        #expect(PadWorktreeGroups([], filter: .pending).count == 0)
+    }
+
+    @Test func comparesAgainstTheChosenBranchAndKeepsUncommittedSources() throws {
+        let trees = ["main", "dirty", "clean", "locked", "maintenance"].map { name in
+            #"{"worktreeId":"\#(name)","isMain":\#(name == "main"),"path":"/\#(name)","branchName":"\#(name)","availability":"available","isLocked":\#(name == "locked"),"isProjectMaintenance":\#(name == "maintenance"),"isDetached":false,"dirty":\#(name == "dirty"),"state":"active","changedFiles":[],"mergedIntoMain":true,"conflictFiles":[],"pendingIntegration":false,"associations":[]}"#
+        }
+        let json = #"{"repositoryId":"r","inventoryVersion":"v","mainWorktreeId":"main","mainPath":"/repo","pendingWorktreeCount":0,"worktrees":[\#(trees.joined(separator: ","))]}"#
+        let repo = try JSONDecoder().decode(ClientManagedGitRepository.self, from: Data(json.utf8))
+        let attention = PadWorktreeGroups(repo.worktrees, filter: .attention)
+        #expect(attention.tasks.map(\.id) == ["locked"])
+        #expect(attention.count == 5 && attention.attention == 1)
+        #expect(PadWorktreeGroups(repo.worktrees, query: "/clean").merged.map(\.id) == ["clean"])
+        let options = PadBranchOptions(inventory: repo, branches: ["main", "dirty", "clean", "local", "local"])
+        #expect(options.targets == ["main", "dirty", "clean", "local"])
+        let data = Data(#"[{"name":"main","ahead":3,"behind":0},{"name":"dirty","ahead":0,"behind":0},{"name":"clean","ahead":0,"behind":1},{"name":"local","ahead":2,"behind":1},{"name":"unlisted","ahead":1,"behind":0},{"name":"maintenance","ahead":1,"behind":0}]"#.utf8)
+        let rows = try JSONDecoder().decode([ClientBranchComparison].self, from: data)
+        #expect(options.sources(rows, for: "main").map(\.name) == ["dirty", "local"])
+        #expect(options.sources(rows, for: "gone").isEmpty)
+        #expect(options["local"] == nil)
+    }
+
+    @Test func routedWorktreeFetchesOnlyItsOwnPushStatus() async throws {
+        let (store, connection) = try fixture()
+        let row = #"{"worktreeId":"child","path":"/child","isMain":false,"availability":"available","branchName":"topic","isDetached":false,"isLocked":false,"state":"clean","changedFiles":[],"conflictFiles":[],"pendingIntegration":false,"associations":[]}"#
+        let body = Self.repository.replacingOccurrences(of: "\"worktrees\":[]", with: "\"worktrees\":[\(row)]")
+        WorktreeStateProtocol.response = { request in
+            if request.url?.path.hasSuffix("/repo:test") == true { return (200, body) }
+            return (200, "{}")
+        }
+        defer { WorktreeStateProtocol.response = nil }
+        connection.connected = true
+        store.pendingNotificationWorktreeID = "child"
+        await store.load("repo:test", connection: connection)
+        #expect(store.selectedWorktreeID == "child")
+        #expect(store.pendingNotificationWorktreeID == nil)
+        #expect(store.pushStatuses["child"] != nil)
+        await store.refreshPushStatus("main", connection: connection)
+        let statusCalls = WorktreeStateProtocol.calls.filter { $0.hasSuffix("github-push-status") }
+        #expect(statusCalls == ["GET /client/v1/worktrees/repositories/repo:test/worktrees/child/github-push-status"])
+    }
+
+    @Test func narrowBranchChoiceAndConfirmationBarFitLightAndDarkAppearances() throws {
+        let name = "feature/navigation/refine-worktree-mobile-actions-and-branch-selection"
+        let row = try JSONDecoder().decode(ClientBranchComparison.self, from: Data(#"{"name":"topic","ahead":124,"behind":30}"#.utf8))
+        for scheme in [ColorScheme.light, .dark] {
+            for size in [DynamicTypeSize.large, .accessibility3] {
+                let choice = PadBranchChoice(name: name, subtitle: "修复长分支名与任务标题挤占操作区", comparison: row,
+                                             selected: true, toggle: {})
+                let bar = PadWorktreeSheetAction(title: "确认合并到 " + name, identifier: "test", disabled: false,
+                    note: "仅在本地执行，不会推送到远程。", action: {})
+                let rowRenderer = ImageRenderer(content: choice.environment(\.colorScheme, scheme).dynamicTypeSize(size))
+                let barRenderer = ImageRenderer(content: bar.environment(\.colorScheme, scheme).dynamicTypeSize(size))
+                rowRenderer.proposedSize = ProposedViewSize(width: 270, height: nil)
+                barRenderer.proposedSize = ProposedViewSize(width: 302, height: nil)
+                let rowImage = try #require(rowRenderer.cgImage)
+                let barImage = try #require(barRenderer.cgImage)
+                #expect(rowImage.width <= 270 && rowImage.height >= 48)
+                #expect(barImage.width <= 302 && barImage.height >= 64)
+            }
+        }
+    }
+
     @Test func individualOperationUsesStateAwareDefaultsAndRequiresExplicitProtectionDecision() throws {
         let json = #"{"worktreeId":"source","path":"/repo/source","isMain":false,"availability":"available","branchName":"source","isDetached":false,"isLocked":false,"state":"readyToMerge","dirty":true,"changedFiles":["secret.txt"],"conflictFiles":[],"mergedIntoMain":false,"synchronizedWithMain":false,"pendingIntegration":true,"associations":[]}"#
         let protectionJSON = #"{"repositoryRoot":"/repo/source","requiresDecision":true,"protectedPaths":["secret.txt"],"suggestedIgnorePatterns":["secret.txt"],"warningEnabled":true}"#
@@ -433,6 +536,13 @@ struct PadWorktreeTests {
         #expect(draft.operation == .commit)
         #expect(!draft.restartService)
         #expect(!draft.canExecute)
+        draft.operation = .mergeAndSync
+        #expect(!draft.canExecute)
+        draft.privateFilesDecision = "include"
+        #expect(draft.canExecute)
+        draft.commitMessage = "   "
+        #expect(!draft.canExecute)
+        draft.commitMessage = "Commit"
         draft.privateFilesDecision = "exclude"
         #expect(!draft.canExecute)
         draft.privateFilesDecision = "ignore"

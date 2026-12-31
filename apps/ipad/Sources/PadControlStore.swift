@@ -383,8 +383,6 @@ final class PadControlStore {
     var routes: [PadTab: PadControlSelection] = [:]
     private(set) var automationNavigationRevision = 0
     private var automationPreview: ClientControlItem?
-    var repository: ClientRepositoryDetail?
-    var repositoryError = ""
     var loading: Set<ClientControlKind> = []
     var visibleTab = PadTab.workspace
     private var showingRoles = false
@@ -398,7 +396,6 @@ final class PadControlStore {
     }
     private(set) var dirty: Set<ClientControlKind> = []
     private var revision = 0
-    private var repositoryRevision = 0
     private var worker: Task<Void, Never>?
     private var generation = UUID()
     private var active = false
@@ -530,29 +527,9 @@ final class PadControlStore {
             replaceItems(result, for: kind)
             cursors[kind] = next; errors[kind] = nil
             if revision == version { dirty.remove(kind) }
-            // An event never changes the selected resource or active Tab.
-            if kind == .repositories, visibleTab == .worktrees, let id = selections[kind] {
-                await loadRepository(id, connection: connection)
-            }
         } catch {
             guard !Task.isCancelled, generation == token else { return }
             errors[kind] = Self.explain(error)
-        }
-    }
-    func loadRepository(_ id: String, connection: PadConnection) async {
-        repositoryRevision += 1
-        let version = repositoryRevision, token = generation
-        if repository?.repository.id != id { repository = nil }
-        repositoryError = ""
-        do {
-            let api = ClientControlAPI(transport: try await connection.transport())
-            let result = try await api.repository(id)
-            guard !Task.isCancelled, generation == token, version == repositoryRevision,
-                  selections[.repositories] == id else { return }
-            if repository != result { repository = result }
-        } catch {
-            guard !Task.isCancelled, generation == token, version == repositoryRevision else { return }
-            repositoryError = Self.explain(error)
         }
     }
     static func explain(_ error: Error) -> String {

@@ -337,13 +337,14 @@ final class ConversationNavigationTests: XCTestCase {
     private func launchOutline(deviceRows: Bool = false, chatRows: Bool = false,
                                lostDeletion: Bool = false, notices: Bool = false,
                                emptyBots: Bool = false, serverID: String? = nil, workbench: Bool = false,
-                               restoring: Bool = false) -> XCUIApplication {
+                               restoring: Bool = false, worktrees: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
         if workbench || restoring { app.launchEnvironment["CORPTIE_OUTLINE_WORKBENCH"] = "1" }
         if restoring { app.launchEnvironment["CORPTIE_OUTLINE_RESTORE"] = "1" }
+        if worktrees { app.launchEnvironment["CORPTIE_WORKTREE_FIXTURE"] = "1" }
         if deviceRows { app.launchEnvironment["CORPTIE_OUTLINE_DEVICE_ROWS"] = "1" }
         if chatRows { app.launchEnvironment["CORPTIE_OUTLINE_CHAT_ROWS"] = "1" }
         if emptyBots { app.launchEnvironment["CORPTIE_OUTLINE_EMPTY_BOTS"] = "1" }
@@ -354,6 +355,82 @@ final class ConversationNavigationTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["project-outline-create"].waitForExistence(timeout: 10))
         return app
+    }
+
+    @MainActor
+    func testWorktreeProjectAndBranchSwitchingKeepsOneTabBarAndStableMergeAction() {
+        let server = UUID().uuidString.lowercased()
+        let app = launchOutline(serverID: server, workbench: true, worktrees: true)
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let bar = app.tabBars[phone ? "phone-tab-bar" : "tablet-tab-bar"]
+        bar.buttons["tab-2"].tap()
+        let merge = app.buttons["worktree.integrate.preflight"]
+        XCTAssertTrue(merge.waitForExistence(timeout: 8))
+        let initial = merge.frame
+        XCTAssertGreaterThanOrEqual(initial.height, 44)
+        XCTAssertLessThanOrEqual(initial.maxY, bar.frame.minY + 1)
+        let item = app.buttons["worktree.open.alpha-1"]
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        item.swipeUp()
+        XCTAssertTrue(merge.isHittable)
+        XCTAssertEqual(merge.frame.midY, initial.midY, accuracy: 1)
+        app.buttons["worktree.search.toggle"].tap()
+        let search = app.textFields["worktree.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 4))
+        search.tap()
+        search.typeText("alpha-01")
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        item.tap()
+        XCTAssertTrue(app.buttons["worktree.operation.alpha-1"].waitForExistence(timeout: 4))
+        if phone {
+            let change = app.buttons["worktree.switch"]
+            XCTAssertTrue(change.isHittable)
+            change.tap()
+            let next = app.buttons["worktree.open.alpha-2"]
+            XCTAssertTrue(next.waitForExistence(timeout: 3))
+            next.tap()
+            XCTAssertTrue(app.buttons["worktree.operation.alpha-2"].waitForExistence(timeout: 4))
+        } else {
+            XCTAssertTrue(merge.exists)
+            XCTAssertLessThanOrEqual(merge.frame.maxX, app.buttons["worktree.operation.alpha-1"].frame.minX)
+        }
+        app.buttons["worktree.project"].tap()
+        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'worktree.project.' AND identifier ENDSWITH '.beta'")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 3))
+        project.tap()
+        XCTAssertTrue(app.buttons["worktree.open.beta-1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["worktree.open.alpha-1"].exists)
+        bar.buttons["tab-0"].tap()
+        bar.buttons["tab-2"].tap()
+        XCTAssertTrue(app.buttons["worktree.open.beta-1"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.tabBars.matching(identifier: bar.identifier).count, 1)
+        XCTAssertTrue(merge.isHittable)
+    }
+
+    @MainActor
+    func testWorktreeReviewRequiresSelectionAndExplicitPrivateFileDecision() {
+        let app = launchOutline(workbench: true, worktrees: true)
+        app.buttons["tab-2"].tap()
+        let merge = app.buttons["worktree.integrate.preflight"]
+        XCTAssertTrue(merge.waitForExistence(timeout: 8))
+        merge.tap()
+        let toggle = app.buttons["worktree.sources.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        let review = app.buttons["worktree.branches.review-selection"]
+        XCTAssertTrue(review.isEnabled)
+        toggle.tap()
+        XCTAssertFalse(review.isEnabled)
+        app.buttons["worktree.source.alpha-01"].tap()
+        XCTAssertTrue(review.isEnabled)
+        review.tap()
+        let confirm = app.buttons["worktree.plan.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertFalse(confirm.isEnabled)
+        app.buttons["忽略"].tap()
+        XCTAssertTrue(confirm.isEnabled)
+        XCTAssertGreaterThanOrEqual(confirm.frame.height, 44)
+        app.buttons["关闭"].firstMatch.tap()
+        XCTAssertTrue(merge.waitForExistence(timeout: 4))
     }
 
     @MainActor

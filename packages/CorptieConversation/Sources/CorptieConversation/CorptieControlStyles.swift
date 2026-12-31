@@ -305,13 +305,18 @@ public extension ButtonStyle where Self == CorptieInlineButtonStyle {
     static var corptieContainer: Self { Self(.container) }
 }
 
-#if os(iOS)
-struct PhoneSearchField: View {
+public struct PhoneSearchField: View {
     let prompt: String
     @Binding var query: String
     let identifier: String
 
-    var body: some View {
+    public init(prompt: String, query: Binding<String>, identifier: String) {
+        self.prompt = prompt
+        _query = query
+        self.identifier = identifier
+    }
+
+    public var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
             TextField(prompt, text: $query, prompt: Text(prompt).foregroundStyle(.secondary))
@@ -332,7 +337,6 @@ struct PhoneSearchField: View {
         .frame(minHeight: 44)
     }
 }
-#endif
 
 public struct ClearAllButton: View {
     private let action: @MainActor () -> Void
