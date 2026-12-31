@@ -45,7 +45,7 @@ export function acpModelCatalog(setup) {
 
 export function createProviderModelCatalogLoaders({
   defaultWorkspacePath, antigravityCommand, antigravityEnvironment, codexCommand, codexEnvironment, claudeCommand, claudeEnvironment,
-  connect = connectAcpAgent
+  codexAuthentication, connect = connectAcpAgent
 }) {
   const cache = new Map();
   const revisions = new Map();
@@ -54,7 +54,7 @@ export function createProviderModelCatalogLoaders({
     if (!revisions.has(providerId)) revisions.set(providerId, randomUUID());
     return revisions.get(providerId);
   }
-  async function load(providerId, executable, env, options = {}, launchArgs) {
+  async function load(providerId, executable, env, options = {}, launchArgs, executionAuthentication) {
     const generation = modelCatalogScope(providerId);
     const accountDir = providerId === "claude-sdk" ? env.CLAUDE_CONFIG_DIR : env.CODEX_HOME;
     const saved = cache.get(providerId);
@@ -71,6 +71,7 @@ export function createProviderModelCatalogLoaders({
       cwd = homedir();
     }
     const connection = await connect({ providerId, cwd, env, executable,
+      ...(executionAuthentication && { executionAuthentication }),
       ...(providerId === "codex-app-server" && {
         clientCapabilities: { _meta: { jetbrains: { air: { version: 1, capabilities: [] } } } }
       }),
@@ -94,7 +95,7 @@ export function createProviderModelCatalogLoaders({
   return {
     loadAntigravityModels: async options => load("antigravity", antigravityCommand(),
       await antigravityEnvironment(), options, ["acp"]),
-    loadCodexModels: options => load("codex-app-server", codexCommand(), codexEnvironment(), options),
+    loadCodexModels: options => load("codex-app-server", codexCommand(), codexEnvironment(), options, undefined, codexAuthentication?.()),
     loadClaudeModels: options => load("claude-sdk", claudeCommand(), claudeEnvironment(), options),
     modelCatalogScope,
     invalidateProviderModels(providerId) {

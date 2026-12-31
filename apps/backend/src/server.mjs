@@ -931,7 +931,11 @@ const hostToolCatalog = createHostToolCatalog({
   contextReadService
 });
 let toolHostService = null;
-const codexAppServerCommand = () => firstRunSetup.command("codex-app-server", resolveCodexCommand);
+const studioSource = environmentName === "development" && !developmentPreview
+  ? process.env.CORPTIE_STUDIO_CODEX_SOURCE : undefined;
+delete process.env.CORPTIE_STUDIO_CODEX_SOURCE;
+const studioCommand = studioSource && controlledCodexCommand();
+const codexAppServerCommand = () => studioCommand || firstRunSetup.command("codex-app-server", resolveCodexCommand);
 const codexEnvironmentRegistry = new CodexEnvironmentRegistry({
   path: () => join(dataLocation.dataRoot, "codex-environments.json"),
   isolatedHome: corptieCodexRuntimePaths.codexHome
@@ -978,6 +982,10 @@ const claudeEnvironment = () => {
 const { loadCodexModels, loadClaudeModels, loadAntigravityModels, invalidateProviderModels, modelCatalogScope } = createProviderModelCatalogLoaders({
   defaultWorkspacePath, antigravityCommand, antigravityEnvironment, codexCommand: codexAppServerCommand,
   codexEnvironment: () => codexEnvironment(codexEnvironmentRegistry.current),
+  codexAuthentication: studioSource ? () => {
+    const profile = codexEnvironmentRegistry.current;
+    return refresh => codexAccounts.executionAuthentication(profile, refresh);
+  } : undefined,
   claudeCommand: () => firstRunSetup.command("claude-sdk", resolveClaudeCommand),
   claudeEnvironment
 });
@@ -987,6 +995,7 @@ const { ensureCodexSessionPermissions, resolvedNewCodexRuntimeConfig } = createC
 });
 const codexRuntime = createCodexEnvironmentRuntime({
   registry: codexEnvironmentRegistry, environment: codexEnvironment,
+  externalAuthentication: Boolean(studioSource),
   assertProfileReady: (profile) => codexAccounts.assertProfileReady(profile),
   observeQuota: (profile, read) => codexAccounts.observeQuota(profile, read),
   executionAuthentication: (profile, refresh) => codexAccounts.executionAuthentication(profile, refresh),
@@ -1008,6 +1017,7 @@ const codexRuntime = createCodexEnvironmentRuntime({
 });
 const codexEnvironmentSetup = createCodexEnvironmentSetup({
   registry: codexEnvironmentRegistry, environment: codexEnvironment,
+  externalAuthentication: studioSource ? (profile, refresh) => codexAccounts.executionAuthentication(profile, refresh) : undefined,
   prepare: prepareCodexEnvironment, runtimeOptions: codexRuntimeOptions,
   prepareSelection: async (profile) => {
     codexRuntime.assertProfileCapacity(profile);
@@ -1364,7 +1374,12 @@ providerRuntimeSettings = new ProviderRuntimeSettings({
   }
 });
 const codexCredentialReader = providerRuntimeSettings.adapters["codex-app-server"];
-const codexAccounts = new CodexAccountManager({
+if (studioSource && (!showcase || !studioCommand || basename(dirname(dataLocation.dataRoot)) !== "showcase-studio")) {
+  throw new Error("Studio Codex requires its dedicated installation and fixed program.");
+}
+const AccountManager = studioSource ? (await import("./adapters/studioCodexAccounts.mjs")).StudioCodexAccounts : CodexAccountManager;
+const codexAccounts = new AccountManager({
+  sourceRoot: studioSource,
   path: () => join(dataLocation.layout.stateDirectory, "codex-accounts.json"),
   registry: codexEnvironmentRegistry,
   readSource: (source) => codexCredentialReader.read(source),
@@ -1443,6 +1458,7 @@ const firstRunSetup = new FirstRunSetupService({
       resolveEnvironment: () => codexEnvironmentRegistry.current,
       configureEnvironment: () => {},
       probe: async (path, options) => {
+        if (studioSource && path !== studioCommand) throw new Error("Studio 仅允许使用已配置的 Codex 程序。");
         await codexAccounts.assertProfileReady(options.environment);
         return codexEnvironmentSetup.probe(path, options);
       },
@@ -1853,7 +1869,7 @@ memoryExtractor.classifyLegacyMany = createLegacyMemoryClassifier({ backgroundAg
 memoryTopicService.classify = createMemoryTopicClassifier({ backgroundAgent: backgroundAgentService });
 const initialMessageTitleService = new InitialMessageTitleService({ store: domainStore, backgroundAgent: backgroundAgentService, emitEvent });
 const taskSummaryService = new TaskSummaryService({ store: domainStore, runtimeDirectory: () => dataLocation.layout.runtimeDirectory, backgroundAgent: backgroundAgentService,
-  isEnabled: () => !developmentPreview && (foundationModelSettings.value.mode !== "default"
+  isEnabled: () => !developmentPreview && !studioSource && (foundationModelSettings.value.mode !== "default"
     || shouldStartProvider(backgroundAgentService.defaultProviderId)) });
 skillRegistryService.setDiscoveryAssistant(createSkillPackageDiscoveryAssistant({
   backgroundAgent: backgroundAgentService
@@ -1946,6 +1962,7 @@ const { controlPlaneSnapshot, readControlPlaneEntity, presentWorkerSessionForCli
 });
 const codexQuotaMonitor = createAccountQuotaMonitor({
   store: domainStore, providerId: "codex-app-server",
+  ...(studioSource && { intervalMs: 60_000 }),
   currentScope: () => codexAccounts.state.accounts[codexEnvironmentRegistry.current.profileId]?.identity
     ?? codexRuntime.accountUsageScope(),
   fetchQuota: () => codexRuntime.readAccountRateLimits()
@@ -3161,6 +3178,11 @@ await codexEnvironmentRegistry.initialize();
 startupStage("codexEnvironment");
 await codexAccounts.initialize();
 startupStage("codexAccounts");
+if (studioSource && !firstRunSetup.state.providers?.["codex-app-server"]) {
+  const setup = firstRunSetup.state;
+  await firstRunSetup.save({ ...setup, defaultProviderId: "codex-app-server",
+    providers: { ...setup.providers, "codex-app-server": { enabled: true, configuredPath: studioCommand } } });
+}
 if (firstRunSetup.state.defaultProviderId) {
   agentProviderRegistry.defaultProviderId = firstRunSetup.state.defaultProviderId;
   backgroundAgentService.defaultProviderId = firstRunSetup.state.defaultProviderId;
@@ -3257,7 +3279,8 @@ function startBackendRuntime() {
   trackStartupMaintenance(startKnowledgeEffects());
   trackStartupMaintenance(replayPendingProductEvents().catch(error => logError("product-event.replay", error)));
   trackStartupMaintenance(restoreTurnExecutionProbes().catch(error => logError("turn-probes.restore", error)));
-  trackStartupMaintenance(runStartupMaintenanceSeries({
+  // Enabling a real provider is not consent to process imported history.
+  if (!studioSource) trackStartupMaintenance(runStartupMaintenanceSeries({
     "memory-extraction.start": () => memoryExtractionScheduler.start(),
     "task-summary.start": () => taskSummaryService.start()
   }));
