@@ -1090,3 +1090,9 @@
 "主机拒绝了这项请求，请检查连接。" = "The host denied the request. Check your connection.";
 "此主机暂不支持这项设置，请更新主机后端。" = "The host does not support this setting. Update the host backend.";
 "此资源或接口不可用，请检查主机版本。" = "This resource or operation is unavailable. Check the host version.";
+
+"停止任务，保留已合并结果" = "Stop task and keep merged changes";
+
+"已停止合并，已合并的提交已保留。" = "Merge stopped. Completed merges have been kept.";
+
+"存在合并冲突" = "Merge conflict";

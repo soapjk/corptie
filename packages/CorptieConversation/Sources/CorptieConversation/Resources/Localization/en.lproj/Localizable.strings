@@ -1280,3 +1280,11 @@
 "管理 MCP" = "Manage MCP";
 "解除关联" = "Unlink";
 "记忆详情" = "Memory details";
+
+"停止任务并保留已合并结果？" = "Stop this task and keep completed merges?";
+
+"停止任务" = "Stop task";
+
+"当前步骤安全停止后，将保留已合并的提交，不会回滚。" = "The current step will stop at a safe point. Completed merges will be kept without rollback.";
+
+"冲突文件" = "Conflicting files";

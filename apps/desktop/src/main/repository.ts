@@ -81,7 +81,7 @@ const service = z.object({ repositoryId:id, service:serviceStatus,
   toolset:z.object({ installed:z.boolean(), configured:z.boolean(), compatible:z.boolean() }) })
 const review = z.object({ reviewId:id, protectedPaths:z.array(z.string()), requiresDecision:z.boolean(), localSymlinkPaths:z.array(z.string()).default([]),
   commitPolicyBlocker:z.object({id,files:documents}).nullish() })
-const plan = z.object({ blockingRisks:z.array(z.object({ code:z.string(), message:z.string().optional() })),
+const plan = z.object({ operationType:z.string().nullish(), blockingRisks:z.array(z.object({ code:z.string(), message:z.string().optional() })),
   items:z.array(z.object({ worktreeId:id, branchName:z.string().nullish(), statusSummary:z.string(), dirty:z.boolean(),
     changedFiles:z.array(z.string()) })) })
 const job = z.object({ id, repositoryId:id, status:id, phase:z.string(), planFingerprint:text, plan,

@@ -169,3 +169,35 @@ public struct WorktreeRollbackReviewView: View {
         }
     }
 }
+
+public struct WorktreeIntegrationCancellationDialog: ViewModifier {
+    @Binding var jobID: String?
+    let confirm: (String) -> Void
+
+    @Environment(\.conversationStrings) private var strings
+
+    public init(jobID: Binding<String?>, confirm: @escaping (String) -> Void) {
+        _jobID = jobID
+        self.confirm = confirm
+    }
+
+    public func body(content: Content) -> some View {
+        content.confirmationDialog(
+            strings("停止任务并保留已合并结果？"),
+            isPresented: Binding(
+                get: { jobID != nil },
+                set: { if !$0 { jobID = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: jobID
+        ) { selectedJobID in
+            Button(strings("停止任务"), role: .destructive) {
+                jobID = nil
+                confirm(selectedJobID)
+            }
+            Button(strings("取消"), role: .cancel) {}
+        } message: { _ in
+            Text(strings("当前步骤安全停止后，将保留已合并的提交，不会回滚。"))
+        }
+    }
+}

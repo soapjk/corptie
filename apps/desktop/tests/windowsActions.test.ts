@@ -387,3 +387,17 @@ test('reviewed comparisons never accept paths and verify tool, file and reply be
   await assert.rejects(messageAction(api,'s',op,current),/COMMAND_OUTCOME_UNCERTAIN/)
   assert.equal(calls,2)
 })
+
+test('stopping a merge uses cancel without rollback preview or a replacement plan', async () => {
+  const owner = {...host, controls:true, controlWrite:true, worktrees:true}
+  const job = {id:'job', repositoryId:'r', planFingerprint:'plan', phase:'conflict', status:'paused',
+    updatedAt:'time', availableActions:['cancel'], plan:{operationType:'merge', blockingRisks:[], items:[]}}
+  const writes:object[] = []
+  await repositoryAction({call:async (path, body) => {
+    if (!body) return {job}
+    writes.push({path,body})
+    return {job:{...job,status:'canceled'}}
+  }}, owner, 'r', {op:'jobAction',jobId:'job',status:'paused',phase:'conflict',fingerprint:'plan',
+    updatedAt:'time',confirmed:true,action:'cancel'}, async () => ({writable:true,trees:[]}))
+  assert.deepEqual(writes, [{path:'worktrees/jobs/job/actions/cancel',body:{replan:false}}])
+})

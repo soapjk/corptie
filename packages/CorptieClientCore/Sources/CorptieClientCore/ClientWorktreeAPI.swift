@@ -360,6 +360,10 @@ public struct ClientWorktreeJob: Identifiable, Decodable, Equatable, Sendable {
         return ["queued", "running", "cancellation_requested", "replanning"].contains(status)
             || conflictResolution?.status == "running"
     }
+    public var canStopKeepingMerges: Bool {
+        canCancel && status != "awaiting_confirmation" && plan.operationType != "sync"
+            && phase != "rollback_running" && phase != "rollback_stopping"
+    }
     public var canCancel: Bool {
         supports("cancel")
     }

@@ -303,11 +303,13 @@ export function RepositoryActions({ local, scope, repository, tree, inventory, r
           <small>{job.updatedAt}</small>{job.errorSummary && <span className="warning">{job.errorSummary}</span>}
           <div className="session-tools">
             {action(uiText('更新进度', "Refresh progress"), { op:'job', jobId:job.id })}
-            {job.status !== 'awaiting_confirmation' && job.availableActions?.some(a => a === 'cancel' || a === 'rollback') &&
+            {job.status !== 'awaiting_confirmation' && job.plan.operationType !== 'sync' && job.availableActions?.some(a => a === 'cancel' || a === 'rollback') &&
               action(uiText('暂停作业并预览回滚影响', "Pause and preview rollback"),{op:'rollbackPreview',jobId:job.id,status:job.status,fingerprint:job.planFingerprint,confirmed:true})}
             {(Object.keys(jobs) as (keyof typeof jobs)[]).map(name => job.availableActions?.includes(
               name==='resolve-conflict' ? 'resolve_conflict_with_agent' : name) &&
-              action(job.phase==='outcome_unknown' && name==='retry' ? uiText('核实合并结果后继续', "Verify merge result and resume") : jobs[name],
+              action(name === 'cancel' && job.status !== 'awaiting_confirmation' && job.plan.operationType !== 'sync'
+                ? uiText('停止任务，保留已合并结果', "Stop task and keep merged changes")
+                : job.phase==='outcome_unknown'  && name==='retry' ? uiText('核实合并结果后继续', "Verify merge result and resume") : jobs[name],
                 {op:'jobAction',jobId:job.id,status:job.status,fingerprint:job.planFingerprint,updatedAt:job.updatedAt,
                   phase:job.phase,action:name,confirmed:true}))}
           </div>
