@@ -207,7 +207,7 @@ import CorptieConversation
                 ProcessCard(presentation: .init(state: state, count: 15, duration: "1m 11s",
                     currentStepTitle: "正在核对同步任务的远端回执和本地记录"),
                     phases: ExecutionPhase.project(steps), languageCode: "zh",
-                    layout: state == .running ? .tools : .turn, steps: steps,
+                    layout: state == .running ? .tools : .turn, steps: steps, compact: true,
                     isActive: false, expanded: expanded, toggle: {}) {
                         Color.clear.frame(height: 180)
                     }
@@ -284,6 +284,22 @@ import CorptieConversation
 }
 
 @MainActor final class MessageMeasurementCacheTests: XCTestCase {
+    func testCommentaryKeepsMarkdownAndSeparateDynamicTypeMeasurements() throws {
+        let source = "进度 **核对** [链接](https://example.com)"
+        let note = PadMessageLayout.entry(text: source, style: .agent, commentarySize: 14)
+        XCTAssertTrue(note === PadMessageLayout.entry(text: source, style: .agent, commentarySize: 14))
+        XCTAssertFalse(note === PadMessageLayout.entry(text: source, style: .agent))
+        let scaled = PadMessageLayout.entry(text: source, style: .agent, commentarySize: 21)
+        XCTAssertFalse(note === scaled)
+        XCTAssertEqual(note.attributed.string, "进度 核对 链接")
+        XCTAssertNotNil(note.attributed.attribute(.link, at: note.attributed.length - 1, effectiveRange: nil))
+        for (entry, height) in [(note, CGFloat(20)), (scaled, 30)] {
+            let paragraph = try XCTUnwrap(entry.attributed.attribute(.paragraphStyle, at: 0,
+                effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertEqual(paragraph.minimumLineHeight, height, accuracy: 0.1)
+        }
+    }
+
     func testMessageBoundaryIsPartOfTheAttributedMeasurementCacheKey() {
         let source = "\n# 标题\n\n"
         let exterior = PadMessageLayout.entry(text: source, style: .agent)

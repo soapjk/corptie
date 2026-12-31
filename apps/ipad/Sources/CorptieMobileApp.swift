@@ -1853,6 +1853,7 @@ private struct PadCommandConfirmationView: View {
 }
 
 private struct PadProcessCard: View {
+    @ScaledMetric(relativeTo: .body) private var commentarySize: CGFloat = 14
     let layout: ConversationProcessLayout
     let steps: [ConversationExecutionStep]
     let phases: [ExecutionPhase]
@@ -1882,9 +1883,11 @@ private struct PadProcessCard: View {
         let single = layout == .tools && steps.count == 1 && steps[0].isToolCall
         let showBody = expanded && hasBody && !single
         let toggle = single ? { inspect(ExecutionSelection(step: steps[0])) } : self.toggle
-        ProcessCardLayout(expanded: showBody || layout == .tools, laneWidth: laneWidth - MessageCardMetrics.contentInset) {
+        // Keep the title, trailing metrics and disclosure on the same axis in both states.
+        let fillsLane = layout == .tools || (layout == .turn && hasBody)
+        ProcessCardLayout(expanded: fillsLane, laneWidth: laneWidth - MessageCardMetrics.contentInset) {
             ProcessCard(presentation: clockPresentation(start: clockStart), phases: phases, languageCode: languageCode,
-                        layout: layout, steps: steps,
+                        layout: layout, steps: steps, compact: true,
                         failureDetail: failureDetail, liveElapsed: liveElapsed(start: clockStart), isActive: canAdvance,
                         expanded: showBody, progressLabel: progressLabel, toggle: hasBody ? toggle : nil) {
                 ExecutionPhaseList(steps: steps, phases: phases, layout: layout,
@@ -1892,7 +1895,7 @@ private struct PadProcessCard: View {
                     languageCode: languageCode, failureDetail: failureDetail, changePhases: changePhases,
                     listHeight: listHeight, positions: positions, inspect: inspect) { step in
                     if step.isCommentary {
-                        PadMessageText(text: step.detail ?? step.title, fromUser: false)
+                        PadMessageText(text: step.detail ?? step.title, fromUser: false, commentarySize: commentarySize)
                     } else {
                         PadExecutionStepCard(step: step)
                     }

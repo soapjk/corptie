@@ -133,14 +133,16 @@ public struct ExecutionToolLabel: Equatable, Sendable {
         failed = false
     }
 
-    public static func summary(_ steps: ArraySlice<ConversationExecutionStep>, live: Bool, language: String) -> Self? {
+    public static func summary(_ steps: ArraySlice<ConversationExecutionStep>, live: Bool, language: String,
+                               compact: Bool = false) -> Self? {
         if steps.count == 1, let first = steps.first, first.isToolCall {
             return Self(action: first, live: live, language: language)
         }
-        return Self(steps, live: live, language: language)
+        return Self(steps, live: live, language: language, compact: compact)
     }
 
-    public init?(_ steps: ArraySlice<ConversationExecutionStep>, live: Bool, language: String) {
+    public init?(_ steps: ArraySlice<ConversationExecutionStep>, live: Bool, language: String,
+                 compact: Bool = false) {
         guard let last = steps.last else { return nil }
         if steps.count == 1 && last.sourceType == "contextCompaction" {
             self = Self(action: last, live: live, language: language)
@@ -226,8 +228,8 @@ public struct ExecutionToolLabel: Equatable, Sendable {
             let count = steps.lazy.filter(\.isToolCall).count
             if count > 1 && !running && failure == nil && step.state == .completed
                 && steps.contains(where: { $0.isToolCall && $0.phaseCategory != category }) {
-                action = zh ? "已调用工具 \(count) 次" : "\(count) tool calls"
-                icon = "wrench.and.screwdriver"
+                action = zh ? (compact ? "\(count) 次工具调用" : "已调用工具 \(count) 次") : "\(count) tool calls"
+                icon = compact ? "square.3.layers.3d" : "wrench.and.screwdriver"
                 sample = nil
             } else if count > 1 && (steps.contains(where: { $0.isToolCall && $0.phaseCategory != category })
                 || (category != .read && category != .command)) {

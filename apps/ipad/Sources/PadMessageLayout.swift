@@ -94,12 +94,16 @@ enum PadMessageLayout {
         Task { @MainActor in removeAllCachedEntries() }
     }
 
-    static func entry(text: String, style: MessageMarkdown.Style, boundary: MessageTextBoundary = .both, skin: ConversationSkin = .codexFlat) -> Entry {
+    static func entry(text: String, style: MessageMarkdown.Style, boundary: MessageTextBoundary = .both,
+                      skin: ConversationSkin = .codexFlat, commentarySize: CGFloat? = nil) -> Entry {
         _ = memoryWarningObserver
-        let key = "\(skin.rawValue):\(style)\u{0}\(boundary.rawValue)\u{0}\(text)" as NSString
+        let variant = commentarySize.map { "commentary:\($0)" } ?? skin.rawValue
+        let key = "\(variant):\(style)\u{0}\(boundary.rawValue)\u{0}\(text)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
+        let typography = commentarySize.map { ConversationTypography.commentary(bodySize: $0) }
+            ?? skin.typography(for: style == .user ? .user : .assistant)
         let attributed = MessageMarkdown.make(text: text, style: style, boundary: boundary,
-            typography: skin.typography(for: style == .user ? .user : .assistant))
+            typography: typography)
         let bounds = attributed.boundingRect(
             with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)

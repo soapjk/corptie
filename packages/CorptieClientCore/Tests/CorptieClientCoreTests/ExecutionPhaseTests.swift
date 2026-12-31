@@ -199,6 +199,21 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertEqual(log.flatMap(\.visibleSteps), [0, 4])
     }
 
+    func testCompletionMetricsSeparateElapsedTimeFromActualCallCount() {
+        let note = ConversationExecutionStep(id: "note", kind: .context, state: .completed,
+            title: "Checking", detail: nil, isCommentary: true)
+        let calls = (0..<35).map { tool("call-\($0)", name: "Read") }
+        func metrics(_ time: String?, _ steps: [ConversationExecutionStep], _ language: String) -> String {
+            ConversationProcessPresentation(state: .completed, count: steps.count, duration: time)
+                .completionMetrics(phases: ExecutionPhase.project(steps), languageCode: language)
+        }
+        XCTAssertEqual(metrics("5m 0s", [note] + calls, "zh-Hans"), "5 分钟 · 35 次调用")
+        XCTAssertEqual(metrics("1h 0m 0s", [note], "zh"), "1 小时")
+        XCTAssertEqual(metrics("1m 8s", [note, calls[0]], "en"), "1m 8s · 1 call")
+        XCTAssertEqual(metrics(nil, calls, "en"), "35 calls")
+        XCTAssertEqual(metrics(nil, [note], "zh"), "")
+    }
+
     func testStillRunningParallelCommandWinsAndPreviewNeverForwardsBootstrapOrOutput() throws {
         let commands = [
             tool("a", name: "Bash", input: "export PATH=/private/bin; git status", state: .running),
@@ -309,7 +324,14 @@ final class ExecutionPhaseTests: XCTestCase {
         XCTAssertEqual(sections()[1].visibleSteps, 1..<2)
         sections()[2].toggle(in: &disclosure)
         XCTAssertEqual(sections().last?.members, 2..<12)
-        XCTAssertEqual(sections()[2].label?.title, "已调用工具 10 次")
+        XCTAssertEqual(sections()[2].label?.title, "10 次工具调用")
+        XCTAssertEqual(ExecutionToolLabel.summary(steps[2...], live: true, language: "zh", compact: true)?.title,
+                       sections()[2].label?.title)
+        XCTAssertEqual(ExecutionToolLabel.summary(steps[2...], live: false, language: "zh")?.title, "已调用工具 10 次")
+        let failed = [steps[2], tool("failure", name: "Read", state: .failed, result: "Missing file")]
+        let failure = try XCTUnwrap(ExecutionToolLabel.summary(failed[...], live: false, language: "en", compact: true))
+        XCTAssertTrue(failure.failed)
+        XCTAssertEqual(failure.preview, "Missing file")
     }
 
     func testLeafPreviewNeverUsesArbitraryShellArgumentsOrOutput() throws {

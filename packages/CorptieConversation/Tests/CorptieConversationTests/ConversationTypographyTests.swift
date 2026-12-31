@@ -107,9 +107,13 @@ struct ConversationTypographyTests {
     }
     @Test func proseParagraphsUseTheWrappedLineBaselineDistance() throws {
         let source = String(repeating: "文", count: 16) + "\n\n文"
-        for typography in [ConversationTypography.classic, .codexReading] {
+        for typography in [ConversationTypography.classic, .codexReading, .commentary(bodySize: 14)] {
             let value = MessageMarkdown.make(text: source, style: .agent, typography: typography)
             #expect(value.string == source)
+            if typography.isCommentary {
+                let paragraph = try #require(value.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                #expect(paragraph.minimumLineHeight == 20)
+            }
             let storage = NSTextStorage(attributedString: value)
             let manager = NSLayoutManager()
             let container = NSTextContainer(size: CGSize(width: 86, height: 500))

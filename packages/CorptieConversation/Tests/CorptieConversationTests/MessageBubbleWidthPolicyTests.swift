@@ -103,6 +103,56 @@ struct MessageBubbleWidthPolicyTests {
     }
 
     #if os(macOS)
+    @Test @MainActor func compactProcessKeepsTheHeaderAndOnlyOpensTheSelectedRun() throws {
+        _ = NSApplication.shared
+        let notes = ["我会分开看职业赛事、围棋培训和大众参与，核对不同地区的变化。",
+                     "再看看哪些变化在 AlphaGo 出现前就已经开始，以及职业棋手的收入来源。",
+                     "最后核对学棋人数和职业赛事的统计口径。"]
+        let steps = notes.enumerated().flatMap { i, note in
+            [ConversationExecutionStep(id: "p\(i)", kind: .context, state: .completed,
+                title: note, detail: nil, isCommentary: true),
+             ConversationExecutionStep(id: "s\(i)", kind: .action, state: .completed,
+                title: "搜索", detail: nil, sourceType: "webSearch"),
+             ConversationExecutionStep(id: "c\(i)", kind: .action, state: .completed,
+                title: "命令", detail: "$ git status --short", sourceType: "commandExecution")]
+        }
+        let phases = ExecutionPhase.project(steps)
+        let closed = ExecutionPhaseDisclosure(phases: phases)
+        var open = closed
+        open.toggle("group/s0")
+        func card(_ expanded: Bool, _ state: ExecutionPhaseDisclosure, width: CGFloat,
+                  scheme: ColorScheme = .light) -> some View {
+            ProcessCard(presentation: .init(state: .completed, count: steps.count, duration: "5m 0s"),
+                        phases: phases, languageCode: "zh", steps: steps, compact: true,
+                        expanded: expanded, toggle: {}) {
+                ExecutionPhaseList(steps: steps, phases: phases, layout: .turn, live: false,
+                    phaseState: state, languageCode: "zh", failureDetail: nil, changePhases: { _ in },
+                    inspect: { _ in }) { step in
+                    Text(verbatim: step.title).font(.system(size: 14)).lineSpacing(3)
+                        .foregroundStyle(Color.primary.opacity(0.7)).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+            .environment(\.colorScheme, scheme)
+            .frame(width: width)
+        }
+        for width: CGFloat in [264, 345, 480] {
+            let header = NSHostingView(rootView: card(false, open, width: width)).fittingSize
+            let summary = NSHostingView(rootView: card(true, closed, width: width)).fittingSize
+            let detail = NSHostingView(rootView: card(true, open, width: width)).fittingSize
+            #expect(header.width == width && summary.width == width && detail.width == width)
+            #expect(header.height >= 44 && summary.height > header.height + 3 * 44)
+            #expect(abs(detail.height - summary.height - (2 * 32 + 12)) < 1)
+        }
+        guard let path = ProcessInfo.processInfo.environment["CORPTIE_COMPACT_PROCESS_PREVIEW"] else { return }
+        let host = NSHostingView(rootView: HStack(alignment: .top, spacing: 0) {
+            card(true, closed, width: 345).padding(24).background(Color.white)
+            card(true, open, width: 345, scheme: .dark).padding(24).background(Color(white: 0.06))
+        })
+        host.setFrameSize(host.fittingSize)
+        try writePreview(host, to: path)
+    }
+
     @Test @MainActor func inlineActivityFitsBesideHistoryAndRevealsFailuresInBothAppearances() throws {
         _ = NSApplication.shared
         func step(_ id: String, name: String, command: String? = nil, running: Bool = false) throws -> ConversationExecutionStep {

@@ -125,6 +125,7 @@ public struct ProcessCard<Details: View>: View {
 
     private let presentation: ConversationProcessPresentation
     private let layout: ConversationProcessLayout
+    private let compact: Bool
     private let toolLabel: ExecutionToolLabel?
     private let phases: [ExecutionPhase]
     private let languageCode: String
@@ -138,15 +139,17 @@ public struct ProcessCard<Details: View>: View {
     private let details: () -> Details
 
     public init(presentation: ConversationProcessPresentation, phases: [ExecutionPhase], languageCode: String,
-                layout: ConversationProcessLayout = .turn, steps: [ConversationExecutionStep] = [],
+                layout: ConversationProcessLayout = .turn, steps: [ConversationExecutionStep] = [], compact: Bool = false,
                 failureDetail: String? = nil, elapsedOverride: ProcessElapsedTime? = nil,
                 liveElapsed: ((Date) -> String)? = nil, isActive: Bool = true,
                 expanded: Bool, progressLabel: String? = nil, toggle: (() -> Void)?,
                 @ViewBuilder details: @escaping () -> Details) {
         self.presentation = presentation
         self.layout = layout
+        self.compact = compact
         self.toolLabel = layout == .tools
-            ? ExecutionToolLabel.summary(steps[...], live: presentation.state == .running, language: languageCode) : nil
+            ? ExecutionToolLabel.summary(steps[...], live: presentation.state == .running,
+                                         language: languageCode, compact: compact) : nil
         self.phases = phases
         self.languageCode = languageCode
         self.failureDetail = failureDetail
@@ -165,32 +168,64 @@ public struct ProcessCard<Details: View>: View {
     }
 
     private var disclosureHeight: CGFloat {
+        if compact, toggle != nil { return 44 }
         #if os(iOS)
-        toggle == nil ? 24 : 44
+        return toggle == nil ? 24 : 44
         #else
-        22
+        return 22
         #endif
     }
 
-    private func header(_ summary: String) -> some View {
+    private var history: (title: String, metrics: String?)? {
+        if compact, layout == .turn, presentation.state == .completed, toggle != nil {
+            return (strings("执行过程"), presentation.completionMetrics(phases: phases, languageCode: languageCode))
+        }
+        return presentation.historyLabel(phases: phases, languageCode: languageCode).map { ($0, nil) }
+    }
+
+    private func header(_ summary: String, metrics: String? = nil) -> some View {
         HStack(spacing: 6) {
             Image(systemName: presentation.state == .completed ? "checkmark.circle" : symbol)
                 .foregroundStyle(presentation.state == .failed ? Color.red : .secondary)
+                .font(.system(size: compact ? 16 : summarySize))
+                .frame(width: compact ? 18 : nil)
                 .accessibilityHidden(true)
-            Text(verbatim: summary)
-                .lineLimit(nil)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
-            if let progressLabel {
-                Text(verbatim: progressLabel).lineLimit(1)
+            if let metrics {
+                let title = Text(verbatim: summary).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
+                let detail = [metrics, progressLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let info = Text(verbatim: detail).font(.footnote.monospacedDigit())
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        title.fixedSize()
+                        Spacer(minLength: 0)
+                        info.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        title
+                        if !detail.isEmpty { info }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(Text(verbatim: [summary, strings("已完成"), detail].joined(separator: " ")))
+            } else {
+                Text(verbatim: summary)
+                    .lineLimit(nil)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                if let progressLabel {
+                    Text(verbatim: progressLabel).lineLimit(1)
+                }
+                #if os(iOS)
+                if toggle != nil { Spacer(minLength: 0) }
+                #endif
             }
             if toggle != nil {
-                #if os(iOS)
-                Spacer(minLength: 0)
-                #endif
                 ProcessDisclosureChevron(expanded: expanded)
                     .font(.system(size: summarySize - 2, weight: .medium))
+                    .fixedSize()
                     .accessibilityHidden(true)
             }
         }
@@ -228,7 +263,7 @@ public struct ProcessCard<Details: View>: View {
             if let toolLabel, toolLabel.isStatusOnly {
                 ExecutionPhaseButton(toolLabel, expanded: false, indicatorActive: elapsedOverride?.isActive ?? isActive)
             } else if let toolLabel, let toggle {
-                ExecutionPhaseButton(toolLabel, expanded: expanded,
+                ExecutionPhaseButton(toolLabel, expanded: expanded, compact: compact,
                     indicatorActive: elapsedOverride?.isActive ?? isActive, action: toggle)
                     .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
                     .accessibilityIdentifier("chat.timeline.process-disclosure")
@@ -243,15 +278,15 @@ public struct ProcessCard<Details: View>: View {
                 } else {
                     activity
                 }
-            } else if let summary = presentation.historyLabel(phases: phases, languageCode: languageCode) {
+            } else if let summary = history {
                 if let toggle {
                     ConversationDisclosureButton(expanded: expanded, action: toggle) {
-                        header(summary)
+                        header(summary.title, metrics: summary.metrics)
                     }
                     .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
                     .accessibilityIdentifier("chat.timeline.process-disclosure")
                 } else {
-                    header(summary).accessibilityElement(children: .combine)
+                    header(summary.title).accessibilityElement(children: .combine)
                 }
             }
             if presentation.state == .failed || presentation.state == .cancelled,
@@ -271,10 +306,15 @@ public struct ProcessCard<Details: View>: View {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: expanded)
             #else
-            if expanded { details() }
+            if expanded {
+                details()
+            }
             #endif
+            if compact && expanded && layout == .turn {
+                Divider().padding(.top, 4).accessibilityHidden(true)
+            }
         }
-        .padding(.vertical, layout == .tools ? 0 : 3)
+        .padding(.vertical, layout == .elapsed || (layout == .turn && !compact) ? 3 : 0)
     }
 }
 
@@ -322,13 +362,16 @@ public struct ExecutionPhaseButton: View {
     @ScaledMetric(relativeTo: .callout) private var fontSize: CGFloat = 13
     let label: ExecutionToolLabel
     let expanded: Bool
+    let compact: Bool
     let indicatorActive: Bool?
     let action: (() -> Void)?
 
     // Only headers own an indicator, even while paused. Details keep their action icon and live text.
-    public init(_ label: ExecutionToolLabel, expanded: Bool, indicatorActive: Bool? = nil, action: (() -> Void)? = nil) {
+    public init(_ label: ExecutionToolLabel, expanded: Bool, compact: Bool = false,
+                indicatorActive: Bool? = nil, action: (() -> Void)? = nil) {
         self.label = label
         self.expanded = expanded
+        self.compact = compact
         self.indicatorActive = indicatorActive
         self.action = action
     }
@@ -349,6 +392,11 @@ public struct ExecutionPhaseButton: View {
             .foregroundStyle(label.failed ? Color.red : .secondary)
             .frame(minHeight: 26, alignment: .leading)
             .accessibilityElement(children: .combine)
+        } else if let action, compact, label.isAction {
+            // A single call opens its sheet directly. It has no expanded state.
+            Button(action: action) { compactLabel }
+                .buttonStyle(.corptieContainer)
+                .accessibilityHint(Text("展开执行详情", bundle: .module))
         } else if let action, label.isAction {
             Button(action: action) {
                 HStack(spacing: 7) {
@@ -397,32 +445,59 @@ public struct ExecutionPhaseButton: View {
             #endif
         } else if let action {
             ConversationDisclosureButton(expanded: expanded, action: action) {
-                HStack(spacing: 6) {
-                    leadingIcon
-                    Text(verbatim: label.title)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .layoutPriority(1)
-                    if let preview = label.preview {
-                        Text(verbatim: preview)
-                            .font(.system(size: fontSize - 1, design: label.failed ? .default : .monospaced))
-                            .lineLimit(1)
-                    }
-                    #if os(iOS)
-                    Spacer(minLength: 0)
-                    #endif
-                    chevron
+                if compact {
+                    compactLabel
+                } else {
+                    disclosureLabel
+                        .font(.system(size: fontSize))
+                        .foregroundStyle(label.failed ? Color.red : .secondary)
+                        #if os(iOS)
+                        .frame(minHeight: 44, alignment: .leading)
+                        #else
+                        .frame(minHeight: 26, alignment: .leading)
+                        #endif
+                        .contentShape(Rectangle())
                 }
-                .font(.system(size: fontSize))
-                .foregroundStyle(label.failed ? Color.red : .secondary)
-                #if os(iOS)
-                .frame(minHeight: 44, alignment: .leading)
-                #else
-                .frame(minHeight: 26, alignment: .leading)
-                #endif
-                .contentShape(Rectangle())
             }
         }
+    }
+
+    private var disclosureLabel: some View {
+        HStack(spacing: compact ? 5 : 6) {
+            leadingIcon
+            if !label.title.isEmpty {
+                Text(verbatim: label.title)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+            }
+            if let preview = label.preview {
+                Text(verbatim: preview)
+                    .font(.system(size: fontSize - 1, design: label.failed ? .default : .monospaced))
+                    .lineLimit(1)
+            }
+            if let status = label.stateLabel, !label.running {
+                Text(verbatim: status).layoutPriority(1)
+            }
+            chevron
+        }
+    }
+
+    private var compactLabel: some View {
+        disclosureLabel
+            .font(.caption.weight(.medium).monospacedDigit())
+            .foregroundStyle(label.failed ? Color.red : Color.primary.opacity(expanded ? 0.9 : 0.68))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(minHeight: 25)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                shape.fill(Color.primary.opacity(expanded ? 0.10 : 0.05))
+                shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+            }
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
     }
 
     @ViewBuilder private var leadingIcon: some View {
@@ -501,11 +576,8 @@ private struct CompactExecutionRun: View {
                 }
             }
         }
-        .padding(.leading, 16)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(Color.secondary.opacity(0.25)).frame(width: 1).padding(.vertical, 3)
-        }
-        .padding(.leading, 7)
+        .padding(.horizontal, 10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func rows(_ rowHeight: CGFloat) -> some View {
@@ -522,6 +594,7 @@ private struct CompactExecutionRun: View {
 
 /// The conversation owns expansion state so recycling a cell preserves user choices.
 public struct ExecutionPhaseList<StepContent: View>: View {
+    @ScaledMetric(relativeTo: .body) private var markerCenter: CGFloat = 10
     private let steps: [ConversationExecutionStep]
     private let phases: [ExecutionPhase]
     private let layout: ConversationProcessLayout
@@ -562,30 +635,69 @@ public struct ExecutionPhaseList<StepContent: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             if steps.isEmpty, let failureDetail { Text(failureDetail).textSelection(.enabled) }
             let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
-            ForEach(ExecutionPhaseSections(steps: steps, phases: phases, layout: layout,
-                                           disclosure: state, live: live, language: languageCode, compact: inspect != nil)) { section in
-                if let inspect, let range = section.members {
-                    if let label = section.label {
-                        ExecutionPhaseButton(label, expanded: false) {
-                            inspect(ExecutionSelection(step: steps[range.lowerBound]))
-                        }
-                    } else {
-                        CompactExecutionRun(steps: steps[range], live: live, language: languageCode,
-                                            limit: listHeight, positions: positions, inspect: inspect)
-                    }
-                } else if let label = section.label {
-                    ExecutionPhaseButton(label, expanded: section.expanded) {
-                        var updated = state
-                        section.toggle(in: &updated)
-                        changePhases(updated)
-                    }
-                    .padding(.leading, section.nested && (label.isAction || layout == .turn) ? 16 : 0)
+            let sections = ExecutionPhaseSections(steps: steps, phases: phases, layout: layout,
+                disclosure: state, live: live, language: languageCode, compact: inspect != nil)
+            if inspect != nil, layout == .turn, let last = sections.lastIndex(where: { section in
+                section.visibleSteps.first.map { steps[$0].isCommentary } == true
+            }) {
+                // One connector spans the rows preceding the last note. It follows
+                // text wrapping and disclosure heights without tracking row frames.
+                VStack(alignment: .leading, spacing: 0) {
+                    rows(sections[..<last], state: state)
                 }
-                ForEach(steps[section.visibleSteps]) { step in
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(alignment: .leading) {
+                    Rectangle().fill(Color.secondary.opacity(0.28))
+                        .frame(width: 1)
+                        .padding(.top, -12).padding(.bottom, -markerCenter)
+                        .frame(width: 18)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                rows(sections[last...], state: state)
+            } else {
+                rows(sections[...], state: state)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func rows(_ sections: Slice<ExecutionPhaseSections>, state: ExecutionPhaseDisclosure) -> some View {
+        ForEach(sections) { section in
+            if let inspect, let range = section.members {
+                if let label = section.label {
+                    ExecutionPhaseButton(label, expanded: false, compact: true, indicatorActive: live) {
+                        inspect(ExecutionSelection(step: steps[range.lowerBound]))
+                    }
+                } else {
+                    CompactExecutionRun(steps: steps[range], live: live, language: languageCode,
+                                        limit: listHeight, positions: positions, inspect: inspect)
+                        .padding(.bottom, layout == .turn ? 12 : 0)
+                }
+            } else if let label = section.label {
+                ExecutionPhaseButton(label, expanded: section.expanded, compact: inspect != nil) {
+                    var updated = state
+                    section.toggle(in: &updated)
+                    changePhases(updated)
+                }
+                .padding(.leading, section.nested && (label.isAction || layout == .turn) ? 16 : 0)
+            }
+            ForEach(steps[section.visibleSteps]) { step in
+                if inspect != nil, layout == .turn, step.isCommentary {
+                    let next = section.visibleSteps.upperBound
+                    stepContent(step)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, next < steps.count && steps[next].isCommentary ? 12 : 0)
+                        .overlay(alignment: .topLeading) {
+                            Circle().fill(Color.secondary).frame(width: 6, height: 6)
+                                .offset(x: -18, y: markerCenter - 3)
+                                .accessibilityHidden(true)
+                        }
+                } else {
                     stepContent(step)
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, inspect != nil && layout == .turn ? 24 : 0)
     }
 }
